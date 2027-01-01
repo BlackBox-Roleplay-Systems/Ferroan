@@ -2987,6 +2987,7 @@ mod tests {
     use crate::scenario::Account;
     use crate::session::Agent;
     use crate::world;
+    use ferroan_llsd::{Llsd, to_xml};
     use ferroan_protocol::msgs::{
         AvatarPropertiesReply, ChatFromSimulator, CopyInventoryItem, CreateInventoryItem,
         DeRezObject, ForceObjectSelect, ImprovedInstantMessage as InstantMessagePacket,
@@ -2995,8 +2996,9 @@ mod tests {
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer, parse_packet};
     use glam::Vec3;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::time::{Duration, Instant};
+    use tokio::io::AsyncWriteExt;
     use uuid::Uuid;
 
     /// The one place [`Draws::draw`] is measured against, keyed by an id the draw
@@ -6792,12 +6794,14 @@ mod tests {
     /// could not see this, and neither could one that drove the delete alone --
     /// the recording is what carries the proof from one to the other.
     ///
-    /// The flag's **up** half is not driven here and the reason is worth writing
-    /// down: it is set from a fetch answer, a test session holds no seed, and no
-    /// test in this crate posts to a capability, so nothing below can make
-    /// [`fetch_witness`] show a witness. What this test does refuse is the inverse
-    /// mutation -- recording a failure as though it were an answer, which on a
-    /// loopback is every move -- and the live leg is the witness for the rest.
+    /// The flag's **up** half is driven in [`a_move_whose_witness_was_shown_records_the_move`],
+    /// which plants the capability this test's seedless session does not have, and
+    /// splitting the pair is the point: a mutation of [`Built::moved`] then reddens
+    /// one of the two and not the other. One test driving both halves would pass
+    /// under the mutation that makes the flag true always, which is the mutation
+    /// this one exists to refuse -- recording a failure as though it were an answer,
+    /// which on a loopback is every move -- and the live leg is the witness for the
+    /// rest.
     #[tokio::test]
     async fn a_move_that_proved_nothing_records_nothing() {
         let (mut owner, _region) = loopback().await;
@@ -7286,5 +7290,185 @@ mod tests {
             "and the item's own inventory type with it, which 1127 writes from the \
              packet and which the fetch would then be witnessing a second write of"
         );
+    }
+
+    /// One local HTTP server answering every post with the same LLSD document, and
+    /// the URL to post to.
+    ///
+    /// The task is aborted by the caller rather than dropped, because a dropped
+    /// `JoinHandle` leaves a server running against a port the next test does not
+    /// own.
+    async fn serve_llsd(reply: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port is free");
+        let url = format!("http://{}/fetch-inventory", listener.local_addr().unwrap());
+        let head = format!(
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: application/llsd+xml\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\
+             \r\n",
+            reply.len()
+        )
+        .into_bytes();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                // The crate's own test stub reader, which bounds a request at a
+                // megabyte and two seconds, so a stub that misbehaves fails a test
+                // rather than holding one open. What it returns is dropped: this
+                // measures the join between the two steps and not the encoding of a
+                // fetch request, which is `fetch_folder`'s business and is measured
+                // where that is measured.
+                let _ = crate::body::read_http_request(&mut sock).await;
+                if sock.write_all(&head).await.is_err() || sock.write_all(&reply).await.is_err() {
+                    return;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+        (url, task)
+    }
+
+    /// A fetch reply holding one collection for `folder`, in the shape
+    /// [`first_hour_inventory::read_fetch`] already reads.
+    ///
+    /// The pin's seven keys per collection and no eighth
+    /// (`FetchInvDescHandler.cs` 188-230 at Pin10 `7dbaf74dd6`), built with the
+    /// crate's own encoder and not written out as XML: a hand-written body would
+    /// leave a failure here ambiguous between this test's join and the LLSD round
+    /// trip, which has tests of its own.
+    fn root_reply(folder: Uuid, items: &[(Uuid, &str)]) -> Vec<u8> {
+        let mut item_list = Llsd::new_array();
+        for (item, name) in items {
+            let mut row = Llsd::new_map();
+            row.insert("item_id", *item);
+            row.insert("name", Llsd::String((*name).to_string()));
+            item_list.push(row);
+        }
+        let mut one = Llsd::new_map();
+        one.insert("folder_id", folder);
+        one.insert("agent_id", Uuid::nil());
+        one.insert("owner_id", Uuid::nil());
+        one.insert("descendents", Llsd::Integer(items.len() as i32));
+        one.insert("version", Llsd::Integer(0));
+        one.insert("items", item_list);
+        one.insert("categories", Llsd::new_array());
+        let mut folders = Llsd::new_array();
+        folders.push(one);
+        let mut reply = Llsd::new_map();
+        reply.insert("folders", folders);
+        to_xml(&reply)
+    }
+
+    /// The one capability a fetch witness posts to, pointing at `url`.
+    fn fetch_caps(url: String) -> HashMap<String, String> {
+        [(String::from("FetchInventoryDescendents2"), url)]
+            .into_iter()
+            .collect()
+    }
+
+    /// A move whose witness was **shown** raises [`Built::moved`], and the delete
+    /// behind it is then knocked rather than refused.
+    ///
+    /// This is the up half of the pair [`a_move_that_proved_nothing_records_nothing`]
+    /// holds down, and the half that needs a region which answers a fetch.
+    /// [`fetch_witness`] posts `FetchInventoryDescendents2` to the URL the session's
+    /// seed named; a loopback session holds no seed, so every other test in this
+    /// module sees that post fail at its capability lookup and [`Built::moved`]
+    /// stays down. Hard-coding the assignment false therefore left the crate green
+    /// while making `delete-item` permanently [`Knock::Unready`], which is the
+    /// mutation the second first-pass review named and which was run to confirm it
+    /// reddens nothing on its own.
+    ///
+    /// Two servers and not one queue of bodies: the move's witness is the copy **in**
+    /// the root and the delete's is the copy **out** of it, so one body cannot show
+    /// both, and a queue would make the move's own poll count a fact this test
+    /// depends on. Each is planted before the arm that reads it, and the cap URL is
+    /// re-planted between the two so the second arm reads the second server.
+    ///
+    /// What this does not measure is the LLSD encoding or the shape of a fetch
+    /// request: [`root_reply`] builds the reply with the crate's own encoder and
+    /// [`serve_llsd`] discards the request it is sent. A region that answers a
+    /// differently-shaped request is still the live leg's business.
+    #[tokio::test]
+    async fn a_move_whose_witness_was_shown_records_the_move() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut context = knock_context();
+        context.http = reqwest::Client::builder()
+            .build()
+            .expect("a client builds without contacting anything");
+        let root = context.root;
+        let (holds, holds_server) = serve_llsd(root_reply(root, &[(THE_COPY, COPY_NAME)])).await;
+        let (gone, gone_server) = serve_llsd(root_reply(root, &[])).await;
+        owner.plant_caps(fetch_caps(holds));
+        let mut built = Built {
+            copy: Some(THE_COPY),
+            folder: Some(THE_FOLDER),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let move_step = crate::first_hour::Step::find("move-item").expect("the walk knocks on it");
+        let heard = match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            move_step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Fetched(heard) => heard,
+            Knock::Unready(how) => panic!("the move step was not knocked on: {how}"),
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the move step did not reach its fetch witness")
+            }
+        };
+        assert!(
+            heard.error.is_none(),
+            "the stub answered a fetch this test planted and the wait failed anyway: {:?}",
+            heard.error
+        );
+        assert!(
+            heard.answer.is_some(),
+            "the root showed the copy and the witness was not met"
+        );
+        assert!(
+            built.moved,
+            "the move step's witness was shown and the flag stayed down"
+        );
+
+        owner.plant_caps(fetch_caps(gone));
+        let delete_step =
+            crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
+        match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            delete_step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Fetched(heard) => assert!(
+                heard.answer.is_some(),
+                "the root no longer showed the copy and the witness was not met: {:?}",
+                heard.error
+            ),
+            Knock::Unready(how) => panic!("a proved move left the delete step unready: {how}"),
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the delete step did not reach its fetch witness")
+            }
+        }
+        holds_server.abort();
+        gone_server.abort();
     }
 }
