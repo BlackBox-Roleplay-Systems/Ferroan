@@ -9,7 +9,7 @@ runs `Initialise` and `AddRegion`, so the module registers its `/lslhttp/` and
 `/lslhttps/` routes on the recorder's sockets and the simulator's own are never
 bound. A prim with a fixed owner and a fixed LSL script is rez'd beside them,
 the script asks for its two plain addresses and its secure one, and the
-recording is thirty-one requests put on those sockets by a raw `TcpClient` and
+recording is thirty-seven requests put on those sockets by a raw `TcpClient` and
 the answers the listener read back off the wire — status line, headers and body
 every one, plus what the script said.
 
@@ -33,7 +33,7 @@ Nothing in a run depends on a certificate left on the host by whoever ran it.
 the pin, the runtime, the culture and the time zone the run was pinned to, the
 loopback address it bound, the three placeholder rules and the one normalisation
 they do not cover. Then one line naming the three addresses the script was
-granted, and thirty-one cases of seven lines each: `case`, `port` (`h` the plain
+granted, and thirty-seven cases of seven lines each: `case`, `port` (`h` the plain
 socket, `s` the TLS one), `req` the request head, `body` the payload after it,
 `ans` the answer's bytes, `end` how the answer's stream ended (`eof` the peer
 closed it, `cap` the recorder gave up — its 20 s or 120 s deadline, or the
@@ -43,23 +43,56 @@ lines joined with `" | "`. A `-` is nothing at all.
 
 The cases, in the order the fixture holds them: a hit the script answers; the
 four methods and one unusual one; the path and query as the script reads them; a
-body carrying a byte order mark; the eight `llSetContentType` cases, one for each
-of the eight `CONTENT_TYPE_*` constants at `SlConst.cs` 48-55 — seven of them get
-the type the pin serves and HTML records `text/plain`, because the pin's owner
-gate (`LSLSystemAPI.cs` 15381-15390) reads the owner viewer's own circuit address
-and no raw socket can pass it; a 301 and a 500 the script sets; the URI at and one
-over the parser's bound; a body one over and one over the parser's content
-length ceiling; a body at the ceiling, whose request is closed after it is
-written and whose answer is therefore nothing; the script's own time limit run
-out; two requests on one connection; a release, the answer to the released
-address, and the answer to a code no script was ever granted; a hit over TLS;
-plain HTTP on the TLS port and TLS on the plain port; and, last, a body over the
-script VM's memory ceiling.
+body carrying a byte order mark; nine content-type cases — eight
+`llSetContentType`, one for each of the eight `CONTENT_TYPE_*` constants at
+`SlConst.cs` 48-55, seven of which get the type the pin serves and HTML which
+records `text/plain` because the pin's owner gate (`LSLSystemAPI.cs`
+15381-15390) reads the owner viewer's own circuit address and no raw socket can
+pass it, and a ninth through `osSetContentType`, which takes the MIME string
+verbatim into `UrlModule.HttpContentType` (378-391) with no table behind it and
+so reaches the binary arm the integer call cannot; a 301 and a 500 the script
+sets; the URI at and one over the parser's bound; a body one over and one over
+the parser's content length ceiling; a body at the ceiling, whose request is
+closed after it is written and whose answer is therefore nothing; the script's own
+time limit run out; two requests on one connection; a release, the answer to the
+released address under GET and under the two methods the ordinary dispatcher
+answers differently, and the answer to a code no script was ever granted; a hit
+over TLS; plain HTTP on the TLS port and TLS on the plain port; a well-formed
+plain request for the granted secure path and a well-formed TLS request for the
+granted plain path; a body over the script VM's memory ceiling; and, last, the
+at-limit upload sent complete.
+
+A request the script answers gives the recording two lines and not one, and the
+second is the reason the first is enough to tell two listeners apart. It reads
+back the seven headers a listener has to expose. `HttpRequest.AddHeader`
+(303-408) consumes `host`, `accept` and `content-length` into its own properties
+and adds nothing to `m_headers`, so `llGetHTTPHeader` answers empty for all three
+(`UrlModule.cs` 435-451 tries the lower-cased name and falls back to empty);
+`user-agent` falls to the `default` arm, because its own case sits inside the
+comment at 392-403; `remote_addr` and `remote_port` are added by
+`HttpClientContext.OnRequestLine` (185-192) from the endpoint of the peer that
+connected; and `x-ferroan-case` is a name no part of the pin knows. A listener
+that exposed `Host` and `Accept` and lost the two endpoint fields would answer
+the first line exactly as one that lost nothing does, which is why the second
+line exists and why `Head` sends all four values explicitly: an absent header
+answers the same empty string as a consumed one, and only a value on the wire
+tells the two apart.
 
 The order is not free. The release case releases one of the recorder's two plain
 addresses and every case after it would answer 404 from the other, so it runs
-after every case that uses one; and the last case stops the script outright, so
-it runs last. The address the script releases is decided *inside* the script,
+after every case that uses one; and the last two cases each send a body past the
+script VM's ceiling, which stops the script outright, so both run after every
+case that needs the script to answer. `body-over-script-memory` is the first of
+the two and records what a live script does with a body it cannot hold — `500`
+and the said line `Script error: … Out of memory`. `body-at-limit-upload` is last
+and records what the wire does with a complete upload of exactly the parser's
+bound, which is not a refusal: the 400 is witnessed one byte over it, and here all
+78,905,344 bytes go out and the request completes. Its own `said` is `-`, because
+the case before it has already stopped the script and the pin waits its 25 s for
+an answer that cannot come. That is recorded as it stands and not reordered,
+because reordering would move the out-of-memory line out of the case named for it
+and leave the name witnessing a script that was already dead. The address the
+script releases is decided *inside* the script,
 which compares the request's `x-script-url` with the addresses it was granted
 and releases the other one, and the recorder refuses the recording if it ever
 released the address the request arrived on — which would lose that request's
@@ -67,14 +100,23 @@ answer with it.
 
 ## Why the run is deterministic
 
-Three things are not the same on the next run and the fixture may not carry
-them: a UUID the pin made with `UUID.Random()` (every granted address and every
+Four things are not the same on the next run and the fixture may not carry them:
+a UUID the pin made with `UUID.Random()` (every granted address and every
 inbound request id), which becomes `<CODEn>` numbered by first appearance; the
-`Date:` header of every answer, which becomes `<DATE>`; and a port after
-`localhost:`, which becomes `<PORT-H>` or `<PORT-S>`. That is the whole rule,
-one pass over the finished text in `Tokens.cs`, and nothing else is replaced —
-every other byte is literal, which is what makes a one-byte change in an answer
-a failure rather than a token.
+`Date:` header of every answer, which becomes `<DATE>`; a port after
+`localhost:`, which becomes `<PORT-H>` or `<PORT-S>`; and the port the pin
+reports to the script as `remote_port`, which becomes `<CLIENT-PORT>`. That last
+is the ephemeral port of the recorder's own socket — neither of the two it bound,
+and different on every connection — and it is the one of the four *checked*
+before it is replaced: `Recorder.CheckReportedPort` compares the digits the pin
+wrote against `client.Client.LocalEndPoint` and fails the run when they are not
+the same port, because a token standing for "the port this connection came in on"
+is a claim, and a claim that hides a listener reporting the wrong endpoint is
+worse than no claim at all. The check is the report against the socket and not
+against a second reading of the pin. That is the whole rule, one pass over the
+finished text in `Tokens.cs`, and nothing else is replaced — every other byte is
+literal, which is what makes a one-byte change in an answer a failure rather than
+a token.
 
 The fourth is not a value and cannot become one. The pin writes its answer's
 header block from a single `Hashtable` (`UrlModule.cs` 639) and enumerates it,
@@ -88,8 +130,12 @@ The rest is held by the run: the time zone and the culture are set before the
 first case, because the pin formats the region's position through
 `string.Format` and its `Date:` through the current culture; the recorder's
 `ClientHello` carries a fixed thirty-two byte random rather than a negotiated
-one; and the two cases that wait on the pin's script time limit are the reason a
-generate takes about two minutes. `verify` byte-compares the file, so a pin move,
+one; and the four cases that wait out a deadline are the reason a generate takes
+about three minutes — three on the pin's own 25 s script time limit, a literal at
+`UrlModule.cs` 272, 340, 539, 574 and 617 with no configuration key behind it,
+and `released-options` on the recorder's own 20 s read cap, because the answer
+the pin gives an OPTIONS says `Connection: Keep-Alive` and no close follows it.
+`verify` byte-compares the file, so a pin move,
 a header the pin did not write before, or a change to the run's own environment
 fails it; when the fixture names another revision it says so instead of
 reporting a wall of differences that are all the pin. A failure it cannot excuse
