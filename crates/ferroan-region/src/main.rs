@@ -6952,7 +6952,8 @@ mod tests {
     /// names and nothing else (`LLClientView.cs` 3096-3160) and the three are a
     /// precondition of the replay rather than something the wire holds. The four
     /// stamp figures under `search.stamps` are masked by the oracle and are
-    /// asserted on nowhere in this file.
+    /// asserted on nowhere in this file; the two booleans in `expired_stamps` are
+    /// read beside the ids and are what FIX 3's stamp write is driven from.
     fn recorded_answer(case: &Value, index: usize) -> (Uuid, String, String) {
         let row = &case["answer"][index];
         (
@@ -7903,36 +7904,56 @@ mod tests {
     ///   exact scan's at 95-106 and not the base scan's, which finds nobody however
     ///   the query is spelled because no `FirstName` starts with a string longer
     ///   than itself and then `@domain`.
-    /// * `an-expired-entry-is-still-searched-until-a-sweep-takes-it` replays
-    ///   everything but the one input that made it expired, and the two paragraphs
-    ///   below say why and where the claim it carried is witnessed instead.
+    /// * `an-expired-entry-is-still-searched-until-a-sweep-takes-it` replays its
+    ///   interval as well as its outcome, and the paragraphs below say how the stamp
+    ///   is written and why the other two stamp cases stop at their outcome.
     ///
-    /// **No stamp is reachable from this crate, so the three stamp cases replay their
-    /// outcome and not their interval.** The expired one's recording writes its stamp
-    /// into the cache's control table one millisecond behind the run, and its own
-    /// `why` says why it had to: the clamp at `ExpiringCacheOS.cs` 184 raises any
-    /// positive expiry to the cache's own 120,000 ms interval, so no argument to
-    /// `Add` can produce a stamp already behind the run. The never and the future
-    /// stamps are the other two ends of the same table and are no more an argument to
-    /// `Add`. This side's two insert
-    /// paths are [`RegionNames::add_arrival`], which stamps `ARRIVAL_FOR` —
-    /// 3,600,000 ms, `crates/ferroan-client/src/names.rs` 86 and 445 — and
-    /// [`RegionNames::add_creator`], which inserts with `None`, NOEXPIRE (`names.rs`
-    /// 462 and 473); the map and its schedule are private to that crate
-    /// (`names.rs` 170-185). A test here can neither write the stamp nor wait out
-    /// the sweep that would take it: `NAME_CACHE_PURGE` is 120,000 ms (`names.rs`
-    /// 96) and `serve_purge` at `names.rs` 613 is its only caller.
+    /// **The expired case replays its interval; the other two stamp cases replay
+    /// their outcome.** The recording writes all three deadlines into the cache's
+    /// control table rather than through `Add`, and its own `why` says why it had to:
+    /// the clamp at `ExpiringCacheOS.cs` 184 raises any positive expiry to the
+    /// cache's own 120,000 ms interval, so no argument to `Add` can produce a stamp
+    /// already behind the run. This side's two insert paths are
+    /// [`RegionNames::add_arrival`], which stamps `ARRIVAL_FOR` — 3,600,000 ms,
+    /// `crates/ferroan-client/src/names.rs` 86 and 472 — and [`RegionNames::add_creator`],
+    /// which inserts with `None`, NOEXPIRE (`names.rs` 489 and 500); the map and its
+    /// schedule are private to that crate (`names.rs` 170-185), and so was every
+    /// stamp until Q953's FIX 3 added [`RegionNames::expire`] and
+    /// `CircuitServer::names` to reach it.
     ///
-    /// So each of the three asserts the recorded **outcome** — the row is answered,
-    /// under the recorded query, by one search posted under the region's own scope —
-    /// and the interval the case is about is asserted where the clock can be controlled:
+    /// The expired one is the case that matters, and FIX 3 is what it got. A seat is
+    /// an arrival, so its deadline was that hour and the case was searching a fresh
+    /// resident: nothing in the replay could tell an expired resident from one who
+    /// had just arrived, and a [`RegionNames::cached_users`] that tested expiry would
+    /// have passed all nineteen. The replay now reads the two booleans in the case's
+    /// `expired_stamps` — `stamp_is_positive` and `stamp_is_behind_now`, which are
+    /// `Purge`'s own test at 117-118 taken apart — and writes a deadline one
+    /// millisecond behind the clock through [`RegionNames::expire`], the
+    /// control-table write the pin's probe makes. It asserts the figure it replaced
+    /// is `ARRIVAL_FOR` out, so the case cannot pass by writing nothing, and the row
+    /// it answers with is the one the (28) carries. `search.stamps` says the Rust side
+    /// reads those two booleans and not the four masked figures; this is that read.
+    ///
+    /// The never and the future stamps stay outcomes. `Add`'s product there is the
+    /// case's `expiry_ms` and this side's is `ARRIVAL_FOR`, two figures no read
+    /// inside a run of a few seconds can tell apart: [`RegionNames::cached_users`]
+    /// tests no expiry, so both are answered, and `serve_purge`'s first fire is
+    /// 120,000 ms after the first add (`names.rs` 96 and 664), nowhere near the
+    /// request. Writing them would make the replay's stamp match the recording's and
+    /// change no answer.
+    ///
+    /// So the three assert the recorded **outcome** — the row is answered, under the
+    /// recorded query, by one search posted under the region's own scope — and the
+    /// interval each is about is asserted where the clock can be controlled:
     /// `a_cached_name_outlives_its_stamp_until_the_next_purge`
     /// (`crates/ferroan-client/src/names_tests.rs` 430) and
-    /// `the_idle_interval_keeps_a_resident_expired_between_two_purges` (`:506`),
-    /// both on `start_paused = true`, both reading every figure off the pin, and
-    /// both walking the same [`RegionNames::cached_users`] the cache pass at 311
-    /// walks. What the replay adds to those two is that the answer travels a real
-    /// (26) to a real socket and not a function call.
+    /// `the_idle_interval_keeps_a_resident_expired_between_two_purges` (`:506`), both
+    /// on `start_paused = true`, both reading every figure off the pin, and both
+    /// walking the same [`RegionNames::cached_users`] the cache pass at 311 walks; and
+    /// `an_entry_stamped_behind_the_clock_is_listed_until_the_next_fire` (`:618`)
+    /// beside them, which writes the deadline `Add` cannot reach and walks it to the
+    /// fire that takes it. What the replay adds to those three is that the answer
+    /// travels a real (26) to a real socket and not a function call.
     ///
     /// The rows are compared as a **set** and not in order. The pin walks
     /// `m_userCacheByID.Values`, a dictionary's value order, and this region walks a
@@ -7983,7 +8004,8 @@ mod tests {
             "the-query-is-given-to-the-account-service-as-it-came",
             // The two stamps beside the expired one the finding-3 group below holds,
             // and under the same paragraph: the row is answered and the stamp that
-            // makes the case is not, because the arrival path writes one figure.
+            // makes the case is not written, because `Add`'s product and the arrival
+            // path's are two figures no read this short can tell apart.
             "an-entry-stamped-never-to-expire-is-searched-and-never-swept",
             "an-entry-with-a-future-stamp-is-searched-like-any-other",
             // Q953's finding 3: the four outcomes the seven left out, and the four
@@ -8143,6 +8165,61 @@ mod tests {
                 let seated = seated_viewer_as(&harness, id, &first, &last, seat as u16).await;
                 if seat == 0 {
                     asker = Some(seated);
+                }
+                // Q953's FIX 3: the deadline behind the clock, written where `Add`
+                // would have written it. Every seed here is seated as an arrival and
+                // so carries `ARRIVAL_FOR`, an hour out, and the pin's own `Add`
+                // clamps any positive expiry up to the cache's interval
+                // (`ExpiringCacheOS.cs` 184) — so a stamp already past the run is a
+                // state neither path reaches and the probe writes `m_expireControl`
+                // directly. Only the case that records one is written: the two booleans
+                // below are `Purge`'s own test at 117-118 taken apart, and
+                // `search.stamps` says the Rust side reads those and not the four
+                // masked figures.
+                let behind = case["expired_stamps"]
+                    .as_array()
+                    .expect("the case's expired stamps")
+                    .iter()
+                    .any(|row| {
+                        row["id"].as_str().and_then(|text| Uuid::parse_str(text).ok()) == Some(id)
+                            && row["stamp_is_positive"].as_bool().expect("the positive flag")
+                            && row["stamp_is_behind_now"].as_bool().expect("the behind flag")
+                    });
+                if behind {
+                    let now = tokio::time::Instant::now();
+                    let names = harness
+                        .circuit
+                        .names()
+                        .expect("the region installed its name cache when it started");
+                    let deadline = names
+                        .expire(id, Some(now - Duration::from_millis(1)))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{label}: the cache held no entry for seed {seat}, so the stamp \
+                                 was written nowhere"
+                            )
+                        });
+                    // The figure this replaces, which is the review's: the resident
+                    // was still an hour from expiring when the search read him. The
+                    // upper bound is exact — the arrival stamped the deadline before
+                    // this `now` was read and a monotonic clock cannot put it further
+                    // out — and the lower one is the hour less ten seconds, the slack
+                    // being the seating itself: a POST, a circuit open and an arrival
+                    // wait. The whole nineteen-case replay runs in about three seconds,
+                    // so ten is three times that and a hundred and twenty times less
+                    // than the figure it is set against.
+                    let seated_for = deadline
+                        .map(|at| at.saturating_duration_since(now))
+                        .unwrap_or(Duration::ZERO);
+                    assert!(
+                        seated_for <= Duration::from_millis(3_600_000)
+                            && seated_for > Duration::from_millis(3_590_000),
+                        "{label}: the seed was seated as an arrival and its deadline was \
+                         {seated_for:?} out, `ARRIVAL_FOR` 3,600,000 ms at \
+                         `crates/ferroan-client/src/names.rs` 86 and 472 less the seating. \
+                         Q953's FIX 3 is that this hour, and not a deadline behind the \
+                         clock, is what the replay used to search under"
+                    );
                 }
             }
             let (asker, socket) = asker.expect("every replayed case holds a seed");
@@ -24141,7 +24218,9 @@ mod tests {
         base: String,
         udp: SocketAddr,
         // The served circuit, for the startup test that reads the armed
-        // groups-module flag back (Q746).
+        // groups-module flag back (Q746) and for the people search's replay,
+        // which reads the name cache back through it to put one of its seated
+        // residents behind the clock (Q953's FIX 3).
         circuit: CircuitServer,
         requests: Arc<Mutex<Vec<FieldMap>>>,
         presence_missing: Arc<std::sync::atomic::AtomicBool>,
