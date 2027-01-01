@@ -850,8 +850,22 @@ pub(super) struct Folder {
     /// this came from. Ferroan writes the same seven keys in `folder_llsd`, in
     /// `crates/ferroan-region/src/fetch_caps.rs`.
     pub folders: Vec<(Uuid, Uuid, String)>,
-    /// The items of the folder the walk asked for, as `(id, name)`, sorted.
-    pub items: Vec<(Uuid, String)>,
+    /// The items of the folder the walk asked for, as `(id, name)`, sorted, or
+    /// `None` where [`read_fetch`] found no array to read.
+    ///
+    /// **`None` is not an empty list.** The collection's `items` key was missing,
+    /// held something other than an array, or held a row with no readable
+    /// `item_id`, and the folder's contents are then unknown rather than empty.
+    /// The distinction decides [`Shown::Absent`], which is a negative: over an
+    /// unreadable folder it is satisfied by a listing that says nothing at all,
+    /// and `delete-item` records a PASS on a region that never deleted anything.
+    /// The pin always writes the key -- an empty array for a folder holding
+    /// nothing (`FetchInvDescHandler.cs` 216-217 at Pin10 `7dbaf74dd6`) and every
+    /// row through `InventoryItemBase.ToLLSDxml`, whose first line is
+    /// `AddElem_item_id` (436) -- so an empty array is the pin's own shape for
+    /// "nothing here" and stays evidence. What is refused is the absence of the
+    /// array, and a row that cannot be named hides the items behind it.
+    pub items: Option<Vec<(Uuid, String)>>,
 }
 
 /// What a fetch reply was, read as far as [`Folder`] goes.
@@ -905,6 +919,15 @@ pub(super) enum Fetch {
 /// `attach.rs`'s: `items` there returns an empty vector for a folder the reply
 /// did not carry, and every caller reads the emptiness as a list of what the
 /// folder holds -- right for a trace, wrong for a witness.
+///
+/// **An entry for the folder is not a readable entry.** Its `items` is read into
+/// [`Folder::items`] as an `Option`, and a collection whose key is missing, of
+/// another type, or holding a row with no `item_id` reads as `None` and not as an
+/// empty list, because [`Shown::Absent`] over an unreadable folder is satisfied by
+/// a listing that says nothing about the item. The pin writes the key
+/// unconditionally (`FetchInvDescHandler.cs` 216 at Pin10 `7dbaf74dd6`), so those
+/// three are replies no pin wrote and each is a way for a listing to carry no
+/// evidence while looking like a listing of an empty folder.
 pub(super) fn read_fetch(reply: &Llsd, folder: Uuid) -> Fetch {
     let mut asked = None;
     for entry in reply.get("folders").as_array() {
@@ -928,16 +951,39 @@ pub(super) fn read_fetch(reply: &Llsd, folder: Uuid) -> Fetch {
             unquoted(child.get("name").as_str()),
         ));
     }
-    let mut items = Vec::new();
-    for item in entry.get("items").as_array() {
-        items.push((
-            item.get("item_id").as_uuid(),
-            unquoted(item.get("name").as_str()),
-        ));
-    }
     folders.sort();
+    Fetch::Got(Folder {
+        folders,
+        items: items_of(entry),
+    })
+}
+
+/// The `(id, name)` rows of a collection's `items` key, sorted, or `None` where
+/// the key carries no readable listing.
+///
+/// `Llsd::get` returns `Undef` for a key that is missing and `as_array` returns an
+/// empty slice for a key that is not an array, so the two together cannot tell
+/// "nothing in this folder" from "no listing here", and a row whose `item_id` is
+/// nil names nothing either. The pin writes the key unconditionally and writes
+/// every row's id first (`FetchInvDescHandler.cs` 216-217 and
+/// `InventoryItemBase.ToLLSDxml` 436 at Pin10 `7dbaf74dd6`), so all three are
+/// replies no pin wrote -- and each is a way for a listing to carry no evidence
+/// about its contents while reading as an empty folder.
+fn items_of(entry: &Llsd) -> Option<Vec<(Uuid, String)>> {
+    let rows = entry.get("items");
+    if !rows.is_array() {
+        return None;
+    }
+    let mut items = Vec::new();
+    for item in rows.as_array() {
+        let id = item.get("item_id").as_uuid();
+        if id.is_nil() {
+            return None;
+        }
+        items.push((id, unquoted(item.get("name").as_str())));
+    }
     items.sort();
-    Fetch::Got(Folder { folders, items })
+    Some(items)
 }
 
 /// A name with the quotes a service put round it taken off.
@@ -946,18 +992,31 @@ fn unquoted(name: &str) -> String {
 }
 
 /// Whether `folder` shows what `want` asks for.
+///
+/// The three item witnesses read [`Folder::items`], and all three refuse an
+/// unreadable one: `Absent` is the one that matters, since a negative over a list
+/// nothing could be found in is free, but `Named` and `Present` are the same
+/// question asked the other way and answer it with "not shown" rather than with
+/// "unknown" if they do not.
 pub(super) fn shows(folder: &Folder, want: &Shown) -> bool {
     match want {
         Shown::Folder { name, parent, id } => folder
             .folders
             .iter()
             .any(|(found, under, called)| found == id && called == name && under == parent),
-        Shown::Named { item, name } => folder
+        Shown::Named { item, name } => folder.items.as_deref().is_some_and(|items| {
+            items
+                .iter()
+                .any(|(id, called)| id == item && called == name)
+        }),
+        Shown::Present(item) => folder
             .items
-            .iter()
-            .any(|(id, called)| id == item && called == name),
-        Shown::Present(item) => folder.items.iter().any(|(id, _)| id == item),
-        Shown::Absent(item) => !folder.items.iter().any(|(id, _)| id == item),
+            .as_deref()
+            .is_some_and(|items| items.iter().any(|(id, _)| id == item)),
+        Shown::Absent(item) => folder
+            .items
+            .as_deref()
+            .is_some_and(|items| !items.iter().any(|(id, _)| id == item)),
     }
 }
 
@@ -1572,7 +1631,7 @@ mod tests {
                 // collection the walk asked for carries no `name` and no
                 // `parent_id`, so there is no row for it to become.
                 folders: vec![],
-                items: vec![(ITEM, "Q967 renamed".to_string())],
+                items: Some(vec![(ITEM, "Q967 renamed".to_string())]),
             })
         );
         assert_eq!(read_fetch(&here, OTHER), Fetch::Unasked);
@@ -1743,7 +1802,7 @@ mod tests {
         let Fetch::Got(folder) = read_fetch(&reply, FOLDER) else {
             panic!("the folder was asked for and returned");
         };
-        assert_eq!(folder.items, vec![(ITEM, "Q967 renamed".to_string())]);
+        assert_eq!(folder.items, Some(vec![(ITEM, "Q967 renamed".to_string())]));
         assert!(shows(
             &folder,
             &Shown::Named {
