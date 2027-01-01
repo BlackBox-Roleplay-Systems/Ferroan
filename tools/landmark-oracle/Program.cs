@@ -38,8 +38,9 @@
 //     handler's own reply, failure sentence or silence is recorded off a real
 //     client's outbox. See LookupOutcomes.cs.
 //
-// It writes fixtures/landmark/round.json; ordinary `cargo xtask check` does not
-// run it. `cargo xtask landmark verify` rebuilds and requires the same bytes.
+// It writes fixtures/landmark/round.json and the SHA256SUMS beside it; ordinary
+// `cargo xtask check` does not run it. `cargo xtask landmark verify` rebuilds and
+// requires the same bytes, and requires the sums to name the committed file.
 // See README.md.
 
 using System.Buffers.Binary;
@@ -118,11 +119,13 @@ static class Program
         {
             var round = Build(revision, runtime);
             var json = JsonSerializer.Serialize(round, Options()) + "\n";
+            var written = new UTF8Encoding(false).GetBytes(json);
             var path = Path.Combine(fixtures, "round.json");
             if (writing)
             {
                 Directory.CreateDirectory(fixtures);
-                File.WriteAllText(path, json, new UTF8Encoding(false));
+                File.WriteAllBytes(path, written);
+                File.WriteAllText(Path.Combine(fixtures, "SHA256SUMS"), SumsLine(written));
                 Console.WriteLine($"landmark: wrote {path}");
                 return 0;
             }
@@ -131,7 +134,29 @@ static class Program
                 Console.Error.WriteLine("landmark: missing round.json");
                 return 1;
             }
-            var committed = File.ReadAllText(path);
+            var committedBytes = File.ReadAllBytes(path);
+
+            // The sums are checked before the comparison and fail closed on a
+            // missing file, because they are the leg a reader of the tree has and
+            // the comparison is not: verify rebuilds the recording and requires
+            // these bytes, so a changed round.json cannot pass it however the sums
+            // read. What the sums carry is the name of the file the pin answered
+            // for, which is what a test reading one section out of it -- the Rust
+            // replay of lookupOutcomes -- has to go by. They cover round.json and
+            // nothing else: the README beside it is prose, and the source rows
+            // carry their own fileSha256 of each pinned C# file.
+            var sums = Path.Combine(fixtures, "SHA256SUMS");
+            if (!File.Exists(sums))
+            {
+                Console.Error.WriteLine("landmark: missing SHA256SUMS");
+                return 1;
+            }
+            if (File.ReadAllText(sums) != SumsLine(committedBytes))
+            {
+                Console.Error.WriteLine("landmark: SHA256SUMS does not name the committed round.json");
+                return 1;
+            }
+            var committed = Encoding.UTF8.GetString(committedBytes);
             if (committed == json)
             {
                 Console.WriteLine("landmark: fixture matches");
@@ -172,6 +197,15 @@ static class Program
             WriteIndented = true,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         };
+
+    /// <summary>The one line fixtures/landmark/SHA256SUMS holds: lowercase hex,
+    /// two spaces, the name, which is the form `sha256sum` writes and the four
+    /// capture fixtures under fixtures/ keep -- script-teleport, seated-cross,
+    /// seeded-sit and object-cross, each of which a replay test compares against
+    /// the same way. One file, one line, and the name is not a variable because
+    /// the directory holds exactly one recorded file.</summary>
+    static string SumsLine(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() + "  round.json\n";
 
     // ── The recording ────────────────────────────────────────────────────────
 
