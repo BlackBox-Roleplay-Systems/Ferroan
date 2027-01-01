@@ -1161,14 +1161,22 @@ impl ViewerFeed {
     /// carries no kill, and a caller that needs one sends it through the
     /// one-packet door first.
     ///
-    /// It answers nothing, as [`Self::send_avatar_packet`] does: a refusal is
-    /// reported by `region.avatar-packets` with the observed figure, and every
-    /// other refusal in the transfer family is the pin's own bare `return`, so
-    /// there is nothing left for the caller to do with the answer.
-    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) {
+    /// The answer is for a caller that has something to do with a refusal, and
+    /// the frame's `Request::ViewerPackets` door is the first one that does: a
+    /// friendship grant writes two packets that are **one** update
+    /// (`FriendsModule.LocalGrantRights` 1028-1054 at Pin10), and its
+    /// `UpdateLocalCache` at 1047 writes the row the next grant's XOR at 1033
+    /// reads, so a batch the feed refused has to leave that row where it was or
+    /// the lost pair is never sent again — 1043's gate makes a repeat of the
+    /// same grant an empty batch. The transfer family drops it: every refusal
+    /// there is the pin's own bare `return`, and a refusal is reported by
+    /// `region.avatar-packets` with the observed figure either way.
+    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) -> bool {
         if self.packets().push_all(packets) {
             self.wake.notify_one();
+            return true;
         }
+        false
     }
 
     /// `SendObjectPropertiesFamilyData` for the root local id.

@@ -4140,10 +4140,21 @@ struct PickerAnswer {
 /// One queued presence lookup (Q862): the call the worker makes and the way its
 /// answer becomes a channel message. The worker owns the job, so a method that
 /// answers nothing drops it here rather than on the circuit's own task.
+///
+/// `Fn` and not `FnOnce` from Q972 onward, and for one reason: the region may
+/// answer one job in more than one part (`SceneAnswer::Parts`), and a part that
+/// arrives while the driver is still running has to go through the same
+/// extractor the last one does. Both of the two that raise the shape today —
+/// `friendship_terminate` and `friendship_grant_rights` — answer `Missing` or
+/// their payload exactly once, so the closure is called at most once in
+/// practice; the bound is what lets the worker forward a part as it arrives
+/// rather than after the driver ends, which is `FriendsModule` 812's and 919's
+/// own order (Q972's FIX 2). Every closure posted here is a pure `match` on the
+/// result and holds nothing, so calling it more than once is the same answer.
 struct GenericJob {
     agent: Uuid,
     call: SceneCall,
-    answer: Box<dyn FnOnce(SceneResult) -> Option<GenericAnswer> + Send>,
+    answer: Box<dyn Fn(SceneResult) -> Option<GenericAnswer> + Send>,
 }
 
 /// One finished `GenericMessage` method's answer, carried inside [`AsyncAnswer`].
@@ -4316,7 +4327,10 @@ fn spawn_async_engine(
                             call,
                             answer,
                         } = *job;
-                        (answer)(scene(agent, call).reply().await).map(AsyncAnswer::Presence)
+                        // Q972's FIX 2: the presence arm answers its own parts as
+                        // they arrive and hands back `None`, so the forward below
+                        // is the profile and picker arms' and this arm's own.
+                        presence_answer(&scene, agent, call, answer, &answers).await
                     }
                     AsyncJob::Profile(job) => {
                         let ProfileJob { call } = *job;
@@ -4337,33 +4351,7 @@ fn spawn_async_engine(
                     }
                 }
             };
-            if let Some(answer) = answer
-                && let Err(error) = answers.try_send(answer)
-            {
-                match error {
-                    mpsc::error::TrySendError::Full(_) => {
-                        // Reachable, and the reason this channel carries an id of
-                        // its own instead of reporting under the rows: the
-                        // worker lowers a count when it **sends** an answer and not
-                        // when the serve loop **drains** it, so a loop that is slow
-                        // or stopped lets finished answers pile up while the counts
-                        // fall back, and a later job's answer then finds the channel
-                        // full. The rows' own full arms are unreachable by
-                        // contrast, an admitted job occupying a slot of the same
-                        // depth until the worker finishes it. The bound named here
-                        // is this channel's and not a row's, since one channel
-                        // carries all three rows and its depth is the three added.
-                        ferroan_diag::drop_bound(
-                            ferroan_diag::CLIENT_ASYNC_ANSWERS,
-                            Kind::Hard,
-                            ASYNC_QUEUE as u64,
-                            ASYNC_QUEUE as u64 + 1,
-                            "answers",
-                        );
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {}
-                }
-            }
+            forward_async_answer(&answers, answer);
             match raised {
                 Row::Presence => {
                     presence.fetch_sub(1, Ordering::AcqRel);
@@ -4378,6 +4366,150 @@ fn spawn_async_engine(
         }
     });
     (engine, answers_rx)
+}
+
+/// One presence job's answers, each forwarded onto `answers` the moment the
+/// region makes it available, and the job answered `None` when the method sent
+/// nothing at all (Q972's FIX 2).
+///
+/// `async` because the parts arm selects over the driver and the channel, and
+/// the other two arms await [`SceneAnswer::reply`]; the whole job is the worker's
+/// to await and the count it raised is lowered after it returns.
+///
+/// The difference from the profile and picker arms is that a presence method
+/// may answer in **more than one part** — [`SceneAnswer::Parts`] — and a part
+/// is sent as it arrives rather than when the region's whole job ends. Two
+/// doors raise the shape, `friendship_terminate` and
+/// `friendship_grant_rights`, and the reason is the pin's own order:
+/// `RemoveFriendship` (`FriendsModule.cs` 804-832 at Pin10) writes the asker's
+/// (300) at **812**, and `GrantRights` (891-946) writes the requester's (321) at
+/// **919**, both *before* 819 and 926 look for the friend. A worker that took
+/// [`SceneAnswer::reply`] — which runs the driver to its end and then drops
+/// every part — held the asker's packet behind the friend's presence lookup and
+/// behind the final cache read that read makes. The review held exactly that
+/// read at the service in a two-viewer termination and saw the result: the
+/// requester's socket received no echo during the hold and received it after
+/// the release.
+///
+/// Both doors send exactly one part, so the loop below forwards one answer and
+/// no more; the shape is the pin's and not the port's, and a third door with two
+/// packets to send finds it ready.
+///
+/// What does **not** move is how long the driver is retained, which is the
+/// figure a reviewer could ask about here: `reply()` on this same shape already
+/// runs `driver.as_mut()` to its end and drains every part before answering the
+/// refusal, so a worker that took that path waited the driver out too. What
+/// moves is when the part leaves.
+///
+/// No `gone` arm, and none is owed. The engine's only job sender rides in
+/// [`State`], which the serve loop owns, so a circuit that goes takes the sender
+/// with it and `answers` closes: a forward then meets `Closed` and is reported
+/// nowhere, which is the same silence a job already running meets today.
+/// [`spawn_group_requests`] needs its own arm because that worker outlives the
+/// circuits it serves and has to release the queue behind a request whose viewer
+/// is gone.
+async fn presence_answer(
+    scene: &LoginScene,
+    agent: Uuid,
+    call: SceneCall,
+    extract: Box<dyn Fn(SceneResult) -> Option<GenericAnswer> + Send>,
+    answers: &mpsc::Sender<AsyncAnswer>,
+) -> Option<AsyncAnswer> {
+    match scene(agent, call) {
+        SceneAnswer::Parts(mut driver, mut parts, _hold) => {
+            loop {
+                tokio::select! {
+                    biased;
+                    part = parts.recv() => match part {
+                        Some(result) => {
+                            forward_async_answer(
+                                answers,
+                                (extract)(result).map(AsyncAnswer::Presence),
+                            );
+                        }
+                        // Every sender has gone, which is the driver's end: it
+                        // owns the half that sends, so ending it closed the
+                        // channel and every part behind it has been read.
+                        None => break,
+                    },
+                    // The driver ran to its end and the channel is still open
+                    // with something buffered in it. What it left is read out
+                    // here rather than left behind, as
+                    // [`spawn_group_requests`] reads its own; the branch is taken
+                    // at most once, so a finished driver, which stays ready, is
+                    // never selected over a part again.
+                    _ = &mut driver => {
+                        while let Some(result) = parts.recv().await {
+                            forward_async_answer(
+                                answers,
+                                (extract)(result).map(AsyncAnswer::Presence),
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+            // The parts were answered above, one per forward, and the job itself
+            // carries no answer of its own: a method that answers nothing has
+            // already dropped here, and one that answers a part has left it on
+            // the channel.
+            None
+        }
+        // The two arms that answer at once. The bound here is the answer and the
+        // extractor is `extract`, and the two names are not interchangeable: an
+        // arm that binds `answer` shadows the extractor with the [`SceneAnswer`]
+        // and the call then reads as a call on it.
+        //
+        // The reply is read before the call and not inside it, for the reason
+        // [`spawn_group_requests`] gives: the extractor is a boxed closure and
+        // `Sync`-free, so `(extract)(answer.reply().await)` holds a borrow of it
+        // across the await and the whole future stops being `Send`. Read into a
+        // local first and the borrow begins and ends after it.
+        answer => {
+            let result = answer.reply().await;
+            (extract)(result).map(AsyncAnswer::Presence)
+        }
+    }
+}
+
+/// One answer onto the circuit's answer channel, and the `client.async-answers`
+/// readout when the serve loop is not draining it.
+///
+/// `Option` because a method that answers nothing produces none, and the readout
+/// is not the same figure as the rows': see the comment it was moved out of.
+fn forward_async_answer(answers: &mpsc::Sender<AsyncAnswer>, answer: Option<AsyncAnswer>) {
+    let Some(answer) = answer else {
+        return;
+    };
+    if let Err(error) = answers.try_send(answer) {
+        match error {
+            mpsc::error::TrySendError::Full(_) => {
+                // Reachable, and the reason this channel carries an id of
+                // its own instead of reporting under the rows: the
+                // worker lowers a count when it **sends** an answer and not
+                // when the serve loop **drains** it, so a loop that is slow
+                // or stopped lets finished answers pile up while the counts
+                // fall back, and a later job's answer then finds the channel
+                // full. The rows' own full arms are unreachable by
+                // contrast, an admitted job occupying a slot of the same
+                // depth until the worker finishes it. The bound named here
+                // is this channel's and not a row's, since one channel
+                // carries all three rows and its depth is the three added.
+                //
+                // Q972's parts arm can report this figure more than once for one
+                // job, one report per part it forwarded into a full channel, and
+                // the count is a bound on the channel and not on the jobs.
+                ferroan_diag::drop_bound(
+                    ferroan_diag::CLIENT_ASYNC_ANSWERS,
+                    Kind::Hard,
+                    ASYNC_QUEUE as u64,
+                    ASYNC_QUEUE as u64 + 1,
+                    "answers",
+                );
+            }
+            mpsc::error::TrySendError::Closed(_) => {}
+        }
+    }
 }
 
 /// Which row of [`AsyncEngine`] a job belongs to, so the worker lowers the count

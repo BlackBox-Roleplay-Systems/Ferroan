@@ -978,7 +978,9 @@ impl Scene {
                         .into_iter()
                         .map(|packet| AvatarPacket::TransferPacket(Box::new(packet))),
                 );
-                self.send_reply(&claim.agent, reply);
+                // The answer is dropped here; `Request::ViewerPackets`' door is
+                // the caller that reads it.
+                let _ = self.send_reply(&claim.agent, reply);
             }
         }
     }
@@ -1010,10 +1012,20 @@ impl Scene {
     ///
     /// The seat is read the way [`Self::send`] reads it, so a viewer the frame holds
     /// no seat for is told nothing and spends nothing — the same silence
-    /// [`Self::reserve_transfer`] refuses at the door for.
-    fn send_reply(&self, to: &Uuid, packets: Vec<AvatarPacket>) {
-        if let Some(viewer) = self.viewers.get(to) {
-            viewer.link.feed.send_avatar_reply(packets);
+    /// [`Self::reserve_transfer`] refuses at the door for — and answers `false`
+    /// there too, since nothing was queued.
+    ///
+    /// The answer is `false` when the feed refused the **whole** batch, which
+    /// [`ViewerFeed::send_avatar_reply`] and [`AvatarPackets::push_all`] measure
+    /// under one hold. The transfer family below drops it;
+    /// [`Request::ViewerPackets`]'s arm in `frame.rs` carries it back to the
+    /// region, because a friendship door writes two packets that are one update
+    /// and must not let its own cache write stand over a batch that was refused
+    /// whole.
+    pub(crate) fn send_reply(&self, to: &Uuid, packets: Vec<AvatarPacket>) -> bool {
+        match self.viewers.get(to) {
+            Some(viewer) => viewer.link.feed.send_avatar_reply(packets),
+            None => false,
         }
     }
 }

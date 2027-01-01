@@ -143,11 +143,12 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 use ferroan_client::friends::{
     DIALOG_FRIENDSHIP_ACCEPTED, DIALOG_FRIENDSHIP_DECLINED, DIALOG_FRIENDSHIP_OFFERED, Packet,
 };
-use ferroan_client::{SceneAnswer, ScenePresenceNotifications, SceneReply};
+use ferroan_client::{SceneAnswer, ScenePresenceNotifications, SceneReply, SceneResult};
 use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap};
 use ferroan_protocol::msgs::{
@@ -1349,31 +1350,89 @@ impl Friendships {
     /// walk: the circuit writes the packet on the asker's circuit, where
     /// `AgentData.AgentID` is the asker's own id (4170) and `ExBlock.OtherID` is
     /// this one value.
+    ///
+    /// # The two halves (Q972's FIX 2)
+    ///
+    /// This method is the pin's whole door in one call.
+    /// [`Self::terminate_asker`] and [`Self::terminate_friend`] are the same door
+    /// at the seam the pin's own order draws: 812's `client.SendTerminateFriend`
+    /// runs **before** 819 looks for the friend, so a caller that has to put
+    /// 812's packet on the wire before the friend's leg can start needs the seam
+    /// and not the whole. [`friendship_terminate`] runs the two separately and
+    /// sends 812's reply between them; this method is what a test calls, and it
+    /// is the two halves in the pin's order, so neither the answer's pair nor
+    /// [`Outcome`] moves.
     pub async fn terminate(
         &self,
         frame: &TerrainFrame,
         agent: Uuid,
         friend: Uuid,
     ) -> (Outcome, Option<Uuid>) {
-        if !self.client.registered() {
+        let Some(friend) = self.terminate_asker(agent, friend).await else {
             return (Outcome::NoService, None);
+        };
+        // 819-831: the friend's leg. The payload rides it either way, because
+        // 812 has already gone out.
+        (
+            self.terminate_friend(frame, agent, friend).await,
+            Some(friend),
+        )
+    }
+
+    /// 804-812: the **asker's** half of [`Self::terminate`], the pin's method
+    /// from its first statement to its `SendTerminateFriend`.
+    ///
+    /// The answer is the (300)'s payload — the friend 812 names — and `None`
+    /// exactly when the module never ran, `registered()` being false for want of
+    /// a `[FriendsService]` connector, so 806 wrote nothing and 812 was not
+    /// reached. That is the whole of this half's refusals: `RemoveFriendship` has
+    /// no list guard and no cache guard, `DeleteFriendship` (1154) answers its
+    /// own `true` and `RecacheFriends` (1122) answers nothing, so there is no
+    /// second stop for [`Self::grant_rights`]'s two guards to be beside.
+    ///
+    /// 810's `RecacheFriends(client)` is here and not in [`Self::terminate_friend`]:
+    /// it re-reads the **asker's** list, and the friend's re-read at 1020 is
+    /// inside the friend's half.
+    pub async fn terminate_asker(&self, agent: Uuid, friend: Uuid) -> Option<Uuid> {
+        if !self.client.registered() {
+            return None;
         }
         // 806: DeleteFriendship(agentID, exfriendID) — both directions, and an
         // answer of `true` the pin's own body supplies.
         self.delete_friendship(agent, friend).await;
         // 810: RecacheFriends(client), the asker's list re-read.
         self.recache(agent).await;
-        // 819: LocalFriendshipTerminated(agentID, exfriendID) — the friend's own
-        // (300) through the frame, and their list re-read after it.
+        // 812: client.SendTerminateFriend(exfriendID). The packet is the answer's
+        // and the asker's own circuit builds it; this is the point at which it
+        // becomes available, and it is available before the friend is looked for.
+        Some(friend)
+    }
+
+    /// 819-831: the **friend's** half of [`Self::terminate`], which is
+    /// `LocalFriendshipTerminated` and the grid leg a miss falls through to.
+    ///
+    /// [`Outcome::DeliveredLocally`] is 1015's found them, 1018's packet queued
+    /// on their feed and 1022's `return true`; [`Outcome::NotHere`] is 1015's
+    /// null, which at the pin falls through to 822-831 and here is the leg
+    /// **Q980** ports in both directions. A friend signed into another region
+    /// therefore hears nothing yet: the asker's own (300) at 812 has gone out
+    /// whatever, and the friend's half is the region-to-region call, not a packet
+    /// this region can write.
+    pub async fn terminate_friend(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+    ) -> Outcome {
         if !self.local_terminated(frame, friend, agent).await {
             // 822-831 is the grid leg: `GetAgents`, `GetRegionByUUID` off
             // `m_Scenes[0].RegionInfo.ScopeID` and the connector's
             // `FriendshipTerminated`. Not ported, and the asker's (300) at 812
             // has already gone out, so this is the one branch where the door
             // still answers a payload.
-            return (Outcome::NotHere, Some(friend));
+            return Outcome::NotHere;
         }
-        (Outcome::DeliveredLocally, Some(friend))
+        Outcome::DeliveredLocally
     }
 
     /// **The rights.** `FriendsModule.GrantRights` (891-946), which
@@ -1415,6 +1474,16 @@ impl Friendships {
     /// `friend` and `rights` and not the requester, because the circuit that
     /// writes the (321) reads `AgentData.AgentID` off its own `expect` (13442) and
     /// `AgentRelated` needs only the counterparty.
+    ///
+    /// # The two halves (Q972's FIX 2)
+    ///
+    /// As with [`Self::terminate`], this method is the pin's whole door in one
+    /// call and [`Self::grant_asker`] and [`Self::grant_friend`] are the same
+    /// door at the seam its own order draws: 919's `SendChangeUserRights` runs
+    /// **before** 926 looks for the friend, under the pin's own comment at 918.
+    /// [`friendship_grant_rights`] runs the two separately and sends 919's reply
+    /// between them; this method is what a test calls, and it is the two halves
+    /// in the pin's order, so neither the answer's pair nor [`Outcome`] moves.
     pub async fn grant_rights(
         &self,
         frame: &TerrainFrame,
@@ -1422,6 +1491,46 @@ impl Friendships {
         friend: Uuid,
         rights: i32,
     ) -> (Outcome, Option<(Uuid, i32)>) {
+        let (outcome, asker) = self.grant_asker(agent, friend, rights).await;
+        let Some((friend, rights, old_rights)) = asker else {
+            // 919 was not reached, so the outcome is the pin's own stop and the
+            // payload is `None` for all three of them.
+            return (outcome, None);
+        };
+        // 926-940: the friend's leg. 919 rides the answer on either branch, so
+        // the payload is the same pair of values however it answered.
+        (
+            self.grant_friend(frame, friend, agent, old_rights, rights)
+                .await,
+            Some((friend, rights)),
+        )
+    }
+
+    /// 893-919: the **requester's** half of [`Self::grant_rights`], the pin's
+    /// method from its first statement to its `SendChangeUserRights`.
+    ///
+    /// The pair is the one the door's answer carries, with 915's `myFlags`
+    /// appended as the third value because 926 needs it and 916 has already
+    /// written over the row. It is `Some` exactly on the path that ran 919, and
+    /// the [`Outcome`] beside it is read by [`Self::grant_rights`] only when it
+    /// is `None`, where it is the pin's own stop: 919 runs unconditionally once
+    /// 905 has found a row, so the three stops — [`Outcome::NoService`] at the
+    /// gate, [`Outcome::NoList`] at 900-901 and [`Outcome::NoFriend`] at
+    /// 904-905 — are the whole of this half, and [`Outcome::NotHere`] and
+    /// [`Outcome::DeliveredLocally`] belong to the friend's half. On the sent
+    /// path it answers [`Outcome::DeliveredLocally`] for 919's own delivery and
+    /// [`Self::grant_rights`] puts the friend's half's outcome in its place.
+    ///
+    /// The three stops are why the outcome rides beside the pair and not alone:
+    /// `NoList` and `NoFriend` both answer [`SceneReply::Missing`] on the
+    /// circuit, and the outcome is the only thing that tells 901's return, which
+    /// read no row, from 905's, which read one and found no match.
+    pub async fn grant_asker(
+        &self,
+        agent: Uuid,
+        friend: Uuid,
+        rights: i32,
+    ) -> (Outcome, Option<(Uuid, i32, i32)>) {
         if !self.client.registered() {
             return (Outcome::NoService, None);
         }
@@ -1464,21 +1573,47 @@ impl Friendships {
         self.cache
             .lock_for_write()
             .set_my_flags(agent, friend, rights);
-        // 926: LocalGrantRights(requester, friendID, myFlags, rights), the
-        // friend's notice and (321) as one batch through the frame.
-        let delivered = self
-            .local_grant_rights(frame, friend, agent, old_rights, rights)
-            .await;
-        // 919 rides the answer on either branch, so the payload is the same pair
-        // of values however the local leg answered.
-        let outcome = if delivered {
-            Outcome::DeliveredLocally
-        } else {
-            // 929-940 is the grid leg, and 938's `GrantRights` is the form the
-            // inbound half of this file's header serves.
-            Outcome::NotHere
-        };
-        (outcome, Some((friend, rights)))
+        // 919: remoteClient.SendChangeUserRights(requester, friendID, rights).
+        // The packet is the answer's and the requester's own circuit builds it;
+        // this is the point at which it becomes available, and it is available
+        // before the friend is looked for.
+        (
+            Outcome::DeliveredLocally,
+            Some((friend, rights, old_rights)),
+        )
+    }
+
+    /// 926-940: the **friend's** half of [`Self::grant_rights`], which is
+    /// `LocalGrantRights` and the grid leg a miss falls through to.
+    ///
+    /// [`Outcome::DeliveredLocally`] is 1030's found them, the batch queued and
+    /// 1049's `return true`; [`Outcome::NotHere`] is 1030's null, or a batch the
+    /// feed refused whole (Q972's FIX 3), which at the pin falls through to
+    /// 929-940 and here is the leg **Q980** ports. A friend signed into another
+    /// region keeps the `TheirFlags` it had, exactly as it keeps one at the pin,
+    /// because 1047's `UpdateLocalCache` runs only inside 1026's local branch —
+    /// and the requester's own (321) at 919 has gone out whatever.
+    ///
+    /// The parameters are [`Self::local_grant_rights`]'s in the same order, so
+    /// the hand-over between the two halves reorders nothing; the pin's 926 names
+    /// them `userID, friendID, myFlags, rights`.
+    pub async fn grant_friend(
+        &self,
+        frame: &TerrainFrame,
+        friend: Uuid,
+        requester: Uuid,
+        old_rights: i32,
+        new_rights: i32,
+    ) -> Outcome {
+        if self
+            .local_grant_rights(frame, friend, requester, old_rights, new_rights)
+            .await
+        {
+            return Outcome::DeliveredLocally;
+        }
+        // 929-940 is the grid leg, and 938's `GrantRights` is the form the
+        // inbound half of this file's header serves.
+        Outcome::NotHere
     }
 
     /// `StoreFriendships` (1144-1148): both directions, each with
@@ -1566,10 +1701,15 @@ impl Friendships {
     /// not beside the one 810 already made for the asker.
     ///
     /// The pin reads no answer from `SendTerminateFriend` — `OutPacket` (4173)
-    /// returns nothing — so `sent` is the frame's own refusal and not the
-    /// delivery. A frame that refuses a post is a region that is stopping, and the
-    /// door then answers `NotHere` for a friend who is very much here; that is
-    /// the one place this port can say something the pin cannot.
+    /// returns nothing — so `sent` is [`post_viewer_packets`]'s reading of the
+    /// feed and not the delivery: `true` means the frame thread queued the whole
+    /// packet onto the friend's feed, and the two ways it answers `false` are a
+    /// stopped frame and a feed with no room. The door then answers `NotHere` for
+    /// a friend who is very much here; that is the one place this port can say
+    /// something the pin cannot. A termination carries **one** packet, so there
+    /// is no half-batch to lose and nothing to preserve behind the refusal: 1020's
+    /// re-read is the only thing the answer gates, and it runs on the same branch
+    /// it runs at the pin.
     async fn local_terminated(&self, frame: &TerrainFrame, friend: Uuid, asker: Uuid) -> bool {
         if !self.locate(frame, friend).await {
             return false;
@@ -1581,9 +1721,12 @@ impl Friendships {
             },
             ex_block: terminate_friendship::ExBlock { other_id: asker },
         };
-        let sent = frame
-            .send_viewer_packets(friend, vec![AvatarPacket::TerminateFriendship(packet)])
-            .is_ok();
+        let sent = post_viewer_packets(
+            frame,
+            friend,
+            vec![AvatarPacket::TerminateFriendship(packet)],
+        )
+        .await;
         if sent {
             // 1020: RecacheFriends(friendClient).
             self.recache(friend).await;
@@ -1622,8 +1765,22 @@ impl Friendships {
     /// carries the same value, so the two packets agree on both circuits.
     ///
     /// As with [`Self::local_terminated`], the pin reads no answer from any of the
-    /// three sends, so this reads one for all of them and `UpdateLocalCache` runs
-    /// only when the post was taken.
+    /// three sends, so this reads [`post_viewer_packets`]'s one for all of them
+    /// and `UpdateLocalCache` runs only when the whole batch was taken.
+    ///
+    /// That answer is the reason the batch is admitted **whole** and not one
+    /// packet at a time, and the reason it matters here and not at the
+    /// termination: the two packets are one update, and 1047 writes the very row
+    /// 1033's XOR reads on the next grant. A feed with one slot free took the
+    /// notice and lost the (321), and 1047 then wrote the new rights over the
+    /// old, so a repeat of the same grant found `changed == 0` at 1043 and posted
+    /// nothing — the lost pair could never come back. A batch refused whole leaves
+    /// 1047 alone, the XOR's input stays the rights the friend still holds, and
+    /// the next grant sends both.
+    ///
+    /// An empty batch is not a refusal and is not posted: 1043's gate leaves
+    /// nothing to post when the XOR moved nothing, and it reads as sent so that
+    /// 1047 runs over it exactly as 1047 runs at the pin.
     async fn local_grant_rights(
         &self,
         frame: &TerrainFrame,
@@ -1672,7 +1829,11 @@ impl Friendships {
                 omitted_trailing_blocks: 0,
             }));
         }
-        let sent = packets.is_empty() || frame.send_viewer_packets(friend, packets).is_ok();
+        let sent = if packets.is_empty() {
+            true
+        } else {
+            post_viewer_packets(frame, friend, packets).await
+        };
         if sent {
             // 1047: UpdateLocalCache(userID, friendID, newRights), on the
             // friend's row for the requester.
@@ -1910,6 +2071,24 @@ impl Friendships {
     }
 }
 
+/// [`TerrainFrame::send_viewer_packets`]'s post and its answer folded into one
+/// `bool`, the way the three Q914 doors fold theirs.
+///
+/// Both errors are the same nothing: a stopped frame refuses the question, and
+/// a viewer the registry holds no feed for takes none of the batch. Either way
+/// the packets did not reach the feed, which is the one thing the caller reads.
+///
+/// The answer is **not** the delivery. The feed is the last stop the region can
+/// see and `true` means the frame thread queued the whole batch onto it, in the
+/// order the module wrote it; what leaves the feed afterwards is the circuit's
+/// own outbox, which the pin's `OutPacket` calls also write past.
+async fn post_viewer_packets(frame: &TerrainFrame, to: Uuid, packets: Vec<AvatarPacket>) -> bool {
+    match frame.send_viewer_packets(to, packets) {
+        Ok(pending) => matches!(pending.wait().await, Ok(true)),
+        Err(_) => false,
+    }
+}
+
 /// The login-scene closure's arm for one offer: [`Friendships::offer`] on a
 /// spawned answer, the shape [`crate::presence_bridge::presence_notifications`]
 /// set for Q862.
@@ -1976,13 +2155,55 @@ pub fn friendship_decline(
     })
 }
 
-/// The login-scene closure's arm for one termination: [`Friendships::terminate`],
-/// whose answer is the (300) the asker's own circuit writes at 812.
+/// The bound on the parts channel [`friendship_terminate`] and
+/// [`friendship_grant_rights`] build, and it is **one**: each of the two doors
+/// answers the asker exactly once, with the payload 812's or 919's `Send`
+/// produces or with [`SceneReply::Missing`] when the module never ran.
+///
+/// A channel of one never waits for room, so no readout is due for it and none
+/// is added. That is the same reasoning [`ferroan_client::GROUP_ANSWER_PARTS`]
+/// gives at three — "the largest number of parts one create can raise, so the
+/// driver can never wait for room and a readout would never fire" — and the
+/// bound that can be hit is the circuit's queue of requests, which is
+/// `client.generic-requests` and already reported.
+const FRIENDSHIP_ANSWER_PARTS: usize = 1;
+
+/// The login-scene closure's arm for one termination: [`Friendships::terminate`]
+/// at its two halves, whose answer is the (300) the asker's own circuit writes at
+/// 812.
 ///
 /// `HandlerTerminateFriendship` is registered async at `LLClientView.cs` 8549
 /// (`new(HandlerTerminateFriendship, true)`), so at the pin this runs on the
 /// client's `m_asyncPacketProcess` engine and not on the packet thread, and the
 /// engine a Ferroan circuit gives its bridges is where it runs here.
+///
+/// # Q972's FIX 2, and why this is a parts answer
+///
+/// [`Friendships::terminate_asker`] runs 804-812 and [`Friendships::terminate_friend`]
+/// runs 819-831, and the part goes out **between** them: 812's
+/// `client.SendTerminateFriend(exfriendID)` is the pin's last statement before 819
+/// looks for the friend's presence, so the requester's (300) is available at that
+/// point and not after the friend's leg has read its presence, posted to the
+/// frame and recached. A `SceneAnswer::wait` here could only answer when the
+/// whole door returned, which held the asker's packet behind the friend's work —
+/// the review held the friend's final cache read at the service and watched the
+/// requester's socket receive nothing during the hold and the echo after the
+/// release.
+///
+/// [`SceneAnswer::Parts`] is the shape the group create uses for the same reason
+/// at three parts, and this driver sends one. [`SceneAnswer::parts`] and not
+/// [`SceneAnswer::parts_holding_writes`]: neither half of this door writes into
+/// the store, which is what the group driver's hold is for. 806's
+/// [`Friendships::delete_friendship`] and 916's and 1047's flag writes land in
+/// the cache, and a cache row is repaired by the next `RecacheFriends` — 810's
+/// and 1020's are both already on the path — where a group row that lost its
+/// founder is a duplicate name forever.
+///
+/// [`Friendships::terminate_friend`]'s [`Outcome`] is traced when it is known and
+/// rides nothing: 812 has already gone out either way, so the payload is the same
+/// pair of values on both branches and the circuit's extractor drops a
+/// [`SceneReply::Missing`] the same way it drops a notification list with both
+/// counts at zero.
 ///
 /// [`SceneReply::Missing`] is the module's own gate and nothing else. A region
 /// with no `[FriendsService]` never loads the module, so `OnNewClient` (352-373)
@@ -1999,23 +2220,55 @@ pub fn friendship_terminate(
     agent: Uuid,
     friend: Uuid,
 ) -> SceneAnswer {
-    SceneAnswer::wait(async move {
-        let (outcome, terminated) = module.terminate(&frame, agent, friend).await;
-        tracing::debug!(
-            "ferroan-region: the termination of {friend} by {agent} ended in {outcome:?}"
-        );
-        match terminated {
-            Some(friend) => Ok(SceneReply::TerminateFriend(friend)),
-            None => Ok(SceneReply::Missing),
-        }
-    })
+    let (parts, answers) = mpsc::channel::<SceneResult>(FRIENDSHIP_ANSWER_PARTS);
+    SceneAnswer::parts(
+        async move {
+            // 804-812, and `None` is the gate alone: a region that never
+            // subscribed the handler has no friend's leg worth running, so it
+            // answers `Missing` and stops.
+            let Some(friend) = module.terminate_asker(agent, friend).await else {
+                let _ = parts.send(Ok(SceneReply::Missing)).await;
+                tracing::debug!(
+                    "ferroan-region: the termination of {friend} by {agent} found no friends module"
+                );
+                return;
+            };
+            // 812: the asker's own circuit builds the (300) from this payload,
+            // and it is available here — before 819 looks for the friend.
+            let _ = parts.send(Ok(SceneReply::TerminateFriend(friend))).await;
+            // 819-831: the friend's half, which the asker's answer no longer
+            // waits on. The payload has already gone out, so this leg decides
+            // nothing the circuit reads.
+            let outcome = module.terminate_friend(&frame, agent, friend).await;
+            tracing::debug!(
+                "ferroan-region: the termination of {friend} by {agent} ended in {outcome:?}"
+            );
+        },
+        answers,
+    )
 }
 
-/// The login-scene closure's arm for one rights grant: [`Friendships::grant_rights`],
-/// whose answer is the (321) the requester's own circuit writes at 919.
+/// The login-scene closure's arm for one rights grant:
+/// [`Friendships::grant_rights`] at its two halves, whose answer is the (321) the
+/// requester's own circuit writes at 919.
 ///
 /// `HandleGrantUserRights` is registered async at `LLClientView.cs` 8730, so as
 /// above this runs on the circuit's bridge engine and not on the packet thread.
+///
+/// # Q972's FIX 2, and why this is a parts answer
+///
+/// As with [`friendship_terminate`], and for the pin's own reason: 919's
+/// `remoteClient.SendChangeUserRights(requester, friendID, rights)` carries the
+/// comment "Always send this back to the original client" and runs **before**
+/// 926's `LocalGrantRights` looks for the friend, so
+/// [`Friendships::grant_asker`] finishes with the (321) available and
+/// [`Friendships::grant_friend`] runs behind it. The three stops of the asker's
+/// half are the only ones that answer [`SceneReply::Missing`], and none of them
+/// runs the friend's leg.
+///
+/// The difference from the termination is the count of guards, not of parts: both
+/// doors answer once, and `GrantRights` has three returns before 919 where
+/// `RemoveFriendship` has one.
 ///
 /// The payload is the friend and the rights and not the requester, because the
 /// circuit reads `AgentData.AgentID` off its own `expect` (13442) and `AgentRelated`
@@ -2032,16 +2285,36 @@ pub fn friendship_grant_rights(
     friend: Uuid,
     rights: i32,
 ) -> SceneAnswer {
-    SceneAnswer::wait(async move {
-        let (outcome, changed) = module.grant_rights(&frame, agent, friend, rights).await;
-        tracing::debug!(
-            "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {outcome:?}"
-        );
-        match changed {
-            Some((friend, rights)) => Ok(SceneReply::ChangeUserRights { friend, rights }),
-            None => Ok(SceneReply::Missing),
-        }
-    })
+    let (parts, answers) = mpsc::channel::<SceneResult>(FRIENDSHIP_ANSWER_PARTS);
+    SceneAnswer::parts(
+        async move {
+            // 893-919. The outcome is read only when the pair is `None`, where
+            // it is the pin's own of three stops and none of them runs the
+            // friend's leg.
+            let (outcome, asker) = module.grant_asker(agent, friend, rights).await;
+            let Some((friend, rights, old_rights)) = asker else {
+                let _ = parts.send(Ok(SceneReply::Missing)).await;
+                tracing::debug!(
+                    "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {outcome:?}"
+                );
+                return;
+            };
+            // 919: the requester's own circuit builds the (321) from this pair,
+            // and it is available here — before 926 looks for the friend.
+            let _ = parts
+                .send(Ok(SceneReply::ChangeUserRights { friend, rights }))
+                .await;
+            // 926-940: the friend's half, which the requester's answer no longer
+            // waits on.
+            let delivered = module
+                .grant_friend(&frame, friend, agent, old_rights, rights)
+                .await;
+            tracing::debug!(
+                "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {delivered:?}"
+            );
+        },
+        answers,
+    )
 }
 
 /// The three fields the pin's scene constructor stamps into every message

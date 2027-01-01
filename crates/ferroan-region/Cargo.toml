@@ -90,4 +90,10 @@ serde = { version = "1", features = ["derive"] }
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["test-util"] }
+# Q972's FIX 2: `Router::oneshot` is a `tower::ServiceExt` method, and the
+# friendships test stands the gate in front of the service's own router by
+# nesting one inside the other. 0.5 and not 0.7: axum 0.8 is on 0.5, so a 0.7
+# would put a second copy of the crate in the graph for one method call. Already
+# in the lock through `axum`; this adds no package to it.
+tower = "0.5"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }

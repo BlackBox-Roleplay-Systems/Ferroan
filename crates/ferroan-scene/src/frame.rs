@@ -6736,7 +6736,7 @@ pub(crate) enum Request {
         reply: oneshot::Sender<Option<i32>>,
     },
     /// The packets a region module wrote for one viewer, in the order it wrote
-    /// them, with no answer (Q972). [`Self::ViewerAlert`] carries one alert and
+    /// them (Q972). [`Self::ViewerAlert`] carries one alert and
     /// [`Self::AvatarProfileSend`] one pair; a friendship door writes up to
     /// two packets for the friend it reached, and the order among them is the
     /// observable — `FriendsModule.LocalGrantRights` (1028-1054 at Pin10) raises
@@ -6745,11 +6745,21 @@ pub(crate) enum Request {
     ///
     /// Every packet in the batch is built for `to`: the region builds them and
     /// the circuit only frames them. A viewer the scene holds no feed for takes
-    /// none of them, as `Scene::send` does for every packet, and the module
-    /// gates on the seat before it posts rather than reading this back.
+    /// none of them, and the module gates on the seat before it posts rather
+    /// than reading this back.
+    ///
+    /// The answer is whether the feed took the **whole** batch, and Q972's FIX 3
+    /// is the first reason a caller wants it: the two packets of a rights grant
+    /// are one update, and `LocalGrantRights` 1047's `UpdateLocalCache` writes
+    /// the very row 1033's XOR reads on the next grant, so a batch refused at
+    /// [`crate::MAX_AVATAR_PACKETS`] has to leave that row alone or the lost pair
+    /// is never sent again. [`Request::ViewerPackets`] is admitted whole by
+    /// `Scene::send_reply` and not one packet at a time by `Scene::send`, for
+    /// the same reason the transfer answer is.
     ViewerPackets {
         to: Uuid,
         packets: Vec<AvatarPacket>,
+        reply: oneshot::Sender<bool>,
     },
     Wake,
     /// `BotManager.WanderWithin` (`BotManager.cs` 1311–1337, Q635): the gate,
@@ -7945,17 +7955,28 @@ impl TerrainFrame {
     /// only frames them; the one exception is `LLClientView.SendChangeUserRights`
     /// (13438-13452), which stamps the **requester** on both circuits, and the
     /// module writes it that way on both. A recipient with no feed takes none of
-    /// them, which is what `Scene::send` does for every packet, and the module
-    /// reads the seat first and posts only for one that is there.
+    /// them, which is what `Scene::send_reply` answers `false` for, and the
+    /// module reads the seat first and posts only for one that is there.
     ///
-    /// No answer, because none of the doors that post a batch waits on the
-    /// delivery, and a stopped frame refuses the question.
+    /// The answer is whether the frame's thread took the **whole** batch, and it
+    /// is not the delivery: the feed is the last stop the region can see, and
+    /// what leaves it afterwards is the circuit's own outbox. Q972's
+    /// `LocalGrantRights` reads it for one reason — 1047's `UpdateLocalCache`
+    /// writes the row 1033's XOR reads on the next grant, so a batch the feed
+    /// refused has to leave that row where it was, or 1043's gate turns a repeat
+    /// of the same grant into an empty batch and the lost pair is never sent
+    /// again. The pin reads no answer from any of the three `OutPacket` calls it
+    /// makes there (4173, 3461, 3477, 13452 all return nothing), so this is one
+    /// figure the port has that the pin does not, and a stopped frame refuses
+    /// the question like every other post.
     pub fn send_viewer_packets(
         &self,
         to: Uuid,
         packets: Vec<AvatarPacket>,
-    ) -> Result<(), TerrainError> {
-        self.request(Request::ViewerPackets { to, packets })
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerPackets { to, packets, reply })?;
+        Ok(answer)
     }
 
     /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
@@ -19393,17 +19414,24 @@ fn answer(
                     .map(|viewer| viewer.link.god.user_level()),
             );
         }
-        Request::ViewerPackets { to, packets } => {
+        Request::ViewerPackets { to, packets, reply } => {
             // Q972: the batch a friendship door wrote for one viewer, in the
             // order it wrote it. One post and not one per packet, for the reason
             // `Request::OfferDelivered`'s comment gives — the channel is one
             // unbounded ordered channel, so a batch applied here is the order the
-            // pin's `OutPacket` calls ran in. Every packet is written to the same
-            // feed, and a viewer the registry holds no feed for takes none of
-            // them, as `Scene::send` answers for each one on its own.
-            for packet in packets {
-                scene.send(&to, packet);
-            }
+            // pin's `OutPacket` calls ran in.
+            //
+            // And one **door** and not the one-packet door per packet: the room
+            // is measured for the whole batch, so a feed with one slot free takes
+            // the notice at 1038-1040 and loses the (321) at 1044 when each is
+            // pushed on its own. The pin never writes that half-update because
+            // its three `OutPacket` calls each append to a queue with no cap of
+            // this kind, so nothing at the pin refuses one of the two and leaves
+            // the other. `Scene::send_reply` is the transfer answer's door and
+            // answers with whether the feed took it, which the region reads to
+            // keep 1047's cache write from standing over a refusal.
+            let sent = scene.send_reply(&to, packets);
+            let _ = reply.send(sent);
         }
         Request::Wake => {}
         Request::WanderWithin {

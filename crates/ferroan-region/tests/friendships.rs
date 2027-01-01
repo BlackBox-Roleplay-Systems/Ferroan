@@ -82,10 +82,10 @@ use ferroan_client::{SceneAnswer, SceneReply};
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 use ferroan_protocol::msgs::{
-    AcceptFriendship, ChangeUserRights, DeclineFriendship, GrantUserRights, ImprovedInstantMessage,
-    OfflineNotification, OnlineNotification, TerminateFriendship, accept_friendship,
-    change_user_rights, decline_friendship, grant_user_rights, improved_instant_message,
-    terminate_friendship,
+    AcceptFriendship, AlertMessage, ChangeUserRights, DeclineFriendship, GrantUserRights,
+    ImprovedInstantMessage, OfflineNotification, OnlineNotification, TerminateFriendship,
+    accept_friendship, change_user_rights, decline_friendship, grant_user_rights,
+    improved_instant_message, terminate_friendship,
 };
 use ferroan_protocol::{Msg, parse_packet};
 use ferroan_region::friends::{
@@ -94,14 +94,16 @@ use ferroan_region::friends::{
 };
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
-    AvatarLook, AvatarPacket, DeleteRights, EstateInfo, GodController, Presence, RegionInfoModel,
-    TerrainFrame, ViewerLink,
+    AvatarLook, AvatarPacket, DeleteRights, EstateInfo, GodController, MAX_AVATAR_PACKETS,
+    Presence, RegionInfoModel, TerrainFrame, ViewerLink,
 };
 use ferroan_services::FriendsHttp;
 use ferroan_services::account::{
     Account, AccountHttp, AccountPlugins, AccountService, AccountStore, SystemClock,
 };
+use serde_json::Value;
 use sqlx::Row;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 /// The viewer whose circuit posts the packet. On the offer that is the offerer;
@@ -314,12 +316,16 @@ impl Drop for Serving {
 ///
 /// `serving` is the first field so that it is also the first thing dropped: the
 /// listener stops before [`ferroan_testkit::TempDir`] takes the store with it.
+///
+/// `hold` is the gate every call passes in front of, and no case arms it unless
+/// it needs the service to be slow (Q972's FIX 2).
 struct Service {
     serving: Serving,
     uri: String,
     http: FriendsHttp,
     pool: Pool,
     dir: ferroan_testkit::TempDir,
+    hold: Arc<Hold>,
 }
 
 impl Service {
@@ -349,7 +355,52 @@ impl Service {
             .await
             .unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = http.clone().into_router();
+        // Q972's FIX 2: one route in front of the service's own router, so a
+        // call the gate holds is the call the service would have answered and
+        // its parts and its bytes reach it untouched. The gate reads the body
+        // for `METHOD` and forwards it whole, which is why the limit below is
+        // the gate's own and not the service's: a form body here is a few
+        // hundred bytes and `MAX_QUERY_BYTES` behind this router bounds the
+        // same figure for the service.
+        let hold = Hold::new();
+        let gated = Arc::clone(&hold);
+        let inner = http.clone().into_router();
+        let router = axum::Router::new().route(
+            "/friends",
+            axum::routing::post(move |request: axum::extract::Request| {
+                let gated = Arc::clone(&gated);
+                let inner = inner.clone();
+                async move {
+                    let (head, body) = request.into_parts();
+                    let bytes = axum::body::to_bytes(body, MAX_GATE_BODY)
+                        .await
+                        .expect("the body is readable");
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let forwarded: axum::http::Response<axum::body::Body> = if gated
+                        .gate(&text)
+                        .await
+                    {
+                        let request =
+                            axum::http::Request::from_parts(head, axum::body::Body::from(bytes));
+                        inner.oneshot(request).await.expect("the router answered")
+                    } else {
+                        // Q972's FIX 4: the gate answered the write itself,
+                        // in the shape the pin's own service gives — a 200
+                        // over `Util.DocToBytes` of `FailureResult()`, the
+                        // document [`DeadEnd`] answers and the connector's
+                        // catch at 167-175 and 222-230 turns into a `false`
+                        // it logs and drops.
+                        axum::http::Response::builder()
+                            .status(axum::http::StatusCode::OK)
+                            .body(axum::body::Body::from(
+                                ferroan_services::friends::FAILURE_XML.to_vec(),
+                            ))
+                            .expect("a status the builder takes")
+                    };
+                    forwarded
+                }
+            }),
+        );
         let serving = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -359,6 +410,7 @@ impl Service {
             http,
             pool,
             dir,
+            hold,
         }
     }
 
@@ -382,6 +434,27 @@ impl Service {
             .collect()
     }
 
+    /// Q972's FIX 4: put one row in the table directly, through the pool and not
+    /// through the endpoint, so the arrangement is invisible to the method log.
+    /// This is the pin's own seeder in shape: the caller writes **both**
+    /// directions, which is what `Seed.Pair` and `Seed.Other` do, and `Flags` is
+    /// bound as a string because the column is a `VARCHAR(16)`.
+    async fn seed(&self, principal: Uuid, friend: Uuid, flags: i32) {
+        let value = flags.to_string();
+        sqlx::query("insert into Friends (PrincipalID, Friend, Flags) values (?, ?, ?)")
+            .bind(principal.to_string())
+            .bind(friend.to_string())
+            .bind(&value)
+            .execute(self.pool.sqlite().expect("a SQLite pool"))
+            .await
+            .unwrap();
+    }
+
+    /// The gate in front of every call this service takes (Q972's FIX 2).
+    fn hold(&self) -> &Hold {
+        &self.hold
+    }
+
     async fn stop(mut self) {
         // The listener first, so the store behind it is not being served while
         // the pool closes and the temp directory is removed.
@@ -391,6 +464,219 @@ impl Service {
         self.dir.assert_removed();
     }
 }
+
+/// The gate's own bound on the body it reads a method out of, and not the
+/// service's: the router behind it bounds the same figure with
+/// `MAX_QUERY_BYTES`. A form body here is a few hundred bytes.
+const MAX_GATE_BODY: usize = 1 << 20;
+
+/// Q972's FIX 2: the gate a case can put in front of a [`Service`]'s every call.
+///
+/// The friend's leg ends with `RecacheFriends(friendClient)` at `FriendsModule.cs`
+/// 1020, which is a `getfriends` over this endpoint, and the asker's (300) at 812
+/// has already gone out by then. Holding that call is therefore how a case makes
+/// the **friend's** leg slow without making anything else slow, and reading the
+/// answer's first part while the gate is held is the order the pin has: the
+/// reply is queued before the friend is looked for. A port that queued it after
+/// would show nothing here and hand the part over once the gate opened, which is
+/// what the review saw at the socket.
+///
+/// The rule counts the calls of **one** method, in the order the endpoint took
+/// them, and holds the `from`th and every later one. Counting is what lets the
+/// asker's own `getfriends` at 810 through: it is the first and the friend's is
+/// the second. A case arms the gate after any setup it ran, because the count
+/// starts at zero when it arms and the accept's own recaches are not this case's.
+///
+/// [`Hold::is_parked`] is what lets a case know the driver has **reached** the
+/// gate rather than merely that the gate is armed. The two are not the same
+/// moment — the part is read first and the driver may still be on its way to 1020
+/// — and a release taken before it arrives would let the call through and prove
+/// nothing about the order.
+#[derive(Default)]
+struct Hold {
+    /// Every method the endpoint took since the gate was armed, in order.
+    taken: std::sync::Mutex<Vec<String>>,
+    /// The rule, and nothing held while it is the default.
+    rule: std::sync::Mutex<Rule>,
+    /// Set once the gate has a call in hand and is waiting on `opening`.
+    parked: AtomicBool,
+    /// `true` once a case has released it. A `watch` and not a `Notify` because
+    /// a gate that arrives *after* the release has to read the value and not
+    /// wait for a wake it missed.
+    opening: tokio::sync::watch::Sender<bool>,
+    /// Q972's FIX 4: `true` once a case has told the gate to answer every
+    /// **write** in place with the pin's own failure document, while every read
+    /// still goes to the real store. A [`DeadEnd`] refusing would have been the
+    /// easier rig and the wrong one: it holds no table, so the recording's two
+    /// `refuses` cases could not be compared on `rows`, and their `getfriends`
+    /// reads answer the pair precisely because the deletes were refused.
+    refusing: AtomicBool,
+}
+
+/// What the gate holds on: one method, from one call of it onwards.
+#[derive(Clone, Debug)]
+struct Rule {
+    /// The method held. Empty holds every method, and nothing is held at all
+    /// while the rule is the default and no case has armed it.
+    method: String,
+    /// How many calls of that method the endpoint has taken before the gate
+    /// holds, counted from when it was armed.
+    ///
+    /// `usize::MAX` in the default, and that is what makes the default inert:
+    /// the count [`Hold::gate`] takes is the number of calls already taken and
+    /// never reaches it, so an unarmed gate forwards every call. A derived
+    /// `Default` would put `0` here, and `0 >= 0` holds the **first** call of
+    /// every method — so the gate parks on the first `getfriends` of every case
+    /// and nothing is ever released, which reddened seventeen of the twenty
+    /// cases the first time this gate ran and passed only the three that drive
+    /// an endpoint of their own rather than a [`Service`].
+    from: usize,
+}
+
+impl Default for Rule {
+    fn default() -> Self {
+        Self {
+            method: String::new(),
+            from: usize::MAX,
+        }
+    }
+}
+
+impl Hold {
+    fn new() -> Arc<Self> {
+        let (opening, _) = tokio::sync::watch::channel(false);
+        Arc::new(Self {
+            taken: std::sync::Mutex::new(Vec::new()),
+            rule: std::sync::Mutex::new(Rule::default()),
+            parked: AtomicBool::new(false),
+            opening,
+            refusing: AtomicBool::new(false),
+        })
+    }
+
+    /// Arm the gate on the `from`th and every later call of `method`, and forget
+    /// the calls taken before. An empty `method` holds every method.
+    fn arm(&self, method: &str, from: usize) {
+        *self
+            .taken
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Vec::new();
+        *self
+            .rule
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Rule {
+            method: method.to_owned(),
+            from,
+        };
+    }
+
+    /// Let the held calls through.
+    fn release(&self) {
+        self.parked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.opening.send(true);
+    }
+
+    /// Whether the gate has a call in hand and is waiting on the release.
+    fn is_parked(&self) -> bool {
+        self.parked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The methods the endpoint took since the gate was armed, in order.
+    fn taken(&self) -> Vec<String> {
+        self.taken
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Q972's FIX 4: where the call log stands now, so a case reads back only
+    /// the calls its own door took. [`Hold::arm`] forgets the log rather than
+    /// marking it, and a case that arms nothing would lose the arrangement's own
+    /// `getfriends` reads instead of keeping them past the mark.
+    fn mark(&self) -> usize {
+        self.taken
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
+
+    /// The calls taken after `mark`, in the order they were taken.
+    fn since(&self, mark: usize) -> Vec<String> {
+        self.taken
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .split_off(mark)
+    }
+
+    /// Q972's FIX 4: tell the gate to answer every **write** with the pin's own
+    /// failure document while every read still goes to the real store. This is
+    /// the recording's `service-mode: refuses`, and it is what a `protected
+    /// virtual` member the module's own subclass answers false is **not**: the
+    /// pin's `DeleteFriendship` (1150-1155) and `StoreRights` (1133-1137) still
+    /// call the base and still let the service's two `Delete`s and its one
+    /// `StoreFriend` happen, so `rows` and the method log carry the attempt
+    /// beside the answer.
+    fn refuse_writes(&self) {
+        self.refusing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the gate is answering writes with a refusal.
+    fn refuses(&self) -> bool {
+        self.refusing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The gate itself: called once per request, before the router sees it.
+    ///
+    /// The body is read for `METHOD` and the request is forwarded to the router
+    /// with its parts and its bytes untouched, so a held call is the call the
+    /// service would have answered and not a copy of it.
+    async fn gate(&self, body: &str) -> bool {
+        let method = ferroan_http::parse_query_string(body)
+            .ok()
+            .and_then(|fields| match fields.get("METHOD") {
+                Some(ferroan_http::Field::Str(method)) => Some(method.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let (rule, taken) = {
+            let mut taken = self
+                .taken
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            taken.push(method.clone());
+            let rule = self
+                .rule
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone();
+            let count = taken
+                .iter()
+                .filter(|seen| rule.method.is_empty() || **seen == rule.method)
+                .count();
+            (rule, count)
+        };
+        let Rule { method: held, from } = rule;
+        if (held.is_empty() || held == method) && taken >= from {
+            self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut opened = self.opening.subscribe();
+            let _ = opened.wait_for(|open| *open).await;
+            self.parked
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        // Q972's FIX 4: `false` says the gate answered the request itself and the
+        // router never saw it. Only the two writes are answered in place; a read
+        // is forwarded whatever the flag says, which is what keeps the
+        // recording's two `refuses` cases' `getfriends` answers the pair.
+        !(self.refuses() && WRITE_METHODS.contains(&method.as_str()))
+    }
+}
+
+/// Q972's FIX 4: the two methods [`Hold::gate`] answers in place when a case has
+/// told it to refuse, and not every method it takes. The same three words
+/// [`door_calls`] lists, which is what the connector puts in the form.
+const WRITE_METHODS: [&str; 2] = ["deletefriend", "storefriend"];
 
 /// What an endpoint that will not help does to a call: **refuses** it, answering
 /// the pin's own failure document, or **fails** it, answering nothing at all.
@@ -648,16 +934,50 @@ fn module_over(uri: &str, accounts_uri: &str) -> Arc<Friendships> {
 
 /// The reply a door's `SceneAnswer` carries.
 ///
-/// One wait and two `expect`s for four extractors, because every door answers on
+/// One wait and two `expect`s for every extractor, because every door answers on
 /// a spawned future and each case wants a different variant out of it. The
 /// thirty seconds is Q914's and is generous by a wide margin: what it waits for
 /// is a frame post and an HTTP call to a listener on `127.0.0.1`.
+///
+/// Q972's two doors answer in [`SceneAnswer::Parts`], and a parts answer needs
+/// the driver **polled**, because here nothing else polls it. The circuit's worker
+/// polls it inside its own `select`; a case has no worker, so it spawns one, and
+/// the part is then taken off the channel while that task runs. Spawning is what
+/// makes the order below mean anything: awaiting the driver first would put its
+/// end in front of the part — the order FIX 2 removed — and every case below
+/// would pass with the fix mutated out of it, while polling neither would deadlock
+/// on the thirty seconds and take five cases with it. The await after the part is
+/// not optional either: the region's work for the friend is not finished when the
+/// part is read, the friend's leg still posts to the frame, and the cases that
+/// read the friend's feed need that post to have landed.
+/// `the_requesters_echo_arrives_while_the_friend_s_cache_read_is_held` is the case
+/// that reads the two apart, and it spawns the driver itself so that it can hold
+/// the gate open between the two waits.
 async fn reply(answer: SceneAnswer) -> SceneReply {
-    let reply = answer.reply();
-    tokio::time::timeout(Duration::from_secs(30), reply)
-        .await
-        .expect("the region answered")
-        .expect("the reply resolved")
+    let result = match answer {
+        SceneAnswer::Parts(driver, mut parts, _hold) => {
+            // The driver on its own task. `Parts` hands it over unpinned and
+            // unpolled, and the channel has room for the one part, so a driver
+            // that got there first has its part buffered and not lost.
+            let driver = tokio::spawn(driver);
+            let first = tokio::time::timeout(Duration::from_secs(30), parts.recv())
+                .await
+                .expect("the region answered")
+                .expect("the door answered a part");
+            // The friend's leg, run to its end. The driver owns the half that
+            // sends, so awaiting it to completion is also what closes the channel
+            // behind the one part already read.
+            tokio::time::timeout(Duration::from_secs(30), driver)
+                .await
+                .expect("the driver finished")
+                .expect("the driver ran to its end");
+            first
+        }
+        other => tokio::time::timeout(Duration::from_secs(30), other.reply())
+            .await
+            .expect("the region answered"),
+    };
+    result.expect("the reply resolved")
 }
 
 /// The (322) the caller's circuit is answered with, or a panic naming the answer.
@@ -1490,6 +1810,138 @@ async fn the_termination_deletes_both_directions_and_reaches_both_viewers() {
     service.stop().await;
 }
 
+/// **The asker's echo is not behind the friend's work.** Q972's FIX 2, and the
+/// review's own repro read at the socket rather than at the answer.
+///
+/// `RemoveFriendship` (`FriendsModule.cs` 804-832 at Pin10) runs 806's
+/// `DeleteFriendship`, 810's `RecacheFriends(client)`, and then **812's
+/// `client.SendTerminateFriend(exfriendID)`** — before 819's
+/// `LocalFriendshipTerminated` looks for the friend's presence. The review held
+/// the friend's final cache read at the service and watched the requester's socket
+/// receive nothing during the hold and the echo after the release; a door that
+/// answered once the whole call had returned puts the echo behind 819's presence
+/// lookup, the frame post and that final read.
+///
+/// [`Hold`] makes the **friend's** leg slow and nothing else slow. It arms the
+/// second `getfriends` the endpoint takes, which is 1020's
+/// `RecacheFriends(friendClient)`; the first is 810's and belongs to the asker's
+/// half, which is why counting and not a blanket hold is the shape the gate needs.
+///
+/// The ordering is not a race. 812's send is the driver's last statement before
+/// 819, and the driver cannot finish while 1020 is in hand at the gate, so a part
+/// already readable off the channel proves the send happened first — and a part
+/// read while the gate is parked proves the same thing from the other side. With
+/// the send moved after [`Friendships::terminate_friend`], which is the mutation
+/// this case exists for, the driver parks at the gate before anything is sent and
+/// the thirty seconds below expire.
+///
+/// Every figure is the pin's own order read off `FriendsModule.cs`: 806's two
+/// deletes are two `deletefriend` calls and 810's and 1020's are two `getfriends`,
+/// as the client names them at `friends.rs:606` and `:527`, and 1018's (300) is
+/// one packet on the friend's feed.
+#[tokio::test]
+async fn the_requesters_echo_arrives_while_the_friend_s_cache_read_is_held() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
+    let module = module(&service, NO_ACCOUNT_SERVICE);
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
+
+    // A friendship already stored, so 806 has two rows to remove. Arming the gate
+    // comes after this and not before, because the count starts at zero when it
+    // arms and the accept's own recaches are not this case's.
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        FRIEND,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+    assert_eq!(service.rows().await.len(), 2, "both directions stored");
+
+    service.hold().arm("getfriends", 2);
+
+    let SceneAnswer::Parts(driver, mut parts, _hold) =
+        friendship_terminate(module.clone(), Arc::clone(&frame), OFFERER, FRIEND)
+    else {
+        panic!("812's answer is a parts answer and not a single reply");
+    };
+    // Spawning the driver is what makes the two readable apart: an awaited driver
+    // has ended by the time anything is read off the channel, which is the order
+    // FIX 2 removed.
+    let driver = tokio::spawn(driver);
+
+    let echoed = tokio::time::timeout(Duration::from_secs(30), parts.recv())
+        .await
+        .expect("812's reply arrived while the friend's leg was still at the service")
+        .expect("the door answered a part")
+        .expect("the reply resolved");
+    match echoed {
+        SceneReply::TerminateFriend(friend) => {
+            assert_eq!(friend, FRIEND, "812's exfriendID");
+        }
+        other => panic!("the part was {other:?}, not a termination"),
+    }
+
+    // The gate has a call in hand, so the driver is past 812 and parked at 1020.
+    let waited = Instant::now();
+    while !service.hold().is_parked() && waited.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        service.hold().is_parked(),
+        "the friend's leg reached the service and is held there: {:?}",
+        service.hold().taken()
+    );
+    assert_eq!(
+        service.hold().taken(),
+        vec!["deletefriend", "deletefriend", "getfriends", "getfriends",],
+        "806's two deletes, then 810's read, then 1020's — and the second read is \
+         the one the gate holds"
+    );
+
+    service.hold().release();
+    driver.await.expect("the driver ran to its end");
+
+    // The rest of the door's work, which the part did not wait for.
+    let sent = packets_on(
+        &friend_feed,
+        Instant::now() + Duration::from_secs(5),
+        |packet| match packet {
+            AvatarPacket::TerminateFriendship(termination) => Some(termination),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(sent.len(), 1, "1018 wrote one (300) and nothing else");
+
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "812's packet rides the answer and not the frame"
+    );
+    assert!(
+        service.rows().await.is_empty(),
+        "806 removed both directions"
+    );
+    assert!(
+        module.cached_friends(OFFERER).is_empty(),
+        "810's re-read ran before the part and 1020's after it"
+    );
+
+    service.stop().await;
+}
+
 /// **The rights, end to end.** A 320 stores the new value in **one** direction
 /// (908's `StoreRights` is 1133-1137's single `StoreFriend`, and not 742's two),
 /// answers the requester a (321) at 919 under the pin's own comment at 918
@@ -2026,6 +2478,155 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
         service.rows().await.len() == 2,
         "908's store ran twice over the same value: {:#?}",
         service.rows().await
+    );
+
+    service.stop().await;
+}
+
+/// **The two packets of a grant go together or not at all.** Q972's FIX 3, and
+/// the review's own repro: one slot free in the friend's 4,096-packet feed, and a
+/// grant from 1 to 0 delivered the offline notice and lost `ChangeUserRights`.
+///
+/// `LocalGrantRights` (`FriendsModule.cs` 1028-1054) pushes the notice at 1038 or
+/// 1040 and the (321) at 1044, and Ferroan's frame enqueued them **one at a time**
+/// while `friends.rs` counted posting to the frame as delivery.
+/// `AvatarPackets::push` (`avatars.rs` 1160) refuses at `queued() >=
+/// MAX_AVATAR_PACKETS` with `REGION_AVATAR_PACKETS`, so with one slot free the
+/// first packet landed and the second was refused — and the caller had already
+/// counted success. `AvatarPackets::push_all` (1212) measures
+/// `queued().saturating_add(packets.len()) > MAX_AVATAR_PACKETS` under **one** lock
+/// hold and refuses the batch whole, which is what the feed answers through
+/// `TerrainFrame::send_viewer_packets`'s `bool` and what `local_grant_rights`
+/// (`friends.rs` 1780) now gates on.
+///
+/// The second half of the repair is 1047. A refused batch leaves the friend's
+/// `TheirFlags` for the requester where it was, and that matters because a repeat
+/// grant cannot restore a lost update: 915 reads the requester's `MyFlags` out of
+/// the requester's own row, 916 overwrites it, and 1047 writes the **friend's**
+/// row for the requester — so the next grant's 1033 XOR is taken against a value
+/// the first one already moved, which is the review's "the flags already match".
+/// Both halves are asserted below, and each is a mutation of the other.
+///
+/// The feed is filled to exactly one slot free, which is the review's own figure.
+/// Two witnesses and not one, because `ViewerFeed::packet_count` is `#[cfg(test)]`
+/// on ferroan-scene and an integration test in another crate cannot reach it:
+/// `send_avatar_packet` refuses at `queued() >= MAX_AVATAR_PACKETS`, so the loop
+/// cannot overfill, and the two-packet reply answered `false` below proves the
+/// queue is at MAX-1 and not below it — `push_all` measures `queued + len > MAX`,
+/// and MAX-1+2 is past it where MAX-2+2 is not. `Health(f32::MAX)` is a filler and
+/// not a rights packet, so [`rights_packet`] drops every one of them. The bound is
+/// `ferroan_scene::MAX_AVATAR_PACKETS` and its readout is `REGION_AVATAR_PACKETS`,
+/// which `docs/limits/` already carries; the counter itself is **not** asserted
+/// here because it is process-global and these tests run in parallel.
+#[tokio::test]
+async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
+    let module = module(&service, NO_ACCOUNT_SERVICE);
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
+
+    // The friendship, so 904-905 finds a row and 915 reads 1 out of it.
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        FRIEND,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+
+    for _ in 0..MAX_AVATAR_PACKETS - 1 {
+        friend_feed.send_avatar_packet(AvatarPacket::Health(f32::MAX));
+    }
+    assert!(
+        !friend_feed.send_avatar_reply(vec![
+            AvatarPacket::Health(f32::MAX),
+            AvatarPacket::Health(f32::MAX),
+        ]),
+        "one slot free, so the batch of two the grant writes cannot fit"
+    );
+
+    // 1 to 0: 1033's XOR is 1, 1034's bit moved, and the new rights do not carry
+    // CanSeeOnline, so the notice is 1040's (323) and not 1038's (322).
+    let (outcome, asked) = module.grant_rights(&frame, OFFERER, FRIEND, 0).await;
+    assert_eq!(
+        outcome,
+        Outcome::NotHere,
+        "926's leg found the friend and the feed refused the batch whole, so 1049 \
+         was never reached"
+    );
+    assert_eq!(
+        asked,
+        Some((FRIEND, 0)),
+        "919 rides the answer however the friend's leg answered"
+    );
+    assert_eq!(
+        friend_feed.take_avatar_packets(usize::MAX).len(),
+        MAX_AVATAR_PACKETS - 1,
+        "neither packet arrived: 1040's notice and 1044's (321) are one batch, and \
+         a feed that took the notice alone would read one more"
+    );
+
+    // 1047 is gated on the answer, so the friend's row for the requester still
+    // holds what 908's store left in it — while 916, which runs before 919 and
+    // has no answer to gate on, wrote the requester's own row.
+    let theirs = module
+        .cached_friends(FRIEND)
+        .into_iter()
+        .find(|row| row.friend == OFFERER.to_string())
+        .expect("the friend's list still holds the requester");
+    assert_eq!(
+        theirs.their_flags, 1,
+        "1047's UpdateLocalCache did not run over a refused batch"
+    );
+    let mine = module
+        .cached_friends(OFFERER)
+        .into_iter()
+        .find(|row| row.friend == FRIEND.to_string())
+        .expect("the offerer's list still holds the friend");
+    assert_eq!(mine.my_flags, 0, "916 wrote 0 over the row");
+
+    // Every slot free, and the grant that moves the bit back is a full one: 915
+    // now reads the 0 916 wrote, so 1033's XOR is 1 again and 1037's question —
+    // whether the *new* rights carry CanSeeOnline — now answers yes, so the notice
+    // is 1038's (322). The recipient can receive the complete update.
+    let (outcome, asked) = module.grant_rights(&frame, OFFERER, FRIEND, 1).await;
+    assert_eq!(outcome, Outcome::DeliveredLocally, "1049 this time");
+    assert_eq!(asked, Some((FRIEND, 1)));
+    let sent = packets_on(
+        &friend_feed,
+        Instant::now() + Duration::from_secs(5),
+        rights_packet,
+    )
+    .await;
+    assert_eq!(
+        sent.len(),
+        2,
+        "the complete update arrived, and arrived as one batch"
+    );
+    assert!(
+        matches!(sent[0], RightsPacket::Online(_)),
+        "1035-1041 runs before 1043-1044, so the notice is first"
+    );
+    assert!(
+        matches!(sent[1], RightsPacket::Change(_)),
+        "1044's (321) after it"
+    );
+
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "919's (321) rides the answer and the frame writes to the friend only"
     );
 
     service.stop().await;
@@ -2946,4 +3547,981 @@ async fn a_store_the_service_refuses_reaches_both_viewers_anyway() {
 #[tokio::test]
 async fn a_store_that_fails_reaches_both_viewers_anyway() {
     the_three_doors_over_an_unhelpful_endpoint(Unhelpful::Fails).await;
+}
+
+// Q972 FIX 4: the recording, and the two doors read against it.
+
+/// The sixteen cases `cargo xtask friends-rights generate` recorded from a clean
+/// Pin10 checkout, and the only file this section reads.
+///
+/// FIX 4 named the gap this closes. The 58-byte termination fixture and the
+/// 63-byte grant fixture beside `fixtures/oracle/manifest.json:10459` and
+/// `:10839` describe **individual datagrams**, and a case in this file starts a
+/// Rust endpoint at line 346, so neither establishes what **Pin10** sent or what
+/// it refused. The recording does: sixteen cases, each a real `LLClientView` on
+/// the pin's own client stack raising a real packet at a real `FriendsModule`,
+/// with every packet both viewers received in order and its bytes, every
+/// `IFriendsService` call by overload, the store's rows, both caches and the
+/// `IPresenceService.GetAgents` log beside them.
+///
+/// `include_str!` and not a run-time path read, in the shape
+/// `crates/ferroan-physics/tests/cast_terrain_bits.rs:61` gives for a recording
+/// and `crates/ferroan-log/tests/console_prompt.rs:42` gives for an
+/// `observations.json`. `serde_json` with `preserve_order` is a regular
+/// dependency of the crate, so the case keys come back in the order the oracle
+/// wrote them and a failure message reads like the fixture.
+const RECORDING: &str = include_str!("../../../fixtures/friends-rights/observations.json");
+
+/// The pin the fixture was recorded at, which `--revision` writes into it and
+/// [`docs/REFERENCES.md`] names for everything but the two Jolt oracles.
+/// Asserted and not merely read, because a fixture whose pin moved is a
+/// fixture nobody re-read: the test then fails here rather than comparing the
+/// Rust region against a recording of some other `develop`.
+const RECORDED_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The fixture's own word for each of the three principals a case can name.
+/// `env.ids` uses these words and so does `verdict.sent`, which is what lets a
+/// packet be compared across the two sides by name and not by uuid.
+const ROLE_ASKER: &str = "asker";
+const ROLE_FRIEND: &str = "friend";
+const ROLE_OTHER: &str = "other";
+
+/// The stranger [`grant-nofriend`] seeds, and not [`AWAY`]: `AWAY` is the viewer
+/// the region holds no presence for, which is the fixture's `shape: absent`, and
+/// a case needs both shapes at once.
+const STRANGER: Uuid = Uuid::from_u128(0x914_0004);
+
+/// The recording, parsed once: the eight ids `env.ids` names and the sixteen
+/// cases.
+struct Recording {
+    ids: std::collections::HashMap<String, String>,
+    cases: std::collections::HashMap<String, Value>,
+}
+
+impl Recording {
+    fn read() -> Self {
+        let root: Value = serde_json::from_str(RECORDING).expect("the fixture parses");
+        assert_eq!(
+            root["revision"].as_str().expect("`revision` is a string"),
+            RECORDED_PIN,
+            "the fixture on disk was recorded at a pin other than the one this branch follows"
+        );
+        let ids: std::collections::HashMap<String, String> = root["env"]["ids"]
+            .as_array()
+            .expect("`env.ids` is a list of {name, id}")
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"]
+                        .as_str()
+                        .expect("every id names itself")
+                        .to_owned(),
+                    entry["id"].as_str().expect("every id is a uuid").to_owned(),
+                )
+            })
+            .collect();
+        let cases: std::collections::HashMap<String, Value> = root["cases"]
+            .as_array()
+            .expect("`cases` is a list")
+            .iter()
+            .map(|case| {
+                (
+                    case["case"]
+                        .as_str()
+                        .expect("every case names itself")
+                        .to_owned(),
+                    case.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(ids.len(), 8, "`env.ids` names the fixture's eight uuids");
+        assert_eq!(cases.len(), 16, "the fixture holds sixteen cases");
+        Self { ids, cases }
+    }
+
+    /// One case, by the name it carries in its own `case` key.
+    fn case(&self, name: &str) -> &Value {
+        self.cases
+            .get(name)
+            .unwrap_or_else(|| panic!("the fixture holds no case named {name}"))
+    }
+
+    /// The uuid `env.ids` gives one of its names.
+    fn id(&self, name: &str) -> Uuid {
+        let text = self
+            .ids
+            .get(name)
+            .unwrap_or_else(|| panic!("`env.ids` names no {name}"));
+        Uuid::parse_str(text)
+            .unwrap_or_else(|error| panic!("`env.ids` gives {name} as {text}: {error}"))
+    }
+
+    /// The fixture's own name for one of its eight uuids.
+    ///
+    /// A uuid the fixture does not name is a panic and not a passthrough, and
+    /// that is the guard the whole comparison rests on: every uuid inside a
+    /// compared field goes through this, so a region that wrote a session where
+    /// an agent belongs, or a stranger where a friend belongs, fails here with
+    /// the uuid in the message rather than comparing equal against a fixture
+    /// that happens to carry the same unnameable uuid.
+    fn role(&self, text: &str) -> String {
+        let name = self
+            .ids
+            .iter()
+            .find(|(_, known)| known.as_str() == text)
+            .unwrap_or_else(|| panic!("{text} names none of the eight ids `env.ids` holds"));
+        name.0.clone()
+    }
+
+    /// One of the eight ids as a [`Uuid`], through the same membership test
+    /// [`Recording::role`] applies.
+    fn uuid(&self, text: &str) -> Uuid {
+        let parsed =
+            Uuid::parse_str(text).unwrap_or_else(|error| panic!("{text} is not a uuid: {error}"));
+        assert!(
+            self.ids.values().any(|known| known == text),
+            "{text} names none of the eight ids `env.ids` holds, so a case carries a uuid the fixture never assigned"
+        );
+        parsed
+    }
+}
+
+/// One packet a viewer received, reduced to the fields the **region** owns and
+/// rendered with the fixture's own role names.
+///
+/// `session-id` is dropped from every row. 4171 stamps the sending viewer's own
+/// session on the (300) and 13442 on the (321), so the fixture's friend-side
+/// rows carry `…0866` where the region writes nil:
+/// `crates/ferroan-client/src/circuit.rs` 7509 stamps it from the circuit's own
+/// session when the friend's feed is read, and a region test has no circuit to
+/// read from, which is what this file's own header at 34-37 says.
+/// `circuit_tests.rs:33422` witnesses the stamp on the client side.
+///
+/// `type`, `category`, `length` and `bytes` go with it. `sends[].type` is
+/// `0x10000` over the message template's own id — 65836 for a (300) whose
+/// template line reads `TerminateFriendship Low 300` — and nothing in the
+/// fixture explains the prefix, so comparing it would compare an uninterpreted
+/// number. The packet is named instead, by `ferroan_protocol::Msg::NAME`, which
+/// both sides read out of the same template.
+#[derive(Debug, PartialEq, Eq)]
+struct Sent {
+    client: String,
+    name: String,
+    fields: Vec<(String, String)>,
+}
+
+/// The fields of one send row that the region owns, in the order they are
+/// rendered. A row for a client that received a packet it has no arm for is a
+/// panic: the two doors write five packets between them and a sixth would mean
+/// the region wrote something the recording never saw.
+fn sent_fields(client: &str, name: &str) -> Vec<&'static str> {
+    match (client == ROLE_ASKER, client == ROLE_FRIEND, name) {
+        (true, _, held) if held == TerminateFriendship::NAME => vec!["other-id"],
+        (true, _, held) if held == ChangeUserRights::NAME => vec!["rights"],
+        (_, true, held) if held == TerminateFriendship::NAME => vec!["agent-id", "other-id"],
+        (_, true, held) if held == ChangeUserRights::NAME => vec!["agent-id", "rights"],
+        (_, true, held)
+            if held == OnlineNotification::NAME || held == OfflineNotification::NAME =>
+        {
+            vec!["agents"]
+        }
+        _ => panic!("{client} received a {name}, which is none of the five the two doors write"),
+    }
+}
+
+/// One recorded field value, rendered the way the Rust side renders it: a uuid
+/// becomes its role, a list of uuids becomes their roles comma-separated, and a
+/// list of `Rights` blocks becomes `<role>=<value>` comma-separated.
+fn render(value: &Value, rec: &Recording) -> String {
+    match value {
+        Value::String(text) => rec.role(text),
+        Value::Array(items) => match items.first() {
+            Some(Value::Object(_)) => items
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{}={}",
+                        rec.role(
+                            item["agent-related"]
+                                .as_str()
+                                .expect("a rights block names its agent")
+                        ),
+                        item["related-rights"]
+                            .as_i64()
+                            .expect("a rights block carries an int")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+            Some(Value::String(_)) => items
+                .iter()
+                .map(|item| rec.role(item.as_str().expect("an id block is a uuid")))
+                .collect::<Vec<_>>()
+                .join(","),
+            _ => panic!("a list field holds neither ids nor rights blocks"),
+        },
+        _ => panic!("a send field is neither a uuid nor a list"),
+    }
+}
+
+/// The recording's send log, each row reduced to what the region owns, and the
+/// alerts taken out of it.
+///
+/// The alerts come out and are not compared field by field because the port
+/// cannot write them. [`AlertMessage::NAME`] is a (134) that
+/// `LLClientView.SendAlertMessage` (3186-3192) builds, and
+/// `Friendships::alert` writes `ViewerAlert::Dialog`, the (135)
+/// `SendAgentAlertMessage` (3232-3244) builds; `friends.rs:1325-1332` records
+/// that divergence as the entry's rather than the port's. Neither is reachable
+/// from this side in any case: `DeleteFriendship` (1150-1155) and `StoreRights`
+/// (1133-1137) each answer their own `true`, both doors discard the answer, and
+/// `self.alert` has one call site in the whole file, at 1116, on the offer.
+///
+/// Taking them out is not the same as forgetting them. `verdict.sent` carries
+/// them, so the case asserts the two lists against each other and an alert
+/// dropped by mistake reddens the count instead of passing silently.
+fn recorded_sends(case: &Value, rec: &Recording) -> (Vec<Sent>, Vec<String>, usize) {
+    let mut compared = Vec::new();
+    let mut named = Vec::new();
+    let mut alerts = 0;
+    for row in case["sends"].as_array().expect("`sends` is a list") {
+        let client = row["client"]
+            .as_str()
+            .expect("every send names its client")
+            .to_owned();
+        let name = row["name"]
+            .as_str()
+            .expect("every send names its packet")
+            .to_owned();
+        named.push(format!("{client}:{name}"));
+        if name == AlertMessage::NAME {
+            alerts += 1;
+            continue;
+        }
+        let fields = row["fields"]
+            .as_object()
+            .expect("a decoded send carries its fields");
+        let mut reduced = Vec::new();
+        for key in sent_fields(&client, &name) {
+            reduced.push((
+                key.to_owned(),
+                render(fields.get(key).expect("the field the row names"), rec),
+            ));
+        }
+        compared.push(Sent {
+            client,
+            name,
+            fields: reduced,
+        });
+    }
+    (compared, named, alerts)
+}
+
+/// The role one of the three principals a case can name plays, and a panic for
+/// any uuid it does not name. The mirror of [`Recording::role`], tied to it by
+/// [`walk`] asserting the packet's two uuids and by [`agent_of`], which is the
+/// same tie read the other way.
+fn role(agent: Uuid) -> String {
+    if agent == OFFERER {
+        ROLE_ASKER.to_owned()
+    } else if agent == FRIEND {
+        ROLE_FRIEND.to_owned()
+    } else if agent == STRANGER {
+        ROLE_OTHER.to_owned()
+    } else {
+        panic!("{agent} is none of the three principals a case seats")
+    }
+}
+
+/// The same through a uuid text, for the strings the store's columns hold.
+fn role_text(text: &str) -> String {
+    role(Uuid::parse_str(text).unwrap_or_else(|error| panic!("{text} is not a uuid: {error}")))
+}
+
+/// The rig's uuid for one of the three role names [`Recording::role`] answers.
+///
+/// The tie read the other way from [`role`], and it is needed because the cache
+/// is keyed by the **rig**: [`Friendships::cache_friends`] is called with
+/// `OFFERER` and `FRIEND`, so a read by the fixture's own uuid looks up an entry
+/// the module does not hold and answers the empty list. The first run of the
+/// cache comparison did exactly that and reported all sixteen as empty beside a
+/// recorded side holding its rows.
+fn agent_of(role: &str) -> Uuid {
+    if role == ROLE_ASKER {
+        OFFERER
+    } else if role == ROLE_FRIEND {
+        FRIEND
+    } else if role == ROLE_OTHER {
+        STRANGER
+    } else {
+        panic!("{role} names a party the rig holds no seat for")
+    }
+}
+
+/// One `Rights` block, rendered the way the fixture renders a `rights` field.
+fn rights_field(friend: Uuid, rights: i32) -> String {
+    format!("{}={}", role(friend), rights)
+}
+
+/// The asker's own row, built from the answer's payload alone.
+///
+/// 812's (300) and 919's (321) are read here and not off a feed because neither
+/// goes through one: the circuit's engine forwards each `Parts` part as it
+/// arrives, so the asker's packet is what the answer carries. This is also what
+/// FIX 2 changed — the part crosses at 812's and 919's position, before the
+/// friend is looked for — and the answer is therefore the one place a case can
+/// read it from without a second viewer's circuit in the rig.
+fn asker_sent(reply: &SceneReply) -> Option<Sent> {
+    match reply {
+        SceneReply::TerminateFriend(friend) => Some(Sent {
+            client: ROLE_ASKER.to_owned(),
+            name: TerminateFriendship::NAME.to_owned(),
+            fields: vec![("other-id".to_owned(), role(*friend))],
+        }),
+        SceneReply::ChangeUserRights { friend, rights } => Some(Sent {
+            client: ROLE_ASKER.to_owned(),
+            name: ChangeUserRights::NAME.to_owned(),
+            fields: vec![("rights".to_owned(), rights_field(*friend, *rights))],
+        }),
+        // 900-901, 904-905 and the module's own `registered()` gate all land
+        // here, and the recording's four silent cases say the same thing about
+        // each of them: no packet, no leg, nothing in the send log.
+        SceneReply::Missing => None,
+        other => panic!(
+            "the asker's door answered {other:?}, neither a termination, a rights change nor the module's gate"
+        ),
+    }
+}
+
+/// The friend's own row, built from what the frame wrote to its feed.
+///
+/// This is [`packets_on`]'s picker, so a packet the frame wrote that none of the
+/// four variants covers is dropped by the picker and reddens the count below
+/// rather than being mistaken for one of the five.
+fn friend_sent(packet: AvatarPacket) -> Option<Sent> {
+    let (name, fields) = match packet {
+        AvatarPacket::TerminateFriendship(packet) => (
+            TerminateFriendship::NAME,
+            vec![
+                ("agent-id".to_owned(), role(packet.agent_data.agent_id)),
+                ("other-id".to_owned(), role(packet.ex_block.other_id)),
+            ],
+        ),
+        AvatarPacket::ChangeUserRights(packet) => {
+            let block = packet.rights.first().expect("1044 writes the one block");
+            (
+                ChangeUserRights::NAME,
+                vec![
+                    ("agent-id".to_owned(), role(packet.agent_data.agent_id)),
+                    (
+                        "rights".to_owned(),
+                        rights_field(block.agent_related, block.related_rights),
+                    ),
+                ],
+            )
+        }
+        AvatarPacket::OnlineNotification(packet) => (
+            OnlineNotification::NAME,
+            vec![(
+                "agents".to_owned(),
+                role(
+                    packet
+                        .agent_block
+                        .first()
+                        .expect("1038 writes the one id")
+                        .agent_id,
+                ),
+            )],
+        ),
+        AvatarPacket::OfflineNotification(packet) => (
+            OfflineNotification::NAME,
+            vec![(
+                "agents".to_owned(),
+                role(
+                    packet
+                        .agent_block
+                        .first()
+                        .expect("1040 writes the one id")
+                        .agent_id,
+                ),
+            )],
+        ),
+        _ => return None,
+    };
+    Some(Sent {
+        client: ROLE_FRIEND.to_owned(),
+        name: name.to_owned(),
+        fields,
+    })
+}
+
+/// What a case is compared on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compare {
+    /// Everything: the endpoint's calls, the table, the cache, the send log and
+    /// all four `verdict` fields.
+    All,
+    /// The endpoint's calls and the table, and nothing below them.
+    ///
+    /// [`grant-alert`] alone, and for one reason. 911's `return` sits **above**
+    /// 919's echo and 926's leg, so the recording's door stopped at the (134)
+    /// and wrote nothing else; the Rust door cannot reach 910, because
+    /// [`StoreRights`](friends.rs 1133-1137)'s counterpart at `friends.rs` 1655
+    /// answers its own `true` and `grant_asker` discards it, and so carries on
+    /// to both. The two agree on the store — the base's `StoreFriend` ran inside
+    /// the override in both — and on nothing below it.
+    Store,
+}
+
+/// The `verdict.alert` and the comparison each case records. Only the pin's two
+/// synthetic ones carry an alert, made by a subclass answering
+/// `DeleteFriendship` (1150-1155) and `StoreRights` (1133-1137) false after
+/// calling the base; every other case records `null`.
+fn walk_of(name: &str) -> (Option<&'static str>, Compare) {
+    match name {
+        "terminate-alert" => (Some("terminate"), Compare::All),
+        "grant-alert" => (Some("grant"), Compare::Store),
+        _ => (None, Compare::All),
+    }
+}
+
+/// The six terminations, in the recording's order with the no-handler row moved
+/// up beside its twin.
+const TERMINATIONS: [&str; 6] = [
+    "terminate-here",
+    "terminate-child",
+    "terminate-absent",
+    "terminate-service-refuses",
+    "terminate-alert",
+    "terminate-no-handler",
+];
+
+/// The ten grants, in the recording's order with the no-handler row moved up
+/// beside its twin.
+const GRANTS: [&str; 10] = [
+    "grant-here",
+    "grant-other-bit",
+    "grant-no-change",
+    "grant-child",
+    "grant-absent",
+    "grant-service-refuses",
+    "grant-alert",
+    "grant-nolist",
+    "grant-nofriend",
+    "grant-no-handler",
+];
+
+/// One recorded case arranged in the Rust region, and the handle to read it
+/// back through.
+struct Rig {
+    service: Service,
+    frame: Arc<TerrainFrame>,
+    asker_feed: Arc<ViewerFeed>,
+    friend_feed: Arc<ViewerFeed>,
+    module: Arc<Friendships>,
+    /// Whether the friend holds a **root** seat here, which is what `shape` and
+    /// `registered` between them decide and what 1014's and 1030's locate answer.
+    friend_root: bool,
+    /// Where the endpoint's call log stood when the door was driven, so that a
+    /// case reads back its own calls and not the arrangement's.
+    mark: usize,
+}
+
+/// Arrange one recorded case, exactly as the fixture's `World.Open` arranges it.
+///
+/// Three decisions are the fixture's and are read off it rather than assumed:
+/// the friend is seated when and only when the module was registered **and** the
+/// shape is not `absent`, because `Registered` gates the seating too and the two
+/// no-handler cases therefore carry `shape: here` beside
+/// `presence.friend.present: false`; the friend is re-marked a child when the
+/// shape is `child`; and the seed is written through the pool and not through
+/// the endpoint, so the arrangement is invisible to the method log the way the
+/// fixture's own `SeedingService` is.
+///
+/// The **asker** is seated always, which the fixture does not do. Its own
+/// `PresenceRow` reads `present: false` in all sixteen and that is the
+/// arrangement rather than a shortcut — neither door reads one — but the rig
+/// seats it anyway for two reasons: `seat_view_child` needs a root parent to
+/// hang a child off, and reading the asker's feed is how a case proves 812's
+/// and 919's packets rode the answer and not the frame. The seating costs the
+/// rig two `getfriends` the comparison never looks at, because they land before
+/// [`Rig::mark`].
+///
+/// The fixture's eight uuids are the oracle's own — `…0862` for the asker,
+/// `…0863` for the friend and `…0868` for the stranger — and they are not this
+/// file's three constants, so nothing here asserts that they are. The two
+/// namings are tied by the **packet**. [`Recording::role`] panics on a uuid the
+/// fixture never assigned and every compared field goes through it; [`walk`]
+/// asserts per case that the raised packet names its requester with the asker
+/// and its counterparty with the friend; and this function seats `OFFERER` on
+/// the feed `asker_sent` reads and drives the door with `OFFERER` as the
+/// requester. The fixture's requester is therefore the rig's requester and the
+/// fixture's friend the rig's friend, and a region that wrote the stranger where
+/// the friend belongs fails on the uuid in the message rather than comparing
+/// equal against a field that happens to carry a plausible uuid.
+async fn rig(rec: &Recording, name: &str) -> Rig {
+    let case = rec.case(name);
+    let shape = case["shape"].as_str().expect("every case names its shape");
+    let seed = case["seed"].as_str().expect("every case names its seed");
+    let mode = case["service-mode"]
+        .as_str()
+        .expect("every case names its service mode");
+    let registered = case["registered"]
+        .as_bool()
+        .expect("every case says whether the module was added");
+    let rights_from = case["rights"]["from"]
+        .as_i64()
+        .expect("`rights.from` is an int") as i32;
+
+    let seat_friend = registered && shape != "absent";
+    let child = shape == "child";
+    assert_eq!(
+        case["presence"]["friend"]["present"]
+            .as_bool()
+            .expect("the pin shows whether the friend holds a presence"),
+        seat_friend,
+        "{name}: the pin's read of the friend's presence and the rig's seat"
+    );
+    assert_eq!(
+        case["presence"]["friend"]["child"]
+            .as_bool()
+            .unwrap_or(false),
+        registered && child,
+        "{name}: the pin's read of the child flag and the rig's re-seat"
+    );
+    assert!(
+        !case["presence"]["asker"]["present"]
+            .as_bool()
+            .expect("the pin shows whether the asker holds a presence"),
+        "{name}: the fixture holds the asker unseated, and this section seats it anyway"
+    );
+
+    let service = Service::start().await;
+    if mode == "refuses" {
+        service.hold().refuse_writes();
+    }
+    match seed {
+        "pair" => {
+            service.seed(OFFERER, FRIEND, rights_from).await;
+            service.seed(FRIEND, OFFERER, rights_from).await;
+        }
+        "other" => {
+            service.seed(OFFERER, STRANGER, rights_from).await;
+            service.seed(STRANGER, OFFERER, rights_from).await;
+        }
+        "none" => {}
+        other => panic!("{name} seeds {other}, which is none of `pair`, `other` or `none`"),
+    }
+
+    let frame = region().await;
+    let asker_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &asker_feed, OFFERER_FIRST).await;
+    if seat_friend {
+        seat(&frame, FRIEND, &friend_feed, "Frida").await;
+        if child {
+            frame
+                .seat_view_child(FRIEND, seated_pose(), OFFERER)
+                .expect("the re-seat posts")
+                .wait()
+                .await
+                .expect("the re-seat answers");
+        }
+    }
+    if seat_friend {
+        drop_seeding(&[&asker_feed, &friend_feed]);
+    } else {
+        drop_seeding(&[&asker_feed]);
+    }
+
+    // 352-373's two `OnNewClient` subscriptions, and the two `CacheFriends`
+    // they raise. The fixture raises the asker's by hand and the friend's from
+    // `AddNewAgent`'s own `TriggerOnClientLogin` (Scene.cs 3466); the rig raises
+    // both directly, because a region test has no client stack to raise them
+    // from, and both land before the mark below.
+    let module = if registered {
+        module(&service, NO_ACCOUNT_SERVICE)
+    } else {
+        off_module(&service.uri)
+    };
+    if registered {
+        module
+            .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+            .await;
+        if seat_friend {
+            module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
+        }
+    }
+    let mark = service.hold().mark();
+
+    Rig {
+        service,
+        frame,
+        asker_feed,
+        friend_feed,
+        module,
+        friend_root: seat_friend && !child,
+        mark,
+    }
+}
+
+/// The module over any friends URI, as [`module_over`] is but with
+/// `[Modules] FriendsModule` naming something else. That is what the fixture's
+/// two no-handler cases are: `Registered` false skips `module.AddRegion(scene)`
+/// and the asker's hand-raised `TriggerOnNewClient`, so neither handler at 8549
+/// or 8730 is subscribed and a packet on the wire does nothing at all.
+///
+/// The connector still opens, because [`FriendsClient::from_config`] reads the
+/// module name only to decide `registered()` (152-166) and the other two keys
+/// are the ones 186-224 resolves. This is the same config the existing
+/// `an_off_connector_answers_no_service_at_every_door` builds, and it is not a
+/// config error: the fixture's case raises the same datagram its registered twin
+/// raises, and the answer is one boolean and nothing else.
+fn off_module(uri: &str) -> Arc<Friendships> {
+    let mut config = Config::default();
+    config.set(
+        "Modules",
+        "FriendsModule",
+        "OpenSim.Region.CoreModules.Avatar.Friends.OtherModule",
+    );
+    config.set(
+        "Friends",
+        "Connector",
+        "OpenSim.Services.Connectors.dll:FriendsServicesConnector",
+    );
+    config.set("FriendsService", "FriendsServerURI", uri);
+    let client =
+        FriendsClient::from_config(&config).expect("a module that is off is never a config error");
+    assert!(
+        !client.registered(),
+        "152-166 loads the module only when `[Modules] FriendsModule` names it"
+    );
+    Arc::new(Friendships::new(
+        client,
+        Arc::new(std::sync::Mutex::new(FriendsCache::default())),
+        ferroan_region::grid::LaneAccountNames::new(NO_ACCOUNT_SERVICE),
+        REGION,
+    ))
+}
+
+/// **The six terminations, case for case against the recording.** `terminate-here`
+/// through `terminate-alert` are the review's findings one and two's subjects and
+/// the pin's own reachable refusals; `terminate-no-handler` costs one boolean and
+/// is recorded because a (300) that reaches a client with no module behind it is
+/// a different nothing from one the module refused.
+///
+/// Every case is compared on five things the recording holds and the Rust region
+/// produces independently: the calls the endpoint took, in order; the store's
+/// rows; both caches; the send log, packet by packet and field by field; and the
+/// four `verdict` fields. What the comparison cannot see is named in
+/// [`walk`]'s own body — the two alerts, the session ids, and the grid leg, which
+/// Q980 builds.
+#[tokio::test]
+async fn the_termination_matches_the_recording_case_for_case() {
+    let rec = Recording::read();
+    for name in TERMINATIONS {
+        walk(&rec, name).await;
+    }
+}
+
+/// **The ten grants, case for case against the recording.** The nine the review
+/// asked for and the null-handler row beside them, which between the two no-handler
+/// cases are the only two in the fixture that raise a packet onto a region with no
+/// module behind it.
+#[tokio::test]
+async fn the_rights_grant_matches_the_recording_case_for_case() {
+    let rec = Recording::read();
+    for name in GRANTS {
+        walk(&rec, name).await;
+    }
+}
+
+/// Arrange one case, drive the door the recording raised, and compare.
+///
+/// The comparison is on five things and the sixth — `verdict.leg` — is a
+/// derivation on both sides, so it is compared as a derivation and not as a
+/// field. The pin's rule (`Program.cs`'s `Verdict`, over the `GetAgents` log) is
+/// `grid` when the door asked `GetAgents`, `local` when it did not and the friend
+/// was written to, and `silent` when it did neither; `GetAgents` is asked from
+/// 822 and 929 only when 1014's or 1030's locate answered false, which is the
+/// same fact the rig holds as `friend_root`. The Rust side therefore derives it
+/// from the answer, from what the friend's feed carried, and from that seat, and
+/// all sixteen come out the same.
+///
+/// `grant-no-change` is the case that makes the derivation worth writing down:
+/// its leg was reached and wrote nothing, so `Outcome` alone would say
+/// `DeliveredLocally` where the recording says `silent`, and the recording's own
+/// caveat says `friend-notified` is what separates the two.
+async fn walk(rec: &Recording, name: &str) {
+    let case = rec.case(name);
+    let door = case["door"].as_str().expect("every case names its door");
+    let (alert, compare) = walk_of(name);
+    let input = &case["in"];
+    let expected_door = if door == "remove-friendship" {
+        TerminateFriendship::NAME
+    } else if door == "grant-rights" {
+        GrantUserRights::NAME
+    } else {
+        panic!("{name} drives {door}, which is neither door the recording holds")
+    };
+
+    // The packet the recording raised, against the door this case drives and the
+    // counterparty the case seeds. `grant-nofriend` names the **stranger** and
+    // not the friend, which is the case's whole point: 904-905 looks the packet's
+    // counterparty up in the list and the list holds the stranger.
+    assert_eq!(
+        input["name"]
+            .as_str()
+            .expect("the raised packet names itself"),
+        expected_door,
+        "{name}: the recording raised the packet this door's subscription names"
+    );
+    assert_eq!(
+        rec.role(
+            input["agent-id"]
+                .as_str()
+                .expect("the raised packet names its requester")
+        ),
+        ROLE_ASKER,
+        "{name}: the packet names the asker as the requester"
+    );
+    let counterparty = if door == "remove-friendship" {
+        input["other-id"]
+            .as_str()
+            .expect("a (300) names the counterparty")
+    } else {
+        input["rights"][0]["agent-related"]
+            .as_str()
+            .expect("a (320) names the counterparty")
+    };
+    assert_eq!(
+        rec.uuid(counterparty),
+        rec.id(ROLE_FRIEND),
+        "{name}: the packet names the friend as its counterparty, because every case raises the same datagram its twin does and `grant-nofriend`'s stranger is in the list and not in the packet"
+    );
+
+    let rig = rig(rec, name).await;
+
+    let rights_to = case["rights"]["to"].as_i64().map(|value| value as i32);
+    let answer = if door == "remove-friendship" {
+        friendship_terminate(
+            Arc::clone(&rig.module),
+            Arc::clone(&rig.frame),
+            OFFERER,
+            FRIEND,
+        )
+    } else {
+        friendship_grant_rights(
+            Arc::clone(&rig.module),
+            Arc::clone(&rig.frame),
+            OFFERER,
+            FRIEND,
+            rights_to.expect("a grant always carries the value it moved to"),
+        )
+    };
+    let reply = reply(answer).await;
+
+    // 812's and 919's packets ride the answer and the frame writes to the friend
+    // only, so the asker's feed stays empty in every case. `a_grant_with_one_slot_
+    // free_delivers_both_packets_or_neither` already asserts this for one case;
+    // asserting it for all sixteen is what makes it a property of the two doors
+    // and not of that one.
+    assert!(
+        rig.asker_feed.take_avatar_packets(64).is_empty(),
+        "{name}: the asker's own packet rode the answer and not the frame"
+    );
+
+    // The friend's leg writes through `send_viewer_packets`, so the rows are read
+    // off the feed and not off a return value. A case whose door never reached
+    // 1014 or 1030 still reads the feed, because "nothing was written" is the
+    // finding in `grant-nolist` and not an absence of one.
+    let friend_sent = packets_on(
+        &rig.friend_feed,
+        Instant::now() + Duration::from_secs(5),
+        friend_sent,
+    )
+    .await;
+
+    let mut rust_sent = Vec::new();
+    if let Some(row) = asker_sent(&reply) {
+        rust_sent.push(row);
+    }
+    rust_sent.extend(friend_sent);
+
+    // ---- the endpoint's calls ----
+    let took = rig.service.hold().since(rig.mark);
+    let recorded_calls: Vec<String> = case["service"]
+        .as_array()
+        .expect("`service` is a list")
+        .iter()
+        .map(|call| {
+            recorded_method(
+                call["method"]
+                    .as_str()
+                    .expect("every service call names its member"),
+            )
+            .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        took, recorded_calls,
+        "{name}: the calls the endpoint took, by method and in order"
+    );
+
+    // ---- the store's rows ----
+    let stored: Vec<(String, String, String)> = rig
+        .service
+        .rows()
+        .await
+        .into_iter()
+        .map(|(principal, friend, flags, _)| (role_text(&principal), role_text(&friend), flags))
+        .collect();
+    let recorded_rows: Vec<(String, String, String)> = case["rows"]
+        .as_array()
+        .expect("`rows` is a list")
+        .iter()
+        .map(|row| {
+            (
+                rec.role(
+                    row["principal"]
+                        .as_str()
+                        .expect("a row names its principal"),
+                ),
+                rec.role(row["friend"].as_str().expect("a row names its friend")),
+                row["flags"].to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stored, recorded_rows,
+        "{name}: the table's contents after the door, in the order the pin's join answers them"
+    );
+
+    // ---- the recording's send log, and the four verdict fields ----
+    let (recorded_sent, recorded_named, alerts) = recorded_sends(case, rec);
+    let verdict = &case["verdict"];
+    assert_eq!(
+        verdict["sent"]
+            .as_array()
+            .expect("`verdict.sent` is a list")
+            .iter()
+            .map(|row| row.as_str().expect("every sent row is a string"))
+            .collect::<Vec<_>>(),
+        recorded_named,
+        "{name}: the recording's own send list against the rows this case reduced"
+    );
+
+    if compare == Compare::All {
+        // ---- the cache ----
+        // The recording's principal list drives the read, so a principal the
+        // fixture does not hold is not read and one the Rust side holds extra is
+        // not seen. `refcount` is not compared: `Friendships` exposes no handle
+        // on it, and it is the module's own reference count over the cache entry
+        // and not a fact about the friendship.
+        let mut rust_cache: Vec<(String, String, i32, i32)> = Vec::new();
+        for entry in case["cache"].as_array().expect("`cache` is a list") {
+            let principal = rec.role(
+                entry["principal"]
+                    .as_str()
+                    .expect("a cache entry names its principal"),
+            );
+            for row in rig.module.cached_friends(agent_of(&principal)) {
+                rust_cache.push((
+                    role(row.principal_id),
+                    role_text(&row.friend),
+                    row.my_flags,
+                    row.their_flags,
+                ));
+            }
+        }
+        let mut recorded_cache: Vec<(String, String, i32, i32)> = Vec::new();
+        for entry in case["cache"].as_array().expect("`cache` is a list") {
+            let principal = rec.role(
+                entry["principal"]
+                    .as_str()
+                    .expect("a cache entry names its principal"),
+            );
+            for row in entry["friends"]
+                .as_array()
+                .expect("a cache entry holds a list of rows")
+            {
+                recorded_cache.push((
+                    principal.clone(),
+                    rec.role(
+                        row["friend"]
+                            .as_str()
+                            .expect("a cache row names its friend"),
+                    ),
+                    row["my-flags"].as_i64().expect("`my-flags` is an int") as i32,
+                    row["their-flags"]
+                        .as_i64()
+                        .expect("`their-flags` is an int") as i32,
+                ));
+            }
+        }
+        assert_eq!(
+            rust_cache, recorded_cache,
+            "{name}: both caches, row for row, with each uuid rendered as the fixture's own role"
+        );
+
+        // ---- the send log ----
+        assert_eq!(
+            rust_sent, recorded_sent,
+            "{name}: every packet both viewers received, in order and field for field"
+        );
+        assert_eq!(
+            verdict["packets"]
+                .as_i64()
+                .expect("`verdict.packets` is an int"),
+            rust_sent.len() as i64 + alerts as i64,
+            "{name}: the recording counts the alerts this case compares by name and not by field"
+        );
+        let notified = rust_sent.iter().any(|row| row.client == ROLE_FRIEND);
+        assert_eq!(
+            verdict["friend-notified"].as_bool(),
+            Some(notified),
+            "{name}: whether the friend was written to at all, which is what separates a leg reached and silent from one never reached"
+        );
+        let leg = if notified {
+            "local"
+        } else if asker_sent(&reply).is_some() && !rig.friend_root {
+            "grid"
+        } else {
+            "silent"
+        };
+        assert_eq!(
+            verdict["leg"].as_str(),
+            Some(leg),
+            "{name}: the leg the pin's rule derives and the one this side derives from the answer, the feed and the seat"
+        );
+        match alert {
+            None => assert!(
+                verdict["alert"].is_null(),
+                "{name}: the pin recorded no alert, because neither 807 nor 910 is reachable from this side"
+            ),
+            Some(text) => assert_eq!(
+                verdict["alert"].as_str(),
+                Some(text),
+                "{name}: the pin recorded the {text} alert, which this side cannot write — `Self::alert` writes `ViewerAlert::Dialog`, the (135) `SendAgentAlertMessage` (3232-3244) makes, where `SendAlertMessage` (3186-3192) makes a (134)"
+            ),
+        }
+    }
+
+    rig.service.stop().await;
+}
+
+/// The recording's overload name for one of the three members
+/// `IFriendsService.cs` 84-88 declares, against the method the connector puts in
+/// the form. Five are declared and three appear: `GetFriends(UUID)`,
+/// `Delete(UUID)` and `StoreFriend`. A port calling the `string` overload would
+/// name it here and nowhere else.
+fn recorded_method(method: &str) -> &'static str {
+    match method {
+        "Delete(UUID)" => "deletefriend",
+        "GetFriends(UUID)" => "getfriends",
+        "StoreFriend" => "storefriend",
+        _ => panic!(
+            "the recording logged {method}, which is none of the three members the connector calls"
+        ),
+    }
 }

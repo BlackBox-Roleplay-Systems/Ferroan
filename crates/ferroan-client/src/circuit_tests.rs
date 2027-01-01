@@ -33687,6 +33687,157 @@ async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
 /// One recorded post beside the agent it was posted for. The same pair
 /// [`LurePost`] holds, under its own name because a gesture test reading
 /// `LurePost` would read as a mistake rather than as a reuse.
+/// **A parts answer is forwarded while its driver still runs.** Q972's FIX 2 on
+/// the circuit's side, and the mutation witness for [`presence_answer`]'s parts
+/// arm: with that arm gone the answer falls to `SceneAnswer::reply`, which on
+/// [`SceneAnswer::Parts`] runs the driver, drains every part and answers
+/// `Err(SceneRefused)`, so the extractor answers `None`, nothing reaches this
+/// loop, and the (300) is never written.
+///
+/// [`drive_one_reply`] cannot see the difference, because it answers every post
+/// with [`SceneAnswer::Waiting`] and a waiting answer *is* the reply. This one
+/// answers with the shape the region's two friendship doors now build — one part
+/// sent and then the friend's leg, which here is a park — and reads the answer off
+/// the engine's channel **before** letting the driver go.
+///
+/// The park stands in for the pin's order. `RemoveFriendship`
+/// (`FriendsModule.cs` 804-832) runs 812's `client.SendTerminateFriend` as its
+/// last statement before 819 looks for the friend's presence, so the part is on
+/// the channel while the friend's leg is still running and the worker forwards it
+/// then rather than after. Two figures witness that and not one: the answer
+/// arrives while `finished` is still `false`, and `presence` is still 1, because
+/// the engine lowers the raised row when the job ends and the job ends with the
+/// driver.
+#[tokio::test]
+async fn a_parts_answer_is_forwarded_while_its_driver_still_runs() {
+    use ferroan_protocol::msgs::{TerminateFriendship, terminate_friendship};
+
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let friend = Uuid::parse_str("00000000-0000-4000-8000-000000000914").unwrap();
+
+    let terminate = TerminateFriendship {
+        agent_data: terminate_friendship::AgentData {
+            agent_id: expect.agent_id,
+            session_id: expect.session_id,
+        },
+        ex_block: terminate_friendship::ExBlock { other_id: friend },
+    };
+    let mut datagram = Vec::new();
+    build_packet(&terminate, 2, true, false, &[], &mut datagram).unwrap();
+
+    // 819's leg, parked. A `Notify` and not a `watch` because the case holds the
+    // only permit and the driver takes it: a notify issued before the driver
+    // awaits is stored, so the two orders are the same order and the case cannot
+    // lose the release.
+    let release = Arc::new(Notify::new());
+    let parked = Arc::clone(&release);
+    let finished = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&finished);
+    let scene: LoginScene = Arc::new(move |_agent, _call| {
+        let (parts, answers) = mpsc::channel::<SceneResult>(1);
+        let parked = Arc::clone(&parked);
+        let ended = Arc::clone(&ended);
+        SceneAnswer::parts(
+            async move {
+                // 812: the asker's own packet, available here and not after 819.
+                let _ = parts.send(Ok(SceneReply::TerminateFriend(friend))).await;
+                // 819-831, which is slow in the region and parked here.
+                parked.notified().await;
+                ended.store(true, Ordering::Release);
+            },
+            answers,
+        )
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.viewer_agent = expect.agent_id;
+    state.viewer_session = expect.session_id;
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut rx) = spawn_async_engine(Arc::clone(&scene), expect.agent_id);
+    state.async_engine = Some(engine);
+    let inflight = state
+        .async_engine
+        .as_ref()
+        .expect("the worker installed the engine")
+        .presence
+        .clone();
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &datagram).await;
+
+    let mut answered = false;
+    for _ in 0..256 {
+        match rx.try_recv() {
+            Ok(AsyncAnswer::Presence(GenericAnswer::TerminateFriend(named))) => {
+                assert_eq!(named, friend, "812's exfriendID rides the part");
+                assert!(
+                    !finished.load(Ordering::Acquire),
+                    "the part was forwarded while 819's leg was still running"
+                );
+                assert_eq!(
+                    inflight.load(Ordering::Acquire),
+                    1,
+                    "the job is still in flight: the engine lowers the raised row \
+                     when the driver ends and not when the part goes out"
+                );
+                state
+                    .send_terminate_friend(&expect, friend)
+                    .expect("this circuit's outbox took the (300)");
+                answered = true;
+                break;
+            }
+            // `Empty` until the part lands, and the loop yields and tries again,
+            // as [`drive_one_reply`] does.
+            Ok(other) => panic!("the engine answered {other:?} and this door does not"),
+            Err(_) => {}
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        answered,
+        "the part reached the serve loop while the driver was still running"
+    );
+
+    // 819's leg let go, and with it the job.
+    release.notify_one();
+    for _ in 0..256 {
+        if finished.load(Ordering::Acquire) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        finished.load(Ordering::Acquire),
+        "the driver ran to its end once the case let go"
+    );
+    assert_eq!(inflight.load(Ordering::Acquire), 0, "the job settled");
+
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    let sent = io
+        .sent
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    let written = on_the_wire(&sent, TerminateFriendship::ID);
+    assert_eq!(
+        written.len(),
+        1,
+        "one (300) on the wire, from the forwarded part alone: {} datagrams",
+        sent.len()
+    );
+}
+
 type GesturePost = (Uuid, SceneCall);
 
 /// A circuit whose scene records every post beside the agent it was posted for,
