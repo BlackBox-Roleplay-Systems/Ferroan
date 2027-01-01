@@ -1827,11 +1827,11 @@ impl Friendships {
     /// moved and the (321) that carries the new value, as **one** post.
     ///
     /// 1030's `LocateClientObject(friendID)` is [`Self::locate`]. 1033's
-    /// `changedRights = newRights ^ oldRights` is the XOR of the two rights, read
-    /// against the row the cache held **before** [`Friendships::grant_rights`]
-    /// wrote 916's `MyFlags`: 916 writes the *requester's* row and 1033 reads the
-    /// *friend's*, and they are different rows even though they hold the same
-    /// relation, so the two writes do not interfere.
+    /// `changedRights = newRights ^ oldRights` takes `oldRights` from 926's third
+    /// argument, the `myFlags` **915 read out of the requester's own row** for the
+    /// friend. 915 reads and 916 writes one row, and the order is what makes the
+    /// operand safe: nothing here reads the cache before 1047, which lands on the
+    /// friend's row for the requester and its `TheirFlags`.
     ///
     /// 1034's `onlineBitChanged` gates on that XOR and not on `newRights` alone,
     /// so a grant that sets CanSeeOnline to the value the row already holds sends
@@ -1859,13 +1859,13 @@ impl Friendships {
     ///
     /// That answer is the reason the batch is admitted **whole** and not one
     /// packet at a time, and the reason it matters here and not at the
-    /// termination: the two packets are one update, and 1047 writes the very row
-    /// 1033's XOR reads on the next grant. A feed with one slot free took the
-    /// notice and lost the (321), and 1047 then wrote the new rights over the
-    /// old, so a repeat of the same grant found `changed == 0` at 1043 and posted
-    /// nothing — the lost pair could never come back. A batch refused whole leaves
-    /// 1047 alone, the XOR's input stays the rights the friend still holds, and
-    /// the next grant sends both.
+    /// termination: the two are one update. 916 wrote the new rights into the
+    /// requester's row before 926 ran and ungated by any answer, so a repeat of
+    /// the same grant reads them back and 1033's XOR is 0 — the lost pair cannot
+    /// come back that way. 1047 is the write that can be left behind, and it puts
+    /// the new rights in the **friend's** row for the requester, so a batch that
+    /// took the notice and lost the (321) left the friend's cache current and the
+    /// friend's viewer stale, where a batch refused whole leaves both stale.
     ///
     /// An empty batch is not a refusal and is not posted: 1043's gate leaves
     /// nothing to post when the XOR moved nothing, and it reads as sent so that
