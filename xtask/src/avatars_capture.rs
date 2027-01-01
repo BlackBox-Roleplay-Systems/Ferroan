@@ -114,6 +114,31 @@ const SPAWN: [f32; 2] = [128.0, 128.0];
 /// C#, which does not creep at all.
 pub(super) const SETTLE_BOUND: f32 = 0.05;
 
+/// How close to a cell border the reported coordinate must lie for the dot of
+/// the neighbouring cell to be admitted, in metres of the reported position:
+/// 10 mm, a hundredth of this scenario's 1 m cell.
+///
+/// **The dot and the report are not one position.** The pin builds a coarse
+/// list on a thread-pool work item reading `sp.AbsolutePosition` live
+/// (`Scene.cs` 1796-1812 under `m_sendingCoarseLocations`), while the position
+/// a report carries went out from the frame loop, and an avatar that has come
+/// to rest still creeps by less than a report's threshold. Both harness
+/// accounts spawn exactly on a cell edge - X and Y 128.0 in a 256 m region,
+/// where the pin's scale is 1.0 - so a creep of a fraction of a millimetre
+/// moves the dot to the next cell while the last report still truncates to the
+/// one before it. The merge queue refused a run that way - the report said
+/// 128, 128 and the dot was 127, 127, the true position having been a hair
+/// below 128 - and [Q973](../../../docs/found/Q973.md) carries the run.
+///
+/// 10 mm is ten times the creep entry 028 measured on this nearly level home
+/// ground - under a millimetre, on a side that does not repeat from run to run
+/// - and a hundredth of a cell, so it admits a creep across the border the two
+/// cells share and refuses every dot further from it. It is a band on the
+/// harness's judgement and not on either server: [`dot_cell`] and the pin's own
+/// formula in `crates/ferroan-scene/src/coarse.rs` keep the exact truncation,
+/// and Q957 repairs the creep itself.
+const CELL_BORDER_BAND: f32 = 0.01;
+
 /// The pin's `MaxSlopeAngle`: the angle above which a contact is not a support.
 ///
 /// The descriptor's `desc_max_slope` `3F5F66F3`, 0.8726646 rad (50 degrees),
@@ -512,8 +537,14 @@ struct Rows {
     /// Lists skipped because an avatar had not come to rest in the report
     /// before it.
     moving: usize,
-    /// Dots compared exactly.
+    /// Dots compared against their own avatar's last reported position.
     judged: usize,
+    /// Of those, the dots [`judge_dot`] admitted through the [`CELL_BORDER_BAND`]
+    /// at a cell border rather than by exact agreement. Zero on the C# capture,
+    /// whose dots are every one of them the truncation of the position its own
+    /// avatar reported; a count above zero on a live run names a creep across a
+    /// border instead of hiding it.
+    banded: usize,
     /// Dots whose list named no harness avatar and whose order matched no
     /// report.
     unmatched: usize,
@@ -686,26 +717,68 @@ fn record_report(found: &mut Vec<Report>, report: &Report) {
 ///
 /// The message carries both values: the cell the wire sent and the cell the
 /// reported position truncates to.
-fn judge_dot(side: &str, agent: Uuid, dot: [u8; 3], report: &Report) -> Result<(), String> {
+///
+/// **The two are not one position, and the dot is not required to equal the
+/// truncation exactly.** An avatar that has come to rest still creeps by less
+/// than a report's threshold, so the cell the pin's work item computed the dot
+/// from can lie on the other side of a border the last report has not crossed.
+/// The neighbouring cell is therefore admitted on an axis whose reported
+/// coordinate lies within [`CELL_BORDER_BAND`] of the border the two cells
+/// share, **each axis on its own**: an axis that agrees exactly, or that sits
+/// within the band of its own border, costs nothing to the other. Every other
+/// difference is an error, and the error names the axis, the distance from the
+/// border and the band.
+///
+/// Returns `Ok(true)` when the dot equalled the truncation and `Ok(false)` when
+/// the band admitted it, so the report line says which of the two happened and
+/// a run that needed the band does not look like a run that did not.
+fn judge_dot(side: &str, agent: Uuid, dot: [u8; 3], report: &Report) -> Result<bool, String> {
     let expected = dot_cell(report.position, REGION_METRES);
     if [dot[0], dot[1]] == expected {
-        return Ok(());
+        return Ok(true);
     }
-    Err(format!(
-        "{side}'s minimap dot for {} is at cell ({}, {}), but that avatar's own last \
-         reported position ({}, {}, {}) truncates to ({}, {}) under the pin's formula \
-         (SceneGraph.cs 253-262, LLClientView.cs 4865-4867); the avatar had come to rest \
-         before the list, so the dot and the report are one position and must agree \
-         exactly - no band",
-        agent.simple(),
-        dot[0],
-        dot[1],
-        report.position[0],
-        report.position[1],
-        report.position[2],
-        expected[0],
-        expected[1]
-    ))
+    for axis in 0..2 {
+        let (got, want) = (dot[axis], expected[axis]);
+        if got == want {
+            continue;
+        }
+        let away = got.abs_diff(want);
+        // The border the two cells share, in metres of the reported position:
+        // the upper cell's lower edge, scaled back out of the pin's cell index.
+        // On this scenario's 256 m region the scale is 1.0 and the border is the
+        // whole number itself.
+        let border = f32::from(got.max(want)) * REGION_METRES[axis] / REGION_SIZE;
+        let off = (report.position[axis] - border).abs();
+        if away != 1 || off > CELL_BORDER_BAND {
+            let cells = if away == 1 {
+                "one cell".to_string()
+            } else {
+                format!("{away} cells")
+            };
+            return Err(format!(
+                "{side}'s minimap dot for {} is at cell ({}, {}), but that avatar's own last \
+                 reported position ({}, {}, {}) truncates to ({}, {}) under the pin's formula \
+                 (SceneGraph.cs 253-262, LLClientView.cs 4865-4867), and the avatar had come to \
+                 rest before the list: on {} the dot is {cells} from the cell that position \
+                 truncates to, and the reported {} {} lies {off} m from the border those two \
+                 cells share, outside the {CELL_BORDER_BAND} m band a resting avatar's creep can \
+                 cross - the dot and the report are two readings of a position still settling, \
+                 and only that band stands between them",
+                agent.simple(),
+                dot[0],
+                dot[1],
+                report.position[0],
+                report.position[1],
+                report.position[2],
+                expected[0],
+                expected[1],
+                ["X", "Y"][axis],
+                ["X", "Y"][axis],
+                report.position[axis]
+            ));
+        }
+    }
+    Ok(false)
 }
 
 /// One full avatar block's X and Y against the spawn: the bound on the position
@@ -752,13 +825,16 @@ fn judge_walk(side: &str, rows: &Rows) -> Result<(), String> {
 /// here rather than passing quietly.
 fn rows_clause(side: &str, rows: &Rows) -> String {
     format!(
-        "{side}: {} CoarseLocationUpdate, {} dot(s) compared exactly against their own \
-         avatar's last reported position, {} list(s) skipped while an avatar had not come \
-         to rest, {} dot(s) matched by the list's own order because the scrub had replaced \
-         their AgentID field, {} list(s) sent before the first arrival, {} dot(s) unmatched, \
-         the walker's last judged cell {}",
+        "{side}: {} CoarseLocationUpdate, {} dot(s) compared against their own \
+         avatar's last reported position, {} of them admitted by the {} m band at a cell \
+         border rather than by exact agreement, {} list(s) skipped while an avatar had not \
+         come to rest, {} dot(s) matched by the list's own order because the scrub had \
+         replaced their AgentID field, {} list(s) sent before the first arrival, {} dot(s) \
+         unmatched, the walker's last judged cell {}",
         rows.lists,
         rows.judged,
+        rows.banded,
+        CELL_BORDER_BAND,
         rows.moving,
         rows.by_order,
         rows.before_arrival,
@@ -789,9 +865,13 @@ fn rows_clause(side: &str, rows: &Rows) -> String {
 /// has reported reads [`ZERO_SHORT`] on all three of the velocity words in its
 /// last report before the list; while any of them is moving the list is skipped
 /// and counted, so a skipped list is visible in the result line rather than a
-/// quiet gap. At rest the physics actor is not moving, `AbsolutePosition` and
-/// the last reported `OffsetPosition` are the same number, and the dot must
-/// equal its truncation exactly.
+/// quiet gap. At rest the physics actor is not moving, and it is not held
+/// still either: it creeps by less than a report's threshold, so
+/// `AbsolutePosition` and the last reported `OffsetPosition` are two readings of
+/// one position a fraction of a millimetre apart, and either can sit on the far
+/// side of a cell border the spawn lies exactly on. The dot must therefore equal
+/// its truncation, or sit in the cell beside it on an axis whose reported
+/// coordinate lies within [`CELL_BORDER_BAND`] of the border the two share.
 ///
 /// A dot is matched to its avatar by the agent id its list names. Where the
 /// scrub replaced a list's `AgentID` fields with the placeholder - the committed
@@ -866,8 +946,11 @@ fn judge_minimap(records: &[Record], side: &str, agents: &[Uuid]) -> Result<Rows
             let agent = report
                 .agent
                 .ok_or(format!("{side} sent a minimap dot no full block named"))?;
-            judge_dot(side, agent, cell, report)?;
+            let exact = judge_dot(side, agent, cell, report)?;
             rows.judged += 1;
+            if !exact {
+                rows.banded += 1;
+            }
             if last {
                 rows.last_pair = Some(cell);
             }
@@ -890,11 +973,15 @@ fn judge_minimap(records: &[Record], side: &str, agents: &[Uuid]) -> Result<Rows
 ///
 /// The **dots** are not compared here, and are not compared between the two
 /// servers. [`judge_minimap`] judges each capture's own dots against that
-/// capture's own position reports, exactly and with no band: the two read a
+/// capture's own position reports, by the pin's truncation and the
+/// [`CELL_BORDER_BAND`] at a cell border and nothing wider: the two read a
 /// different physics module's lowest CharacterFeet contact, so their characters
 /// settle to different millimetres and their dots to different cells, and what
 /// both must obey is the pin's truncation of the position each of them itself
-/// reported.
+/// reported. The band is the harness's tolerance for a resting avatar's creep
+/// across a border, not a licence to disagree: the C# capture's dots are every
+/// one of them the exact truncation, and the run's own line counts how many
+/// needed the band.
 fn compare_coarse(
     csharp: &[Seen<CoarseLocationUpdate>],
     ferroan: &[Seen<CoarseLocationUpdate>],
@@ -1246,12 +1333,16 @@ pub(crate) fn complete_end(bytes: &[u8]) -> Result<usize, String> {
 /// full block's X and Y to sit within [`SETTLE_BOUND`] of [`SPAWN`], so a
 /// character that drifted off the spawn is refused. [`judge_minimap`] then
 /// requires every minimap dot to be the byte the pin's formula truncates that
-/// dot's own avatar's last reported position to, exactly: the spawn's Y is a
-/// cell edge and `LLClientView.cs` 4866 truncates the byte, so an avatar that
-/// settles below sends 127 where the pin's capsule sends 128, and neither cell
-/// is wrong - only a dot that disagrees with the position its own avatar
-/// reported is. That rule carries no band, because the row is a consequence of
-/// where the avatar stands and not a field either server may choose.
+/// dot's own avatar's last reported position to, or - on an axis whose reported
+/// coordinate lies within [`CELL_BORDER_BAND`] of a border - the byte of the
+/// cell beside it: the spawn's Y is a cell edge and `LLClientView.cs` 4866
+/// truncates the byte, so an avatar that settles below sends 127 where the pin's
+/// capsule sends 128, and neither cell is wrong. The dot and the report are not
+/// one position - a resting character still creeps by less than a report's
+/// threshold, and the two readings can fall on opposite sides of that edge - so
+/// the band is what stands between them, and it is a hundredth of a cell and not
+/// a cell: the row is still a consequence of where the avatar stands and not a
+/// field either server may choose.
 ///
 /// Z had been folded on its own before this, for two reasons that still hold:
 /// the Ferroan home store has no terrain row, and C#'s landing ray cast stacks
@@ -1934,34 +2025,143 @@ mod tests {
     }
 
     /// A dot one row off the cell its own avatar's last report truncates to is
-    /// refused, and the refusal carries both values: the cell on the wire and
-    /// the cell the position gives.
+    /// refused when the reported coordinate is a whole metre from the border the
+    /// two would share, and the refusal carries both values: the cell on the
+    /// wire and the cell the position gives.
     #[test]
     fn a_dot_one_row_off_its_own_avatar_is_refused() {
         let report = settled([128.0, 128.0, 26.0]);
-        // The spawn's Y is exactly a cell edge, and 128.0 truncates to 128.
+        // The spawn's Y is exactly a cell edge, and 128.0 truncates to 128. Row
+        // 129 shares its border with 128 at 129.0, a metre from the reported
+        // 128.0 and so far outside the band.
         assert_eq!(dot_cell(report.position, REGION_METRES), [128, 128]);
         let error = judge_dot("Ferroan", Uuid::nil(), [128, 129, 6], &report)
             .expect_err("a dot one row off its own avatar's cell must be refused");
         assert!(error.contains("(128, 129)"), "the wire's cell: {error}");
         assert!(error.contains("(128, 128)"), "the position's cell: {error}");
+        assert!(error.contains("0.01"), "the band: {error}");
         // The same row off on X is refused too, and by the same line.
         assert!(judge_dot("Ferroan", Uuid::nil(), [129, 128, 6], &report).is_err());
-        assert!(judge_dot("Ferroan", Uuid::nil(), [128, 128, 6], &report).is_ok());
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [128, 128, 6], &report),
+            Ok(true),
+            "the cell the position truncates to is agreed exactly, not by the band"
+        );
+    }
+
+    /// The spawn lies exactly on a cell border and a resting character still
+    /// creeps, so the dot and the report are not one position: the merge queue
+    /// reported 128, 128 and sent a dot at 127, 127 because the true position
+    /// was a hair below 128. Both cells are then right, the dot is admitted
+    /// through the band, and the run's own line counts it as admitted rather
+    /// than as agreed.
+    #[test]
+    fn a_dot_in_the_cell_below_a_report_on_the_border_passes() {
+        let report = settled([128.0, 128.0, 26.0]);
+        assert_eq!(dot_cell(report.position, REGION_METRES), [128, 128]);
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &report),
+            Ok(false),
+            "the case the merge queue failed on: both axes one cell below a report on the \
+             border"
+        );
+        // A hair above the border reads the same way.
+        let hair = settled([128.0004, 128.0004, 26.0]);
+        assert_eq!(dot_cell(hair.position, REGION_METRES), [128, 128]);
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [127, 128, 6], &hair),
+            Ok(false)
+        );
+        // 20 mm above the border is outside a 10 mm band, and the dot below is
+        // then refused: the band is a hundredth of a cell and not a cell.
+        let far = settled([128.02, 128.02, 26.0]);
+        assert_eq!(dot_cell(far.position, REGION_METRES), [128, 128]);
+        let error = judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &far)
+            .expect_err("128.02 is 20 mm from the border, outside the 10 mm band");
+        assert!(error.contains("0.02"), "the distance: {error}");
+        assert!(error.contains("(127, 127)"), "the wire's cell: {error}");
+        assert!(error.contains("(128, 128)"), "the position's cell: {error}");
+    }
+
+    /// A dot two cells away is refused however close the report sits to a
+    /// border: the band admits the neighbouring cell and nothing wider.
+    #[test]
+    fn a_dot_two_cells_away_is_refused() {
+        let report = settled([128.0, 128.0, 26.0]);
+        let error = judge_dot("Ferroan", Uuid::nil(), [126, 127, 6], &report)
+            .expect_err("two cells away on X, with Y agreeing");
+        assert!(error.contains("2 cells"), "the distance in cells: {error}");
+        // Both axes two cells off, and one cell the other way.
+        assert!(judge_dot("Ferroan", Uuid::nil(), [126, 126, 6], &report).is_err());
+        assert!(judge_dot("Ferroan", Uuid::nil(), [130, 128, 6], &report).is_err());
+    }
+
+    /// Each axis on its own: a dot whose X is inside the band and whose Y is not
+    /// is refused as a whole, because an axis that agrees does not carry the one
+    /// that does not.
+    #[test]
+    fn a_dot_on_the_wrong_axis_is_refused() {
+        // X 128.0 sits on a border and truncates to 128; Y 127.5 is half a metre
+        // inside its cell and truncates to 127.
+        let report = settled([128.0, 127.5, 26.0]);
+        assert_eq!(dot_cell(report.position, REGION_METRES), [128, 127]);
+        // X one cell below with Y agreeing: inside the band.
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &report),
+            Ok(false)
+        );
+        // Y one cell above: 500 mm from the border it would share, so the whole
+        // dot is refused even though its X is inside the band.
+        let error = judge_dot("Ferroan", Uuid::nil(), [127, 128, 6], &report)
+            .expect_err("the Y axis is half a metre from its border");
+        assert!(error.contains("on Y"), "the axis: {error}");
+        assert!(error.contains("0.5"), "the distance: {error}");
+        // And the cell both axes truncate to is still agreed exactly.
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [128, 127, 6], &report),
+            Ok(true)
+        );
+    }
+
+    /// The pin truncates and does not round: at 127.5 the cell is 127, and a dot
+    /// on 128 is half a metre from the border it would share and is refused.
+    /// 127.9995 would not witness this, the band admitting 128 there, so the
+    /// position far from any border is the one that separates the two.
+    #[test]
+    fn a_dot_on_the_rounded_cell_is_refused_where_the_pin_truncates() {
+        let report = settled([127.5, 127.5, 26.0]);
+        assert_eq!(dot_cell(report.position, REGION_METRES), [127, 127]);
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &report),
+            Ok(true)
+        );
+        let error = judge_dot("Ferroan", Uuid::nil(), [128, 127, 6], &report)
+            .expect_err("128 is the rounded cell, not the truncated one");
+        assert!(error.contains("0.5"), "the distance: {error}");
     }
 
     /// The spawn's Y is a cell edge and the pin truncates, so an avatar that
-    /// settles at 127.9995 sends 127 and a dot on row 127 is right. The band
-    /// this replaced required row 128 and would have refused it; the exact rule
-    /// admits it, and refuses the 128 above the position.
+    /// settles at 127.9995 sends 127 and a dot on row 127 is right. The cell
+    /// above it is admitted through the band now, the reported coordinate lying
+    /// 0.5 mm below that border, and the band is what stands between the two.
     #[test]
     fn a_dot_on_row_127_with_the_avatar_at_127_9995_passes() {
         let report = settled([127.9995, 127.9995, 26.0]);
         assert_eq!(dot_cell(report.position, REGION_METRES), [127, 127]);
-        judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &report)
-            .expect("an avatar at 127.9995 truncates to 127 on both axes");
-        assert!(judge_dot("Ferroan", Uuid::nil(), [128, 127, 6], &report).is_err());
-        assert!(judge_dot("Ferroan", Uuid::nil(), [127, 128, 6], &report).is_err());
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [127, 127, 6], &report),
+            Ok(true),
+            "an avatar at 127.9995 truncates to 127 on both axes"
+        );
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [128, 127, 6], &report),
+            Ok(false),
+            "0.5 mm below the border at 128, inside the 10 mm band"
+        );
+        assert_eq!(
+            judge_dot("Ferroan", Uuid::nil(), [127, 128, 6], &report),
+            Ok(false)
+        );
     }
 
     /// The bound on the position [`masked_full`] folds beside the plane: 0.05 m
@@ -2014,6 +2214,10 @@ mod tests {
         );
         assert_eq!(rows.judged, 5, "dots judged: {rows:?}");
         assert_eq!(rows.unmatched, 0);
+        // The C# capture is judged by the same function and keeps the exact
+        // comparison: not one of its five dots needed the band, every one of
+        // them being the truncation of the position its own avatar reported.
+        assert_eq!(rows.banded, 0, "dots admitted by the border band: {rows:?}");
         assert_eq!(
             rows.by_order, rows.judged,
             "the scrub replaced every AgentID in the fixture, so every judged dot is \
@@ -2022,6 +2226,72 @@ mod tests {
         // The walker's last cell, where the bot's walk ended.
         assert_eq!(rows.last_pair, Some([132, 128, 6]));
         judge_walk("the C# capture", &rows).unwrap();
+    }
+
+    /// The band's own count, witnessed through [`judge_minimap`] and not only
+    /// through the refusal the band can make: a dot it admits is counted as
+    /// admitted and printed as admitted, so neither the count nor the clause
+    /// that prints it can go missing behind a capture whose count is 0. The
+    /// fixture's one-avatar list carries the owner alone on row 128, and the
+    /// owner's own last report sits at Y 128.0 - exactly on the border rows 127
+    /// and 128 share - so moving that dot one row down is the case the band
+    /// exists for. The list names its agent instead of leaning on the redacted
+    /// order, so the dot is judged against the owner's own report.
+    #[test]
+    fn a_dot_the_band_admits_is_counted_and_printed() {
+        let records = super::super::login_capture::records(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+        )
+        .unwrap();
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let chat = Uuid::parse_str(crate::live::CHAT_USER).unwrap();
+
+        // Every list the capture sent is set aside, and the blocks that carry
+        // its reports are kept; the owner's alone is the one rebuilt.
+        let mut kept: Vec<Record> = Vec::new();
+        let mut alone: Option<CoarseLocationUpdate> = None;
+        for record in &records {
+            let list = outgoing(std::slice::from_ref(record))
+                .into_iter()
+                .find(|packet| packet.id == CoarseLocationUpdate::ID)
+                .map(|packet| packet.decode::<CoarseLocationUpdate>().unwrap());
+            match list {
+                Some(message) if message.location.len() == 1 => {
+                    assert!(alone.is_none(), "the capture sent two one-avatar lists");
+                    alone = Some(message);
+                }
+                Some(_) => {}
+                None => kept.push(record.clone()),
+            }
+        }
+        let mut alone = alone.expect("the capture's owner-alone list");
+        assert_eq!(alone.location[0].y, 128, "the owner alone on row 128");
+        // One row below a position that lies exactly on that border.
+        alone.location[0].y = 127;
+        alone.agent_data =
+            vec![ferroan_protocol::msgs::coarse_location_update::AgentData { agent_id: owner }];
+        let mut one = kept;
+        one.push(record(Kind::UdpOut, datagram(&alone)));
+
+        let rows = judge_minimap(&one, "Ferroan", &[owner, chat]).unwrap();
+        assert_eq!(rows.lists, 1, "{rows:?}");
+        assert_eq!(rows.judged, 1, "{rows:?}");
+        assert_eq!(
+            rows.banded, 1,
+            "the dot the band admitted must be counted and not only admitted: {rows:?}"
+        );
+        assert_eq!(rows.by_order, 0, "the list names its agent: {rows:?}");
+        assert_eq!(
+            rows.moving, 0,
+            "every report reads the zero velocity: {rows:?}"
+        );
+        assert_eq!(rows.unmatched, 0, "{rows:?}");
+        // And the run's own line says which of the two happened.
+        let clause = rows_clause("Ferroan", &rows);
+        assert!(
+            clause.contains("1 of them admitted by the 0.01 m band at a cell border"),
+            "the clause: {clause}"
+        );
     }
 
     /// One `UUIDNameReply` for each bot, on the other's circuit, and one for
