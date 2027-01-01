@@ -210,11 +210,13 @@ pub struct GroupNoticeAway {
     /// in `startup.rs` before the dispatch, so the factory's window is closed.
     /// `None` is 84-85's null transfer module, which drops the message.
     route: Option<Arc<GridSendRoute>>,
-    /// Messages the queue holds, 62's `Waiting`. Raised by [`Self::send`] and
-    /// lowered by the worker that takes the message, which is the count the pin's
-    /// channel keeps for itself and the reason this is a counter and not a read of
-    /// the channel: a tokio [`mpsc::Receiver`] shows its length only to the end
-    /// that holds it.
+    /// Messages the queue holds, 62's `Waiting`. Raised by [`Self::send`] ahead of
+    /// the publish and lowered by the worker that takes the message, which is the
+    /// count the pin's channel keeps for itself and the reason this is a counter
+    /// and not a read of the channel: a tokio [`mpsc::Receiver`] shows its length
+    /// only to the end that holds it. The order is the whole of its correctness
+    /// and [`Self::send`] says why: the worker is a task of its own and is free to
+    /// take the message in the gap between the publish and the add.
     pending: Arc<AtomicU64>,
     /// Messages the workers handed to the route. The pin counts none — 90's
     /// `SendInstantMessage` returns void and nothing here answers it — and this is
@@ -286,11 +288,22 @@ impl GroupNoticeAway {
             return;
         };
         for message in messages {
+            // Counted before the message is published and not after it, which is
+            // the one ordering this figure rests on. The worker lowers it on the
+            // receive, and on a multithread runtime it is free to take the message
+            // in the gap between `try_send` making it visible and this add landing:
+            // the receive would then subtract from a figure that does not yet hold
+            // the message, and on an empty queue subtract from zero and wrap. The
+            // add cannot be preempted only by the length of the gap it leaves, so
+            // the reader would see the wrapped figure for as long as this thread
+            // stayed out of the running. An add that precedes the publish can do
+            // no worse than read one high for a message the refusal turns away,
+            // and the refusal takes it straight back.
+            self.pending.fetch_add(1, Ordering::AcqRel);
             match sender.try_send(message) {
-                Ok(()) => {
-                    self.pending.fetch_add(1, Ordering::AcqRel);
-                }
+                Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(message)) => {
+                    self.pending.fetch_sub(1, Ordering::AcqRel);
                     let bound = u64::try_from(GROUP_NOTICE_AWAY_QUEUE).unwrap_or(u64::MAX);
                     refuse(
                         ferroan_diag::REGION_GROUP_NOTICE_AWAY_QUEUE,
@@ -309,12 +322,20 @@ impl GroupNoticeAway {
                         message.to_agent_id
                     );
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => break,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    self.pending.fetch_sub(1, Ordering::AcqRel);
+                    break;
+                }
             }
         }
     }
 
     /// 62's `Waiting`: the messages still in the queue.
+    ///
+    /// A mirror and not a length, and it can read one high for the message a
+    /// [`GroupNoticeAway::send`] has counted and not yet published. Nothing rests
+    /// on the figure: [`GROUP_NOTICE_AWAY_QUEUE`] is what `try_send` enforces and
+    /// what the refusal reports, and this is the readout beside them.
     pub fn waiting(&self) -> u64 {
         self.pending.load(Ordering::Acquire)
     }
