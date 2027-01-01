@@ -320,6 +320,91 @@ impl InventoryClient {
         content_rows(&reply).map(Some)
     }
 
+    /// `GetAssetPermissions` (`XInventoryServicesConnector.cs` 669–688): the
+    /// bitwise OR of `inventoryCurrentPermissions` over every inventory row the
+    /// principal owns that references `asset`. The OR is the service's and not
+    /// this client's — `XInventoryService.cs` 802–805 hands the pair straight to
+    /// the store, whose three arms compute it three ways: SQLite selects the
+    /// column row by row and ORs in the plugin (`SQLiteXInventoryData.cs`
+    /// 219–243), MySQL runs the pin's `bit_or` aggregate grouped by `assetID`
+    /// and reads the one group (`MySQLXInventoryData.cs` 206–238), and
+    /// PostgreSQL the same (`PGSQLXInventoryData.cs` 187–225). The reply carries
+    /// one number and this reads it.
+    ///
+    /// The request is the interpolation the connector writes at 672, term for
+    /// term and in its own order: `METHOD=GETASSETPERMISSIONS&PRINCIPAL=` the
+    /// principal and `&ASSET=` the asset, with no URL-encoding, because a
+    /// uuid's hex and hyphens are url-safe. The handler is
+    /// `HandleGetAssetPermissions` (`XInventoryInConnector.cs` 705–720), which
+    /// reads both keys with `UUID.TryParse` at 709 and 711 — a value that is not
+    /// uuid text is the zero UUID and not a refusal — and answers `RESULT` as
+    /// the number's text at 715.
+    ///
+    /// **No matching row answers 0**, and 0 is this method's answer for every
+    /// face the connector cannot read as a number. `SQLiteXInventoryData.cs` 232
+    /// initialises `perms` to 0 and ORs into it inside `while (reader.Read())` at
+    /// 234–237, so an empty result leaves that 0; the two aggregate arms do the
+    /// same (`MySQLXInventoryData.cs` 226–233, `PGSQLXInventoryData.cs`
+    /// 213–220); and the interface's own doc says it
+    /// (`IInventoryService.cs` 212–213, "The permissions or 0 if no such asset
+    /// is found in the user's inventory"). On the wire the connector answers 0
+    /// three ways — `RESULT` absent (678's `TryGetValue` false), `RESULT` not a
+    /// string (680's `is string`), and `RESULT` a string `int.TryParse` refuses
+    /// (682) — and all three are `Ok(0)` here and not an error. The third face
+    /// is the handler's own Failure document, `<RESULT>False</RESULT>`, which
+    /// `fixtures/inventory/service.json` records twice: the steps "permissions
+    /// with no asset" and "permissions with no principal", each a request missing
+    /// one of the two keys the handler requires. [`check_return`] is therefore
+    /// **not** applied, for the reason the connector's own comment at 674 gives:
+    /// "valid values for RESULT are \"false\" (in the case of request failure) or
+    /// an int", and [`check_return`] reads a `RESULT` that is not `true` as a
+    /// refusal, which would turn a permissions number into a failure.
+    ///
+    /// A number the connector parses as a negative `int` keeps its bits. The
+    /// column is a signed `integer` (`fixtures/db/postgres/schema.sql` 451) and
+    /// both callers of the connector cast the answer to a `uint` unchecked —
+    /// `(uint)perms` at `Scene.Inventory.cs` 810 and `InventoryAccessModule.cs`
+    /// 370 — so the two's-complement image is what the pin's own permission test
+    /// compares against `PermissionMask.Transfer | PermissionMask.Copy`. Answering
+    /// 0 instead would collide with the no-row face above and read as "no
+    /// permissions" where the pin reads every bit set. The parse is `i32` and not
+    /// wider, as the connector's `int.TryParse` is: a digit string past int32
+    /// refuses there and answers 0 at 687, where a wider parse would carry a
+    /// number the pin cannot hold.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`update_item`]'s and
+    /// [`move_items`]' do, and this is the tenth site: `GetAssetPermissions`
+    /// (669–688) catches nothing, `MakeRequest(string)` (705–711) catches nothing,
+    /// and `MakePostDicRequest` rethrows what it catches at 844–848. Neither
+    /// caller of the connector method catches either —
+    /// `Scene.CapsUpdateItemAsset`'s AnimationSet arm (`Scene.Inventory.cs`
+    /// 801–818, the call at 806, wired as `ItemUpdatedCall` at `BunchOfCaps.cs`
+    /// 156) and `InventoryAccessModule`'s (361–378, the call at 366) both run it
+    /// inside the lambda `AnimationSet.Validate` takes, and neither method has a
+    /// `try` — so a body the reader cannot parse **under a declared length** is
+    /// an `Err` here and not a 0. A reply that names no length never reaches the
+    /// reader: `post` answers the empty map at 757, `RESULT` is absent, and this
+    /// answers `Ok(0)`, which is the connector's own 687.
+    pub async fn get_asset_permissions(
+        &self,
+        owner: Uuid,
+        asset: Uuid,
+    ) -> Result<u32, InventoryError> {
+        let body = format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}");
+        let reply = self.post_raw_stream(&body).await?;
+        // `text_field` takes `Field::Str` and `Field::Uuid` and no other variant,
+        // as the connector's `retRes is string res` at 680 does, and the trim
+        // stands in for `int.TryParse`'s `NumberStyles.Integer`, which allows
+        // leading and trailing white. The parser hands an element's text over as
+        // `Field::Str` whatever it reads (`crates/ferroan-http/src/xml.rs`
+        // 700–705), so the captured `<RESULT>63</RESULT>` arrives as text and not
+        // as a number this would drop.
+        let permissions = text_field(&reply, "RESULT")
+            .and_then(|text| text.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+        Ok(permissions as u32)
+    }
+
     /// `CreateUserInventory` (`XInventoryServicesConnector.cs` 148-153): the
     /// raw query `MakeRequest` posts — `METHOD=CREATEUSERINVENTORY&PRINCIPAL=`
     /// and the principal, with no URL-encoding of a value that is a uuid — then
@@ -556,7 +641,7 @@ impl InventoryClient {
     /// pin discards except for the warning at 1692.
     ///
     /// The reply goes through [`Decode::Throwing`], because this is the first
-    /// call whose pin site catches nothing ([`Decode`] lists the nine): a body
+    /// call whose pin site catches nothing ([`Decode`] lists the ten): a body
     /// the reader cannot parse throws inside the connector and reaches
     /// `Scene.MoveInventoryItem`, so 1691 exits and the read-backs at 1694
     /// never run. An empty map would read as `RESULT False` through
@@ -669,32 +754,34 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the nine [`post_raw_stream`] names: the reply is decoded
+    /// Every call but the ten [`post_raw_stream`] names: the reply is decoded
     /// as the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
     /// cannot parse answers the empty map and [`check_return`] reads it as a
-    /// refusal. See [`Decode`] for which sites that matches. The nine are named
-    /// there and not re-listed here: this line named five, and the four Q912
-    /// FIX 2 added — [`folder_for_type`], [`root_folder`], [`add_item`] and
-    /// [`update_item`] — left it short.
+    /// refusal. See [`Decode`] for which sites that matches. The ten are named
+    /// there and not re-listed here: this line named five, the four Q912 FIX 2
+    /// added — [`folder_for_type`], [`root_folder`], [`add_item`] and
+    /// [`update_item`] — and [`get_asset_permissions`] (Q931) left it short twice.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The nine requests whose pin site catches nothing — [`move_items`] and
+    /// The ten requests whose pin site catches nothing — [`move_items`] and
     /// [`delete_folders`] (Q854, Q855), [`update_folder`] and [`purge_folder`]
     /// (Q911), [`move_folder`] (Q911, on the reading finding 4 made: the port
     /// gave it the decoder beside it, and one malformed reply moved every folder
-    /// in the packet), and [`folder_for_type`], [`root_folder`],
-    /// [`add_item`] and [`update_item`] (Q912 FIX 2) — which keep a body the
-    /// reader cannot parse as a failure instead of as a refusal. Q912 FIX 2
-    /// added its four: each names a connector method with no `try` in it, and
-    /// each is reached from a scene method with no `try` in it either, so the
-    /// throw the pin lets escape ends the packet rather than reading as one
-    /// block's refusal. [`move_folder`] is the same shape and was reached the
-    /// same way: `MoveFolder` (368–373) catches nothing,
+    /// in the packet), [`folder_for_type`], [`root_folder`], [`add_item`] and
+    /// [`update_item`] (Q912 FIX 2), and [`get_asset_permissions`] (Q931) —
+    /// which keep a body the reader cannot parse as a failure instead of as a
+    /// refusal. Q912 FIX 2 added its four: each names a connector method with no
+    /// `try` in it, and each is reached from a scene method with no `try` in it
+    /// either, so the throw the pin lets escape ends the packet rather than
+    /// reading as one block's refusal. [`move_folder`] is the same shape and was
+    /// reached the same way: `MoveFolder` (368–373) catches nothing,
     /// `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs` 681–696) catches
     /// nothing over it, and the raise loop at `LLClientView.cs` 10404–10408
-    /// carries no `try` either.
+    /// carries no `try` either. [`get_asset_permissions`] is the same shape over
+    /// a read rather than a write: `GetAssetPermissions` (669–688) catches
+    /// nothing, and neither do the two AnimationSet arms that call it.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -820,6 +907,23 @@ impl InventoryClient {
 /// `false` is still 688's warning and the walk still carries on: the two answers
 /// are two because the pin's are, and the fold this removes is the one that made
 /// an undecodable document look like the second.
+///
+/// Q931 read the tenth, and it is a read rather than a write.
+/// `XInventoryServicesConnector.GetAssetPermissions` (669–688) catches nothing,
+/// `MakeRequest(string)` (705–711) catches nothing and `MakePostDicRequest`
+/// rethrows at 847, and neither AnimationSet arm that calls it catches anything:
+/// `Scene.CapsUpdateItemAsset` (743–860, wired as `ItemUpdatedCall` at
+/// `BunchOfCaps.cs` 156) runs the call at 806 inside the lambda
+/// `AnimationSet.Validate` takes at 804 with no `try` over the method, and
+/// `InventoryAccessModule.CapsUpdateInventoryItemAsset` does the same at 366. So
+/// an undecodable body under a declared length is an `Err` and not a 0. What the
+/// two answers cost differs from the writes above and is worth stating: 0 is this
+/// verb's *no matching row* answer (`SQLiteXInventoryData.cs` 232) as well as its
+/// unreadable-`RESULT` answer (687), so folding a throw into 0 would tell the
+/// caller an asset it holds is an asset it holds no permissions on — and both
+/// callers compare that against `PermissionMask.Transfer | PermissionMask.Copy`
+/// and refuse the upload (`Scene.Inventory.cs` 808–809,
+/// `InventoryAccessModule.cs` 368–369).
 ///
 /// The distinction those four carry is not a log line. `AddItem` answering
 /// `false` falls through to 625's fallback folder and a **second** add at 652, so
@@ -1402,24 +1506,25 @@ mod tests {
     }
 
     /// A loopback `xinventory` stub: every body posted to it is recorded, and
-    /// every reply is the `True` the pin's `CheckReturn` reads as success.
-    async fn stub_inventory_service() -> (std::sync::Arc<Mutex<Vec<String>>>, InventoryClient) {
+    /// every reply is `reply`.
+    async fn stub_inventory_with(
+        reply: String,
+    ) -> (std::sync::Arc<Mutex<Vec<String>>>, InventoryClient) {
         let recorded: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
         let service = axum::Router::new().route(
             "/xinventory",
             axum::routing::post({
                 let recorded = std::sync::Arc::clone(&recorded);
+                let reply = reply.clone();
                 move |body: String| {
                     let recorded = std::sync::Arc::clone(&recorded);
+                    let reply = reply.clone();
                     async move {
                         recorded
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner())
                             .push(body);
-                        (
-                            axum::http::StatusCode::OK,
-                            "<ServerResponse><RESULT>True</RESULT></ServerResponse>",
-                        )
+                        (axum::http::StatusCode::OK, reply)
                     }
                 }
             }),
@@ -1433,6 +1538,12 @@ mod tests {
             .unwrap();
         let client = InventoryClient::new(&base, http).expect("the stub names an endpoint");
         (recorded, client)
+    }
+
+    /// The same stub with the `True` the pin's `CheckReturn` reads as success.
+    async fn stub_inventory_service() -> (std::sync::Arc<Mutex<Vec<String>>>, InventoryClient) {
+        stub_inventory_with("<ServerResponse><RESULT>True</RESULT></ServerResponse>".to_owned())
+            .await
     }
 
     /// `UpdateFolder`'s body over a real socket: the name's space, `&`, `=` and
@@ -1553,6 +1664,388 @@ mod tests {
             row["built"].as_str(),
             Some("a"),
             "the recording's bare key, which this body must not be"
+        );
+    }
+
+    /// `fixtures/inventory/service.json`, the pin's handler answering over
+    /// SQLite: the capture every `GETASSETPERMISSIONS` test below reads its
+    /// bytes from.
+    ///
+    /// `cargo xtask inventory service-generate` records it by driving
+    /// `tools/inventory-oracle` against
+    /// `Source/OpenSim.Server.Handlers/Inventory/XInventoryInConnector.cs` at
+    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and
+    /// `cargo xtask inventory service-verify` replays it against the Rust
+    /// handler. The pin is asserted here and not left to the xtask, so a fixture
+    /// re-recorded at another revision cannot feed these tests unnoticed.
+    fn inventory_service_fixture() -> &'static serde_json::Value {
+        static FIXTURE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/inventory/service.json");
+            let value: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&path).expect("the inventory service fixture"),
+            )
+            .expect("the inventory service fixture parses");
+            assert_eq!(
+                value["pin"].as_str(),
+                Some(ferroan_diag::TRANQUILLITY_PIN),
+                "{} was recorded at another pin",
+                path.display()
+            );
+            value
+        })
+    }
+
+    /// One recorded step, by the label `tools/inventory-oracle/Service.cs`'s
+    /// `post(...)` gave it.
+    fn recorded_step(label: &str) -> serde_json::Value {
+        inventory_service_fixture()["steps"]
+            .as_array()
+            .expect("the fixture's steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("the fixture has no step labelled {label:?}"))
+            .clone()
+    }
+
+    /// The bytes one recorded step's reply carries, unhexed. Nothing below
+    /// transcribes a reply: the stub serves these.
+    fn recorded_reply(label: &str) -> String {
+        let hex = recorded_step(label)["reply"]
+            .as_str()
+            .expect("the step's reply")
+            .to_owned();
+        assert!(
+            hex.len().is_multiple_of(2),
+            "the recorded reply is not whole hex bytes: {hex}"
+        );
+        let bytes = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("a hex pair"), 16)
+                    .expect("a hex pair")
+            })
+            .collect::<Vec<u8>>();
+        String::from_utf8(bytes).expect("the recorded reply is text")
+    }
+
+    /// The permissions the pin's own statement answers for one principal and
+    /// asset, computed here from the recording's rows and never written down.
+    ///
+    /// The predicate is `SQLiteXInventoryData.cs` 225's `where avatarID =
+    /// :PrincipalID and assetID = :AssetID`; the accumulation is 232–237's
+    /// `int perms = 0;` then `while (reader.Read()) perms |=
+    /// Convert.ToInt32(reader["inventoryCurrentPermissions"])`, so an empty set
+    /// leaves the 0 and the count returned beside it witnesses how many rows the
+    /// loop ran over. The rows are the fixture's seed snapshot — step 45,
+    /// "seed the NULL creatorID item", the last of the seed steps and the only
+    /// one carrying a table before the five permission steps at 173–177, so it
+    /// is the state those reads ran against.
+    fn recorded_permissions(owner: &Uuid, asset: &Uuid) -> (usize, i32) {
+        let rows = inventory_service_fixture()["steps"]
+            .as_array()
+            .expect("the fixture's steps")
+            .iter()
+            .find_map(|step| step["table"]["items"].as_array().cloned())
+            .expect("the fixture's seed snapshot");
+        let owner = owner.to_string();
+        let asset = asset.to_string();
+        let mut matched = 0;
+        let mut permissions = 0i32;
+        for row in rows {
+            let cell = |key: &str| row[key].as_str().unwrap_or_default();
+            if cell("avatarID") != owner || cell("assetID") != asset {
+                continue;
+            }
+            matched += 1;
+            permissions |= cell("inventoryCurrentPermissions")
+                .parse::<i32>()
+                .expect("a seeded permission is an integer");
+        }
+        (matched, permissions)
+    }
+
+    /// Agent A and the two assets the capture's permission steps name, from
+    /// `tools/inventory-oracle/Service.cs` 45, 86 and 87.
+    const AGENT_A: &str = "11111111-1111-4111-8111-111111111111";
+    /// The asset the capture seeds two permission rows for: `PermLow` at 26 and
+    /// `PermHigh` at 37 (`tools/inventory-oracle/Service.cs` 1076–1077).
+    const PERM_ASSET: &str = "99999999-9999-4999-8999-999999999999";
+    /// The asset every other seeded item of Agent A falls back to
+    /// (`tools/inventory-oracle/Service.cs` 1821, `asset ?? CreatorUuid`).
+    const FALLBACK_ASSET: &str = "2a4880b6-b7a3-690a-2049-bfbe38eafb9f";
+
+    /// `GETASSETPERMISSIONS` over a real socket, both halves of the exchange
+    /// taken from the capture: the multi-row OR.
+    ///
+    /// Agent A holds two rows for [`PERM_ASSET`] at `inventoryCurrentPermissions`
+    /// 26 and 37, and the pin's statement ORs them
+    /// (`SQLiteXInventoryData.cs` 225–237), which is 63. Neither half is
+    /// transcribed: the body this asserts is the step "permissions of A's
+    /// asset"'s own `body`, the reply the stub serves is that step's own `reply`
+    /// unhexed, and the 63 is [`recorded_permissions`]' OR over the recording's
+    /// own two rows under the pin's own predicate.
+    ///
+    /// The mutations this reddens are the verb and the terms. `ASSET` for
+    /// `ASSETID`, the two terms exchanged, or the principal and the asset
+    /// exchanged each write a body no recorded step carries; reading the reply
+    /// through [`check_return`] instead of as a number answers `false` for it,
+    /// because `RESULT` here is `63` and not `True`.
+    #[tokio::test]
+    async fn the_asset_permissions_read_replays_the_captured_multi_row_or() {
+        const LABEL: &str = "permissions of A's asset";
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::parse_str(PERM_ASSET).expect("the capture's asset");
+
+        let step = recorded_step(LABEL);
+        assert_eq!(
+            step["body"].as_str(),
+            Some(format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}").as_str()),
+            "the pair this test sends is not the pair the capture carries"
+        );
+        let (rows, permissions) = recorded_permissions(&owner, &asset);
+        assert_eq!(rows, 2, "the capture seeds two rows for this asset");
+        assert_eq!(permissions, 63, "26 | 37, the two rows the capture seeds");
+
+        let (recorded, client) = stub_inventory_with(recorded_reply(LABEL)).await;
+        assert_eq!(
+            client
+                .get_asset_permissions(owner, asset)
+                .await
+                .expect("the stub answers"),
+            permissions as u32,
+            "the capture's reply, read as the capture's rows OR to"
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            step["body"].as_str().expect("the step's body"),
+            "the pin's three terms in its own order, unencoded"
+        );
+    }
+
+    /// The single row's own value, from the capture's second answer.
+    ///
+    /// The capture holds no asset with exactly one matching row, and this is the
+    /// closest witness it has: ten of Agent A's rows fall back to
+    /// [`FALLBACK_ASSET`], nine of them at `inventoryCurrentPermissions` 0 and
+    /// one — `Wave`, seeded at 1
+    /// (`tools/inventory-oracle/Service.cs` 1069) — so `perms |=` over the loop
+    /// leaves that one row's own value, which is what one iteration over a single
+    /// row leaves. [`recorded_permissions`] counts the ten and ORs them to 1, and
+    /// the step's recorded reply is `<RESULT>1</RESULT>`.
+    ///
+    /// The step's own label reads "permissions of an asset A has none of", which
+    /// the recording's rows contradict — ten rows match and the answer is 1, not
+    /// 0. The test does not rely on the label beyond finding the step, and the
+    /// mislabel is reported rather than fixed here: it belongs to
+    /// `tools/inventory-oracle/Service.cs` 1371.
+    #[tokio::test]
+    async fn a_single_row_answers_its_own_permissions() {
+        const LABEL: &str = "permissions of an asset A has none of";
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::parse_str(FALLBACK_ASSET).expect("the capture's fallback asset");
+
+        let (rows, permissions) = recorded_permissions(&owner, &asset);
+        assert_eq!(rows, 10, "the capture seeds ten rows for this asset");
+        assert_eq!(permissions, 1, "nine zeros and `Wave` at 1");
+        assert!(
+            recorded_reply(LABEL).contains("<RESULT>1</RESULT>"),
+            "the capture's answer is not the row's own value"
+        );
+
+        let (recorded, client) = stub_inventory_with(recorded_reply(LABEL)).await;
+        assert_eq!(
+            client
+                .get_asset_permissions(owner, asset)
+                .await
+                .expect("the stub answers"),
+            1,
+            "one row's permissions, which the OR of the set cannot raise"
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}"),
+            "the pin's three terms in its own order"
+        );
+    }
+
+    /// No matching row answers 0, and 0 is not a failure.
+    ///
+    /// The capture's third answer is the step "permissions with a bad asset",
+    /// whose `ASSET=not-a-uuid` the handler's `UUID.TryParse` at
+    /// `XInventoryInConnector.cs` 711 turns into the zero UUID; no row of Agent
+    /// A carries that asset, so the statement matches nothing and
+    /// `SQLiteXInventoryData.cs` 232's `int perms = 0` stands through the loop at
+    /// 234–237. [`recorded_permissions`] counts the zero rows and answers 0 with
+    /// them. This test sends the zero UUID the handler resolves to and is served
+    /// that step's recorded reply.
+    ///
+    /// The mutation this reddens is folding an unreadable or empty result into an
+    /// error: 0 is the pin's answer here and an `Err` would tell a caller the
+    /// service failed where it answered.
+    #[tokio::test]
+    async fn no_matching_row_answers_zero() {
+        const LABEL: &str = "permissions with a bad asset";
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::nil();
+
+        let (rows, permissions) = recorded_permissions(&owner, &asset);
+        assert_eq!(rows, 0, "the capture seeds no row under the zero UUID");
+        assert_eq!(
+            permissions, 0,
+            "232's initialiser, which the loop never touches"
+        );
+
+        let (recorded, client) = stub_inventory_with(recorded_reply(LABEL)).await;
+        assert_eq!(
+            client
+                .get_asset_permissions(owner, asset)
+                .await
+                .expect("an empty result is an answer and not a failure"),
+            0
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}"),
+            "the pin's three terms in its own order"
+        );
+    }
+
+    /// A `RESULT` that is not a number is 0 and not an error, and the capture
+    /// holds the document that proves it: the handler's own Failure
+    /// answer, `<RESULT>False</RESULT>`, recorded twice at the steps
+    /// "permissions with no asset" and "permissions with no principal" — each a
+    /// request missing one of the two keys `HandleGetAssetPermissions`
+    /// (`XInventoryInConnector.cs` 705–720) requires, which throws on
+    /// `request["PRINCIPAL"]` at 709 and is caught by the dispatcher at 175–178
+    /// and answered `FailureResult()`.
+    ///
+    /// This is the step [`check_return`] must not be applied to. The connector's
+    /// own comment at `XInventoryServicesConnector.cs` 674 says why — "valid
+    /// values for RESULT are \"false\" (in the case of request failure) or an
+    /// int" — and 682's `int.TryParse` refusing `False` falls through to 687's
+    /// `return 0`. A port that gated on [`check_return`] would read `False` as a
+    /// refusal and answer something other than 0; a port that made an
+    /// unparseable `RESULT` an error would answer `Err` where the pin answers 0.
+    #[tokio::test]
+    async fn a_result_that_is_not_a_number_answers_zero() {
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::parse_str(PERM_ASSET).expect("the capture's asset");
+        let refusal = recorded_reply("permissions with no asset");
+        assert!(
+            refusal.contains("<RESULT>False</RESULT>"),
+            "the capture's failure document: {refusal}"
+        );
+        // The two recorded refusals are the same document, so one serves both
+        // bodies the handler can be missing a key for.
+        assert_eq!(
+            refusal,
+            recorded_reply("permissions with no principal"),
+            "the capture answers both missing keys the same way"
+        );
+
+        let (recorded, client) = stub_inventory_with(refusal).await;
+        assert_eq!(
+            client
+                .get_asset_permissions(owner, asset)
+                .await
+                .expect("False is the pin's 0 and not a failure"),
+            0
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}"),
+            "the verb and the two terms, whatever the service answers"
+        );
+    }
+
+    /// A `RESULT` the connector parses as a negative `int` keeps its bits.
+    ///
+    /// The column is a signed `integer` (`fixtures/db/postgres/schema.sql` 451)
+    /// and both callers of the connector cast the answer to a `uint` unchecked —
+    /// `(uint)perms` at `Scene.Inventory.cs` 810 and `InventoryAccessModule.cs`
+    /// 370 — so the pin's own permission test compares the two's-complement
+    /// image against `PermissionMask.Transfer | PermissionMask.Copy`. Answering 0
+    /// instead would collide with the no-row answer and read as "no permissions"
+    /// where the pin reads every bit set, which is the one direction this cast
+    /// cannot be wrong in the other.
+    ///
+    /// The digits are not the capture's: no recorded row carries a negative
+    /// cell, and this document is the capture's own shape with a negative
+    /// `RESULT`. What is captured is that the handler writes the number's text
+    /// (`XInventoryInConnector.cs` 715, `perms.ToString()`), sign included.
+    #[tokio::test]
+    async fn a_negative_result_keeps_its_bits() {
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::parse_str(PERM_ASSET).expect("the capture's asset");
+        let (_, client) = stub_inventory_with(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>-1</RESULT></ServerResponse>"
+                .to_owned(),
+        )
+        .await;
+
+        assert_eq!(
+            client
+                .get_asset_permissions(owner, asset)
+                .await
+                .expect("the stub answers"),
+            u32::MAX,
+            "the pin's `(uint)(-1)`, not the 0 an unreadable result answers"
+        );
+    }
+
+    /// A body the reader cannot parse under a declared length is an error and not
+    /// a 0 — the [`Decode::Throwing`] this read takes, and the tenth site
+    /// [`Decode`] names.
+    ///
+    /// `XInventoryServicesConnector.GetAssetPermissions` (669–688) catches
+    /// nothing, `MakeRequest(string)` (705–711) catches nothing and
+    /// `MakePostDicRequest` rethrows what it catches at 844–848, and neither
+    /// AnimationSet arm that calls it has a `try` — `Scene.CapsUpdateItemAsset`
+    /// (743–860) at 806 and `InventoryAccessModule` at 366. So the exception
+    /// escapes and 0 is not what the caller gets.
+    ///
+    /// The document is a mismatched end tag, which `crates/ferroan-http`'s reader
+    /// refuses as `Fail::Bad` (`xml.rs` 871–887's `expect_end`) and the stream
+    /// overload answers as an error (`xml.rs` 112–118) where the string overload
+    /// would answer the empty map. An empty map here would read as no `RESULT`
+    /// and answer `Ok(0)` — the no-row answer — for a service that said nothing
+    /// readable at all.
+    #[tokio::test]
+    async fn an_undecodable_reply_is_a_failure_and_not_a_zero() {
+        let owner = Uuid::parse_str(AGENT_A).expect("the capture's agent");
+        let asset = Uuid::parse_str(PERM_ASSET).expect("the capture's asset");
+        let (recorded, client) =
+            stub_inventory_with("<ServerResponse><RESULT>63</ServerResponse>".to_owned()).await;
+
+        assert!(
+            matches!(
+                client.get_asset_permissions(owner, asset).await,
+                Err(InventoryError::Reply)
+            ),
+            "a body the reader cannot parse is a failure"
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "the request still went out once");
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETASSETPERMISSIONS&PRINCIPAL={owner}&ASSET={asset}"),
+            "the body is unchanged by what the service answers"
         );
     }
 }
