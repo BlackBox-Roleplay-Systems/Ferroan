@@ -869,6 +869,26 @@ pub(super) async fn dispatch_circuits(
                     update,
                 );
             }
+            // Q927: the (175) `AvatarInterestsUpdate`, the write the viewer's
+            // interests tab raises, and the arm beside the (174) above for the
+            // reason that arm gives: 429 and 430 are two of the three subscriptions
+            // `OnNewClient` makes together at 428-430, so a region that answers one
+            // answers the other, and `HandleAvatarInterestsUpdate` (12416-12425)
+            // reads the packet's five fields and invokes
+            // `UserProfileModule.AvatarInterestsUpdate` (1595-1627) on the same
+            // client. The subject is again never a packet field — 1603 writes
+            // `remoteClient.AgentId` — so `agent` is both the writer and the avatar
+            // the refresh at 1626 asks about.
+            if let SceneCall::AvatarInterestsUpdate(update) = call {
+                if !profiles.subscribed() {
+                    return SceneAnswer::Ready(Ok(SceneReply::Missing));
+                }
+                return avatar_properties::avatar_interests_update(
+                    avatar_services.clone(),
+                    agent,
+                    update,
+                );
+            }
             // Q921: the (43) `ClassifiedInfoRequest`, the second of the two viewer
             // paths this row owes and the one whose subject is a classified rather
             // than an avatar. `LLClientView.HandleClassifiedInfoRequest`

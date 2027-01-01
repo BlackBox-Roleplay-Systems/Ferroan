@@ -5564,6 +5564,434 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    use ferroan_protocol::msgs::AvatarInterestsUpdate;
+
+    /// The profile service for Q927's (175): one route answering the two method
+    /// names its handler reaches and recording the whole request body, as
+    /// [`profile_write_stub`] does for Q861's four writes and [`profile_stub`] does
+    /// for Q921's (169). A call whose `Language` is `doomed` gets that capture's
+    /// `-32604` row instead, which is the failure leg's service; every other method
+    /// is refused as both of those refuse them.
+    ///
+    /// It is a third stub and not a branch added to either of the two above because
+    /// the discriminator has to be a field the (175) carries. The four writes have
+    /// an id in their params to refuse on and the (175) has none — 1603 writes the
+    /// circuit's own agent — so the refusal keys on `Language`, which is 1595's own
+    /// `languages` argument and the one cell whose packet field and posted member
+    /// differ in name. Changing [`profile_write_stub`]'s signature to carry a second
+    /// kind of doomed value would put Q861's two wire tests in this diff.
+    ///
+    /// `pages` counts the fetches it has answered and every answer after the first
+    /// carries a different `AboutText`. The counter is what makes the flush at
+    /// 1618-1625 a witness on the wire and not an assertion about a cache no packet
+    /// can see: the test seeds the entry with a (169) first, so a handler that
+    /// wrote and did not flush answers the refresh from the entry and shows the
+    /// viewer the page it had **before** it edited, and one that did flush misses at
+    /// 1662 and shows the page after. [`editing_profile_stub`] wants the same pair of
+    /// answers for a reason of its own and parks the first read to get them; here the
+    /// two reads are separated by a packet and not by a channel, so a counter is
+    /// enough and no test has to wait on one.
+    async fn interests_profile_stub(
+        doomed: &'static str,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Server,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let pages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&pages);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                let counted = Arc::clone(&counted);
+                async move {
+                    let answer = interests_answer(&body, &recorded, doomed, &counted);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, pages, Server(serve))
+    }
+
+    /// One answer for the (175)'s two method names, each built out of the request
+    /// the service was sent and in the envelope `fixtures/profiles/service.json`
+    /// captured from the pin's own connector.
+    fn interests_answer(
+        body: &str,
+        calls: &Mutex<Vec<String>>,
+        doomed: &str,
+        pages: &std::sync::atomic::AtomicUsize,
+    ) -> String {
+        calls.lock().expect("the calls").push(body.to_owned());
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default();
+        let params = &request["params"];
+        match method {
+            // 1611's method, and the capture's own step: its reply is the six
+            // members posted back, so `request_members_to` applies the map over a
+            // clone that already carries them and 1611's discarded `Param` is the
+            // same object either way. The member set is the capture's and not a list
+            // this stub chose, so a seventh member going out shows here as a member
+            // the reply does not carry back.
+            "avatar_interests_update" => {
+                if params["Language"].as_str().unwrap_or_default() == doomed {
+                    // The capture's failure row verbatim, and the same one
+                    // `profile_write_answer` answers a doomed classified with:
+                    // `JsonRpcRequestManager.cs` 106-111 turns an `error` member
+                    // into the `false` 1611 alerts on.
+                    json!({
+                        "id": "1",
+                        "jsonrpc": "2.0",
+                        "error": {"code": -32604, "message": "data error removing record"},
+                    })
+                    .to_string()
+                } else {
+                    let mut result = serde_json::Map::new();
+                    for member in [
+                        "UserId",
+                        "WantToMask",
+                        "WantToText",
+                        "SkillsMask",
+                        "SkillsText",
+                        "Language",
+                    ] {
+                        if let Some(value) = params.get(member) {
+                            result.insert(member.to_owned(), value.clone());
+                        }
+                    }
+                    json!({"id": "1", "jsonrpc": "2.0", "result": Value::Object(result)})
+                        .to_string()
+                }
+            }
+            // 1626's refresh, which is 146-147's method and the same page
+            // [`profile_answer`] builds for a (169). Every value is built from the id
+            // the request named and not from a table this stub chose, on that
+            // function's rule, so a reply carrying another avatar's cells fails
+            // below — and here the id is the asker's own, because 1626 asks about
+            // `remoteClient.AgentId` and not about an avatar the packet named.
+            //
+            // `AboutText` is the one cell that differs between the first answer and
+            // every answer after it, and it is read for below; the other thirteen are
+            // the same in both, so a stale page cannot hide behind one of them.
+            "avatar_properties_request" => {
+                let target = params["UserId"]
+                    .as_str()
+                    .and_then(|text| text.parse::<Uuid>().ok())
+                    .unwrap_or(Uuid::nil());
+                let tag = target.to_string()[34..].to_owned();
+                let shifted =
+                    |by: u128| (Uuid::from_u128(target.as_u128().wrapping_add(by))).to_string();
+                let served = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let edited = if served == 0 { "" } else { "2" };
+                json!({
+                    "id": "1",
+                    "jsonrpc": "2.0",
+                    "result": {
+                        "UserId": target.to_string(),
+                        "PartnerId": "00000000-0000-4000-8000-000000000000",
+                        "PublishProfile": true,
+                        "PublishMature": false,
+                        "WebUrl": format!("http://profile.invalid/{tag}"),
+                        "WantToMask": 7,
+                        "WantToText": format!("want-{tag}"),
+                        "SkillsMask": 9,
+                        "SkillsText": format!("skills-{tag}"),
+                        "Language": format!("en-{tag}"),
+                        "ImageId": shifted(1),
+                        "AboutText": format!("about{edited}-{tag}"),
+                        "FirstLifeImageId": shifted(3),
+                        "FirstLifeText": format!("fl-{tag}"),
+                    }
+                })
+                .to_string()
+            }
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (175), with the viewer's own id and session the circuit's packet check
+    /// matches and the five `PropertiesData` cells a viewer writes behind it, every
+    /// text NUL-terminated the way `Utils.StringToBytes` leaves it.
+    ///
+    /// The packet carries no target and cannot carry one that means anything:
+    /// `HandleAvatarInterestsUpdate` (12416-12425) reads no id off the wire and 1603
+    /// writes `remoteClient.AgentId`, so the subject is the circuit's own agent and
+    /// `valid_packet_ids`' same-agent check is what makes another avatar's
+    /// impossible on this circuit. That is the difference from Q861's (177), whose
+    /// `Data.TargetID` is a field the handler passes on.
+    fn interests_update(
+        owner: &CircuitExpect,
+        want_to_mask: u32,
+        want_to_text: &str,
+        skills_mask: u32,
+        skills_text: &str,
+        language: &str,
+    ) -> AvatarInterestsUpdate {
+        let mut message = AvatarInterestsUpdate::default();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        message.properties_data.want_to_mask = want_to_mask;
+        message.properties_data.want_to_text = terminated(want_to_text);
+        message.properties_data.skills_mask = skills_mask;
+        message.properties_data.skills_text = terminated(skills_text);
+        message.properties_data.languages_text = terminated(language);
+        message
+    }
+
+    /// Q927's (175) `AvatarInterestsUpdate` on the production route, end to end: a
+    /// packet on a seated viewer's circuit, the circuit's packet arm for
+    /// `AvatarInterestsUpdate::ID`, the login-scene closure `dispatch_circuits`
+    /// installs, its `circuit_dispatch` arm for that call, the `avatar_properties`
+    /// handler, the service `[UserProfiles] ProfileServiceURL` names, and what the
+    /// answer leaves — the (171) and the (172) of the (169) 1626 re-enters on the
+    /// asker's own id.
+    ///
+    /// [`four_profile_write_packets_travel_the_production_route_to_the_service_and_back`]
+    /// covers the chain for Q861's four writes and cannot cover this one: those four
+    /// answer **nothing** on success, so the witness for each is a quiet window and
+    /// the request body. This write answers with a page, because 1626 ends in
+    /// `RequestAvatarProperties` and the viewer's interests tab is redrawn from the
+    /// (172) that comes back.
+    ///
+    /// The first leg exists to make the second one's flush witnessable. A (169) for
+    /// the asker's own id settles the cache entry 1626 will ask about, so the entry
+    /// 1662 would find is there when the (175) arrives: a handler that wrote and did
+    /// **not** run 1618-1625 answers the refresh from that entry and shows the viewer
+    /// the page it had before it edited, while the handler the pin describes misses
+    /// and shows the page after. Without the first leg the second leg's (171) is the
+    /// service's answer whichever way the flush went, and the assertion below would
+    /// pass on a handler with no flush in it at all — the entry would simply have
+    /// been absent. `profile_writes.rs`'s `a175` witnesses the same flush through the
+    /// entry no longer holding a seeded text; this witnesses it through a packet.
+    ///
+    /// The last leg is the refusal, and it is the one place the two handlers' alerts
+    /// differ on the wire: 1613's text is "Error updating interests" and not 1771's
+    /// "Error updating properties", and both are non-modal, so the (135) carries the
+    /// slash 643's `!modal` branch prepends. It also witnesses that a failed write
+    /// raises **no** refresh — one call at the service and not two — which is the
+    /// other half of 1614's `return`.
+    #[tokio::test]
+    async fn a_175_interests_update_travels_the_production_route_to_the_service_and_back() {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+
+        let (addr, bodies, _pages, _serve) = interests_profile_stub("doomed").await;
+        let (accounts, _account_calls, account_serve) = account_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 [UserAccountService]\nUserAccountServerURI=http://{accounts}\n"
+            ),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+        let tag = owner.agent_id.to_string()[34..].to_owned();
+
+        // The page as it stood before the edit: a (169) for the asker's own id,
+        // which is what 1626 asks about, so the entry 171 writes is the one 1662
+        // finds if the flush does not run. The reader's three returns before the
+        // cache are the null id at 1631-1636, `MR_OPEN_SIM` at 1638-1646 and the
+        // NPC presence at 1647-1655, and a viewer asking about itself takes none of
+        // them, so this is 1660's miss, 1692's new entry and 1700's push.
+        properties_request(&socket, &owner, owner.agent_id, 3).await;
+        let (raw_before, raw_before_interests, _) = reply_pair(&socket).await;
+        let before_packet = parse_packet(&raw_before).expect("the (169)'s (171) arrived");
+        let before_interests_packet =
+            parse_packet(&raw_before_interests).expect("the (169)'s (172) arrived");
+        let before: AvatarPropertiesReply = before_packet.decode().expect("and it decodes");
+        assert_eq!(
+            field_str(&before.properties_data.about_text),
+            format!("about-{tag}"),
+            "the page the entry holds when the (175) arrives, 3387 over the \
+             service's first answer"
+        );
+
+        // The (175) itself, carrying the five cells
+        // `fixtures/profiles/service.json`'s "avatar_interests_update" step
+        // carries, so the body the service records is the body the pin's own service
+        // received and the pair below is the page that capture's reply describes.
+        send(
+            &socket,
+            &interests_update(&owner, 7, "new want", 11, "new skills", "fr"),
+            4,
+        )
+        .await;
+
+        // The pair 1626's refresh raises, and `reply_pair_past_resends` and not
+        // `reply_pair`: the socket acknowledges nothing, so the circuit is still
+        // retransmitting the pair above when this one goes out, and a resend of it
+        // carries one of the two sequences recorded here.
+        let (raw_after, raw_after_interests, properties_first) = reply_pair_past_resends(
+            &socket,
+            &[before_packet.sequence, before_interests_packet.sequence],
+        )
+        .await;
+        assert!(
+            properties_first,
+            "the (172) reached the viewer before the (171), which is not the pin's \
+             order — `UserProfileModule.cs` 181 sends the properties and 184 the \
+             interests"
+        );
+
+        // The (171) of the refreshed page. `about2-` is the service's **second**
+        // answer, and the only way the viewer can be shown it is if 1618-1625 took
+        // `props` out of the entry: 1662's `uce.props is not null` would still be
+        // true over the entry the (169) above wrote, 1683's `else` would not run,
+        // and the page the viewer had before it edited is the page it would get.
+        let after: AvatarPropertiesReply = parse_packet(&raw_after)
+            .expect("the (171) the refresh raised arrived")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(after.agent_data.agent_id, owner.agent_id, "3385");
+        assert_eq!(
+            after.agent_data.avatar_id, owner.agent_id,
+            "3386 over 1626's `remoteClient.AgentId`: the viewer is shown its own \
+             page and not another avatar's, which is the one id this packet has no \
+             field to carry wrong"
+        );
+        assert_eq!(
+            field_str(&after.properties_data.about_text),
+            format!("about2-{tag}"),
+            "3387 over the service's answer **after** the flush: the entry the (169) \
+             above wrote is gone, so 1683's `else` fetched again"
+        );
+
+        // The (172), against 13426-13433. These five cells are the ones the viewer's
+        // interests tab is drawn from, and every one of them travelled from a field
+        // of the (175) through 1601-1609's model, the service, the cache and 1626's
+        // refresh into a packet.
+        let interests: AvatarInterestsReply = parse_packet(&raw_after_interests)
+            .expect("the (172) the refresh raised arrived")
+            .decode()
+            .expect("and it decodes");
+        assert_eq!(interests.agent_data.agent_id, owner.agent_id, "13426");
+        assert_eq!(interests.agent_data.avatar_id, owner.agent_id, "13427");
+        assert_eq!(interests.properties_data.want_to_mask, 7, "13429");
+        assert_eq!(interests.properties_data.skills_mask, 9, "13431");
+        assert_eq!(
+            field_str(&interests.properties_data.want_to_text),
+            format!("want-{tag}"),
+            "13430 over the service's `WantToText`, which is the page's and not the \
+             one the viewer just wrote: 1611's answer is discarded at 1611"
+        );
+        assert_eq!(
+            field_str(&interests.properties_data.skills_text),
+            format!("skills-{tag}"),
+            "13432 over the service's `SkillsText`"
+        );
+        assert_eq!(
+            field_str(&interests.properties_data.languages_text),
+            format!("en-{tag}"),
+            "13433 over the service's `Language`, which is 1595's `languages`"
+        );
+
+        // What the service saw: the (169) that seeded the entry, 1611's write and
+        // then 149's fetch, in that order. The write's whole member set is asserted
+        // as one map and not one member at a time, so a seventh — a `WebUrl` the
+        // (174)'s cut would have written, or one of the eight cells 1601-1609 does
+        // not copy — reddens here and not only in the unit test.
+        let seen: Vec<Value> = bodies
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        let methods: Vec<&str> = seen
+            .iter()
+            .map(|body| body["method"].as_str().expect("a method"))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "avatar_properties_request",
+                "avatar_interests_update",
+                "avatar_properties_request",
+            ],
+            "the seeding (169), then 1611's write, then 1626's refresh on the \
+             asker's own id: three calls and no fourth"
+        );
+        assert_eq!(
+            seen[1]["params"],
+            json!({
+                "UserId": owner.agent_id.to_string(),
+                "WantToMask": 7,
+                "WantToText": "new want",
+                "SkillsMask": 11,
+                "SkillsText": "new skills",
+                "Language": "fr",
+            }),
+            "1601-1609's six cells: the circuit's agent as `UserId`, the packet's \
+             five as the rest, and none of the (174)'s eight — the capture's \
+             \"avatar_interests_update\" step posts exactly these members"
+        );
+
+        // The refusal. 1611's `false` is 1613's alert and 1614's `return`, so the
+        // viewer hears one non-modal blue box and the service sees one call and not
+        // two: no refresh ran, and the page the viewer had is the page it keeps.
+        send(
+            &socket,
+            &interests_update(&owner, 7, "new want", 11, "new skills", "doomed"),
+            5,
+        )
+        .await;
+        let alerts = alert_datagrams(&socket, 1).await;
+        assert_eq!(alerts.len(), 1, "1613 raises one alert");
+        assert_eq!(alerts[0].agent_data.agent_id, owner.agent_id, "3233-3243");
+        assert!(!alerts[0].alert_data.modal, "1613 passes false");
+        assert_eq!(
+            field_str(&alerts[0].alert_data.message),
+            "/Error updating interests",
+            "1613's own text under 3237-3238's slash on a non-modal message, and \
+             not 1771's \"Error updating properties\""
+        );
+        assert_eq!(
+            seen_methods_after(&bodies, 3),
+            ["avatar_interests_update"],
+            "1614 returned, so 1626's refresh never ran: the only call after the \
+             pair above is the refused write"
+        );
+
+        account_serve.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The methods the service saw from index `from` on. The refused leg reads its
+    /// own tail and not the whole vector again: the count and the order together are
+    /// the witness that a leg ran once and not twice, and re-asserting the first
+    /// three in a second place would only repeat the assertion above.
+    fn seen_methods_after(bodies: &Arc<Mutex<Vec<String>>>, from: usize) -> Vec<String> {
+        bodies
+            .lock()
+            .expect("the calls")
+            .iter()
+            .skip(from)
+            .filter_map(|body| {
+                serde_json::from_str::<Value>(body)
+                    .ok()
+                    .and_then(|envelope| envelope["method"].as_str().map(str::to_owned))
+            })
+            .collect()
+    }
+
     /// Q861's foreign leg on the same production route, and the one wire this row
     /// adds end to end: the arrival's `serviceurls`, the book `remember_identity`
     /// retains, `circuit_dispatch`'s `arrivals` closure, `Services::endpoint`'s
