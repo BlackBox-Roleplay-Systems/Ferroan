@@ -14,8 +14,9 @@ use ferroan_protocol::msgs::{
     AgentMovementComplete, AgentUpdate, AlertMessage, ChatFromSimulator, ChatFromViewer,
     DeRezObject, ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd,
     ObjectDescription, ObjectDeselect, ObjectFlagUpdate, ObjectName, ObjectProperties,
-    ObjectPropertiesFamily, ObjectSelect, ObjectUpdate, RequestObjectPropertiesFamily,
-    TeleportFailed, TeleportFinish, TeleportLocal, TeleportLocationRequest,
+    ObjectPropertiesFamily, ObjectSelect, ObjectUpdate, ParcelObjectOwnersRequest,
+    ParcelSelectObjects, RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish,
+    TeleportLocal, TeleportLocationRequest,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
 use glam::{Quat, Vec3};
@@ -258,6 +259,71 @@ pub fn deselect_objects(agent: Agent, local_ids: &[u32]) -> ObjectDeselect {
             },
         )
         .collect();
+    message
+}
+
+/// `ParcelObjectOwnersRequest`: the parcel whose prim tally the region is asked to
+/// recount and to send back, with no list of return ids.
+///
+/// The packet a viewer sends before a parcel select, and the reason is a staleness
+/// rather than a permission. `LandObject.primsOverMe` is the list
+/// `SendForceObjectSelect` (`LandObject.cs` 1750-1772 at Pin10 `7dbaf74dd6`) walks,
+/// and the recount rebuilds it from nothing: `ResetOverMeRecords` plus a re-add of
+/// every entity of the region (`LandManagementModule.cs` 1195-1211), run from
+/// `TriggerParcelPrimCountUpdate`. Additions reach the same list as they happen
+/// too -- the module subscribes `OnObjectAddedToScene` at 162 and its handler adds
+/// the prim to the land under it at 1142 -- so a list can be current and still not
+/// be the one the parcel's own tally was written from. A select on its own
+/// therefore reads whatever the last recount left, and an empty list sends
+/// **nothing at all**, because `SendForceClientSelectObjects`'
+/// `while (ObjectIDs.Count > 0)` (`LLClientView.cs` 6928) never runs for one.
+///
+/// **The recount is not all the packet does, and the trigger is not this packet's
+/// alone.** `GetPrimsFree` (`LandObject.cs` 81), the two land edits (769, 783) and
+/// the two land-update sends (997, 1009) run it as well, beside the module's own
+/// request handler (1213-1216). `ClientOnParcelObjectOwnerRequest` (1711-1727)
+/// recounts at 1725 and then answers at 1726 with `land.SendLandObjectOwners`,
+/// which re-reads the same permission gate at 1794, tallies `primsOverMe` by owner
+/// under its lock and hands the tally to `LLClientView.SendLandObjectOwners`
+/// (6975-7007), which `OutPacket`s a `ParcelObjectOwnersReply` at 7006: one data
+/// block per owner, and an empty tally still a packet (7003). A client that may
+/// not edit the parcel is turned away at 1722 before either, and that is the one
+/// case where the request really does send nothing back.
+///
+/// `ParcelData` carries the local id and nothing else; there is no return-id list
+/// on this packet and none is wanted, since the answer is a tally and not a
+/// selection. This walk sends the recount and reads neither the recount nor the
+/// tally, because the reply is not in the `select-land` step's answer list and a
+/// packet a step does not name for itself is traffic.
+pub fn parcel_owners(agent: Agent, local_id: i32) -> ParcelObjectOwnersRequest {
+    let mut message = ParcelObjectOwnersRequest::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message.parcel_data.local_id = local_id;
+    message
+}
+
+/// `ParcelSelectObjects`: select the parcel's prims of `return_type`, asking for no
+/// return ids of the walker's own.
+///
+/// `ReturnIDs` stays empty, and that is only correct for the request types that do
+/// not read it. `LandObject.SendForceObjectSelect` (1755-1772 at Pin10
+/// `7dbaf74dd6`) picks a filter per request type, and the one that consults
+/// `returnIDs` is `ObjectReturnType.List`, which asks for the prims owned by each
+/// id in that list; the owner, group and other filters compare against the parcel
+/// and the requesting client instead. A viewer that wants a list by owner sends the
+/// ids, and this walk sends none because it asks for the owner's and its own box is
+/// in that set whatever the list says.
+///
+/// `return_type` is the caller's number and not a constant here: the three the pin
+/// reads are `LandChannel.LAND_SELECT_OBJECTS_OWNER` 2, `..._GROUP` 4 and
+/// `..._OTHER` 8 (`LandChannel.cs` 49-51).
+pub fn parcel_select(agent: Agent, local_id: i32, return_type: u32) -> ParcelSelectObjects {
+    let mut message = ParcelSelectObjects::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message.parcel_data.local_id = local_id;
+    message.parcel_data.return_type = return_type;
     message
 }
 
@@ -961,5 +1027,63 @@ mod tests {
         // A block too short to hold flag and plane has none, however it reads.
         assert_eq!(terse_plane(&[0u8; 21]), None);
         assert_eq!(terse_plane(&[]), None);
+    }
+
+    /// Q967: the land select carries the return type and not only the parcel.
+    ///
+    /// `LandObject.SendForceObjectSelect` (1750-1772 at Pin10 `7dbaf74dd6`) picks
+    /// its filter from `return_type`, and a builder that set the parcel and left the
+    /// type at its default would send a request the region answers with an empty
+    /// `primsOverMe` -- which `LLClientView.cs` 6928 sends **nothing** for, so the
+    /// step would look untried rather than wrong and no run would say so. The field
+    /// is asserted here because it is the one the filter is chosen from.
+    #[test]
+    fn the_parcel_select_carries_the_return_type_and_not_only_the_parcel() {
+        let agent = Agent {
+            agent_id: Uuid::from_u128(0x9671),
+            session_id: Uuid::from_u128(0x9672),
+            circuit_code: 3,
+        };
+        let request = parcel_select(agent, 1, 2);
+        assert_eq!(request.agent_data.agent_id, agent.agent_id);
+        assert_eq!(request.agent_data.session_id, agent.session_id);
+        assert_eq!(request.parcel_data.local_id, 1);
+        assert_eq!(
+            request.parcel_data.return_type, 2,
+            "the owner filter is `LandChannel.LAND_SELECT_OBJECTS_OWNER`, which is 2"
+        );
+        assert!(
+            request.return_i_ds.is_empty(),
+            "the request carries no ids of its own: the owner filter compares against \
+             the parcel and the requesting client, and a list would narrow it"
+        );
+    }
+
+    /// Q967: the owners request names the parcel and the agent, and nothing else.
+    ///
+    /// `LandManagementModule.ClientOnParcelObjectOwnerRequest` (1711-1727) reads the
+    /// parcel's local id, runs `TriggerParcelPrimCountUpdate` on it at 1725 and
+    /// answers at 1726 with the parcel's owners, so the packet exists to make the
+    /// recount happen and to fetch the tally, and the only field a builder can get
+    /// wrong is the one the recount is run for. The builder writes three fields --
+    /// `agent_data.agent_id`, `agent_data.session_id` and `parcel_data.local_id` --
+    /// and not a fourth, so the test holds those three and not the answer. The agent
+    /// is not a free field: the gate at 1722 reads `remote_client.AgentId` and turns
+    /// a client that may not edit the parcel away before either half runs. The walk
+    /// reads neither half -- the reply is not in the step's answer list.
+    #[test]
+    fn the_parcel_owners_request_names_the_parcel_and_the_agent() {
+        let agent = Agent {
+            agent_id: Uuid::from_u128(0x9673),
+            session_id: Uuid::from_u128(0x9674),
+            circuit_code: 4,
+        };
+        let request = parcel_owners(agent, 1);
+        assert_eq!(request.agent_data.agent_id, agent.agent_id);
+        assert_eq!(request.agent_data.session_id, agent.session_id);
+        assert_eq!(
+            request.parcel_data.local_id, 1,
+            "the recount runs for the parcel named here, and the walk's parcel is 1"
+        );
     }
 }

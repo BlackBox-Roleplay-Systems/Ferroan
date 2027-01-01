@@ -120,22 +120,35 @@ impl Step {
     }
 }
 
-/// The steps this part of Q922 knocks on: the ones whose answer this crate can
-/// bound from the region's own dispatch.
+/// The steps this walk knocks on: the ones whose answer this crate can bound from
+/// the region's own dispatch, or whose witness is an inventory fetch the pin sends
+/// nothing on the circuit for.
 ///
-/// Every other step the walk does not do yet, and so says `Untried` on both
-/// servers, is named in `fixtures/first-hour/untried.txt`. The test at the bottom
-/// of this file holds the two lists to each other in both directions: a knocked
-/// step in the untried list and an unknocked one out of it are both errors.
+/// Q922 opened it with nine, Q935 added `take-object` and `rez-object` to those
+/// nine's seven, and Q967 added the nine of the inventory family and the two doors
+/// that read a prim: the seven inventory writes, `open-object-contents` and
+/// `select-land`. Every other step the walk does not do yet, and so says `Untried`
+/// on both servers, is named in `fixtures/first-hour/untried.txt`. The test at the
+/// bottom of this file holds the two lists to each other in both directions: a
+/// knocked step in the untried list and an unknocked one out of it are both errors.
 ///
-/// In [`STEPS`] order, which is the order the walk's own test compares against:
-/// `teleport-map`, `make-friendship` and `end-friendship` are Q936's, and their
-/// answers are bounded by `tools/bot/src/scenario/first_hour_people_travel.rs`
-/// and not by that file's `answers`, which lists message numbers and cannot say
-/// which of them answers on which circuit.
+/// In [`STEPS`] order, which is the order the recording carries, the order a
+/// reader of the table expects to find them and the order the walk's own test
+/// compares against: `teleport-map`, `make-friendship` and `end-friendship` are
+/// Q936's, and their answers are bounded by
+/// `tools/bot/src/scenario/first_hour_people_travel.rs` and not by that file's
+/// `answers`, which lists message numbers and cannot say which of them answers on
+/// which circuit.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
+    "create-folder",
+    "create-notecard",
+    "create-script",
+    "rename-item",
+    "copy-item",
+    "move-item",
+    "delete-item",
     "teleport-map",
     "make-friendship",
     "end-friendship",
@@ -146,6 +159,8 @@ pub const KNOCKED: &[&str] = &[
     "copy-object",
     "take-object",
     "rez-object",
+    "open-object-contents",
+    "select-land",
 ];
 
 /// The first hour, in the order the brief lists it. Steps 1 to 38 are the
@@ -293,7 +308,7 @@ pub const STEPS: &[Step] = &[
     Step::new(
         "open-object-contents",
         "open an object's contents",
-        "RequestMultipleObjects",
+        "RequestTaskInventory",
         "udp",
     ),
     Step::new("select-land", "select land", "ParcelSelectObjects", "udp"),
@@ -327,10 +342,13 @@ pub enum Verdict {
     Pass,
     /// The region answered and the answer is not the one the step looks for, or
     /// there was no answer to judge at all: the walk never sent the step, either
-    /// because an earlier one left it no local id to link, copy or take or
-    /// because the circuit refused to send it. Either way the fault is this bot's
-    /// and not a door the server failed to open, so a `Fail` row is named in no
-    /// expected-gap list and carries its own note instead.
+    /// because an earlier one left it no local id to link, copy or take, because
+    /// the circuit refused to send it, or because the step's own setup left it
+    /// nothing to send -- no free place to draw, a copy already in the root the
+    /// move's witness would read, a standing box the region never reported. Either
+    /// way the fault is this bot's and not a door the server failed to open, so a
+    /// `Fail` row is named in no expected-gap list and carries its own note
+    /// instead.
     Fail,
     /// The viewer's packet went out and nothing came back inside [`STEP_WAIT`].
     /// The walk did the step; the server did not answer it.
