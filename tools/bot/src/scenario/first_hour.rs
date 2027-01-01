@@ -2076,11 +2076,13 @@ fn no_builder(step: &Step) -> &'static str {
         "wear-attachment" | "take-off-attachment" => {
             "the attachment doors are bounded already, in `scenario/attach.rs`, and this walk has not carried them over"
         }
-        // Q936's eight teleport and people steps, of which six are not here any
-        // more: `teleport-map`, `make-friendship` and `end-friendship` are knocked on
-        // by [`people_travel`], and `teleport-landmark`, `teleport-home`,
-        // `teleport-offer` and `find-person` by [`teleports`]. The three groups are
-        // Q971's, which is the item that owns the group module.
+        // Q936's eight teleport and people steps, and all eight are gone from this
+        // list, by two items and not one: `teleport-map`, `make-friendship` and
+        // `end-friendship` left with Q936, which knocks on all three in
+        // [`people_travel`], and the five Q970 took left with it -- the four named
+        // here plus `log-out-in`, whose own comment is below, all five knocked on by
+        // [`teleports`]. The three groups are not among the eight and are Q971's,
+        // which is the item that owns the group module and the arm below.
         "create-group" | "join-group" | "leave-group" => {
             "the group module is switched off in the pin's region defaults and this row seeds \
              no parcels, so the reference region's three group handlers return before they \
