@@ -100,6 +100,7 @@
 //! test, and using one to set up that test would let the region's refusal of the
 //! setup read as the region's answer to the door.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
@@ -269,11 +270,11 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     let heard = legs.iter().filter(|leg| leg.answer.is_some()).count();
     let sent = legs.iter().filter(|leg| leg.packet).count();
     let legs_asked = legs.len();
-    let silent: Vec<&str> = legs
-        .iter()
-        .filter(|leg| leg.answer.is_none())
-        .map(|leg| leg.name)
-        .collect();
+    let path = crate::local_teleport::recording_path(&harness.region_log);
+    // Held until after the write below, so the evidence outlives the refusal, and
+    // until after `logged_out?`, so a leave that failed is reported as the first
+    // thing wrong with the run.
+    let silence = refuse_silence(name, &legs, legs_asked, &path);
     let recording = Recording {
         case: name.to_string(),
         side: if harness.home_ferroan {
@@ -287,30 +288,45 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
         position: expected.position,
         legs,
     };
-    let path = crate::local_teleport::recording_path(&harness.region_log);
     std::fs::write(&path, recording.render())
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     logged_out?;
-    // A leg that heard no answer witnessed nothing, and the comparison is a
-    // function of the pair, so two sides that both missed the same answer would
-    // agree about an object that never spoke. A silent leg is therefore an error
-    // and not a note appended to a pass. The check sits below the write so the
-    // evidence outlives it, and below `logged_out?` so a leave that failed is
-    // reported as the first thing wrong with the run.
-    if !silent.is_empty() {
-        return Err(format!(
-            "{name}: {} of {} legs asked and heard no answer ({}), so the object's script never \
-             replied and nothing was witnessed about the door; the region recorded what it saw \
-             at {}",
-            silent.len(),
-            legs_asked,
-            silent.join(", "),
-            path.display()
-        ));
-    }
+    silence?;
     Ok(format!(
         "{name}: pass ({legs_asked} legs asked, {heard} answer lines heard, {sent} \
          local-teleport packets sent, the recording is at {})",
+        path.display()
+    ))
+}
+
+/// The legs whose script said nothing, and the refusal they raise.
+///
+/// A leg that heard no answer witnessed nothing, and the comparison is a function
+/// of the pair, so two sides that both missed the same answer would agree about an
+/// object that never spoke. A silent leg is therefore an error and not a note
+/// appended to a pass, and the error names every leg that was silent, so a reader
+/// can tell an object that never spoke from an object that spoke once.
+///
+/// Pure over the legs and not inline in [`run`], which needs a live harness and a
+/// session: a guard only reachable from a grid is a guard no test can delete
+/// without going red, and this one is the whole difference between a run that
+/// witnessed the door and a run that witnessed silence on both sides.
+fn refuse_silence(name: &str, legs: &[Leg], asked: usize, path: &Path) -> Result<(), String> {
+    let silent: Vec<&str> = legs
+        .iter()
+        .filter(|leg| leg.answer.is_none())
+        .map(|leg| leg.name)
+        .collect();
+    if silent.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{name}: {} of {} legs asked and heard no answer ({}), so the object's script never \
+         replied and nothing was witnessed about the door; the region recorded what it saw \
+         at {}",
+        silent.len(),
+        asked,
+        silent.join(", "),
         path.display()
     ))
 }
@@ -430,6 +446,56 @@ mod tests {
         assert!(
             distance <= crate::scripted_objects::SAY_RANGE - SLACK,
             "{distance}"
+        );
+    }
+
+    /// A leg that heard no answer is an error and not a note appended to a pass,
+    /// and the error names every leg that was silent and no leg that answered: the
+    /// comparison is a function of the pair, so two sides that both missed the same
+    /// answer would agree about an object that never spoke, and a note on a pass is
+    /// how that agreement would reach a reader as a green. The pair whose legs both
+    /// answered is not an error, which is the half that keeps the guard from
+    /// reddening a run that witnessed the door.
+    #[test]
+    fn a_silent_leg_is_an_error_naming_it_and_an_answered_pair_is_not() {
+        let leg = |name: &'static str, answer: Option<&str>| Leg {
+            name,
+            before: [128.0, 128.0, 26.0],
+            after: None,
+            packet: false,
+            answer: answer.map(str::to_string),
+        };
+        let path = Path::new("/somewhere/region.local-teleport");
+        let legs = crate::local_teleport::LEGS;
+        let answered = [
+            leg(legs[0], Some(ANSWER_WARM)),
+            leg(legs[1], Some(ANSWER_TEST)),
+        ];
+        assert!(refuse_silence("script-teleport-narrow", &answered, 2, path).is_ok());
+
+        for silent in [0usize, 1] {
+            let mut pair = answered.clone();
+            pair[silent].answer = None;
+            let error = refuse_silence("script-teleport-narrow", &pair, 2, path)
+                .expect_err("a silent leg is an error and not a note on a pass");
+            assert!(error.contains("1 of 2 legs asked"), "{error}");
+            assert!(error.contains(&format!("({})", legs[silent])), "{error}");
+            // The leg that did answer is not named as silent, and the recording's
+            // path is in the error, so the evidence outlives the refusal.
+            assert!(
+                !error.contains(&format!("({})", legs[1 - silent])),
+                "{error}"
+            );
+            assert!(error.contains("region.local-teleport"), "{error}");
+        }
+
+        let both = [leg(legs[0], None), leg(legs[1], None)];
+        let error = refuse_silence("script-teleport-refuse", &both, 2, path)
+            .expect_err("two silent legs are one error and not two");
+        assert!(error.contains("2 of 2 legs asked"), "{error}");
+        assert!(
+            error.contains(&format!("({}, {})", legs[0], legs[1])),
+            "{error}"
         );
     }
 }
