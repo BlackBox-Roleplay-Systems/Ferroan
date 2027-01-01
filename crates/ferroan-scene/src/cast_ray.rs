@@ -1,4 +1,25 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs.
+// Also cited, under its own notice (Apache-2.0):
+//   Source/InWorldz.Phlox/Types/LSLList.cs.
+// Also cited, under its own notice (BSD-3-Clause (OpenSimulator)):
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/Phlox.ScriptEngine/SlConst.cs
+//   Source/InWorldz.Phlox/Types/LSLList.cs
+//   Source/InWorldz.Phlox/Util/LslConvert.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The rules of `llCastRay`'s Phlox body (Q471, P4.G8.8): the option walk,

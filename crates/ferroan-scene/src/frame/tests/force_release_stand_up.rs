@@ -113,6 +113,7 @@ fn arrive(scene: &mut Scene, who: Uuid) {
             agent: who,
             pose: pose_at([128.0, 128.0, 25.0]),
             look_at: [1.0, 0.0, 0.0],
+            active_group: None,
             reply,
         },
         scene,
