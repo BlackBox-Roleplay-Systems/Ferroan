@@ -779,6 +779,18 @@ struct Built {
     /// or relocation the fetch witness can see, and the copy is the item no later
     /// step reads again.
     copy: Option<Uuid>,
+    /// The move step's fetch witness showed the copy in the root.
+    ///
+    /// Set by `move-item` when its wait produced an answer, and read by
+    /// `delete-item`, which is the one step in the family whose witness is a
+    /// negative: it looks for the copy **not** in the root, and a copy that never
+    /// got there is not in it whether or not the region deleted anything. A walk
+    /// that kept only [`Built::copy`] therefore had two rows that were not a
+    /// before and an after on one list but two unrelated emptinesses, and the
+    /// second of them passed on a region that moved nothing and deleted nothing --
+    /// which is what the first-pass review of this item found, and it was run
+    /// against the code before the fix before the guard went in.
+    moved: bool,
     /// A prim the walking account owns and the region still holds, set by the first
     /// of the two steps that need one and read by the second.
     ///
@@ -1595,12 +1607,15 @@ async fn knock(
         // [`Built`]: the folder the first makes is the parent the next three write
         // into, the notecard the second makes is the item the fourth renames, the
         // script the third makes is the item the fifth copies, and the copy the
-        // fifth makes is the item the sixth moves and the seventh deletes. Every
-        // arm that acts on something an earlier arm made returns
-        // [`Knock::Unready`] when it is gone, which is a FAIL and not a MISSING for
-        // the reason [`Knock::Unready`] gives: nothing left the circuit, so there is
-        // no answer to be missing and blaming the region for this bot's empty hand
-        // is what the verdict exists to prevent.
+        // fifth makes is the item the sixth moves and the seventh deletes. What the
+        // sixth's witness proved about that copy is part of the chain too, in
+        // [`Built::moved`]: the seventh reads the same list one step later and its
+        // witness is a negative, so it stands on the sixth's answer and not on the
+        // copy's id alone. Every arm that acts on something an earlier arm made
+        // returns [`Knock::Unready`] when it is gone, which is a FAIL and not a
+        // MISSING for the reason [`Knock::Unready`] gives: nothing left the
+        // circuit, so there is no answer to be missing and blaming the region for
+        // this bot's empty hand is what the verdict exists to prevent.
         //
         // Three of the seven are answered on the circuit and four are not, and the
         // split is the pin's and not this file's: `CreateNewInventoryItem` ends with
@@ -1737,15 +1752,22 @@ async fn knock(
             // Moved out of the folder and into the root, and the witness reads the
             // root. The copy sits in `folder` from the moment it is made, so a
             // witness that looked for it there would pass on a region that never
-            // moved anything at all -- the one vacuous pass in this family, and the
-            // reason the destination is the root and not a second folder.
+            // moved anything at all, and the reason the destination is the root and
+            // not a second folder. What this witness proved is handed to the step
+            // behind it in [`Built::moved`], because `delete-item` reads this same
+            // list one step later and an item that never arrived is absent from it
+            // whether or not the region deleted anything.
             let request = first_hour_inventory::move_item(agent, item, context.root, COPY_NAME);
             match owner.send(&request, true).await {
                 Ok(()) => {
                     let want = first_hour_inventory::Shown::Present(item);
-                    Knock::Fetched(
-                        fetch_witness(context, owner, chat, built, context.root, &want).await,
-                    )
+                    let heard =
+                        fetch_witness(context, owner, chat, built, context.root, &want).await;
+                    // An answer is the witness having been shown, and nothing else:
+                    // [`fetch_witness`] fills `Heard::answer` at the one place it
+                    // returns with a witness met, and the deadline leaves it empty.
+                    built.moved = heard.answer.is_some();
+                    Knock::Fetched(heard)
                 }
                 Err(error) => Knock::Refused(error.to_string()),
             }
@@ -1754,10 +1776,23 @@ async fn knock(
             let Some(item) = built.copy else {
                 return Knock::Unready("the copy step left no item to delete");
             };
-            // The same folder the move step's witness read, one step later: that step
+            if !built.moved {
+                // The move proved nothing, so this step's witness -- which is a
+                // negative, and a root that never held the item satisfies it
+                // whether or not the region deleted anything -- would prove nothing
+                // either. Not knocking is the honest row: a FAIL that says the walk
+                // refused, and not a PASS earned by an emptiness.
+                return Knock::Unready(
+                    "the move step proved nothing, so the item's absence from the root \
+                     proves nothing either",
+                );
+            }
+            // The same list the move step's witness read, one step later: that step
             // proved the item is in the root and this one proves it is out of it
             // again, which is a before and an after on one list and not two
-            // unrelated emptinesses.
+            // unrelated emptinesses. The guard above is what makes the pair one, and
+            // without it the second row was an emptiness on a list the item had
+            // never been on.
             let request = first_hour_inventory::remove_item(agent, item);
             match owner.send(&request, true).await {
                 Ok(()) => {
@@ -2944,8 +2979,8 @@ mod tests {
     use crate::world;
     use ferroan_protocol::msgs::{
         AvatarPropertiesReply, ChatFromSimulator, DeRezObject, ForceObjectSelect,
-        ImprovedInstantMessage as InstantMessagePacket, ObjectUpdate, RezObject,
-        UpdateCreateInventoryItem, force_object_select, object_update,
+        ImprovedInstantMessage as InstantMessagePacket, ObjectUpdate, RemoveInventoryItem,
+        RezObject, UpdateCreateInventoryItem, force_object_select, object_update,
         update_create_inventory_item,
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer, parse_packet};
@@ -6585,5 +6620,213 @@ mod tests {
             draws.drawn.is_empty(),
             "the door drew a place it did not need"
         );
+    }
+
+    /// The copy the family's fifth step makes, which the sixth moves and the
+    /// seventh deletes, written out here so that a test reading [`Built::copy`]
+    /// back cannot be answered by an arm that overwrote it.
+    const THE_COPY: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c1);
+    /// The folder the family's first step makes and the six behind it write into.
+    const THE_FOLDER: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c2);
+
+    /// A delete whose move proved nothing is not knocked, and the row says why.
+    ///
+    /// `delete-item`'s witness is the one negative in the family: it looks for the
+    /// copy **not** in the root, and a root that never held the copy satisfies it
+    /// on the first poll. With the copy step's hand-over and nothing else, the step
+    /// therefore recorded a PASS on a region that moved nothing and deleted
+    /// nothing. That is what the first-pass review of this item found, and it was
+    /// run against the code before the guard went in: `knock` on `delete-item` with
+    /// only [`Built::copy`] held answered `Knock::Fetched`, packet 270 left the
+    /// circuit, and a pin-shaped root reply -- one collection for the root, `items`
+    /// empty and `categories` empty, which is what a region that never moved leaves
+    /// -- read by [`first_hour_inventory::read_fetch`] and asked the absence
+    /// witness was shown and resolved to [`Verdict::Pass`].
+    ///
+    /// Mutating the guard out of the arm reddens this, and so does turning it into
+    /// any other variant, because every one of the others puts a byte on the wire
+    /// for a witness that cannot refuse.
+    #[tokio::test]
+    async fn a_delete_with_no_proved_move_is_not_knocked() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built {
+            copy: Some(THE_COPY),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step = crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
+        match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Unready(how) => assert!(
+                how.contains("move"),
+                "the row does not name what was missing: {how}"
+            ),
+            Knock::Fetched(_) => {
+                panic!("the delete step went to a witness its move never proved")
+            }
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the delete step sent a packet with no proved move")
+            }
+        }
+        // The refusal consumed nothing, so the hand the next walk arrives in is the
+        // hand this one arrived in.
+        assert_eq!(built.copy, Some(THE_COPY), "the refusal ate the copy");
+        assert!(!built.moved, "the refusal recorded a move");
+    }
+
+    /// A delete whose move proved the copy is in the root is knocked, and it asks
+    /// for that copy by id.
+    ///
+    /// The other half of the guard above: a step that is never knocked is a step
+    /// that proves nothing about a region which did the work, so the proved move
+    /// must still reach the wire.
+    ///
+    /// The row's verdict here is not what this test is about and cannot be: a test
+    /// session holds no seed, so the fetch the witness posts has no
+    /// `FetchInventoryDescendents2` to post to and [`fetch_witness`] records the
+    /// failure instead of an answer. What is measured is that the arm reached that
+    /// fetch and that the request it sent names the copy.
+    #[tokio::test]
+    async fn a_delete_with_a_proved_move_asks_for_the_copy() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built {
+            copy: Some(THE_COPY),
+            moved: true,
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step = crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
+        match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Fetched(heard) => assert!(
+                heard.error.is_some(),
+                "the arm recorded neither an answer nor a failure: answer {:?}, error {:?}",
+                heard.answer,
+                heard.error
+            ),
+            Knock::Unready(how) => panic!("a proved move left the delete step unready: {how}"),
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the delete step did not reach its fetch witness")
+            }
+        }
+        let request = request_of(&region, RemoveInventoryItem::ID).await;
+        let removed: RemoveInventoryItem = request
+            .decode()
+            .expect("the request the arm sent is a RemoveInventoryItem");
+        assert_eq!(
+            removed.inventory_data.len(),
+            1,
+            "the delete carried {} blocks",
+            removed.inventory_data.len()
+        );
+        assert_eq!(
+            removed.inventory_data[0].item_id, THE_COPY,
+            "the delete asked for another item than the copy"
+        );
+    }
+
+    /// A move that proved nothing records nothing, and the delete behind it is
+    /// then not knocked.
+    ///
+    /// This is the two arms joined through [`Built`] rather than each read alone:
+    /// the move's wait ends without its witness being shown, the flag stays down,
+    /// and the step behind it refuses. A test that set [`Built::moved`] by hand
+    /// could not see this, and neither could one that drove the delete alone --
+    /// the recording is what carries the proof from one to the other.
+    ///
+    /// The flag's **up** half is not driven here and the reason is worth writing
+    /// down: it is set from a fetch answer, a test session holds no seed, and no
+    /// test in this crate posts to a capability, so nothing below can make
+    /// [`fetch_witness`] show a witness. What this test does refuse is the inverse
+    /// mutation -- recording a failure as though it were an answer, which on a
+    /// loopback is every move -- and the live leg is the witness for the rest.
+    #[tokio::test]
+    async fn a_move_that_proved_nothing_records_nothing() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built {
+            copy: Some(THE_COPY),
+            folder: Some(THE_FOLDER),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let move_step = crate::first_hour::Step::find("move-item").expect("the walk knocks on it");
+        let heard = match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            move_step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Fetched(heard) => heard,
+            Knock::Unready(how) => panic!("the move step was not knocked on: {how}"),
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the move step did not reach its fetch witness")
+            }
+        };
+        assert!(
+            heard.error.is_some(),
+            "the loopback answered a fetch it has no seed for"
+        );
+        assert!(
+            heard.answer.is_none(),
+            "a fetch that could not be posted showed its witness"
+        );
+        assert!(
+            !built.moved,
+            "a move whose witness was never shown recorded a move"
+        );
+
+        let delete_step =
+            crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
+        match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            delete_step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Unready(how) => assert!(
+                how.contains("move"),
+                "the delete's row does not name what was missing: {how}"
+            ),
+            Knock::Fetched(_) => {
+                panic!("the delete step went to a witness its move never proved")
+            }
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the delete step sent a packet with no proved move")
+            }
+        }
     }
 }
