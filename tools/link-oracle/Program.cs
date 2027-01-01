@@ -381,13 +381,16 @@ public static class Program
         // the viewer reaches it: `HandleObjectDuplicateOnRay` (10079-10098)
         // folds the group and walks the blocks.
         //
-        // Every part here is the fixture's own metre cube at y 64 and z 25
-        // (`FixturePartScale`), so the target's box spans half a metre either
-        // side of its position, the hit point is a number the case can carry by
-        // hand, and the copy lands one metre above the target: `ScaleOffset`
-        // reads the *source's* scale (3930, 3935-3940) and pushes the hit point
-        // out half of it along the hit's normal (3943), which over a box is half
-        // again, so a cube of side s lands its copy s above the target's centre.
+        // Every part in these nine cases is the fixture's own metre cube at y 64
+        // and z 25 (`FixturePartScale`), so the target's box spans half a metre
+        // either side of its position, the hit point is a number the case can
+        // carry by hand, and the copy lands one metre above the target:
+        // `ScaleOffset` reads the *source's* scale (3930, 3935-3940) and pushes
+        // the hit point out half of it along the hit's normal (3943), which over
+        // a box is half again, so a cube of side s lands its copy s above the
+        // target's centre. **Nine cases that are all cubes hit on their top face
+        // witness neither half of that rule** — see the scale cases below, which
+        // are parts that are not cubes and rays that hit side faces.
         // The trace is six ray-plane equations and not a clip to the face
         // (SceneObjectPart.cs 4403-4405, the pin's own TODO), so a ray anywhere
         // over the target's axis hits its top plane. The ray is the two ends of a
@@ -468,6 +471,109 @@ public static class Program
                 ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
                 ("rayEnd", Arr(D(132), D(64), D(30))),
                 ("flags", D((uint)PrimFlags.CreateSelected)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // ---- the scale rule (Q864) ------------------------------------------
+        //
+        // Every part above is the harness's metre cube and every ray that hits
+        // lands on its top face, so five wrong readings of `ScaleOffset`
+        // (Scene.cs 3930-3940) pass all of them: the target's scale in place of
+        // the source's, always the X component whatever the face, the source
+        // root's scale in place of the addressed part's, a constant scale of
+        // one, and the hit's normal always straight up. These six are parts
+        // that are not cubes and rays that hit side faces, and each of the five
+        // lands somewhere else on at least one of them.
+        //
+        // The four sizes are the review's: source root 0.5 x 0.75 x 1.25 with a
+        // 0.25 x 0.375 x 0.625 child, target root 2 x 3 x 1 with a
+        // 1.5 x 2.5 x 3.5 child. No axis of any of them shares a value with
+        // another, so a reading that takes the wrong part, the wrong axis or a
+        // constant moves the copy by a measurable amount rather than by
+        // nothing. **The numbers in the recording are the pin's and are not
+        // computed here**: the harness drives `Scene.doObjectDuplicateOnRay`
+        // and records where the copy landed, and the Rust replay reproduces
+        // them without a change to the body.
+        //
+        // The rays are axial on purpose. `TestIntersectionOBB` skips a face
+        // whose plane the ray runs parallel to (`c == 0`, SceneObjectPart.cs
+        // 4679-4680) and one it never reaches (`a < 0`, 4684-4685), and behind
+        // `frontFacesOnly` takes only the faces the ray meets from the front
+        // (4688, `dot(direction, normal) < 0`), so an axial ray leaves exactly
+        // one candidate face and the case witnesses that face's own axis and
+        // normal. The trace still does not clip to the face (4403-4405, the
+        // pin's own TODO), which is why each ray is aimed along the target's own
+        // axis in the two cross axes: the hit point is then the face's centre and
+        // the recorded landing place carries no off-centre artefact of that TODO.
+
+        var srcRoot = new Vector3(0.5f, 0.75f, 1.25f);
+        var srcChild = new Vector3(0.25f, 0.375f, 0.625f);
+        var tgtRoot = new Vector3(2f, 3f, 1f);
+        var tgtChild = new Vector3(1.5f, 2.5f, 3.5f);
+
+        // A top hit on a target that is not a cube: the hit's axis is Z, so the
+        // offset comes from the source's Z scale and the copy lands above the
+        // target by half the target's Z plus half the source's Z.
+        cases.Add(Case(W(G("a", P("a-root", 120, scale: srcRoot)), G("b", P("b-root", 132, scale: tgtRoot))),
+            Op("dup-ray-scale-top", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // An X side hit: the ray travels along -x and meets the target's +x
+        // face, so the offset comes from the source's X scale and is pushed
+        // along +x, sideways rather than up.
+        cases.Add(Case(W(G("a", P("a-root", 120, scale: srcRoot)), G("b", P("b-root", 132, scale: tgtRoot))),
+            Op("dup-ray-scale-x-side", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(140), D(64), D(25))),
+                ("rayEnd", Arr(D(135), D(64), D(25))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // A Y side hit, and the one that witnesses the sign of the normal: the
+        // ray travels along +y and meets the target's -y face, whose normal is
+        // (0,-1,0), so the copy is pushed *down* the y axis rather than up.
+        cases.Add(Case(W(G("a", P("a-root", 120, scale: srcRoot)), G("b", P("b-root", 132, scale: tgtRoot))),
+            Op("dup-ray-scale-y-side", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(55), D(25))),
+                ("rayEnd", Arr(D(132), D(60), D(25))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // A side of a target turned a quarter about z, with `CopyCenters`. The
+        // turn puts the face's world normal along +y while its axis-aligned
+        // normal stays the local +x, so the two reads the body makes of one hit
+        // come from different frames: `CopyCenters` moves the hit point to the
+        // face's centre using the **target's** half scale along the rotated
+        // axis (SceneObjectPart.cs 4715-4729), and `ScaleOffset` then reads the
+        // **source's** scale along the unrotated axis (Scene.cs 3935-3940).
+        cases.Add(Case(W(G("a", P("a-root", 120, scale: srcRoot)), G("b", P("b-root", 132, scale: tgtRoot, rot: z90))),
+            Op("dup-ray-scale-rotated-centre", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(70), D(25))),
+                ("rayEnd", Arr(D(132), D(65), D(25))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(true)), ("copyRotates", B(false)))));
+
+        // A child as the source. `SceneGraph.DuplicateObject` resolves the
+        // packet's local id to its **group** (`GetGroupByPrim`, SceneGraph.cs
+        // 2193) and copies the whole linkset, but `ScaleOffset` reads the
+        // addressed part's own scale (Scene.cs 3930, `target.Scale`), so the
+        // child's 0.625 on Z and not its root's 1.25 sets where the copy lands,
+        // and the copy carries the child's offset from the root with it.
+        cases.Add(Case(W(G("a", P("a-root", 120, scale: srcRoot), P("a-child", 121, scale: srcChild)),
+                G("b", P("b-root", 132, scale: tgtRoot))),
+            Op("dup-ray-scale-child-source", "dup-ray", ("agent", S("owner")), ("local", S("a-child")),
+                ("rayTarget", S("b-root")), ("rayStart", Arr(D(132), D(64), D(40))),
+                ("rayEnd", Arr(D(132), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
+                ("copyCenters", B(false)), ("copyRotates", B(false)))));
+
+        // A child as the ray target. The trace runs against the part the
+        // packet's uuid names (`GetSceneObjectPart(RayTargetObj)`, Scene.cs
+        // 3908) and reads **its** world position, rotation and scale
+        // (SceneObjectPart.cs 4430-4436), so the hit is on the child's own box
+        // at x 133 and not on the group root's at x 132, and the child's 1.75
+        // half-height puts the hit point at z 26.75 rather than 25.5.
+        cases.Add(Case(W(G("a", P("a-root", 120, scale: srcRoot)),
+                G("b", P("b-root", 132, scale: tgtRoot), P("b-child", 133, scale: tgtChild))),
+            Op("dup-ray-scale-child-target", "dup-ray", ("agent", S("owner")), ("local", S("a-root")),
+                ("rayTarget", S("b-child")), ("rayStart", Arr(D(133), D(64), D(40))),
+                ("rayEnd", Arr(D(133), D(64), D(30))), ("flags", D(0)), ("group", S("zero")),
                 ("copyCenters", B(false)), ("copyRotates", B(false)))));
 
         // ---- drag and turn (Q859) -------------------------------------------
@@ -611,7 +717,7 @@ public static class Program
 
     static PartSpec P(string name, float x, string owner = "owner", bool mesh = false,
         bool anim = false, byte sale = 0, int price = 0, Quaternion? rot = null,
-        LinksetData linksetData = null, bool blockGrab = false) => new()
+        LinksetData linksetData = null, bool blockGrab = false, Vector3? scale = null) => new()
     {
         Name = name,
         X = x,
@@ -623,6 +729,7 @@ public static class Program
         Rotation = rot,
         LinksetData = linksetData,
         BlockGrab = blockGrab,
+        Scale = scale,
     };
 
     static JsonObject DescribeWorld(WorldSetup setup, World world)
@@ -654,6 +761,13 @@ public static class Program
                 // and a field every row carried would churn the whole fixture.
                 if (part.BlockGrab)
                     row["block_grab"] = true;
+                // The same rule for Q864's scale: the fifty cases recorded
+                // before it name no part off the harness's metre cube, and the
+                // six scale cases are the only rows whose landing place depends
+                // on the shape. Recorded as the three numbers the pin read, so
+                // the Rust replay builds the same box the trace measured.
+                if (part.Scale is { } scale)
+                    row["scale"] = Vec(scale);
                 if (part.Rotation is { } rotation)
                     row["rotation"] = Quat(rotation);
                 UUID? groupId = part.Group ?? (part.Owner == "deed" ? DeedId : null);
@@ -707,6 +821,15 @@ public static class Program
         public Quaternion? Rotation;
         public LinksetData LinksetData;
         public bool BlockGrab;
+
+        /// <summary>
+        /// The part's shape scale, null for the harness's metre cube
+        /// (<see cref="FixturePartScale"/>). Only Q864's ray duplicate reads
+        /// the shape, and only its six scale cases depart from the cube; a
+        /// field every row carried would churn the whole fixture, so
+        /// <see cref="DescribeWorld"/> records it only when it is set.
+        /// </summary>
+        public Vector3? Scale;
     }
 
     sealed class GroupSpec
@@ -848,7 +971,7 @@ public static class Program
         {
             var shape = PrimitiveBaseShape.CreateBox();
             shape.TextureEntry = null;
-            shape.Scale = new Vector3(FixturePartScale, FixturePartScale, FixturePartScale);
+            shape.Scale = ps.Scale ?? new Vector3(FixturePartScale, FixturePartScale, FixturePartScale);
             if (ps.Mesh)
                 shape.ExtraParams = MeshExtra;
             var part = new SceneObjectPart(

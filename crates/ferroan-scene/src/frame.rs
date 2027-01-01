@@ -100994,7 +100994,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 50, "the link fixture case count");
+        assert_eq!(cases.len(), 56, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }
@@ -101965,7 +101965,18 @@ mod tests {
         // oracle never sizes is not this cube but a millimetre one, clamped up
         // from `CreateBox`'s zero by `SceneObjectPart.ClampScale`
         // (3252–3294, `Scene.cs` 206).
-        part.shape.scale = [1.0, 1.0, 1.0];
+        //
+        // Q864's six scale cases name a part off the cube and record the three
+        // numbers the pin read, so the trace below measures the same box the C#
+        // trace measured; the fifty cases recorded before them name none, and a
+        // field every row carried would churn the whole fixture. That is the same
+        // "only when set" rule `block_grab` above follows, and a row carrying no
+        // `scale` is the cube this repository builds every fixture part at.
+        if let Some(scale) = spec.get("scale") {
+            part.shape.scale = link_fixture_vec(scale);
+        } else {
+            part.shape.scale = [1.0, 1.0, 1.0];
+        }
         part.link_num = if index == 0 {
             if count > 1 { 1 } else { 0 }
         } else {
