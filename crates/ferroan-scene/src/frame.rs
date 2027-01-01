@@ -5420,6 +5420,15 @@ pub(crate) enum Request {
         root: Uuid,
         reply: oneshot::Sender<usize>,
     },
+    /// The look one presence carries, read back after the arrival built it
+    /// (Q899). The answer is the region's witness that the `getavatar` read
+    /// `serve_agent` made is the one the look holds beside the seven fields
+    /// the viewer packets read — [`AvatarLook::outfit`] and not the
+    /// presence's live model, which [`Request::StoredAttachmentRows`] answers.
+    PresenceLook {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Arc<AvatarLook>>>,
+    },
     /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
     /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
     /// pin walks, root and child together. The frame answers the whole list and
@@ -6285,15 +6294,6 @@ pub(crate) enum Request {
     StoredAttachmentRows {
         agent: Uuid,
         reply: oneshot::Sender<Vec<crate::attachments::StoredAttachment>>,
-    },
-    /// The look one presence carries, read back after the arrival built it
-    /// (Q899). The answer is the region's witness that the `getavatar` read
-    /// `serve_agent` made is the one the look holds beside the seven fields
-    /// the viewer packets read — [`AvatarLook::outfit`] and not the
-    /// presence's live model, which [`Request::StoredAttachmentRows`] answers.
-    PresenceLook {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<Arc<AvatarLook>>>,
     },
     /// The stored `_ap_` rows one attached viewer's arrival carries (Q571e),
     /// posted by the region between its attach and its arrival. The
@@ -17246,6 +17246,27 @@ fn answer(
             };
             let _ = reply.send(offered);
         }
+        Request::PresenceLook { agent, reply } => {
+            // The two doors a presence carries a look through, in the order
+            // `Scene::presence_look` reads them: a seated NPC's, else an open
+            // viewer's link. This is that reader's owned half rather than a
+            // third implementation of it, and not `Scene::root_look`'s, which
+            // adds the `!ownerSP.IsChildAgent` the two bot doors and the outfit
+            // save apply and answers a view child no look at all. Both doors
+            // already hold an `Arc`, so the answer is a clone of one and not a
+            // copy of a struct. An agent the frame holds no presence for answers
+            // `None`, as a view child seated before any attach does.
+            let seat = scene
+                .presences
+                .get(&agent)
+                .and_then(|avatar| avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look)));
+            let _ = reply.send(seat.or_else(|| {
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| Arc::clone(&viewer.link.look))
+            }));
+        }
         Request::PresenceRows { reply, slot } => {
             let _ = reply.send(PresenceRead {
                 rows: scene.presence_rows(),
@@ -18297,27 +18318,6 @@ fn answer(
                     })
                     .unwrap_or_default(),
             );
-        }
-        Request::PresenceLook { agent, reply } => {
-            // The two doors a presence carries a look through, in the order
-            // `Scene::presence_look` reads them: a seated NPC's, else an open
-            // viewer's link. This is that reader's owned half rather than a
-            // third implementation of it, and not `Scene::root_look`'s, which
-            // adds the `!ownerSP.IsChildAgent` the two bot doors and the outfit
-            // save apply and answers a view child no look at all. Both doors
-            // already hold an `Arc`, so the answer is a clone of one and not a
-            // copy of a struct. An agent the frame holds no presence for answers
-            // `None`, as a view child seated before any attach does.
-            let seat = scene
-                .presences
-                .get(&agent)
-                .and_then(|avatar| avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look)));
-            let _ = reply.send(seat.or_else(|| {
-                scene
-                    .viewers
-                    .get(&agent)
-                    .map(|viewer| Arc::clone(&viewer.link.look))
-            }));
         }
         Request::StoredAttachments { agent, rows } => {
             // Q571e: the region posts the stored `_ap_` rows between the
