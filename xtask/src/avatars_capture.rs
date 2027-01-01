@@ -131,9 +131,9 @@ pub(super) const SETTLE_BOUND: f32 = 0.05;
 /// below 128 - and [Q973](../../../docs/found/Q973.md) carries the run.
 ///
 /// 10 mm is ten times the creep entry 028 measured on this nearly level home
-/// ground - under a millimetre, on a side that does not repeat from run to run
-/// - and a hundredth of a cell, so it admits a creep across the border the two
-/// cells share and refuses every dot further from it. It is a band on the
+/// ground - under a millimetre, on a side that does not repeat from run to
+/// run - and a hundredth of a cell, so it admits a creep across the border the
+/// two cells share and refuses every dot further from it. It is a band on the
 /// harness's judgement and not on either server: [`dot_cell`] and the pin's own
 /// formula in `crates/ferroan-scene/src/coarse.rs` keep the exact truncation,
 /// and Q957 repairs the creep itself.
