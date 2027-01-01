@@ -171,6 +171,7 @@ pub mod oar;
 pub mod oar_owners;
 mod obb;
 mod object_change;
+pub mod object_item_save;
 // Q757's own module: the `ObjectOwner` packet's gate, its two plans and the
 // wire-CRC step counts, beside `object_permissions`' action gate and
 // `parcels::ownership`' deed gate as the same rule asks.
