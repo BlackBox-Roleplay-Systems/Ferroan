@@ -1,7 +1,7 @@
 {
   "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "runtime": ".NET 10.0.15",
-  "method": "Measured by running the pinned OpenSim.Framework at the revision in the pin field on the runtime in the runtime field, not by reading the C#. Every decode row builds an AssetBase carrying the recorded bytes and calls the pin\u0027s own AssetLandmark(AssetBase) constructor, whose private InternData() (Source/OpenSim.Framework/AssetLandmark.cs 64-113) does the walk, and records Version, RegionID, Position, RegionHandle and Gatekeeper, or the FormatException\u0027s type and message; inputBytes is the asset\u0027s raw bytes in hex and decodedText is what Util.UTF8.GetString (Util.cs 253, Encoding.UTF8) makes of them, with every code point above U\u002B007E spelled \u003CU\u002BXXXX\u003E so the fixture stays ASCII. The scalar rows call float.TryParse with NumberStyles.Float and CultureInfo.InvariantCulture for the first half and the two-argument float.TryParse for the second, and also invoke the pin\u0027s own private static AssetLandmark.TryParseScalar (AssetLandmark.cs 121-125) by reflection, so the recorded verdict is the pin\u0027s method and not a copy of it. The culture is the pin\u0027s and is set before every measurement: Culture.SetCurrentCulture() and Culture.SetDefaultCurrentCulture() (Culture.cs 99-107) are the two statements ProcessSetupService.Apply (Source/OpenSim.Server.Base/Hosting/ProcessSetupService.cs 31-35) runs, and ProcessSetupOptions defaults both of their guards to true (ProcessSetupOptions.cs 18-19, read at the pin, not run here because Apply also rewrites the HTTP defaults and the thread pool). The recorded culture names therefore do not depend on the runner\u0027s locale; the de-DE world is the culture the pin\u0027s own AssetLandmarkTests.APositionWrittenInTheInvariantCultureIsReadInAnyCulture sets. ANSWER, MEASURED: TryParseScalar\u0027s current-culture half IS reachable at the pin and is NOT a no-op, so the expectation that forcing en-US makes it inert is falsified by this recording. Culture.SetCurrentCulture() does force en-US and the second half does run under it, but the two halves ask for different styles: the first asks for NumberStyles.Float, the two-argument float.TryParse for NumberStyles.Float | NumberStyles.AllowThousands. Where they differ, the scalar rows show which half supplied the value. Under the pin\u0027s en-US the two halves disagree on four of the 22 texts, and TryParseScalar short-circuits on the first, so its verdict is the invariant answer everywhere except the two comma-separated texts, which the second half supplies at the wrong magnitude. \u00221,000\u0022 is refused by the first half and read as 1000 by the second, so a landmark line local_pos 1,000 2 3 decodes with X=1000 rather than being refused. \u002210,5\u0022 is refused by the first half and read as 105 by the second under the pin\u0027s en-US, and as 10.5 under de-DE: .NET strips the group separator without checking NumberGroupSizes, which en-US declares as [3] while the group here is a single digit, so a legacy comma-decimal position is silently rescaled by ten instead of being refused, and the same bytes decode to different positions in different cultures. \u0022Infinity\u0022 and \u0022-Infinity\u0022 are read by the first half and refused by the second, because CultureInfo(\u0022en-US\u0022, false).NumberFormat.PositiveInfinitySymbol is the U\u002B221E sign rather than the word, so a port that keeps only the current-culture half loses them; \u0022NaN\u0022 is read by both. \u00221e39\u0022 is read by the first half as \u002BInfinity rather than overflowing, so an out-of-range local_pos decodes to Infinity and does not throw. The de-DE world is recorded because it is the culture the pin\u0027s own test sets and because it is the only one of the three in which \u002210,5\u0022 means 10.5. The CompareRegionHandles rows call the seven-argument overload (ulong, Vector3, int, int, int, int, out Vector3) at Util.cs 484-496, the one EntityTransferModule.RequestTeleportLandmark 1660 calls with GridRegion\u0027s int RegionLocX, RegionLocY, RegionSizeX and RegionSizeY; all three overloads\u0027 signatures are read off the compiled assembly so the recording shows which ones exist. The rows under sourceText are SOURCE-TEXT recordings and not behavioural ones: none of their call sites can be run here (llTeleportAgent needs a script host and a TaskInventory, RequestTeleportLandmark a scene, a grid service and an IClientAPI, HandleTeleportLandmarkRequest and SendRegionHandle a client with a live packet pool and socket), so the oracle reads the four pinned .cs files the build copied beside it, requires its marker to occur exactly once, and records the verbatim source line, its 1-based line number and a SHA-256 of the whole file. Five of the rows are kind \u0022source-text\u0022 and carry the sentence composed from the string literals on that line; one is kind \u0022source-category\u0022 and carries the ThrottleOutPacketType member the line delivers on, because a line naming a category holds no string literal for the sentence half to read. A pin move that rewrites a sentence, a category or the line, changes a recorded byte and fails verify.",
+  "method": "Measured by running the pinned OpenSim.Framework at the revision in the pin field on the runtime in the runtime field, not by reading the C#. Every decode row builds an AssetBase carrying the recorded bytes and calls the pin\u0027s own AssetLandmark(AssetBase) constructor, whose private InternData() (Source/OpenSim.Framework/AssetLandmark.cs 64-113) does the walk, and records Version, RegionID, Position, RegionHandle and Gatekeeper, or the FormatException\u0027s type and message; inputBytes is the asset\u0027s raw bytes in hex and decodedText is what Util.UTF8.GetString (Util.cs 253, Encoding.UTF8) makes of them, with every code point above U\u002B007E spelled \u003CU\u002BXXXX\u003E so the fixture stays ASCII. The scalar rows call float.TryParse with NumberStyles.Float and CultureInfo.InvariantCulture for the first half and the two-argument float.TryParse for the second, and also invoke the pin\u0027s own private static AssetLandmark.TryParseScalar (AssetLandmark.cs 121-125) by reflection, so the recorded verdict is the pin\u0027s method and not a copy of it. The culture is the pin\u0027s and is set before every measurement: Culture.SetCurrentCulture() and Culture.SetDefaultCurrentCulture() (Culture.cs 99-107) are the two statements ProcessSetupService.Apply (Source/OpenSim.Server.Base/Hosting/ProcessSetupService.cs 31-35) runs, and ProcessSetupOptions defaults both of their guards to true (ProcessSetupOptions.cs 18-19, read at the pin, not run here because Apply also rewrites the HTTP defaults and the thread pool). The recorded culture names therefore do not depend on the runner\u0027s locale; the de-DE world is the culture the pin\u0027s own AssetLandmarkTests.APositionWrittenInTheInvariantCultureIsReadInAnyCulture sets. ANSWER, MEASURED: TryParseScalar\u0027s current-culture half IS reachable at the pin and is NOT a no-op, so the expectation that forcing en-US makes it inert is falsified by this recording. Culture.SetCurrentCulture() does force en-US and the second half does run under it, but the two halves ask for different styles: the first asks for NumberStyles.Float, the two-argument float.TryParse for NumberStyles.Float | NumberStyles.AllowThousands. Where they differ, the scalar rows show which half supplied the value. Under the pin\u0027s en-US the two halves disagree on four of the 22 texts, and TryParseScalar short-circuits on the first, so its verdict is the invariant answer everywhere except the two comma-separated texts, which the second half supplies at the wrong magnitude. \u00221,000\u0022 is refused by the first half and read as 1000 by the second, so a landmark line local_pos 1,000 2 3 decodes with X=1000 rather than being refused. \u002210,5\u0022 is refused by the first half and read as 105 by the second under the pin\u0027s en-US, and as 10.5 under de-DE: .NET strips the group separator without checking NumberGroupSizes, which en-US declares as [3] while the group here is a single digit, so a legacy comma-decimal position is silently rescaled by ten instead of being refused, and the same bytes decode to different positions in different cultures. \u0022Infinity\u0022 and \u0022-Infinity\u0022 are read by the first half and refused by the second, because CultureInfo(\u0022en-US\u0022, false).NumberFormat.PositiveInfinitySymbol is the U\u002B221E sign rather than the word, so a port that keeps only the current-culture half loses them; \u0022NaN\u0022 is read by both. \u00221e39\u0022 is read by the first half as \u002BInfinity rather than overflowing, so an out-of-range local_pos decodes to Infinity and does not throw. The de-DE world is recorded because it is the culture the pin\u0027s own test sets and because it is the only one of the three in which \u002210,5\u0022 means 10.5. The CompareRegionHandles rows call the seven-argument overload (ulong, Vector3, int, int, int, int, out Vector3) at Util.cs 484-496, the one EntityTransferModule.RequestTeleportLandmark 1660 calls with GridRegion\u0027s int RegionLocX, RegionLocY, RegionSizeX and RegionSizeY; all three overloads\u0027 signatures are read off the compiled assembly so the recording shows which ones exist. The rows under sourceText are SOURCE-TEXT recordings and not behavioural ones: the oracle reads the four pinned .cs files the build copied beside it, requires its marker to occur exactly once, and records the verbatim source line, its 1-based line number and a SHA-256 of the whole file. Five of the rows are kind \u0022source-text\u0022 and carry the sentence composed from the string literals on that line; one is kind \u0022source-category\u0022 and carries the ThrottleOutPacketType member the line delivers on, because a line naming a category holds no string literal for the sentence half to read. A pin move that rewrites a sentence, a category or the line, changes a recorded byte and fails verify. The lookupOutcomes section is the fifth subject and the first that runs a handler rather than a method: per case the asset, grid and grid-user answers are arranged, a pinned packet 65 or 309 is handed to a real LLClientView over a TestLLUDPServer that is never started, and the handler\u0027s own answer is read off that server\u0027s outbox as the packet the pin put there with its throttle category and its bytes, beside the calls the three services actually received. See LookupOutcomes.cs for the rig and for the three things it cannot see. ANSWER, MEASURED: three of the six call sites the sourceText rows read ARE reachable and are run under lookupOutcomes -- RequestTeleportLandmark, HandleTeleportLandmarkRequest and SendRegionHandle -- and only llTeleportAgent\u0027s is not, because it needs a script host and a TaskInventory. The source-text row for a sentence a run also produces stays recorded beside it, because the row carries the sentence\u0027s own line number and a digest of the whole file and the run carries neither.",
   "utf8": {
     "webName": "utf-8",
     "invalidBytesDecodeThrew": false,
@@ -2589,5 +2589,1762 @@
       "sentence": "Land",
       "note": "The category SendRegionHandle delivers packet 310 on (LLClientView.cs 3828-3834 at Pin10, the send at 3833), which LLUDPClient.EnqueueOutgoing then queues in that category\u0027s outbox (LLUDPClient.cs 513-528, the enqueue at 520, on the unbounded queue at 156). Recorded because a port that writes the reply straight to the socket bypasses both the category\u0027s acknowledgement gate and its budget, and the review\u0027s probe measured exactly that: the Land queue held at its stall and packet 310 still arrived at once. The marker spans two lines because the send line alone is not unique in this file \u2014 SendParcelInfo delivers on the same category at 3868 \u2014 and the anchor names the line the recording is about."
     }
-  ]
+  ],
+  "lookupOutcomes": {
+    "scene": "LandmarkLookupOracle",
+    "world": "A SceneHelpers scene at tile (1000,1000), one root presence for the viewer and a second viewer with no presence, one TestLLUDPServer over both that is never started, the pin\u0027s EntityTransferModule, ServiceThrottleModule and LocalSimulationConnectorModule added through SceneHelpers.SetupSceneModules, and Scene.Permissions.OnIsGridGod answered false so the viewer is a resident and not the rig\u0027s default god.",
+    "region": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+    "regionName": "LandmarkLookupOracle",
+    "scopeId": "00000000-0000-0000-0000-000000000000",
+    "tile": "1000,1000",
+    "worldLoc": "256000,256000",
+    "regionSize": "256,256",
+    "regionHandle": "0003e8000003e800",
+    "ownHandle": "0003e8000003e800",
+    "circuitCode": "123",
+    "userAssetServer": "http://asset.example:9000/",
+    "assetTypeId": 3,
+    "textureTypeId": 0,
+    "mtu": 1400,
+    "cases": [
+      {
+        "name": "landmark-here",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65609,
+            "name": "TeleportStart",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 14,
+            "bytes": "400000000000ffff00490a000000",
+            "agentId": null,
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          },
+          {
+            "type": 65600,
+            "name": "TeleportLocal",
+            "category": 4,
+            "categoryName": "Task",
+            "length": 58,
+            "bytes": "400000000000ffff0040000000000000400080000000000009490200000000002042000048430000f0410000803f00000000000000000a000000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 2,
+            "positionBits": [
+              "42200000",
+              "43480000",
+              "41f00000"
+            ],
+            "position": "40,200,30",
+            "lookAtBits": [
+              "3f800000",
+              "00000000",
+              "00000000"
+            ],
+            "lookAt": "1,0,0",
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "reply",
+        "note": "The offset branch at 1662: the handle\u0027s world location is the row\u0027s, the position is inside the box, so the offset the branch computes is the position and the teleport lands within the region."
+      },
+      {
+        "name": "landmark-offset-not-position",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 10 20 30\nregion_handle 1100061383845888\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 512,
+            "regionSizeY": 512,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65609,
+            "name": "TeleportStart",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 14,
+            "bytes": "400000000000ffff00490a000000",
+            "agentId": null,
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          },
+          {
+            "type": 65600,
+            "name": "TeleportLocal",
+            "category": 4,
+            "categoryName": "Task",
+            "length": 58,
+            "bytes": "400000000000ffff0040000000000000400080000000000009490200000000000a430000a0410000f0410000803f00000000000000000a000000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 2,
+            "positionBits": [
+              "430a0000",
+              "41a00000",
+              "41f00000"
+            ],
+            "position": "138,20,30",
+            "lookAtBits": [
+              "3f800000",
+              "00000000",
+              "00000000"
+            ],
+            "lookAt": "1,0,0",
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "reply",
+        "note": "The one case the two branches at RequestTeleportLandmark 1660 and 1666 send differently. The branch asks CompareRegionHandles about the LANDMARK\u0027s handle against the ROW\u0027s location and size, and a 512-metre row whose box reaches half a tile east of its own origin puts the landmark\u0027s handle inside it: the offset comes back as the landmark\u0027s position moved 128 metres east, (138,20,30), and that is what Scene.RequestTeleportLocation is handed. The handle handed on is the ROW\u0027s, not the landmark\u0027s, so Teleport\u0027s own CompareRegionHandles against the scene\u0027s 256-metre RegionInfo still finds the same region and the avatar stays here: TeleportLocal carries 138,20,30. A port that sends the landmark\u0027s position instead lands the viewer 128 metres west of where it recorded."
+      },
+      {
+        "name": "landmark-far",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 00000000-0000-4000-8000-00000000094f\nlocal_pos 40 200 30\nregion_handle 1100611139659776\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "00000000-0000-4000-8000-00000000094f",
+            "regionName": "FarRegion",
+            "regionHandleBits": "0003e9000003e800",
+            "regionLocX": 256256,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-00000000094f)",
+          "IGridService.GetRegionByPosition(00000000-0000-0000-0000-000000000000, 256256, 256000)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 78,
+            "bytes": "400000000000ffff004a000000000000400080000000000009493254686520726567696f6e20796f7520747269656420746f2074656c65706f727420746f20776173206e6f7420666f756e640000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "The region you tried to teleport to was not found",
+            "reasonBytes": "54686520726567696f6e20796f7520747269656420746f2074656c65706f727420746f20776173206e6f7420666f756e6400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [
+          {
+            "client": "viewer",
+            "category": 1,
+            "categoryName": "Land",
+            "dataLength": 60,
+            "bytes": "400000000000ffff0199000000000000400080000000000009490000000001e903e80300fe0000000000000000000000000000000000000000000000"
+          }
+        ],
+        "outcome": "failure",
+        "note": "The destination is another region: the landmark\u0027s handle is one tile east and the row\u0027s box is 256, so Teleport\u0027s CompareRegionHandles against the scene\u0027s own RegionInfo (654) is false and the cross-region leg runs. It stops at its first guard (795-796), because the module\u0027s GetRegionContainingWorldLocation (2706-2722) reduces the world position to a grid corner and asks GetRegionByPosition, which nothing answers: \u0022The region you tried to teleport to was not found\u0022, and the MapBlock buffer that marks the tile offline, which goes out through SendUDPPacket and is recorded in buffers and not in sent."
+      },
+      {
+        "name": "landmark-wrong-type",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Texture",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65609,
+            "name": "TeleportStart",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 14,
+            "bytes": "400000000000ffff00490a000000",
+            "agentId": null,
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          },
+          {
+            "type": 65600,
+            "name": "TeleportLocal",
+            "category": 4,
+            "categoryName": "Task",
+            "length": 58,
+            "bytes": "400000000000ffff0040000000000000400080000000000009490200000000002042000048430000f0410000803f00000000000000000a000000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 2,
+            "positionBits": [
+              "42200000",
+              "43480000",
+              "41f00000"
+            ],
+            "position": "40,200,30",
+            "lookAtBits": [
+              "3f800000",
+              "00000000",
+              "00000000"
+            ],
+            "lookAt": "1,0,0",
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "reply",
+        "note": "AssetLandmark(AssetBase) reads no Type field: it takes FullID, Name, Type and CreatorID into the base and InternData reads only Data. A texture carrying landmark text teleports, and the recording shows the type is not consulted on the success leg."
+      },
+      {
+        "name": "landmark-malformed",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 67,
+            "bytes": "400000000000ffff004a0000000000004000800000000000094927436f756c64206e6f74207265616420746865206c616e646d61726b20617373657420646174610000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Could not read the landmark asset data",
+            "reasonBytes": "436f756c64206e6f74207265616420746865206c616e646d61726b206173736574206461746100",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "No region_id line, so InternData throws FormatException at 108 inside the try at 10742 and the handler answers the second sentence. The catch wraps the constructor and nothing after it."
+      },
+      {
+        "name": "landmark-malformed-wrong-type",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Texture",
+            "dataKind": "text",
+            "text": "Landmark version 2\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 67,
+            "bytes": "400000000000ffff004a0000000000004000800000000000094927436f756c64206e6f74207265616420746865206c616e646d61726b20617373657420646174610000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Could not read the landmark asset data",
+            "reasonBytes": "436f756c64206e6f74207265616420746865206c616e646d61726b206173736574206461746100",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "The same throw under a type the pin never reads, which is what shows the failure leg also ignores the type."
+      },
+      {
+        "name": "landmark-null-data",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "null",
+            "text": null
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 67,
+            "bytes": "400000000000ffff004a0000000000004000800000000000094927436f756c64206e6f74207265616420746865206c616e646d61726b20617373657420646174610000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Could not read the landmark asset data",
+            "reasonBytes": "436f756c64206e6f74207265616420746865206c616e646d61726b206173736574206461746100",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "A null Data reaches InternData 66 as string.Empty, which has no region_id, so it throws and the handler answers the second sentence. EntityTransferModule\u0027s own \u0022lm.Data == null || lm.Data.Length == 0\u0022 guard at 1645 is therefore unreachable from this door: every asset that survives the constructor carries bytes, and every asset that does not was caught at 10743 first."
+      },
+      {
+        "name": "landmark-missing",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "absent",
+            "type": null,
+            "dataKind": null,
+            "text": null
+          },
+          "userAsset": {
+            "kind": "absent",
+            "type": null,
+            "dataKind": null,
+            "text": null
+          },
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022, \u0022http://asset.example:9000/\u0022, false)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 67,
+            "bytes": "400000000000ffff004a0000000000004000800000000000094927436f756c64206e6f742066696e6420746865206c616e646d61726b20617373657420646174610000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Could not find the landmark asset data",
+            "reasonBytes": "436f756c64206e6f742066696e6420746865206c616e646d61726b206173736574206461746100",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "Both legs answer null, so FindAssetInUserAssetServer is asked and the circuit has no AssetServerURI: the second leg is never reached and the handler answers the first sentence after its LogWarning at 10730."
+      },
+      {
+        "name": "landmark-user-asset-server",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "absent",
+            "type": null,
+            "dataKind": null,
+            "text": null
+          },
+          "userAsset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022, \u0022http://asset.example:9000/\u0022, false)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65609,
+            "name": "TeleportStart",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 14,
+            "bytes": "400000000000ffff00490a000000",
+            "agentId": null,
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          },
+          {
+            "type": 65600,
+            "name": "TeleportLocal",
+            "category": 4,
+            "categoryName": "Task",
+            "length": 58,
+            "bytes": "400000000000ffff0040000000000000400080000000000009490200000000002042000048430000f0410000803f00000000000000000a000000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 10,
+            "flagName": "SetLastToTarget, ViaLandmark",
+            "locationId": 2,
+            "positionBits": [
+              "42200000",
+              "43480000",
+              "41f00000"
+            ],
+            "position": "40,200,30",
+            "lookAtBits": [
+              "3f800000",
+              "00000000",
+              "00000000"
+            ],
+            "lookAt": "1,0,0",
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "reply",
+        "note": "The view\u0027s own service answers null, the circuit carries an AssetServerURI, so FindAssetInUserAssetServer asks the scene\u0027s asset service through the three-argument Get and the teleport proceeds. The two legs are told apart by arity alone."
+      },
+      {
+        "name": "landmark-no-asset-server-uri",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": false,
+        "answer": {
+          "asset": {
+            "kind": "absent",
+            "type": null,
+            "dataKind": null,
+            "text": null
+          },
+          "userAsset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 67,
+            "bytes": "400000000000ffff004a0000000000004000800000000000094927436f756c64206e6f742066696e6420746865206c616e646d61726b20617373657420646174610000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Could not find the landmark asset data",
+            "reasonBytes": "436f756c64206e6f742066696e6420746865206c616e646d61726b206173736574206461746100",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "The circuit\u0027s ServiceURLs are empty, so FindAssetInUserAssetServer returns null at 10773 without asking the scene\u0027s asset service at all: the second leg holds an answer and is never called, which the call log shows. The first sentence, not the second."
+      },
+      {
+        "name": "landmark-asset-throws",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "throws",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": null
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The service throws at 10717, outside the try, so the exception leaves HandleTeleportLandmarkRequest and JobEngine.ProcessRequests catches it. Silence, and the call log is the only witness that a leg was asked at all."
+      },
+      {
+        "name": "landmark-region-not-found",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": null,
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 54,
+            "bytes": "400000000000ffff004a000000000000400080000000000009491a4c616e646d61726b20726567696f6e206e6f7420666f756e640000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Landmark region not found",
+            "reasonBytes": "4c616e646d61726b20726567696f6e206e6f7420666f756e6400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "The asset decodes and the grid row is null, so RequestTeleportLandmark answers \u0022Landmark region not found\u0022 at 1656 -- the sentence the sourceText section reads out of EntityTransferModule.cs 1656 rather than runs."
+      },
+      {
+        "name": "landmark-grid-throws",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": null,
+          "regionThrows": true,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "GetRegionByUUID throws and nothing between it and the packet engine catches, so the handler\u0027s own \u0022Landmark region not found\u0022 is never reached: silence, not a failure sentence. The connector the rig replaced is what would have caught it (GridServicesConnector 243-248)."
+      },
+      {
+        "name": "landmark-in-transit",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root-transit",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The presence guard at 1649, after the asset was read and before the grid was asked: the call log shows the asset leg and nothing else."
+      },
+      {
+        "name": "landmark-no-presence",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff0001410006400001800005094b0006400001800005094c4c4d0004400001800007",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "4c4d0000-0000-4000-8000-000000000000",
+          "agentId": "00000000-0000-4000-8000-00000000094b",
+          "sessionId": "00000000-0000-4000-8000-00000000094c"
+        },
+        "presence": "absent",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": {
+            "kind": "found",
+            "type": "Landmark",
+            "dataKind": "text",
+            "text": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 40 200 30\nregion_handle 1099511628032000\n"
+          },
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IAssetService.Get(\u00224c4d0000-0000-4000-8000-000000000000\u0022)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The same guard from the other side: a viewer the scene holds no presence for. The asset is still read first, because 10717 precedes the hand-off at 10754."
+      },
+      {
+        "name": "home-here",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": {
+            "userId": "00000000-0000-4000-8000-000000000949",
+            "homeRegionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "homePositionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "homeLookAtBits": [
+              "00000000",
+              "3f800000",
+              "3f000000"
+            ]
+          },
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridUserService.GetGridUserInfo(\u002200000000-0000-4000-8000-000000000949\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65609,
+            "name": "TeleportStart",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 14,
+            "bytes": "400000000000ffff004922000000",
+            "agentId": null,
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 34,
+            "flagName": "SetLastToTarget, ViaHome",
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          },
+          {
+            "type": 65600,
+            "name": "TeleportLocal",
+            "category": 4,
+            "categoryName": "Task",
+            "length": 58,
+            "bytes": "400000000000ffff00400000000000004000800000000000094902000000000020410000a0410000f041000000000000803f0000000022000000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 34,
+            "flagName": "SetLastToTarget, ViaHome",
+            "locationId": 2,
+            "positionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "position": "10,20,30",
+            "lookAtBits": [
+              "00000000",
+              "3f800000",
+              "00000000"
+            ],
+            "lookAt": "0,1,0",
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "reply",
+        "note": "The home leg asks no asset service at all and returns at 10751 before 10717. TeleportHome\u0027s row is the scene\u0027s own region, so the teleport lands within it carrying SetLastToTarget | ViaHome."
+      },
+      {
+        "name": "home-grid-user-null",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridUserService.GetGridUserInfo(\u002200000000-0000-4000-8000-000000000949\u0022)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 55,
+            "bytes": "400000000000ffff004a000000000000400080000000000009491b596f757220686f6d6520726567696f6e206e6f7420666f756e640000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Your home region not found",
+            "reasonBytes": "596f757220686f6d6520726567696f6e206e6f7420666f756e6400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "GetGridUserInfo answers null at 1727 and the viewer is told \u0022Your home region not found\u0022."
+      },
+      {
+        "name": "home-not-set",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": {
+            "userId": "00000000-0000-4000-8000-000000000949",
+            "homeRegionId": "00000000-0000-0000-0000-000000000000",
+            "homePositionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "homeLookAtBits": [
+              "00000000",
+              "3f800000",
+              "3f000000"
+            ]
+          },
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridUserService.GetGridUserInfo(\u002200000000-0000-4000-8000-000000000949\u0022)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 41,
+            "bytes": "400000000000ffff004a000000000000400080000000000009490d486f6d6520736574206e6f740000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Home set not",
+            "reasonBytes": "486f6d6520736574206e6f7400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "A grid user whose HomeRegionID is nil answers \u0022Home set not\u0022 at 1738 -- the pin\u0027s own wording, recorded as it is written."
+      },
+      {
+        "name": "home-region-not-found",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": null,
+          "regionThrows": false,
+          "gridUser": {
+            "userId": "00000000-0000-4000-8000-000000000949",
+            "homeRegionId": "00000000-0000-4000-8000-00000000094f",
+            "homePositionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "homeLookAtBits": [
+              "00000000",
+              "3f800000",
+              "3f000000"
+            ]
+          },
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridUserService.GetGridUserInfo(\u002200000000-0000-4000-8000-000000000949\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-00000000094f)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 50,
+            "bytes": "400000000000ffff004a0000000000004000800000000000094916486f6d6520726567696f6e206e6f7420666f756e640000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Home region not found",
+            "reasonBytes": "486f6d6520726567696f6e206e6f7420666f756e6400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "A home region the grid does not hold answers \u0022Home region not found\u0022 at 1749, a third sentence one guard further on."
+      },
+      {
+        "name": "home-destination-gone",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "00000000-0000-4000-8000-00000000094d",
+            "regionName": "AwayRegion",
+            "regionHandleBits": "0003ea000003e900",
+            "regionLocX": 256512,
+            "regionLocY": 256256,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": {
+            "userId": "00000000-0000-4000-8000-000000000949",
+            "homeRegionId": "00000000-0000-4000-8000-00000000094d",
+            "homePositionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "homeLookAtBits": [
+              "00000000",
+              "3f800000",
+              "3f000000"
+            ]
+          },
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridUserService.GetGridUserInfo(\u002200000000-0000-4000-8000-000000000949\u0022)",
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-00000000094d)",
+          "IGridService.GetRegionByPosition(00000000-0000-0000-0000-000000000000, 256512, 256256)"
+        ],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 78,
+            "bytes": "400000000000ffff004a000000000000400080000000000009493254686520726567696f6e20796f7520747269656420746f2074656c65706f727420746f20776173206e6f7420666f756e640000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "The region you tried to teleport to was not found",
+            "reasonBytes": "54686520726567696f6e20796f7520747269656420746f2074656c65706f727420746f20776173206e6f7420666f756e6400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [
+          {
+            "client": "viewer",
+            "category": 1,
+            "categoryName": "Land",
+            "dataLength": 60,
+            "bytes": "400000000000ffff0199000000000000400080000000000009490000000001ea03e90300fe0000000000000000000000000000000000000000000000"
+          }
+        ],
+        "outcome": "failure",
+        "note": "The home row is held and its handle packs a world location two tiles east and one north, so Teleport runs and the cross-region leg stops at the same first guard the landmark\u0027s far row reaches: the failure sentence and a MapBlock buffer for a different tile. The two cases share the guard and not the grid call, because the module\u0027s not-found cache is keyed on the world position and the two positions differ, so both ask GetRegionByPosition and both log it."
+      },
+      {
+        "name": "home-grid-user-throws",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": null,
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": true
+        },
+        "calls": [
+          "IGridUserService.GetGridUserInfo(\u002200000000-0000-4000-8000-000000000949\u0022)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The throw leaves TeleportHome uncaught and the packet engine swallows it, so a home lookup whose user service is down is silence and not \u0022Your home region not found\u0022."
+      },
+      {
+        "name": "home-in-transit",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff000141000640000180000509490006400001800005094a0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-000000000949",
+          "sessionId": "00000000-0000-4000-8000-00000000094a"
+        },
+        "presence": "root-transit",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": {
+            "userId": "00000000-0000-4000-8000-000000000949",
+            "homeRegionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "homePositionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "homeLookAtBits": [
+              "00000000",
+              "3f800000",
+              "3f000000"
+            ]
+          },
+          "gridUserThrows": false
+        },
+        "calls": [],
+        "sent": [
+          {
+            "type": 65610,
+            "name": "TeleportFailed",
+            "category": -1,
+            "categoryName": "Unknown",
+            "length": 58,
+            "bytes": "400000000000ffff004a000000000000400080000000000009491e416c72656164792070726f63657373696e6720612074656c65706f72740000",
+            "agentId": "00000000-0000-4000-8000-000000000949",
+            "reason": "Already processing a teleport",
+            "reasonBytes": "416c72656164792070726f63657373696e6720612074656c65706f727400",
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": null,
+            "regionHandleBits": null
+          }
+        ],
+        "buffers": [],
+        "outcome": "failure",
+        "note": "IsInTransit at 1715, before the user service is asked, answers \u0022Already processing a teleport\u0022."
+      },
+      {
+        "name": "home-no-presence",
+        "door": "teleportLandmarkRequest",
+        "doorPacket": 65,
+        "request": {
+          "bytes": "c00000000000ffff0001410006400001800005094b0006400001800005094c0010",
+          "packet": "TeleportLandmarkRequest",
+          "landmarkId": "00000000-0000-0000-0000-000000000000",
+          "agentId": "00000000-0000-4000-8000-00000000094b",
+          "sessionId": "00000000-0000-4000-8000-00000000094c"
+        },
+        "presence": "absent",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": {
+            "userId": "00000000-0000-4000-8000-000000000949",
+            "homeRegionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "homePositionBits": [
+              "41200000",
+              "41a00000",
+              "41f00000"
+            ],
+            "homeLookAtBits": [
+              "00000000",
+              "3f800000",
+              "3f000000"
+            ]
+          },
+          "gridUserThrows": false
+        },
+        "calls": [],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The first guard at 1702 from the other side. The viewer\u0027s own request takes the silent half of it: the alert at 1706 is written only when the requesting client is not the agent, and here it is."
+      },
+      {
+        "name": "map-here",
+        "door": "regionHandleRequest",
+        "doorPacket": 309,
+        "request": {
+          "bytes": "400000000000ffff01356a5d2c1e0f3b4a7d9e8c1b2a3c4d5e6f",
+          "packet": "RegionHandleRequest",
+          "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f)"
+        ],
+        "sent": [
+          {
+            "type": 65846,
+            "name": "RegionIDAndHandleReply",
+            "category": 1,
+            "categoryName": "Land",
+            "length": 34,
+            "bytes": "400000000000ffff01366a5d2c1e0f3b4a7d9e8c1b2a3c4d5e6f00e8030000e80300",
+            "agentId": null,
+            "reason": null,
+            "reasonBytes": null,
+            "flags": 0,
+            "flagName": null,
+            "locationId": 0,
+            "positionBits": null,
+            "position": null,
+            "lookAtBits": null,
+            "lookAt": null,
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionHandleBits": "0003e8000003e800"
+          }
+        ],
+        "buffers": [],
+        "outcome": "reply",
+        "note": "The row is held and its handle is not zero, so the throttle module answers on ThrottleOutPacketType.Land -- the category LLClientView.SendRegionHandle (3833) chooses and the sourceText section records as a category rather than a sentence."
+      },
+      {
+        "name": "map-unknown",
+        "door": "regionHandleRequest",
+        "doorPacket": 309,
+        "request": {
+          "bytes": "400000000000ffff01350000000000004000800000000000094f",
+          "packet": "RegionHandleRequest",
+          "regionId": "00000000-0000-4000-8000-00000000094f"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": null,
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-00000000094f)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "A region the grid does not hold: the null test at 128 fails and nothing goes out. Silence is the answer, and a viewer waiting for the reply waits."
+      },
+      {
+        "name": "map-zero-handle",
+        "door": "regionHandleRequest",
+        "doorPacket": 309,
+        "request": {
+          "bytes": "400000000000ffff01350000000000004000800000000000094f",
+          "packet": "RegionHandleRequest",
+          "regionId": "00000000-0000-4000-8000-00000000094f"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "00000000-0000-4000-8000-00000000094f",
+            "regionName": "ZeroHandleRegion",
+            "regionHandleBits": "0000000000000000",
+            "regionLocX": 0,
+            "regionLocY": 0,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-00000000094f)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The row is held and its handle is zero, which the same test at 128 refuses. A handle is derived from the row\u0027s location, so a zero handle is a row at the world origin and not a row with a field left out: the row answered, and the destination is nowhere. A held row and a zero handle are two different answers that reach one silence."
+      },
+      {
+        "name": "map-grid-throws",
+        "door": "regionHandleRequest",
+        "doorPacket": 309,
+        "request": {
+          "bytes": "400000000000ffff01350000000000004000800000000000094f",
+          "packet": "RegionHandleRequest",
+          "regionId": "00000000-0000-4000-8000-00000000094f"
+        },
+        "presence": "root",
+        "active": true,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": null,
+          "regionThrows": true,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [
+          "IGridService.GetRegionByUUID(00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-00000000094f)"
+        ],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The throw happens inside the queued action, on the throttle module\u0027s engine, and JobEngine.ProcessRequests catches it there. Silence."
+      },
+      {
+        "name": "map-client-inactive",
+        "door": "regionHandleRequest",
+        "doorPacket": 309,
+        "request": {
+          "bytes": "400000000000ffff01356a5d2c1e0f3b4a7d9e8c1b2a3c4d5e6f",
+          "packet": "RegionHandleRequest",
+          "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f"
+        },
+        "presence": "root",
+        "active": false,
+        "assetServerUri": true,
+        "answer": {
+          "asset": null,
+          "userAsset": null,
+          "region": {
+            "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+            "regionName": "LandmarkLookupOracle",
+            "regionHandleBits": "0003e8000003e800",
+            "regionLocX": 256000,
+            "regionLocY": 256000,
+            "regionSizeX": 256,
+            "regionSizeY": 256,
+            "scopeId": null
+          },
+          "regionThrows": false,
+          "gridUser": null,
+          "gridUserThrows": false
+        },
+        "calls": [],
+        "sent": [],
+        "buffers": [],
+        "outcome": "silence",
+        "note": "The client\u0027s own IsActive, read at 109 before the grid is asked and again at 127: a viewer that is not active gets no reply and the grid is never asked, so the call log is empty."
+      }
+    ]
+  }
 }

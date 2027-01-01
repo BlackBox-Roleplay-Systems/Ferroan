@@ -24,14 +24,19 @@
 //     trips and the three overloads' signatures read off the compiled
 //     assembly;
 //   - the two sentences, read out of the pinned source text rather than
-//     executed, because llTeleportAgent needs a script host and
-//     RequestTeleportLandmark a scene, a grid service and a client:
-//     "llTeleportAgent: Could not find landmark '...' in the object's
-//     inventory." (Source/Phlox.ScriptEngine/LSLSystemAPI.cs 4630) and
-//     "Landmark region not found"
+//     executed, because llTeleportAgent needs a script host and a
+//     TaskInventory: "llTeleportAgent: Could not find landmark '...' in the
+//     object's inventory." (Source/Phlox.ScriptEngine/LSLSystemAPI.cs 4630)
+//     and "Landmark region not found"
 //     (Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/
 //     EntityTransferModule.cs 1656, and again in HGEntityTransferModule.cs
-//     568).
+//     568). The second of the two call sites IS run by the fifth subject
+//     below, and the row stays because it records the sentence's own line and
+//     a digest of the whole file, which a running handler cannot;
+//   - Q949, what the server does with each ANSWER to a landmark or a map
+//     lookup: the asset and grid answers are arranged per case and the pinned
+//     handler's own reply, failure sentence or silence is recorded off a real
+//     client's outbox. See LookupOutcomes.cs.
 //
 // It writes fixtures/landmark/round.json; ordinary `cargo xtask check` does not
 // run it. `cargo xtask landmark verify` rebuilds and requires the same bytes.
@@ -54,15 +59,15 @@ static class Program
     // Tests/OpenSim.Framework.Tests/AssetLandmarkTests.cs 22 and 23. The handle
     // is Util.UIntsToLong(256000, 256000), so the identity case below is a
     // region whose own handle is the one the landmark carries.
-    const string Region = "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f";
-    const ulong Handle = 1099511628032000UL;
+    internal const string Region = "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f";
+    internal const ulong Handle = 1099511628032000UL;
     const string Gatekeeper = "http://grid.example:8002";
     const string Nil = "00000000-0000-0000-0000-000000000000";
 
     /// <summary>The asset id every decode case is built over. Fixed, because the
     /// pin's own test passes UUID.Random() and a recording must not carry a
     /// per-run value even where the decode never reads it.</summary>
-    static readonly UUID AssetId = new("4c4d0000-0000-4000-8000-000000000000");
+    internal static readonly UUID AssetId = new("4c4d0000-0000-4000-8000-000000000000");
 
     static int Main(string[] args)
     {
@@ -85,6 +90,16 @@ static class Program
             Console.Error.WriteLine("usage: LandmarkOracle generate|verify <dir> --revision <sha>");
             return 2;
         }
+
+        // The fixture path is absolute by the time the working directory moves,
+        // and the directory has to move: the lookup rig's scene loads its
+        // service connectors' plugin dlls by bare name, which LoadFrom resolves
+        // from the current directory. The source-text rows are read through
+        // PinnedLine, which resolves beside the executable rather than from the
+        // working directory, so they are unaffected. Same switch as
+        // tools/presence-module-oracle makes, for the same reason.
+        fixtures = Path.GetFullPath(fixtures);
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
         // Fail closed on a runtime that is not the one the pin ships against,
         // the way tools/xmlrpc-oracle does: a different major would answer the
@@ -139,7 +154,9 @@ static class Program
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine("landmark: " + error.GetType().Name + ": " + error.Message);
+            Console.Error.WriteLine(
+                "landmark: " + error.GetType().Name + ": " + error.Message
+                + Environment.NewLine + error.StackTrace);
             return 1;
         }
         finally
@@ -167,6 +184,7 @@ static class Program
         round.Culture = MeasureCulture();
         round.CompareRegionHandles = MeasureCompare();
         round.SourceText = SourceSentences();
+        round.LookupOutcomes = LookupRig.Measure();
         return round;
     }
 
@@ -221,18 +239,26 @@ static class Program
         + "EntityTransferModule.RequestTeleportLandmark 1660 calls with GridRegion's int "
         + "RegionLocX, RegionLocY, RegionSizeX and RegionSizeY; all three overloads' signatures "
         + "are read off the compiled assembly so the recording shows which ones exist. The rows "
-        + "under sourceText are SOURCE-TEXT recordings and not behavioural ones: none of their "
-        + "call sites can be run here (llTeleportAgent needs a script host and a TaskInventory, "
-        + "RequestTeleportLandmark a scene, a grid service and an IClientAPI, "
-        + "HandleTeleportLandmarkRequest and SendRegionHandle a client with a live packet pool "
-        + "and socket), so the oracle reads the four pinned .cs files the build copied beside it, "
-        + "requires its marker to occur exactly once, and records the verbatim source line, its "
-        + "1-based line number and a SHA-256 of the whole file. Five of the rows are kind "
-        + "\"source-text\" and carry the sentence composed from the string literals on that "
-        + "line; one is kind \"source-category\" and carries the ThrottleOutPacketType member "
-        + "the line delivers on, because a line naming a category holds no string literal for "
-        + "the sentence half to read. A pin move that rewrites a sentence, a category or the "
-        + "line, changes a recorded byte and fails verify.";
+        + "under sourceText are SOURCE-TEXT recordings and not behavioural ones: the oracle reads "
+        + "the four pinned .cs files the build copied beside it, requires its marker to occur "
+        + "exactly once, and records the verbatim source line, its 1-based line number and a "
+        + "SHA-256 of the whole file. Five of the rows are kind \"source-text\" and carry the "
+        + "sentence composed from the string literals on that line; one is kind \"source-category\" "
+        + "and carries the ThrottleOutPacketType member the line delivers on, because a line naming "
+        + "a category holds no string literal for the sentence half to read. A pin move that "
+        + "rewrites a sentence, a category or the line, changes a recorded byte and fails verify. "
+        + "The lookupOutcomes section is the fifth subject and the first that runs a handler rather "
+        + "than a method: per case the asset, grid and grid-user answers are arranged, a pinned "
+        + "packet 65 or 309 is handed to a real LLClientView over a TestLLUDPServer that is never "
+        + "started, and the handler's own answer is read off that server's outbox as the packet the "
+        + "pin put there with its throttle category and its bytes, beside the calls the three "
+        + "services actually received. See LookupOutcomes.cs for the rig and for the three things "
+        + "it cannot see. ANSWER, MEASURED: three of the six call sites the sourceText rows read "
+        + "ARE reachable and are run under lookupOutcomes -- RequestTeleportLandmark, "
+        + "HandleTeleportLandmarkRequest and SendRegionHandle -- and only llTeleportAgent's is not, "
+        + "because it needs a script host and a TaskInventory. The source-text row for a sentence a "
+        + "run also produces stays recorded beside it, because the row carries the sentence's own "
+        + "line number and a digest of the whole file and the run carries neither.";
 
     // ── Culture ──────────────────────────────────────────────────────────────
 
@@ -1201,7 +1227,7 @@ static class Program
         return literals;
     }
 
-    static byte[] Bytes(string text) => Util.UTF8.GetBytes(text);
+    internal static byte[] Bytes(string text) => Util.UTF8.GetBytes(text);
 
     static byte[] Raw(params byte[][] parts) => parts.SelectMany(part => part).ToArray();
 
@@ -1215,13 +1241,13 @@ static class Program
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    static string U64Bits(ulong value) => value.ToString("x16", CultureInfo.InvariantCulture);
+    internal static string U64Bits(ulong value) => value.ToString("x16", CultureInfo.InvariantCulture);
 
     static string Float(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-    static List<string> Bits(Vector3 value) => [F32Bits(value.X), F32Bits(value.Y), F32Bits(value.Z)];
+    internal static List<string> Bits(Vector3 value) => [F32Bits(value.X), F32Bits(value.Y), F32Bits(value.Z)];
 
-    static string Text(Vector3 value) =>
+    internal static string Text(Vector3 value) =>
         Float(value.X) + "," + Float(value.Y) + "," + Float(value.Z);
 
     /// <summary>
@@ -1309,6 +1335,7 @@ static class Program
         public List<ScalarCase> Scalars { get; set; } = new();
         public CompareFacts CompareRegionHandles { get; set; }
         public List<SourceSentence> SourceText { get; set; } = new();
+        public LookupRig.Facts LookupOutcomes { get; set; }
     }
 
     sealed class Utf8Facts
