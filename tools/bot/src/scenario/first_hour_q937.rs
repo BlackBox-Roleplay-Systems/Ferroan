@@ -1673,13 +1673,15 @@ async fn shirt(
     if let Err(error) = owner.send(&request, true).await {
         return Knock::Refused(error.to_string());
     }
+    // Both replies come back on the uploading client's own circuit
+    // (`AssetXferUploader.cs` 216, 273, 439), so these waits read the walker's alone.
     let uploaded = wait_on(
         owner,
         chat,
         built,
         AssetUploadComplete::ID,
         &upload_read,
-        AnswerOn::Either,
+        AnswerOn::Owner,
     )
     .await;
     // The id the completion named is carried out of this wait and handed to the 267
@@ -1709,7 +1711,7 @@ async fn shirt(
             built,
             UpdateCreateInventoryItem::ID,
             &|packet| created_read(transaction, item, asset, packet),
-            AnswerOn::Either,
+            AnswerOn::Owner,
         )
         .await
         .into_heard(),
@@ -2007,10 +2009,6 @@ impl<T> Waited<T> {
 /// only which circuit's packets the reader is allowed to call an answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnswerOn {
-    /// Either circuit. A step whose subject is a packet the region answers to the
-    /// agent that asked for it — an upload offer, an upload completion, an item
-    /// update — is served on the circuit that asked.
-    Either,
     /// Only the observer's. A rebroadcast the pin sends to every *other* open
     /// viewer (`SendAppearanceToAllOtherAgents`, `ScenePresence.cs` 4553-4556) is
     /// not a reply on the setter's own circuit, so an appearance arriving there is
@@ -2021,6 +2019,13 @@ enum AnswerOn {
     /// `AvatarFactoryModule.cs` 1284, with no group send and no all-others call
     /// beside it — so a 382 the region sends to some *other* agent is traffic this
     /// step did not earn and must not be recorded as its answer.
+    ///
+    /// The shirt step's two waits ride the same rule for a different pair. The pin's
+    /// asset uploader answers the client that uploaded, on that client's own circuit:
+    /// `AssetXferUploader.StartUpload` sets `ourClient = remoteClient` at
+    /// `AssetXferUploader.cs` 216 and writes the 334 to it at 273 and the 267 at 439.
+    /// A 267 the region puts on another viewer's circuit is therefore not this save's
+    /// answer, however correct its fields.
     ///
     /// This is the mirror image of [`AnswerOn::Observer`], and both directions exist
     /// because the pin's two appearance packets travel the other way: the
@@ -2059,7 +2064,6 @@ async fn wait_on<T>(
         // `None` on a circuit `answer_on` excludes drives it and leaves its inbox
         // for the next wait on that circuit, for the reason [`poll_one`] gives.
         let (on_owner, on_chat) = match answer_on {
-            AnswerOn::Either => (Some(read), Some(read)),
             AnswerOn::Observer => (None, Some(read)),
             AnswerOn::Owner => (Some(read), None),
         };
@@ -2722,7 +2726,7 @@ mod tests {
         // The same circuit carrying an appearance that **would** be a wrong reply if it
         // were read, and this is the sub-case that witnesses [`AnswerOn::Observer`].
         // The one above cannot, and the mutation battery of 31 December 2026 measured
-        // it: switching the first wait to `Either` left that sub-case green. A **right**
+        // it: a first wait that read both circuits left that sub-case green. A **right**
         // appearance on the setter's circuit ends the first wait with an answer, and an
         // answer is not `None`, so the step goes on to the second wait and returns
         // *its* words -- which hear nothing on a circuit nothing was seeded on, and are
@@ -3826,6 +3830,59 @@ mod tests {
         (seen, task)
     }
 
+    /// A region that answers the save on the **observer's** circuit and on no other:
+    /// the 334 goes back to the client that uploaded it, and the 267 -- correct in
+    /// every field, under the transaction the 266 carried and the asset the 334
+    /// stored -- goes to the other viewer instead of to the walker.
+    ///
+    /// This is the negative FIX 2's [`AnswerOn::Owner`] turns on. The pin sends both
+    /// replies to the uploading client: `AssetXferUploader.StartUpload` sets
+    /// `ourClient = remoteClient` at `AssetXferUploader.cs` 216, writes the 334 to it
+    /// at 273 and the 267 at 439. A 267 on some other circuit is therefore not the
+    /// save's answer and [`shirt`]'s second wait must not record it; a wait that read
+    /// either circuit recorded it, and the step passed for a save its own circuit
+    /// never answered. The 267 is handed back so the negative is witnessed against
+    /// vacuity: the save was answered in full, on the other viewer's circuit, and
+    /// the step still left with no row.
+    fn shirt_region_answers_the_observer(
+        sim: UdpSocket,
+        chat_sim: UdpSocket,
+        observer: SocketAddr,
+        complete: AssetUploadComplete,
+        item: Uuid,
+        asset: Uuid,
+    ) -> (Region, Arc<Mutex<Vec<UpdateCreateInventoryItem>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let sends = Arc::clone(&sent);
+        let task = tokio::spawn(async move {
+            let mut buffer = [0_u8; ferroan_protocol::packet::MAX_DATAGRAM];
+            let mut sequence = 0_u32;
+            loop {
+                let Ok((length, peer)) = sim.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let Ok(packet) = parse_packet(&buffer[..length]) else {
+                    continue;
+                };
+                if packet.decode::<AssetUploadRequest>().is_ok() {
+                    sequence += 1;
+                    let _ = sim.send_to(&wire_at(&complete, sequence), peer).await;
+                } else if let Ok(update) = packet.decode::<UpdateInventoryItem>() {
+                    sequence += 1;
+                    let create =
+                        created(update.agent_data.transaction_id, item, asset, SHIRT_NAME);
+                    if chat_sim.send_to(&wire_at(&create, sequence), observer).await.is_ok() {
+                        sends.lock().unwrap().push(create);
+                    }
+                }
+                recorded.lock().unwrap().push(packet);
+            }
+        });
+        ((seen, task), sent)
+    }
+
     /// What the region has read, waited for until it has read something.
     ///
     /// A negative -- the step posted nothing -- is only a witness if the region was
@@ -4069,6 +4126,117 @@ mod tests {
         assert!(
             !posts_of::<UpdateInventoryItem>(&arrived).is_empty(),
             "the save never went out, so there was no 267 to answer it wrongly"
+        );
+    }
+
+    /// A save the region answers on the **observer's** circuit records no row. The 334
+    /// still goes to the client that uploaded it, but the matching 267 -- correct in
+    /// every field, under the transaction the 266 carried and the asset the 334 stored
+    /// -- lands on the other viewer's circuit instead of the walker's.
+    ///
+    /// This is the negative FIX 2 turns on. The pin sends both replies to the uploading
+    /// client: `AssetXferUploader.StartUpload` sets `ourClient = remoteClient` at
+    /// `AssetXferUploader.cs` 216, writes the 334 to it at 273 and the 267 at 439. A 267
+    /// on any other circuit is therefore not this step's answer, and [`shirt`]'s second
+    /// wait records it only while it accepts either circuit. Under [`AnswerOn::Owner`] the
+    /// observer's circuit is driven and not read, so a save its own circuit never
+    /// answered leaves the step with no row.
+    ///
+    /// The region hands back the 267 it sent so the negative is witnessed against
+    /// vacuity: the save was answered in full on the other viewer's circuit, and the
+    /// step still recorded nothing. The second wait runs [`first_hour::STEP_WAIT`] out,
+    /// which is the cost of this test and not of the step.
+    #[tokio::test]
+    async fn the_shirt_step_sends_no_row_when_the_save_answered_on_the_observers_circuit() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (_hops, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                completion_reply(SHIRT_ITEM, SETUP_ASSET),
+            ],
+        );
+        let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
+        let observer = chat.local_addr().unwrap();
+        // The 334 goes back to the client that uploaded it; the 267 -- correct in every
+        // field, under the transaction the 266 carried and the asset the 334 stored --
+        // goes to the other viewer. This is the save answered where the step cannot see
+        // it.
+        let ((region, region_task), sent) = shirt_region_answers_the_observer(
+            sim_owner,
+            sim_chat,
+            observer,
+            AssetUploadComplete {
+                asset_block: asset_upload_complete::AssetBlock {
+                    uuid: SHIRT_ASSET,
+                    type_: ASSET_TYPE_CLOTHING,
+                    success: true,
+                },
+            },
+            SHIRT_ITEM,
+            SHIRT_ASSET,
+        );
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let heard =
+            unwrap_heard(shirt(&harness, &mut owner, &mut chat, &mut built, &context).await);
+        region_task.abort();
+        server.abort();
+
+        // The step's own circuit carried no 267, so there is no row and no wrong answer:
+        // a save answered on another viewer's circuit is not this step's answer.
+        assert_eq!(
+            heard.answer, None,
+            "the step recorded a save its own circuit never answered: {:?}",
+            heard.answer
+        );
+        assert_eq!(
+            heard.wrong, None,
+            "a 267 on another circuit is not a wrong answer on this one, and the step \
+             recorded {:?}",
+            heard.wrong
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+
+        // The witness against vacuity: the region did answer the save, in full, on the
+        // other viewer's circuit. A wait that read either circuit would have recorded
+        // this exact packet as the step's row. The guard is scoped to this block so it
+        // is released before the walk's own region is read below.
+        {
+            let answered = sent.lock().unwrap();
+            assert!(
+                !answered.is_empty(),
+                "the region never answered the save, so there was no observer-only 267 for \
+                 the step to ignore"
+            );
+            assert_eq!(
+                answered[0].inventory_data[0].item_id, SHIRT_ITEM,
+                "the 267 the region sent is not the item this step saved"
+            );
+            assert_eq!(
+                answered[0].inventory_data[0].asset_id, SHIRT_ASSET,
+                "the 267 the region sent does not name the asset the 334 stored, so it was \
+                 never a correct answer to ignore"
+            );
+        }
+
+        // Both posts went out on the walker's circuit: the upload the 334 answered and
+        // the save the region answered on the observer's circuit instead.
+        let arrived = region_read(region).await;
+        assert!(
+            !posts_of::<AssetUploadRequest>(&arrived).is_empty(),
+            "the clothing was never uploaded"
+        );
+        assert!(
+            !posts_of::<UpdateInventoryItem>(&arrived).is_empty(),
+            "the save never went out, so the region had no 266 to answer on the other \
+             circuit"
         );
     }
 
