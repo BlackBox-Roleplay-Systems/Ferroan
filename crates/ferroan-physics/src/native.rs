@@ -6162,11 +6162,11 @@ impl RegionScene {
 
     /// `SetContactMaterial` for a placed part whose friction or restitution
     /// changed and nothing else (`JoltPrim.cs` 1382–1432): the body keeps its
-    /// pose and velocity. A part of a welded linkset changes its own entry
-    /// in the compound's table (`SetBodyPartMaterial`, `JoltPhysicsBackend.cs`
-    /// 2661–2690); any other part's body takes the material. A dynamic body
-    /// that is not waiting for its first activation is woken (`WakeBody`,
-    /// 1370–1374). Returns false for a part with no body.
+    /// pose and velocity. A welded linkset's part changes its own entry in the
+    /// compound's table (`SetBodyPartMaterial`, `JoltPhysicsBackend.cs`
+    /// 2661–2690); any other body takes the material. A dynamic body not
+    /// waiting for its first activation is woken (`WakeBody`, 1370–1374). Returns
+    /// false for a local the scene holds neither as a part nor as a welded child.
     pub(crate) fn set_prim_material(
         &mut self,
         local: u32,

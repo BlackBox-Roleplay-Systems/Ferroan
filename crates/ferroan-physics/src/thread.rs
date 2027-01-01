@@ -2249,10 +2249,10 @@ impl Physics {
 
     /// Give placed prims a new friction and restitution in place, keeping
     /// each body's pose and velocity. Each entry is a part's local id, its
-    /// friction and its restitution. Returns how many had a body. A batch
-    /// past `physics.material-batch`, the scene's box slots, is refused
-    /// before any setter runs — a non-physical part's entry runs the
-    /// `WakeWhatRestsOn` collide query, as the five setter batches' do.
+    /// friction and its restitution. Returns how many entries found their
+    /// prim. A batch past `physics.material-batch`, the scene's box slots,
+    /// is refused before any setter runs — a non-physical part's entry runs
+    /// the `WakeWhatRestsOn` collide query, as the five setter batches' do.
     pub fn set_scene_prim_materials(
         &self,
         materials: Vec<(u32, f32, f32)>,
@@ -2276,8 +2276,8 @@ impl Physics {
     /// re-derives every part it has placed from the running scripts' handlers
     /// and the part's own flags and pushes the ones whose gate moved — and
     /// before it the gate was carried at placement alone. Returns how many
-    /// entries had a body; an entry whose flag already stood at the value asked
-    /// for counts as found and changes nothing. A batch past
+    /// entries found their prim; an entry whose flag already stood at the
+    /// value asked for counts as found and changes nothing. A batch past
     /// `physics.contact-batch`, the scene's box slots, is refused before any
     /// setter runs, as the five setter batches' are.
     ///
