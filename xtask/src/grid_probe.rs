@@ -734,6 +734,11 @@ pub(crate) enum SettleBound {
     /// A wall-clock window of this length, opened when the loop starts.
     Window(Duration),
     /// This many observed polls of the GridUser and Presence pair.
+    ///
+    /// Only a test constructs this one, so it is gated with them. A variant no
+    /// build without `cfg(test)` reaches is dead code, and this crate gates an
+    /// item its own tests use rather than allowing that warning.
+    #[cfg(test)]
     Polls(u32),
 }
 
@@ -741,8 +746,11 @@ pub(crate) enum SettleBound {
 enum SettleLimit {
     /// Give up at this instant.
     At(tokio::time::Instant),
-    /// Give up after this many observed polls.
-    After(u32),
+    /// Give up once this many polls of the pair have been observed. The count
+    /// lives in the bound and not beside the loop, so neither build of the
+    /// crate carries a counter the other never reads.
+    #[cfg(test)]
+    After { count: u32, polls: u32 },
 }
 
 impl SettleBound {
@@ -751,18 +759,32 @@ impl SettleBound {
     fn open(&self) -> SettleLimit {
         match self {
             Self::Window(window) => SettleLimit::At(tokio::time::Instant::now() + *window),
-            Self::Polls(count) => SettleLimit::After(*count),
+            #[cfg(test)]
+            Self::Polls(count) => SettleLimit::After {
+                count: *count,
+                polls: 0,
+            },
         }
     }
 }
 
 impl SettleLimit {
-    /// Whether the bound is used up. `polls` counts the polls whose state the
-    /// loop has already observed.
-    fn used_up(&self, polls: u32) -> bool {
+    /// Whether the bound is used up.
+    fn used_up(&self) -> bool {
         match self {
             Self::At(deadline) => tokio::time::Instant::now() >= *deadline,
-            Self::After(count) => polls >= *count,
+            #[cfg(test)]
+            Self::After { count, polls } => polls >= count,
+        }
+    }
+
+    /// Record one poll whose state the loop has observed. A wall-clock bound
+    /// counts nothing and keeps the instant it opened at.
+    fn poll_observed(&mut self) {
+        match self {
+            Self::At(_) => {}
+            #[cfg(test)]
+            Self::After { polls, .. } => *polls += 1,
         }
     }
 
@@ -773,7 +795,8 @@ impl SettleLimit {
     fn probe_until(&self) -> tokio::time::Instant {
         match self {
             Self::At(deadline) => *deadline,
-            Self::After(_) => tokio::time::Instant::now() + SERVICE_DEADLINE,
+            #[cfg(test)]
+            Self::After { .. } => tokio::time::Instant::now() + SERVICE_DEADLINE,
         }
     }
 }
@@ -793,12 +816,11 @@ async fn settle_services_within(
     require_principal(user)?;
     // ActivityDetector can finish after LogoutReply; observe bounded eventual
     // service state rather than accepting the viewer acknowledgement as proof.
-    let limit = bound.open();
+    let mut limit = bound.open();
     let mut grid_offline = false;
     let mut presence_empty = false;
-    let mut polls = 0;
     loop {
-        if limit.used_up(polls) {
+        if limit.used_up() {
             return at_settle_deadline(presence_uri, user, grid_offline, presence_empty, context)
                 .await;
         }
@@ -829,11 +851,11 @@ async fn settle_services_within(
         grid_offline = grid_user_is_offline(&grid);
         presence_empty =
             matches!(presence.get("result"), Some(Field::Str(value)) if value == "null");
-        polls += 1;
+        limit.poll_observed();
         if grid_offline && presence_empty {
             return Ok(());
         }
-        if limit.used_up(polls) {
+        if limit.used_up() {
             return at_settle_deadline(presence_uri, user, grid_offline, presence_empty, context)
                 .await;
         }
