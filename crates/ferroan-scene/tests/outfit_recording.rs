@@ -20,7 +20,9 @@
 //!
 //! The second is the write: a look built from those same recorded ids and the
 //! pin's own `te8` and `visualparams` bytes is packed by [`pack`], and the key
-//! order and the two binaries are compared with the pin's document. `pack`
+//! order, the two binaries byte for byte and the ids are compared with the
+//! pin's document, both sides read out of their own document by one helper.
+//! `pack`
 //! writes `serial`, `height`, `aphz`, `wearables`, `te8`, `visualparams` and
 //! `attachments` — the PV8 branch, which the default context takes because
 //! `VersionInfo.SimulationServiceVersionSupportedMax` is 0.8
@@ -438,6 +440,20 @@ fn the_key_order_ferroan_packs_is_the_one_the_pin_writes() {
             "case {}: and the pin's row carries none either",
             case.name
         );
+        // The two binaries, taken out of both documents by the same reading and
+        // held byte for byte. `look_from` feeds `pack` the pin's own two, so
+        // this is the write's half of the comparison and not the look's: a
+        // `pack` that swapped `te8` and `visualparams`, wrote one under the
+        // other's key, or dropped bytes off either passes the key order above
+        // and reddens here.
+        for key in ["te8", "visualparams"] {
+            assert_eq!(
+                binary(&mine, key, case.name),
+                binary(case.xml.as_bytes(), key, case.name),
+                "case {}: `{key}` is the pin's own bytes",
+                case.name
+            );
+        }
         assert_eq!(
             packed_layers(&mine),
             case.layers,

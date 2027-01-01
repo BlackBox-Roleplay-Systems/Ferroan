@@ -225,34 +225,50 @@ fn pack_attachment(record: &AttachmentRecord) -> Llsd {
 /// not interleaved: `Unpack` allocates `wears.Count + wears8Count` layers and
 /// fills the second run at `i + wears.Count` (983–990), which is the order the
 /// pin's own `Pack` wrote them out and not the type index they came from. The
-/// items of every layer go through [`crate::outfit::wearable_layers`], which
-/// builds each through [`WearableLayers::add`], the pin's `Add` (151–165), so a
-/// nil item is dropped and a layer holds five on the read as it does on the
-/// write.
+/// items of every layer go through [`WearableLayers::add`] as they arrive, the
+/// pin's `Add` (151-165), so a nil item is dropped and a layer holds five on the
+/// read as it does on the write; [`crate::outfit::wearable_layers`] is the same
+/// rule over a layer collected first and has other callers. The layer count is
+/// refused against `avatar.rows` before either key's array is resized to it.
 pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
     let document = from_xml(bytes)?;
     let Some(map) = document.as_map() else {
         return Err(AppearanceDataError::NotAMap);
     };
-    let mut layers: Vec<Vec<AppearanceItem>> = Vec::new();
+    let mut layers: Vec<WearableLayers> = Vec::new();
     for key in ["wearables", "wrbls8"] {
         let array = array_of(map, key)?;
+        // `array.len()` is an outside count and the resize below is an
+        // allocation made from it, so it is refused against the rows still free
+        // *before* anything is sized to it. The check that used to sit inside
+        // the loop only ever fired once the loop had reached the cap, and a
+        // document asking for a million layers was sized to a million first.
+        let free = MAX_ROWS.saturating_sub(layers.len() as u64);
+        if array.len() as u64 > free {
+            return refuse(layers.len() + array.len());
+        }
         layers.reserve(array.len());
         for element in array {
-            if layers.len() as u64 >= MAX_ROWS {
-                return refuse(layers.len() + 1);
-            }
-            let mut items = Vec::new();
+            // One layer is built through `WearableLayers::add`, the pin's `Add`
+            // (`AvatarWearable.cs` 151-165), as its elements arrive and not by
+            // collecting the layer and cutting it after: `Add` drops a nil item
+            // at 153-154 *before* the count test at 160-161, so a layer that
+            // collected first and kept five would keep a different five than
+            // the pin's whenever a nil sits among the early ones, and a layer
+            // of a million items would have been held in full to be cut to
+            // five. `add` holds five, so the per-layer count is bounded by the
+            // pin's own rule and no outside count reaches an allocation.
+            let mut layer = WearableLayers::default();
             for worn in element.as_array() {
                 let Some(worn) = worn.as_map() else {
                     return Err(AppearanceDataError::Value);
                 };
-                items.push(AppearanceItem {
+                layer.add(AppearanceItem {
                     item: uuid_of(cell(worn, "item"))?,
                     asset: uuid_of(cell(worn, "asset"))?,
                 });
             }
-            layers.push(items);
+            layers.push(layer);
         }
     }
     let mut attachments = Vec::new();
@@ -276,7 +292,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
         visual_params: bytes_of(cell(map, "visualparams"))?,
         texture: bytes_of(cell(map, "te8"))?,
         outfit: Outfit {
-            wearables: crate::outfit::wearable_layers(&layers),
+            wearables: layers,
             attachments,
         },
     })
@@ -570,6 +586,81 @@ mod tests {
             read.outfit.wearables[0].items()[0].item,
             id(1),
             "and the first place is the first item"
+        );
+    }
+
+    /// A nil item does not spend one of the five slots. `Add` returns at
+    /// 153-154 before the count test at 160-161, so a layer whose first three
+    /// elements are nils still takes five real ones; a read that collected the
+    /// layer and cut it at five would answer two. The nils are the pin's own
+    /// `tmpOSDA.AsUUID()` on an absent key (977), which `Add` drops.
+    #[test]
+    fn a_nil_item_does_not_spend_one_of_the_five_slots() {
+        let nil = "<map><key>item</key><uuid>00000000-0000-0000-0000-000000000000</uuid>\
+                  <key>asset</key><uuid>00000000-0000-0000-0000-000000000000</uuid></map>";
+        let mut worn = String::new();
+        for _ in 0..3 {
+            worn.push_str(nil);
+        }
+        for index in 1..=7u8 {
+            let item = id(index);
+            let asset = id(index + 101);
+            worn.push_str(&format!(
+                "<map><key>item</key><uuid>{item}</uuid>\
+                 <key>asset</key><uuid>{asset}</uuid></map>"
+            ));
+        }
+        let row = format!(
+            "<llsd><map><key>wearables</key><array><array>{worn}</array></array></map></llsd>"
+        );
+
+        let read = unpack(row.as_bytes()).expect("three nils and seven real items");
+        let layer = &read.outfit.wearables[0];
+        assert_eq!(
+            layer.items().len(),
+            5,
+            "the nils cost no slot, so all five real ones fit"
+        );
+        assert_eq!(
+            layer
+                .items()
+                .iter()
+                .map(|worn| worn.item)
+                .collect::<Vec<_>>(),
+            vec![id(1), id(2), id(3), id(4), id(5)],
+            "and the five are the first five real items, in the order they arrived"
+        );
+    }
+
+    /// A document asking for more layers than `avatar.rows` leaves is refused and
+    /// not sized to. The pin's `Unpack` resizes to `wears.Count + wears8Count`
+    /// (983-990) with no bound of its own, so the count comes off the wire and
+    /// Ferroan's bound has to land before the resize; the refusal is the
+    /// observable half of that, and the resize it avoids was measured separately
+    /// rather than asserted here.
+    #[test]
+    fn a_row_asking_for_more_layers_than_the_bound_is_refused() {
+        let element = "<integer>0</integer>";
+        let row = format!(
+            "<llsd><map><key>wearables</key><array>{}</array></map></llsd>",
+            element.repeat(MAX_ROWS as usize + 1)
+        );
+        assert!(
+            matches!(unpack(row.as_bytes()), Err(AppearanceDataError::Bound)),
+            "one layer past the bound is refused"
+        );
+
+        // The two keys share one count: `wearables` filling the bound leaves
+        // nothing for `wrbls8`, which `Unpack` concatenates at 983-990 rather
+        // than replacing, and a row that carries both is refused on the second.
+        let both = format!(
+            "<llsd><map><key>wearables</key><array>{}</array>\
+             <key>wrbls8</key><array>{element}</array></map></llsd>",
+            element.repeat(MAX_ROWS as usize)
+        );
+        assert!(
+            matches!(unpack(both.as_bytes()), Err(AppearanceDataError::Bound)),
+            "the bound is the rows left, and `wrbls8` asks for one more"
         );
     }
 
