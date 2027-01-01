@@ -5802,3 +5802,385 @@ fn a_physics_off_characters_region_creates_no_character_on_arrival() {
         "the one seat is the third arrival's, not a leftover of the first two"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Q957: an avatar that lands on level ground comes to rest at the same place
+// every time.
+//
+// Q924 measured the live `avatars` scenario with the shipped configuration and
+// found the arrival's contact normal bit-identical across three runs while the
+// settled X and Y moved one way in one run and the other way in two:
+// `127.99950408935547` and `128.00015258789062`, each below a millimetre from
+// the spawn. Every rig in this file before these was built over [`Q910_TERRAIN`],
+// a flat 25.0 m cell, and a flat cell has no direction to slide, which is why
+// none of them saw it. The live region is not flat: the home store's `terrain`
+// row is empty, so `load_world_map` generates `[Terrain] InitialTerrain`, whose
+// shipped default is `pinhead-island`, and the spawn (128, 128) is that
+// island's one-cell apex.
+//
+// The figures in the doc comments below are what the rig in this file was
+// observed to produce, and each names the run that produced it; the comment
+// beside the gap test shows two of them are Q924's to the bit. What the tests
+// assert is the three things Q957 asks -- that the same arrival repeats, that
+// the ground it lands on decides the rest position, and that the rest position
+// stays a fraction of a millimetre off the spawn -- and not the figures
+// themselves, which belong to Jolt and would break on a Jolt bump for no reason
+// a reader could act on. The first of the three is asserted as a repetition and
+// the second as a contrast, the flat ground reading the spawn's x and y exactly
+// and the island's reading them not, so that a character path which never moved
+// the capsule would fail here rather than pass.
+// ---------------------------------------------------------------------------
+
+/// The ground the live `avatars` region stands its avatars on, and the one this
+/// section's rigs are built over. The home store's `terrain` row is empty, so
+/// `load_world_map` generates `[Terrain] InitialTerrain` and stores it; the
+/// shipped default is `pinhead-island` (`crate::initial::DEFAULT_INITIAL_TERRAIN`),
+/// and the live harness writes no `[Terrain]` section of its own.
+fn q957_island() -> Heightmap {
+    crate::initial::InitialTerrain::PinheadIsland
+        .generate(REGION_SIZE[0] as i32, REGION_SIZE[1] as i32)
+        .expect("the island")
+}
+
+/// The island's apex cell (128, 128), and the drop from it to each of its four
+/// 1 m neighbours. Neither is read off the code under test: `25.0` is the
+/// island's peak and the drop is one cell of its slope, whose ratio is the 0.01
+/// gradient per metre that tilts each of the four facets meeting at the apex by
+/// 0.8102 degrees.
+///
+/// The drop is written with eight significant digits and not as the rig printed
+/// it, `0.010000228881835938`: both parse to the same binary32, `0x3c23d800`, so
+/// the assertion is bit for bit the measurement and the literal carries no digit
+/// an `f32` does not hold. The assertion is exact and not a band, because the
+/// neighbour heights are a generated row and a change to `crate::initial`'s
+/// formula should fail here rather than slide past a tolerance.
+const Q957_APEX: f32 = 25.0;
+const Q957_APEX_DROP: f32 = 0.010_000_229;
+
+/// Where every arrival in this section is posted: the live region's spawn.
+const Q957_SPAWN: [f32; 3] = [128.0, 128.0, 0.0];
+
+/// How far a settled avatar may be from the spawn on x and y. The largest rest
+/// position measured below is 0.496 mm -- the stacked pair, at a gap of one
+/// frame or more -- so the bound is twice it.
+///
+/// What the bound excludes is a shove. The depenetration the unfixed tree
+/// produced at a stacked arrival was 0.137 m in x, 137 times this bound, and
+/// [fixtures/avatars/README.md](../../../../../fixtures/avatars/README.md) 5
+/// records the C# owner pushed 2 cm west by the newcomer stacked on it, so a
+/// bound near either figure would be a number no reference gives.
+///
+/// It also sits fifty times under the pin's `POSITION_SMALLTOLERANCE` of
+/// 0.05 m (`ScenePresence.cs` 4070 at Pin10), which is the fact that makes the
+/// rest position invisible on the wire and visible on the minimap: a creep
+/// inside this bound never triggers another position report, and the one update
+/// with no threshold is `CoarseLocationUpdate` (`Scene.cs` 1796-1811 at Pin10,
+/// every five frames, read from the live position and serialised by a truncating
+/// byte cast at `LLClientView.cs` 4865-4867). The spawn lies on a cell border,
+/// so that truncation is what turns a sub-millimetre rest position into a dot on
+/// the wrong cell.
+const Q957_SETTLE_BOUND: f32 = 0.001;
+
+/// [`q910_rig`] over a caller's heightmap, at a `[Jolt] PhysicsStepRate` the
+/// caller names. Q910's rig fixes `PhysicsStepRate = 0`, one step per heartbeat;
+/// the shipped configuration is `45`, which against the 11.0011 Hz heartbeat
+/// makes the substep accumulator alternate four and five. Both are run below,
+/// because Q957's first question was whether the step rate or the accumulator's
+/// phase was the variable, and it is neither.
+fn q957_rig(agent: u128, step_rate: &str, map: &Heightmap) -> (Physics, Scene, Uuid) {
+    let config = Config::parse(&format!(
+        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {step_rate}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+    ))
+    .expect("ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics.set_scene_terrain(map.cells()).expect("the terrain");
+    let mut scene = object_scene(Vec::new(), plane_cull());
+    scene.pose_owner = PoseOwner::Characters;
+    (physics, scene, Uuid::from_u128(agent))
+}
+
+/// How far a pose is from the spawn on x and y: the larger of the two.
+fn q957_off_spawn(pose: [f32; 3]) -> f32 {
+    let dx = (pose[0] - Q957_SPAWN[0]).abs();
+    let dy = (pose[1] - Q957_SPAWN[1]).abs();
+    dx.max(dy)
+}
+
+/// One arrival over `map`, settled: the pose the region holds `frames` frames
+/// later. `warm` frames run before the arrival, which is what the live region
+/// does between starting and the first login; the order is the one
+/// `q957_the_apex_ignores_the_warmup` measures, warm frames on a scene with no
+/// hand-off yet and the rest after it.
+fn q957_land(
+    agent: u128,
+    step_rate: &str,
+    map: &mut Heightmap,
+    warm: u32,
+    frames: u32,
+) -> [f32; 3] {
+    let (physics, mut scene, owner) = q957_rig(agent, step_rate, map);
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, owner, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+    for frame in 0..warm {
+        q910_frame(&physics, &mut scene, map, frame);
+    }
+    let _ = q910_arrive(&physics, &mut scene, owner, map, Q957_SPAWN);
+    q910_finish(&physics, &mut scene, map);
+    for frame in warm..(warm + frames) {
+        q910_frame(&physics, &mut scene, map, frame);
+    }
+    scene.presences[&owner].pose.position
+}
+
+/// The stacked pair the live scenario leaves -- an owner, then a second avatar
+/// whose landing ray casts onto the first -- with `gap` frames of the loop's own
+/// order between the two arrivals, and each avatar's settled pose and collision
+/// plane `frames` frames after the second. The gap is the one thing a live run
+/// varies: the two bots log in over the network and which reply lands on a frame
+/// boundary decides it.
+///
+/// The plane comes back with the pose because the anomaly the live capture
+/// recorded is a pair: the owner's contact normal was bit-identical in all three
+/// runs while its settled X and Y moved one way in one and the other way in two.
+/// A test that returned only the pose could not say which half of that it had.
+///
+/// The hand-off is the one `q910_two_presences` uses and not a second one: the
+/// finish after the first arrival, frames after the second, and no finish after
+/// the second, because the worker is already running and the frame loop's own
+/// drain carries the newcomer. That shape was checked and not assumed: a second
+/// finish after the newcomer's arrival leaves both rest positions and both planes
+/// unchanged to the last digit, so the gap is not an artefact of where the
+/// hand-off stops.
+fn q957_pair(
+    agent: u128,
+    step_rate: &str,
+    map: &mut Heightmap,
+    gap: u32,
+    frames: u32,
+) -> [([f32; 3], [f32; 4]); 2] {
+    let (physics, mut scene, owner) = q957_rig(agent, step_rate, map);
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, owner, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, owner, map, Q957_SPAWN);
+    q910_finish(&physics, &mut scene, map);
+    for frame in 0..gap {
+        q910_frame(&physics, &mut scene, map, frame);
+    }
+    let watcher = Uuid::from_u128(agent + 1);
+    let wviewer = super::open_stored_viewer_with_flags(&mut scene, watcher, Q910_LOGIN_FLAGS);
+    let _ = wviewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, watcher, map, Q957_SPAWN);
+    for frame in gap..(gap + frames) {
+        q910_frame(&physics, &mut scene, map, frame);
+    }
+    let of = |who: Uuid| {
+        let presence = &scene.presences[&who];
+        (presence.pose.position, presence.collision_plane)
+    };
+    [of(owner), of(watcher)]
+}
+
+/// The apex the spawn stands on. `crate::initial`'s own test witnesses the whole
+/// generated row against a capture; this witnesses the one property the rest of
+/// the section depends on and that no capture states -- that the spawn's own cell
+/// is a maximum over the four cells the avatar's footprint reaches, and by how
+/// much. A capsule of the avatar's radius straddles that vertex instead of
+/// resting on one facet, which is what gives it more than one place to come to
+/// rest.
+#[test]
+fn q957_the_spawn_is_the_island_s_apex() {
+    let map = q957_island();
+    let apex = map.height_at(Q957_SPAWN[0], Q957_SPAWN[1]);
+    assert_eq!(apex, Q957_APEX, "the island's peak is at the spawn");
+    for (x, y) in [
+        (127.0, 128.0),
+        (129.0, 128.0),
+        (128.0, 127.0),
+        (128.0, 129.0),
+    ] {
+        assert_eq!(
+            apex - map.height_at(x, y),
+            Q957_APEX_DROP,
+            "cell ({x}, {y}) is one cell of slope below the apex"
+        );
+    }
+}
+
+/// On flat ground the arrival rests on the spawn's X and Y exactly, at both step
+/// rates. This is the contrast that names the ground: every rig before Q957 was
+/// built on [`Q910_TERRAIN`] and read this, so the drift Q924 measured live was
+/// invisible to all of them.
+#[test]
+fn q957_flat_ground_rests_on_the_spawn() {
+    for step_rate in ["0", "45"] {
+        let mut map = flat_map(REGION_SIZE[0] as i32, Q910_TERRAIN);
+        let pose = q957_land(0x957_0101, step_rate, &mut map, 0, 80);
+        assert_eq!(pose[0], Q957_SPAWN[0], "flat ground, step rate {step_rate}");
+        assert_eq!(pose[1], Q957_SPAWN[1], "flat ground, step rate {step_rate}");
+    }
+}
+
+/// The same arrival, six fresh engines, the live ground. It repeats: all six read
+/// the same three floats, `0.000106812` off the spawn on both x and y. Q957's
+/// first question was whether the engine or the frame loop was the cause, and
+/// this is the answer -- two runs of the same arrival in one process are
+/// bit-identical, so neither is.
+///
+/// The last assertion is the other half of the contrast
+/// `q957_flat_ground_rests_on_the_spawn` carries. The flat ground reads the
+/// spawn's x and y exactly and this ground does not, and without that second
+/// half a character path that never moved the capsule would satisfy every
+/// assertion in the section while answering the opposite of what it records.
+#[test]
+fn q957_the_apex_repeat_six_times() {
+    let mut map = q957_island();
+    let mut first: Option<[f32; 3]> = None;
+    for run in 0..6 {
+        let pose = q957_land(0x957_0201, "45", &mut map, 0, 80);
+        if let Some(previous) = first.replace(pose) {
+            assert_eq!(
+                pose, previous,
+                "run {run} of six: the same arrival in one process"
+            );
+        }
+    }
+    let pose = first.expect("six runs");
+    assert!(
+        q957_off_spawn(pose) <= Q957_SETTLE_BOUND,
+        "{pose:?} rests {Q957_SETTLE_BOUND} m from the spawn's x and y at most, \
+         and measured 0.000106812"
+    );
+    assert!(
+        q957_off_spawn(pose) > 0.0,
+        "the island's rest position is the spawn's, which is the flat ground's \
+         answer and not this ground's: {pose:?}"
+    );
+}
+
+/// The warm-up frames the live region runs before the first login, and the
+/// substep accumulator's phase they leave it in. All eight -- 0, 1, 2, 3, 7, 11,
+/// 45 and 100 frames -- read the same three floats as the six above. The phase
+/// is not the variable, which is the second half of Q957's first question.
+#[test]
+fn q957_the_apex_ignores_the_warmup() {
+    let mut map = q957_island();
+    let mut first: Option<[f32; 3]> = None;
+    for warm in [0u32, 1, 2, 3, 7, 11, 45, 100] {
+        let pose = q957_land(0x957_0202, "45", &mut map, warm, 80);
+        if let Some(previous) = first.replace(pose) {
+            assert_eq!(pose, previous, "after {warm} warm-up frames");
+        }
+    }
+}
+
+/// The pair, and the gap between the two arrivals. **This is the variable.** The
+/// owner's rest position takes one of two values and which one it takes is the
+/// number of frames between the two logins: zero, or one or more. At a gap of
+/// zero the owner reads `+0.000152588` on both x and y and the newcomer
+/// `-0.000007629`; from a gap of one the owner reads `-0.000495911` on both and
+/// the newcomer `+0.000076294`. Every gap from one to six gives the same pair of
+/// values, so the settle is deterministic and what varies between live runs is
+/// the gap the network decides.
+///
+/// **Both owner figures are Q924's to the bit and not to the decimal.** The rig's
+/// `f32` at a gap of none is `0x4300000a`, which is `128.00015258789062`, ten
+/// steps of 1.52587890625e-5 above 128; at a gap of one or more it is
+/// `0x42ffffbf`, which is `127.99950408935547`, 65 steps of 7.62939453125e-6
+/// below it -- the two spacings, the one above 128 and the one below. The
+/// newcomer's at a gap of none is `0x42ffffff`, `127.99999237060547`, one step
+/// below 128 and the value entry 028 gives as its example of a Y that truncates
+/// to 127 on the minimap. None of the three is asserted, for the reason the
+/// section header gives.
+///
+/// What the rig reproduces of entry 028 is its rule and not its bytes. The
+/// vertical component of each newcomer plane is the same `f32` that entry
+/// recorded for CHAT and the two horizontal ones are not: `0.0011677643` against
+/// its `0.0011677728`, and `-0.00032697443` against its
+/// `-0.00032696593552827835`. Each plane still carries its own settle direction,
+/// +x+y under +x+y and -x-y under -x-y, "each following its own normal". The
+/// owner's plane is the same at both gaps and predicts the direction neither
+/// way, which is the anomaly the capture recorded: its normal was the (-x, +y)
+/// apex facet, bit-identical across three runs, while the owner moved along the
+/// +x+y and the -x-y diagonals, matching neither.
+#[test]
+fn q957_the_gap_between_two_arrivals_decides_the_rest() {
+    let mut map = q957_island();
+    let [(to_owner, to_plane), (to_new, to_new_plane)] =
+        q957_pair(0x957_0301, "45", &mut map, 0, 80);
+    for gap in 1..=6u32 {
+        let [(ap_owner, ap_plane), (ap_new, ap_new_plane)] =
+            q957_pair(0x957_0301, "45", &mut map, gap, 80);
+        assert_ne!(
+            to_owner, ap_owner,
+            "the owner's rest position at a gap of {gap} frames is the other one"
+        );
+        assert_eq!(
+            ap_owner,
+            q957_pair(0x957_0301, "45", &mut map, gap, 80)[0].0,
+            "and a gap of {gap} frames repeats"
+        );
+        // The half of the recorded anomaly a pose cannot carry. The live capture
+        // held the owner's contact normal bit-identical across its three runs
+        // while its settled X and Y moved one way in one and the other way in
+        // two; the normal is the same at both gaps here and the rest position is
+        // not, which is the same anomaly and not a different one.
+        assert_eq!(
+            to_plane, ap_plane,
+            "the owner's contact plane at a gap of {gap} frames is not the one a \
+             gap of no frames gives, and the live capture recorded the normal as \
+             bit-identical across its runs while its rest position was not"
+        );
+        // The newcomer's ground is the owner's capsule and not the terrain, so
+        // its normal moves with the gap where the owner's does not.
+        assert_ne!(
+            to_new_plane, ap_new_plane,
+            "the newcomer's contact normal at a gap of {gap} frames is not the \
+             one a gap of no frames gives"
+        );
+        for (tag, pose) in [("owner", ap_owner), ("newcomer", ap_new)] {
+            assert!(
+                q957_off_spawn(pose) <= Q957_SETTLE_BOUND,
+                "the {tag} at a gap of {gap} frames rests {Q957_SETTLE_BOUND} m \
+                 from the spawn's x and y at most"
+            );
+        }
+    }
+    for (tag, pose) in [("owner", to_owner), ("newcomer", to_new)] {
+        assert!(
+            q957_off_spawn(pose) <= Q957_SETTLE_BOUND,
+            "the {tag} at a gap of no frames rests {Q957_SETTLE_BOUND} m from \
+             the spawn's x and y at most"
+        );
+    }
+}
+
+/// The rest position does not creep. The first drained step takes the arrival's
+/// whole 10 mm lift back and leaves the avatar at rest; the 199 frames after it
+/// each leave it at the same three floats. Q957's urgency was a minimap dot on
+/// the wrong cell, and this is why the dot is wrong at a fixed place rather than
+/// wandering -- there is no second report because there is no second movement.
+#[test]
+fn q957_the_avatar_stops_moving() {
+    let mut map = q957_island();
+    let (physics, mut scene, owner) = q957_rig(0x957_0401, "45", &map);
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, owner, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+    let _ = q910_arrive(&physics, &mut scene, owner, &map, Q957_SPAWN);
+    q910_finish(&physics, &mut scene, &map);
+    let mut rest: Option<[f32; 3]> = None;
+    for frame in 0..200u32 {
+        q910_frame(&physics, &mut scene, &mut map, frame);
+        let pose = scene.presences[&owner].pose.position;
+        if let Some(previous) = rest.replace(pose) {
+            assert_eq!(
+                pose, previous,
+                "frame {frame}: a resting avatar moves from where it came to rest"
+            );
+        }
+    }
+    let rest = rest.expect("200 frames");
+    assert!(
+        q957_off_spawn(rest) <= Q957_SETTLE_BOUND,
+        "{rest:?} is the rest position and it is inside the bound"
+    );
+}
