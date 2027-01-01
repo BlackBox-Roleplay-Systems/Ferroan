@@ -99,11 +99,22 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     let mut materials = Vec::new();
     let mut recook = Vec::new();
     let mut buoyancies = Vec::new();
-    // Q932: the gates that moved and nothing else did, one `(local, wants)` per
-    // part, pushed to the worker in one call after the loop. Bounded by the
-    // placed set, which `physics.scene-bodies` caps; the seam's own admission
-    // bound is `physics.contact-batch`.
-    let mut subscriptions = Vec::new();
+    // Q932: the roots whose contact-event gate moved, each carrying its own
+    // parts' `(local, wants)`, pushed to the worker after the loop. Q932 review
+    // FIX 1 lifts the gate out of the four in-place tests below, so a group
+    // whose parts are grouped by root here and not one flat list of entries.
+    // Bounded by the placed set, which `physics.scene-bodies` caps on **bodies**;
+    // the seam's own bound counts slots and a welded child takes an entry
+    // without one (`physics.contact-batch`), which is why the chunks below are
+    // the frame's own and not the bound's (Q932 review FIX 2).
+    let mut gate_groups: Vec<(u32, Vec<(u32, bool)>)> = Vec::new();
+    // Of those, the roots whose record this call writes twice: once with the
+    // gate the worker held before, so the bodies claim does not go with a gate
+    // the worker refused, and once with the gate it answered for. A refused
+    // root keeps the first, so its next refresh re-derives the same move and
+    // sends it again instead of skipping it against a claim nobody took
+    // (Q932 review FIX 2).
+    let mut gate_deferred: Vec<(u32, Vec<ferroan_physics::ScenePrim>)> = Vec::new();
     // The roots whose record this call wrote from what it asked the worker to
     // place. The sync's own answer corrects those records below; the
     // keep-the-bodies branches above do not need it, because the bodies they
@@ -141,17 +152,66 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 scene.physics_placed.insert(root, old);
                 continue;
             }
-            if material_only(&old, &prims) {
+            // Q932 review FIX 1: the gate is lifted out of the four tests below
+            // and collected on its own, because one mark can carry a
+            // `llSetBuoyancy`'s stored overlay **and** a script's word at once.
+            // The overlay route writes the stored value and the live actor
+            // together (`scene_move_hover_buoyancy.rs` 354 and 359) and leaves
+            // the record the part was placed with, so a refresh that sees both
+            // differences used to match no test and take the fall-through, which
+            // removes the body and places it again at the stored pose — a part
+            // that had fallen 5.8 m back at the height it was rezzed at, because
+            // a script set a buoyancy and entered a state holding a handler.
+            // `carries_old_gate` is `prims` with every part's gate put back to
+            // what the record held, so the four tests compare a part's pose,
+            // flags, material, shape and buoyancy alone and a combined change
+            // takes the in-place route it is owed. The pin updates both on the
+            // existing actor and recreates nothing (`SceneObjectPart.cs`
+            // 1754–1757 and `JoltPrim.cs` 2571–2580 at Pin10 `7dbaf74dd6`).
+            // `gates` is the same difference the other way round: the moves the
+            // worker is asked for after the loop. Both read the two lists as
+            // the same parts, and when they are not — a different part count, a
+            // part reordered — `carries_old_gate` is shorter or unequal and
+            // every test below answers false, so the recreate takes the root as
+            // it always has.
+            let carries_old_gate: Vec<ferroan_physics::ScenePrim> = old
+                .iter()
+                .zip(&prims)
+                .map(|(was, now)| ferroan_physics::ScenePrim {
+                    wants_contact_events: was.wants_contact_events,
+                    ..*now
+                })
+                .collect();
+            let gates: Vec<(u32, bool)> = if old.len() == prims.len() {
+                old.iter()
+                    .zip(&prims)
+                    .filter(|(was, now)| was.wants_contact_events != now.wants_contact_events)
+                    .map(|(_, now)| (now.local, now.wants_contact_events))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut kept = false;
+            if old.len() == prims.len() && carries_old_gate == old {
+                // Only the gate moved. Q932: `JoltPrim.SubscribeEvents` and
+                // `UnSubscribeEvents` (`JoltPrim.cs` 2286–2296 at Pin9
+                // `41f18f983b`) flip the contact-event gate where the part stands
+                // and recreate no body, so the pose a fall left the part at
+                // survives the flip. This is what keeps the fall-through below
+                // from putting a part back at its stored pose because a script
+                // in it changed state: the pin's `UpdatePhysicsSubscribedEvents`
+                // (5415–5449) subscribes and unsubscribes an actor and never
+                // re-places one.
+                kept = true;
+            } else if material_only(&old, &carries_old_gate) {
                 materials.extend(
                     old.iter()
-                        .zip(&prims)
+                        .zip(&carries_old_gate)
                         .filter(|(was, now)| was != now)
                         .map(|(_, now)| (now.local, now.friction, now.restitution)),
                 );
-                scene.physics_placed.insert(root, prims);
-                continue;
-            }
-            if shape_only(&old, &prims) {
+                kept = true;
+            } else if shape_only(&old, &carries_old_gate) {
                 // `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168) re-cook
                 // the part where it is: a lone part keeps its body and its
                 // handle, and a welded part keeps its place in its root's
@@ -160,14 +220,12 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 // was touching is reported no more.
                 recook.extend(
                     old.iter()
-                        .zip(&prims)
+                        .zip(&carries_old_gate)
                         .filter(|(was, now)| was.shape != now.shape)
                         .map(|(_, now)| *now),
                 );
-                scene.physics_placed.insert(root, prims);
-                continue;
-            }
-            if buoyancy_only(&old, &prims) {
+                kept = true;
+            } else if buoyancy_only(&old, &carries_old_gate) {
                 // `JoltPrim.Buoyancy` (`JoltPrim.cs` 1784–1808) rewrites the
                 // body's stored value and its gravity factor in place, with a
                 // wake: the body stays where the fall left it, as a
@@ -176,32 +234,28 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 // skip answering the roots a handler already forwarded.
                 buoyancies.extend(
                     old.iter()
-                        .zip(&prims)
+                        .zip(&carries_old_gate)
                         .filter(|(was, now)| was != now)
                         .map(|(_, now)| {
                             (now.local, now.dynamics.map(|d| d.buoyancy).unwrap_or(0.0))
                         }),
                 );
-                scene.physics_placed.insert(root, prims);
-                continue;
+                kept = true;
             }
-            if subscription_only(&old, &prims) {
-                // Q932: `JoltPrim.SubscribeEvents` and `UnSubscribeEvents`
-                // (`JoltPrim.cs` 2286–2296 at Pin9 `41f18f983b`) flip the
-                // contact-event gate where the part stands and recreate no body,
-                // so the pose a fall left the part at survives the flip. This
-                // branch is what keeps the fall-through below from putting a
-                // part back at its stored pose because a script in it changed
-                // state: the pin's `UpdatePhysicsSubscribedEvents` (5415–5449)
-                // subscribes and unsubscribes an actor and never re-places one.
-                // The changed gates go to the worker after the loop, in one call.
-                subscriptions.extend(
-                    old.iter()
-                        .zip(&prims)
-                        .filter(|(was, now)| was.wants_contact_events != now.wants_contact_events)
-                        .map(|(_, now)| (now.local, now.wants_contact_events)),
-                );
-                scene.physics_placed.insert(root, prims);
+            if kept {
+                // The record this root keeps for now is the new descriptor with
+                // the gate the worker holds put back, which is `prims` itself
+                // where no gate moved and the half of it the dispatch below has
+                // not answered for where one did. Writing it here and not after
+                // the worker is the bodies claim: the sit route reads this
+                // record as the pin reads `PhysActor != null` and a root the
+                // worker still holds must not go unread because a gate flip was
+                // refused (Q932 review FIX 2).
+                scene.physics_placed.insert(root, carries_old_gate);
+                if !gates.is_empty() {
+                    gate_groups.push((root, gates));
+                    gate_deferred.push((root, prims));
+                }
                 continue;
             }
             remove.extend(old.iter().map(|prim| prim.local));
@@ -251,23 +305,117 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             }
         }
     }
-    if !subscriptions.is_empty() {
-        // Q932: one call for the whole pass, because a script's word moving can
-        // move several parts' gates at once — a group whose root's script changed
-        // state moves every member's — and one seam call per part would be one
-        // blocking round trip each (`Physics::with_scene` posts and waits). A
-        // refused batch leaves `physics_placed` claiming gates the worker does
-        // not hold, which is the shortfall the re-cook branch above discloses in
-        // the same terms: the part keeps the gate it was placed with until its
-        // next change, and the warning is what makes that visible.
-        let wanted = subscriptions.len();
-        match physics.set_scene_prim_contact_events(subscriptions) {
-            Ok(applied) if applied < wanted => log::warn!(
+    if !gate_groups.is_empty() {
+        // Q932: several calls for the pass rather than one per part, because a
+        // script's word moving can move several parts' gates at once — a group
+        // whose root's script changed state moves every member's — and one seam
+        // call per part would be one blocking round trip each
+        // (`Physics::with_scene` posts and waits).
+        //
+        // Q932 review FIX 2: the chunks are the frame's own and the seam's bound
+        // is not. `physics.contact-batch` counts the scene's **body slots** and
+        // the entries count **parts**, and a welded child takes an entry without
+        // taking a slot: two prims welded and two more placed under
+        // `[Jolt] MaxBodies = 4` is four entries against three slots, every one
+        // of which the worker answers on its own, and one batch of the four was
+        // refused whole before any setter ran. The chunks below cover every
+        // changed part at the bound and split one root's parts across them when
+        // the root is longer than the bound, because a linkset of more parts
+        // than the bound is one body to the placement and more entries to this:
+        // refusing to split it would leave that linkset unsubscribed for the
+        // life of the region, which is the shortfall the review names.
+        /// One call's worth of the batch: the `(local, wants)` entries it carries
+        /// and the roots of those parts in first-touched order. The two travel
+        /// together because the seam answers a count and not a list, so the roots
+        /// are the only handle the pass has on which parts a chunk spoke for, and
+        /// a root is held back or recorded as answered as one and not per entry.
+        type GateChunk = (Vec<(u32, bool)>, Vec<u32>);
+        let cap = physics.contact_event_batch_cap().max(1);
+        let wanted = gate_groups
+            .iter()
+            .map(|(_, parts)| parts.len())
+            .sum::<usize>();
+        let mut chunks: Vec<GateChunk> = Vec::new();
+        let mut entries: Vec<(u32, bool)> = Vec::new();
+        let mut roots: Vec<u32> = Vec::new();
+        // The chunk's roots in first-touched order, and the same set for the
+        // membership test. The set is not decoration: a region whose every part
+        // has a handler is 65,535 roots of one part each, and a `contains` scan
+        // of the order-carrying vector per part makes that pass quadratic in
+        // exactly the way `sync_prims`'s own note at its `touched` set rules
+        // out. The set holds no order of its own; `roots` carries it, as there.
+        let mut in_chunk: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        for (root, parts) in gate_groups {
+            for part in parts {
+                if entries.len() == cap {
+                    chunks.push((std::mem::take(&mut entries), std::mem::take(&mut roots)));
+                    in_chunk.clear();
+                }
+                entries.push(part);
+                if in_chunk.insert(root) {
+                    roots.push(root);
+                }
+            }
+        }
+        if !entries.is_empty() {
+            chunks.push((entries, roots));
+        }
+        let mut applied = 0usize;
+        // The roots of the chunks the worker answered whole, and the roots of
+        // the ones it did not. A root is recorded as applied only where **every**
+        // chunk carrying it was answered whole: the seam answers a count and not
+        // a list, so a root whose entries travelled in two chunks and had one
+        // refused is not a root any of whose parts can be vouched for, and
+        // holding the whole root back is what makes the next pass send all of
+        // it again. Sets and not vectors for the same reason as `in_chunk`: the
+        // test below reads each of them once per deferred root, and the deferred
+        // roots are the pass's whole placed set in the case that fills both.
+        let mut answered: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut held: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut refused = false;
+        for (batch, batch_roots) in chunks {
+            let count = batch.len();
+            match physics.set_scene_prim_contact_events(batch) {
+                Ok(found) if found >= count => {
+                    applied += found;
+                    answered.extend(batch_roots);
+                }
+                // An entry naming a local the scene holds neither as a part nor
+                // as a welded child is not counted, so a short answer means some
+                // part kept the gate it was placed with. Which part is not
+                // named, and the whole chunk is held back rather than guessed
+                // at: a resend is idempotent, the setter counting an entry whose
+                // gate already stood at the value asked for as found.
+                Ok(found) => {
+                    applied += found;
+                    held.extend(batch_roots);
+                    refused = true;
+                }
+                Err(error) => {
+                    log::error!("ferroan-scene: physics contact subscriptions: {error}");
+                    held.extend(batch_roots);
+                    refused = true;
+                }
+            }
+        }
+        if refused {
+            log::warn!(
                 "ferroan-scene: {applied} of {wanted} prims changed their contact subscription \
                  in place; the rest keep the gate the physics scene placed them with"
-            ),
-            Ok(_) => {}
-            Err(error) => log::error!("ferroan-scene: physics contact subscriptions: {error}"),
+            );
+        }
+        // A gate is recorded as applied only where the worker answered for it.
+        // The roots it refused keep the record the loop wrote — the new
+        // descriptor with the gate the worker holds — so the next refresh
+        // re-derives the same move and sends it again, instead of skipping it
+        // against a claim nobody took. That is the whole of the second half of
+        // the FIX: the first half keeps a batch inside the bound, and this half
+        // keeps a batch the bound does refuse, or a worker that is gone, from
+        // becoming a subscription the region never recovers.
+        for (root, prims) in &gate_deferred {
+            if !held.contains(root) && answered.contains(root) {
+                scene.physics_placed.insert(*root, prims.clone());
+            }
         }
     }
     if remove.is_empty() && place.is_empty() {
@@ -870,7 +1018,7 @@ pub(super) fn run(
 
 /// The fan-out's bound check, as the thread's own `(configured, observed)`
 /// pair, or `None` when both ride through. The thread's `post_http_response`
-/// checks the same two bounds per post (`thread.rs` 5468-5493) and keeps them
+/// checks the same two bounds per post (`thread.rs` 8073-8098) and keeps them
 /// as the backstop for a post that reaches it another way; the fan-out checks
 /// them once for the prim before it copies the post per script, so one
 /// over-bound answer reports once and not once per script. The request id is

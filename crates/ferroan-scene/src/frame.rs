@@ -19441,30 +19441,6 @@ fn buoyancy_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
         })
 }
 
-/// Whether `now` is `was` with only parts' contact-event subscription changed —
-/// the `wants_contact_events` field, which is `UpdatePhysicsSubscribedEvents`'
-/// `hassound || CombinedEvents != 0` (`SceneObjectPart.cs` 5439 at Pin10) after
-/// `frame/scene_contact_subscription.rs` has ORed the mask half in. Such a root
-/// keeps its bodies and gives them the new gate in place, as the pin's
-/// `JoltPrim.SubscribeEvents` and `UnSubscribeEvents` (`JoltPrim.cs`
-/// 2286–2296 at Pin9 `41f18f983b`) do: `_subscribedMs` and the live body's
-/// record move, the body does not. A pose, a material, a shape, a buoyancy or a
-/// part count takes the path it has, and a part whose subscription moved
-/// because its physics or phantom flag moved is not a subscription change — the
-/// flag is another field of the descriptor too, and this predicate answers false.
-fn subscription_only(
-    was: &[ferroan_physics::ScenePrim],
-    now: &[ferroan_physics::ScenePrim],
-) -> bool {
-    was.len() == now.len()
-        && was.iter().zip(now).all(|(was, now)| {
-            ferroan_physics::ScenePrim {
-                wants_contact_events: now.wants_contact_events,
-                ..*was
-            } == *now
-        })
-}
-
 /// Push the inertia overrides a `SetInertiaData` post stored to the worker,
 /// as the group's `pa?.SetInertiaData` does (`SceneObjectGroup.cs` 6589). The
 /// Jolt module does not override the actor's empty virtual

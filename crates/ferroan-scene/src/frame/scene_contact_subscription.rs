@@ -54,8 +54,12 @@
 //! nowhere else: that function is the only writer of `Scene::physics_placed`,
 //! the record the worker's prims are diffed against, so a descriptor that has
 //! been through here and one that has not can never be compared. The diff's own
-//! answer to a change that is *only* this is the `subscription_only` branch,
-//! which pushes the gate to the worker in place through
+//! answer to this is a gate it lifts out of the four in-place comparisons
+//! (`material_only`, `shape_only` and `buoyancy_only` no longer see it, and
+//! there is no `subscription_only` beside them — Q932 review FIX 1 removed it,
+//! because a test that answers only one kind of difference lets a pass carrying
+//! a `llSetBuoyancy` **and** a script's word take the recreate), and it pushes
+//! the gate to the worker in place through
 //! [`ferroan_physics::Physics::set_scene_prim_contact_events`] rather than
 //! removing and placing the body. That matters: the fall-through's remove and
 //! place gives a body the stored pose, and a part whose script changed state

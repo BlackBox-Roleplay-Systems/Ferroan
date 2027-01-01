@@ -149,6 +149,70 @@ const CS_PHYS_BEATS: u32 = 12;
 /// case asserts this before it asserts the flip.
 const CS_DIVERGED: f32 = 1.0;
 
+/// The buoyancy `llSetBuoyancy` writes in the combined-change rig, the review's
+/// own figure. The rig lays no water plane, so the value changes the descriptor
+/// and not the trajectory, which is what makes the pose pair below a witness of
+/// the route and not of the physics.
+const CS_BUOYANCY: f32 = 0.25;
+
+/// The chunking rig's ini: [`CS_INI`] and `[Jolt] MaxBodies = 4`, the figure the
+/// review's second case names. Three box slots then, the terrain holding one,
+/// against four changed parts — and parts and slots are different numbers for a
+/// linkset, which is the whole of Q932 review FIX 2.
+const CS_WELD_INI: &str = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n";
+
+/// The stopped-worker rig's ini: [`CS_WELD_INI`] with one more body. Its four
+/// parts are unwelded and each takes a slot, so four parts and the terrain's body
+/// are five and `MaxBodies = 5` is what places all four; the rig's witness is the
+/// frame's record and not a batch, and the batch it sends — four entries against
+/// four slots — is one a live worker would admit and a gone one refuses.
+const CS_TIGHT_INI: &str =
+    "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 5\n";
+
+/// The falling pair's place in the chunking rig: a two-part welded linkset whose
+/// lower face is 1.5 m over the struck pair's upper face. The measure is exact
+/// and not a guess — `cs_part`'s profile curve 1 and path curve 16 are
+/// `PROFILE_SQUARE` and `PATH_STRAIGHT` (`analytic.rs` 59 and 63), which cook to
+/// `AnalyticShape::Box` with 0.5 m half-extents at `size = [1, 1, 1]`
+/// (`analytic.rs` 111-115), so the struck pair spans 0 to 1 m and this one 2.5 to
+/// 3.5 m. Bodies placed touching would report a contact whether or not the worker
+/// was ever told to, which is the one thing this rig cannot allow.
+const CS_FALL_AT: [f32; 3] = [128.0, 128.0, 3.0];
+
+/// The struck pair's place: the review's two solos, each resting on the terrain
+/// at [`CS_PHYS_GROUND`] and side by side under the faller's two halves, at
+/// x = 128 and x = 129 against the faller's root at 128 and its child's offset of
+/// one metre along x.
+const CS_ANVIL_A_AT: [f32; 3] = [128.0, 128.0, 0.5];
+const CS_ANVIL_B_AT: [f32; 3] = [129.0, 128.0, 0.5];
+
+/// The chunking rig's backend step, and why it is not the other rigs' 1/11 s.
+/// 1.5 m of fall under the region's -9.80665 takes 0.55 s and arrives at 5.43 m/s,
+/// so a 1/60 s step carries 0.090 m into the step against a 1 m thick struck box
+/// and the contact cannot tunnel through it. A 1/11 s step carries 0.49 m and the
+/// same contact is a matter of the solver's tolerance rather than of the
+/// subscription.
+const CS_CHUNK_STEP: f64 = 1.0 / 60.0;
+
+/// The beats the chunking rig gives the faller, and the window it gives beside
+/// them. The fall is about 33 beats at [`CS_CHUNK_STEP`], so the budget is two
+/// seconds of simulation and is what a rig that stopped reporting a contact costs
+/// before the case says so rather than before the run ends; [`CS_WAIT`] is the
+/// other half of that and is the same sixty seconds the two script rigs wait.
+const CS_CHUNK_BEATS: u32 = 120;
+
+/// The chunking and stopped-worker rigs' uuids, in one block beside the others so
+/// no other test in the crate can name them by accident: the falling welded pair,
+/// the two struck solos, and the four-part linkset the stopped-worker rig places.
+const CS_FALL_ROOT_UUID: u128 = 0x932_B00E;
+const CS_FALL_CHILD_UUID: u128 = 0x932_B00F;
+const CS_ANVIL_A_UUID: u128 = 0x932_B010;
+const CS_ANVIL_B_UUID: u128 = 0x932_B011;
+const CS_TIGHT_ROOT_UUID: u128 = 0x932_B012;
+const CS_TIGHT_CHILD_UUID: u128 = 0x932_B013;
+const CS_TIGHT_THIRD_UUID: u128 = 0x932_B014;
+const CS_TIGHT_FOURTH_UUID: u128 = 0x932_B015;
+
 /// One engine event's bit of a subscription word, spelled the way
 /// [`ferroan_scripting::SharedRuntime::ANYTOUCH`] spells the touch trio: the
 /// engine event index less one. Built here and not read from the production
@@ -240,6 +304,77 @@ fn cs_group(parts: Vec<ObjectPart>) -> crate::ObjectGroup {
 /// parts of a rig share one and none collides with another test's.
 fn cs_item(uuid: u128) -> Uuid {
     Uuid::from_u128(CS_ITEM_BASE + (uuid & 0xFF))
+}
+
+/// `llSetBuoyancy`'s call, as `move_hover_buoyancy.rs`'s own rig builds it: a
+/// local owner on the root, the float in the first slot. Driven through
+/// [`Scene::scene_call`] and not through the store's setter, because the point
+/// of the combined-change case below is that the handler writes the stored
+/// overlay **and** the live actor and the record the part was placed with stays
+/// where it was — which is the handler's doing and not a test's.
+fn cs_buoyancy_call(root: u32, value: f32) -> SceneCall {
+    SceneCall {
+        func: ferroan_scripting::scene_ids::SCENE_SET_BUOYANCY,
+        owner: ferroan_scripting::SceneOwner::Local(root as u64),
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: ferroan_scripting::SceneArgs {
+            floats: vec![value],
+            ..Default::default()
+        },
+    }
+}
+
+/// A welded linkset: `uuids` one-metre cubes in a row along x, the first the
+/// root and the rest its children, each a metre further along than the one
+/// before it, so the compound is a row and not a stack.
+///
+/// The store overwrites `parent_id` — index 0 is the root and every other
+/// member takes the root's local id (`stored_scene.rs` 3419-3428) — so what
+/// makes a member a child here is its place after the first and its `offset`,
+/// which is the cut table's linkset row's own shape. `link_num` is the pin's
+/// numbering, the root 1 and each member one more, and `link_order` sorts on it
+/// (`stored_scene.rs` 3401).
+///
+/// `physical` is the bit every member carries, which is what
+/// `ApplyPhysicsToParts` hands a linkset (`SceneObjectGroup.cs` 3163-3178 at
+/// Pin10 `7dbaf74dd6`) and what the store reads off the root
+/// (`stored_scene.rs` 3390-3394). `items` is one script per member or `None`,
+/// and a rig gives the root's alone: 5425-5429's merge carries a root's word to
+/// every member, which is what makes one published word move four gates. It is
+/// indexed by member, so a slice shorter than `uuids` panics here rather than
+/// building a part with no script — a test helper's contract and not a bound.
+///
+/// **A one-element `uuids` is a solo and not a linkset**, and the two rigs that
+/// use this helper for a solo mean it: the struck pair in
+/// [`four_gates_over_three_body_slots_reach_the_worker_as_chunks`] is two calls
+/// of one part each, because a solo's actor is its own local and a contact the
+/// worker reports therefore names a part the rig placed by name. Only `physical`
+/// members weld, so a static call here builds one static body and no compound.
+fn cs_weld(
+    uuids: &[u128],
+    at: [f32; 3],
+    physical: bool,
+    items: &[Option<Uuid>],
+) -> crate::ObjectGroup {
+    let mut parts = Vec::new();
+    for (index, uuid) in uuids.iter().enumerate() {
+        let mut part = cs_part(*uuid, at, physical, false, false, items[index]);
+        part.link_num = index as i32 + 1;
+        // A child's offset is from the root and not from its neighbour, so the
+        // root stays at the group's own place and each member steps one metre
+        // along x. `cs_part` leaves it at the origin for the root's sake.
+        part.offset = [index as f32, 0.0, 0.0];
+        // The soundless physical part, as the falling rig above gives it: a part
+        // that holds a collision sound is subscribed by 5439's **first**
+        // disjunct at placement, and a rig whose gates rise on its own would
+        // witness nothing about the pass below.
+        part.collision_sound_type = crate::collision_sounds::collision_sound_type(
+            crate::collision_sounds::INVALID_COLLISION_SOUND,
+        );
+        parts.push(part);
+    }
+    cs_group(parts)
 }
 
 /// The struck part's script: one handler, one line. `collision_start` and
@@ -650,7 +785,7 @@ fn the_contact_subscription_gate_follows_the_scripts_published_word() {
     );
 
     // The thread publishes the session's declared handlers at the start drive,
-    // before the start answers (`thread.rs` 10055 at Pin10), so this is the
+    // before the start answers (`thread.rs` 10141), so this is the
     // order a running region sees and not a test's invention.
     runtime.mark(SessionId::Item(item), 0);
     runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
@@ -782,18 +917,21 @@ fn a_word_published_between_the_take_and_the_derivation_is_carried_by_it() {
 /// A part that has fallen away from its stored pose keeps where the worker put
 /// it when its subscription gate flips mid-flight.
 ///
-/// `run.rs`'s `subscription_only` branch exists for one reason and its own
-/// comment says it: the fall-through below it removes the bodies and places them
-/// again, and a placement gives a body **the stored pose**. For the two static
-/// parts the worker tests below drive, that is the same pose they already stand
-/// at, so removing the branch leaves both green and nothing in the item
-/// distinguishes the in-place flip from the fall-through. This case is the one
-/// that does. Its part is physical, so the worker moves it and the store does
-/// not follow — the divergence `a_falling_collider_reports_its_actors_position_and_velocity`
-/// measures for a detect record — and its gate is down until a word arrives, so
-/// the flip has somewhere to go. With the branch the body keeps the pose the
-/// fall left it at; without it the body is recreated at 40 m and the case
-/// reddens on the pair of assertions below.
+/// The in-place route the gate takes exists for one reason, and the comment on
+/// `run.rs`'s first of the four says it: the fall-through below the four removes
+/// the bodies and places them again, and a placement gives a body **the stored
+/// pose**. For the two static parts the worker tests below drive, that is the
+/// same pose they already stand at, so no in-place route at all leaves both
+/// green and nothing in the item distinguishes the flip from the fall-through.
+/// This case is the one that does. Its part is physical, so the worker moves it
+/// and the store does not follow — the divergence
+/// `a_falling_collider_reports_its_actors_position_and_velocity` measures for a
+/// detect record — and its gate is down until a word arrives, so the flip has
+/// somewhere to go. With the gate lifted out of the four comparisons the body
+/// keeps the pose the fall left it at; with no in-place route at all the body is
+/// recreated at 40 m and the case reddens on the pair of assertions below. The
+/// case beside it carries a `llSetBuoyancy` in the same pass, which is the pair
+/// the removed `subscription_only` branch could not answer.
 ///
 /// The pin is what the branch is answering: `JoltPrim.SubscribeEvents` and
 /// `UnSubscribeEvents` (`JoltPrim.cs` 2286-2296 at Pin9 `41f18f983b`) flip the
@@ -876,8 +1014,8 @@ fn a_part_that_has_fallen_keeps_the_pose_the_worker_put_it_at_when_its_gate_flip
         CS_PHYS_BEATS
     );
 
-    // The flip, mid-flight: the word a start publishes (`thread.rs` 10055) or a
-    // state change moves (`thread.rs` 4872), the refresh marks the root and the
+    // The flip, mid-flight: the word a start publishes (`thread.rs` 10141) or a
+    // state change moves (`thread.rs` 4904), the refresh marks the root and the
     // sync re-derives it. One pass, as `hand_to_physics` runs it.
     runtime.mark(SessionId::Item(item), 0);
     runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
@@ -907,6 +1045,176 @@ fn a_part_that_has_fallen_keeps_the_pose_the_worker_put_it_at_when_its_gate_flip
          changed state mid-fall would have put the part back where it started",
         stored_z - after,
         stored_z
+    );
+}
+
+// ── The combined change and the chunked dispatch ─────────────────────────────
+
+/// A `llSetBuoyancy` and a handler word in one pass: the part that has fallen
+/// keeps where the worker put it, and both halves of the mark reach the record.
+///
+/// Q932 review FIX 1, and the case the one above cannot stand in for. That one
+/// flips the gate alone, which is the one difference the old `subscription_only`
+/// branch answered; this one carries **both** into one mark, which is what a
+/// script does when it sets a buoyancy and enters a state holding a collision
+/// handler. The two writers are the pin's and neither knows about the other:
+/// `llSetBuoyancy` writes the stored overlay and the live actor together
+/// (`scene_move_hover_buoyancy.rs` 354 and 359, from `SceneObjectPart.cs`
+/// 1754-1757) and leaves the record the part was placed with, while the state's
+/// own word arrives through `refresh_contact_subscriptions`, which marks every
+/// placed root whatever else moved on the pass.
+///
+/// Before the FIX the four in-place tests each answered one kind of difference
+/// and the pair matched none of them, so the pass took the fall-through: the
+/// body was removed and placed again, and a placement gives a body the **stored**
+/// pose. The review measured that jump on this same rig, 34.127598 m back to the
+/// 40 m the part was rezzed at. The pin updates both on the existing actor and
+/// recreates nothing (`SceneObjectPart.cs` 1754-1757 and `JoltPrim.cs`
+/// 2571-2580 at Pin10 `7dbaf74dd6`), so the pose pair below is the pin's.
+///
+/// No heartbeat runs between the two reads, so a body the pass kept answers the
+/// same height it answered before and a body the pass recreated answers the
+/// stored one: the tolerance is a float's width and not a budget. The buoyancy
+/// figure is the review's own and this rig lays no water plane, so 0.25 changes
+/// the descriptor and not the trajectory — which is what makes the pair a
+/// witness of the route and not of the physics. The last assertion is the FIX's
+/// own and not the pin's: the record now carries the new buoyancy **and** the
+/// new gate, one pass having taken both, where the fall-through took the gate
+/// and threw the pose away and a `subscription_only`-shaped route would have
+/// taken the pose and thrown the gate away.
+#[test]
+fn a_buoyancy_write_and_a_handler_word_in_one_pass_keep_a_fallen_part_where_it_is() {
+    let config = Config::parse(CS_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, 1.0 / 11.0).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let item = cs_item(CS_PHYS_UUID);
+    let mut part = cs_part(CS_PHYS_UUID, CS_PHYS_AT, true, false, false, Some(item));
+    part.collision_sound_type = -1;
+
+    let mut scene = object_scene(
+        vec![cs_group(vec![part])],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let root = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(CS_PHYS_UUID))
+        .expect("the part admits");
+    let live_z = |physics: &Physics| {
+        physics
+            .scene_prim_state(root)
+            .expect("the prim readout")
+            .unwrap_or_else(|| panic!("the worker holds no state for the placed prim {root}"))
+            .position[2]
+    };
+
+    sync_prim_bodies(&physics, &mut scene, true);
+    assert!(
+        !cs_gate(&scene, root),
+        "a physical part with no collision sound is subscribed by the store's `hassound` \
+         alone, whose first conjunct is `collision_sound_type >= 0`, so this flip has \
+         nothing to flip"
+    );
+
+    for _ in 0..CS_PHYS_BEATS {
+        let stepped = physics
+            .heartbeat(1.0 / 11.0)
+            .expect("the worker takes the heartbeat");
+        assert_eq!(stepped.count, 1, "rate 0 is one step per heartbeat");
+    }
+
+    let stored_z = scene
+        .objects
+        .part_pose(root)
+        .expect("the store holds the placed part")
+        .world_position[2];
+    assert_eq!(
+        stored_z, CS_PHYS_AT[2],
+        "the store moved with the body, so the two have not parted company"
+    );
+    let before = live_z(&physics);
+    let dropped = stored_z - before;
+    assert!(
+        (CS_DIVERGED..9.0).contains(&dropped),
+        "the body fell {dropped} m in {} heartbeats of 1/11 s and is still in the air, \
+         so this case is not vacuous",
+        CS_PHYS_BEATS
+    );
+
+    // The buoyancy, through the handler and before the word: the stored overlay
+    // and the actor it holds, both, and the record the part was placed with
+    // neither. `llSetBuoyancy` is the pin's `SceneObjectPart.Buoyancy`
+    // (1730-1758), which stores `m_buoyancy` on every path and writes
+    // `PhysActor.Buoyancy` where there is one.
+    assert_eq!(
+        scene.scene_call(&cs_buoyancy_call(root, CS_BUOYANCY), None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void),
+        "the handler answered anything but the pin's void"
+    );
+    assert_eq!(
+        scene.objects.buoyancy(root),
+        CS_BUOYANCY,
+        "the stored overlay did not take the write, so the diff below has no buoyancy \
+         difference to carry and this case is the gate-alone one beside it"
+    );
+    assert_eq!(
+        scene.buoyancy_forwarded,
+        vec![(root, CS_BUOYANCY)],
+        "the handler did not write the actor it holds, so the live half of the pair is \
+         missing and only the record's copy moved"
+    );
+
+    // The word, on the same pass: `hand_to_physics` runs the refresh, which
+    // marks every placed root, and the sync below.
+    runtime.mark(SessionId::Item(item), 0);
+    runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
+    hand_to_physics(&physics, &mut scene);
+
+    assert!(
+        cs_gate(&scene, root),
+        "the word moved and the placed record still carries the pre-script gate, so the \
+         pair below had nothing to carry with it"
+    );
+    let after = live_z(&physics);
+    assert!(
+        (after - before).abs() <= 1.0e-3,
+        "the pass moved the body {} m between two reads with no heartbeat between them: \
+         {} m before and {} m after, against a stored {} m. A combined buoyancy and gate \
+         change has to take the in-place route, as the pin updates both on the existing \
+         actor (SceneObjectPart.cs 1754-1757 and JoltPrim.cs 2571-2580 at Pin10)",
+        (after - before).abs(),
+        before,
+        after,
+        stored_z
+    );
+    assert!(
+        stored_z - after > CS_DIVERGED,
+        "the body stands {} m under its stored pose after the pass, where the \
+         fall-through's remove-and-place would have stood it {} m over",
+        stored_z - after,
+        stored_z
+    );
+
+    // Both halves in the record, which is what makes one pass one pass.
+    let recorded = scene
+        .physics_placed
+        .get(&root)
+        .unwrap_or_else(|| panic!("the frame placed no bodies for the root {root}"));
+    let prim = recorded
+        .iter()
+        .find(|prim| prim.local == root)
+        .expect("the placed record holds no part for the root");
+    assert_eq!(
+        prim.dynamics.map(|dynamics| dynamics.buoyancy),
+        Some(CS_BUOYANCY),
+        "the record kept the placement's buoyancy, so the in-place route answered the \
+         gate and dropped the edit the handler had already written to the actor"
     );
 }
 
@@ -1026,7 +1334,7 @@ fn a_static_scripted_part_is_told_of_a_contact_by_a_physical_part_that_falls_on_
 /// through `ll_start_say` (`executor.rs` 1884) and so needs no bridge at all.
 /// The answer therefore comes back through `Scene::scene_call`, whose
 /// `SCENE_DETECTED_KEY` arm reads the running event's detect array from the
-/// shared runtime (`frame.rs` 27977 and `scene_detected_pose.rs` 63-71) — the
+/// shared runtime (`frame.rs` 38615 and `scene_detected_pose.rs` 63-71) — the
 /// array the script thread published for this session, which is why the rig sets
 /// `scene.script_runtime` and why the key the script says is the presence's and
 /// not a default.
@@ -1185,5 +1493,321 @@ fn a_static_scripted_part_is_told_of_an_avatar_that_lands_on_it() {
          presence's own key (SceneObjectPart.cs 2869 at Pin10 7dbaf74dd6); the run \
          said {:?} over {frames} frames",
         got.says
+    );
+}
+
+// ── The chunked dispatch ─────────────────────────────────────────────────────
+
+/// Four gates over three body slots reach the worker as chunks that cover all
+/// four, and the worker answers every one of them.
+///
+/// Q932 review FIX 2, first half. `physics.contact-batch` admits a batch against
+/// the scene's **body slots** and the entries count **parts**, and a welded child
+/// takes an entry without taking a slot: two prims welded and two more placed
+/// under `[Jolt] MaxBodies = 4` is four entries against three slots. The
+/// review's own measurement is that the worker answered a subscription write for
+/// each of the four locals on its own and refused the same four sent together,
+/// "before any write".
+///
+/// The witness is the worker and not the record, and the reason is that the
+/// record cannot tell the two implementations apart: `physics_placed` claims the
+/// new gate whether the batch was answered or refused, which is the second half
+/// of the FIX and the case below. What the record cannot answer the delivery post
+/// does. `JoltScene.IsSubscribedPrim` (`JoltScene.cs` 3428-3429 at Pin9
+/// `41f18f983b`) asks the struck part's own `SubscribedEvents()`, which reads
+/// that part's `_subscribedMs` (`JoltPrim.cs` 2296), and the tracker adds a
+/// collider only for a side that resolves to a subscribed prim
+/// (`collision.rs` 396-401) — so a body the worker was never told to report is a
+/// body whose contacts reach no one, and the report is the worker's own copy of
+/// the gate and not the frame's claim about it. Every part here is placed
+/// soundless, which takes away the store's first disjunct of 5439, so each
+/// subscription in this rig comes from the pass below and from nothing else.
+///
+/// The shape is the review's with the faller welded and the struck side solo, and
+/// both halves of that are forced. A welded linkset is the only way parts can
+/// outnumber slots — four unwelded parts is four bodies, `physics.scene-bodies`
+/// admits `MaxBodies` less the terrain's body, and the two numbers are then equal
+/// and the batch is admitted — and the review's two prims welded and two more
+/// placed is one body and two, which leaves room under `MaxBodies = 4` for the
+/// fall that makes the contact. The struck side is two solos rather than one pair
+/// because a solo's actor is its own local, so the delivery names a part this rig
+/// placed by name; a welded struck side would name a compound child and add a
+/// resolution question this FIX is not about.
+///
+/// The two placement stages are the review's order and not the test's invention,
+/// and the assertion under them is what makes that honest: without the weld
+/// between the stages the fourth part is refused by the body table, trimmed out
+/// of the record by `reconcile_placed`, and the batch below is three entries
+/// against three slots, which is admitted and witnesses nothing.
+#[test]
+fn four_gates_over_three_body_slots_reach_the_worker_as_chunks() {
+    let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let fall_item = cs_item(CS_FALL_ROOT_UUID);
+    let anvil_a_item = cs_item(CS_ANVIL_A_UUID);
+    let anvil_b_item = cs_item(CS_ANVIL_B_UUID);
+    let mut scene = object_scene(
+        vec![
+            cs_weld(
+                &[CS_FALL_ROOT_UUID, CS_FALL_CHILD_UUID],
+                CS_FALL_AT,
+                true,
+                &[Some(fall_item), None],
+            ),
+            cs_weld(
+                &[CS_ANVIL_A_UUID],
+                CS_ANVIL_A_AT,
+                false,
+                &[Some(anvil_a_item)],
+            ),
+            cs_weld(
+                &[CS_ANVIL_B_UUID],
+                CS_ANVIL_B_AT,
+                false,
+                &[Some(anvil_b_item)],
+            ),
+        ],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let local = |uuid: u128| {
+        scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(uuid))
+            .unwrap_or_else(|| panic!("the store holds no part for {uuid:#x}"))
+    };
+    let fall_root = local(CS_FALL_ROOT_UUID);
+    let fall_child = local(CS_FALL_CHILD_UUID);
+    let anvil_a = local(CS_ANVIL_A_UUID);
+    let anvil_b = local(CS_ANVIL_B_UUID);
+    let roots = [fall_root, anvil_a, anvil_b];
+
+    // The first stage: the faller's pair, alone, so that its two bodies fit
+    // beside the terrain's.
+    assert!(
+        scene.physics_placed.is_empty(),
+        "a hand-built scene arrives with its roots already marked for the sync, so this \
+         stage places the whole region and the rig measures a body table it never meant \
+         to fill"
+    );
+    assert!(
+        scene
+            .objects
+            .set_text(fall_root, Some("Faller".to_owned()), None),
+        "the edit that marks the faller's root for the sync"
+    );
+    sync_prim_bodies(&physics, &mut scene, false);
+    assert_eq!(
+        scene
+            .physics_placed
+            .get(&fall_root)
+            .map(|prims| prims.len()),
+        Some(2),
+        "the faller's pair is not placed as two parts, so the weld below has nothing to \
+         take two bodies from"
+    );
+    physics
+        .heartbeat(CS_CHUNK_STEP)
+        .expect("the worker takes the heartbeat");
+    let welded = physics
+        .scene_prim_state(fall_child)
+        .expect("read")
+        .expect("the child is in the scene");
+    assert!(
+        welded.welded && !welded.body,
+        "the drain did not weld the pair into its root's compound, so it still holds two \
+         of the three slots and the stage below cannot place the struck pair beside it"
+    );
+
+    // The second stage: the review's two more, which now fit because the weld
+    // gave one of the faller's two bodies back.
+    assert!(
+        scene
+            .objects
+            .set_text(anvil_a, Some("Anvil".to_owned()), None)
+            && scene
+                .objects
+                .set_text(anvil_b, Some("Anvil".to_owned()), None),
+        "the edits that mark the struck pair for the sync"
+    );
+    sync_prim_bodies(&physics, &mut scene, false);
+    assert_eq!(
+        scene.physics_placed.len(),
+        3,
+        "the struck pair is not placed beside the faller"
+    );
+
+    for root in roots {
+        assert!(
+            !cs_gate(&scene, root),
+            "a soundless part is subscribed by the store's `hassound` alone, whose first \
+             conjunct is `collision_sound_type >= 0`, so the pass below has nothing to move"
+        );
+    }
+
+    // One word per root, and 5425-5429's merge carries the faller's to both of
+    // its members: four entries for the pass against three body slots.
+    for item in [fall_item, anvil_a_item, anvil_b_item] {
+        runtime.mark(SessionId::Item(item), 0);
+        runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
+    }
+    hand_to_physics(&physics, &mut scene);
+
+    // The record claims all four, which it does whichever way the batch went and
+    // which is why the witness below is the worker's and not this.
+    for root in roots {
+        assert!(
+            cs_gate(&scene, root),
+            "the pass did not carry the words, so there is no four-entry batch below to \
+             chunk and this case is vacuous"
+        );
+    }
+
+    let struck = [anvil_a, anvil_b];
+    let faller_z = || {
+        physics
+            .scene_prim_state(fall_root)
+            .expect("the prim readout")
+            .map(|state| state.position[2])
+    };
+    let mut deliveries = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    let mut reported = 0usize;
+    let deadline = Instant::now() + CS_WAIT;
+    let mut beats = 0u32;
+    while seen.is_empty() {
+        assert!(
+            Instant::now() < deadline && beats < CS_CHUNK_BEATS,
+            "the struck pair was told of nothing in {beats} heartbeats of \
+             {CS_CHUNK_STEP:.3} s and the worker reported {reported} deliveries in all, \
+             none of them against it, with the faller at {} m against a placement of {} \
+             m: either the worker holds no subscription for the struck pair, which is \
+             what one batch of four entries against three body slots does before any \
+             setter runs, or the faller never reached it",
+            faller_z()
+                .map(|z| format!("{z:.4}"))
+                .unwrap_or_else(|| "gone".to_owned()),
+            CS_FALL_AT[2]
+        );
+        physics
+            .heartbeat(CS_CHUNK_STEP)
+            .expect("the worker takes the heartbeat");
+        beats += 1;
+        deliveries.clear();
+        physics.collision_deliveries(&mut deliveries);
+        reported += deliveries.len();
+        for delivery in &deliveries {
+            if struck.contains(&delivery.prim) && !seen.contains(&delivery.prim) {
+                seen.push(delivery.prim);
+            }
+        }
+    }
+}
+
+/// A gate the worker did not answer is not recorded as answered, so the next
+/// pass sends it again instead of skipping it against a claim nobody took.
+///
+/// Q932 review FIX 2, second half, in the review's own words: the frame had
+/// already recorded the new gates and only logged the error, "so later refreshes
+/// with the same masks skip the lost updates". A record that claims a gate the
+/// worker never took is worse than no record, because the diff reads it — the
+/// next pass derives the same descriptors, finds the record already carrying the
+/// new gate and skips the root, and the subscription is lost for the life of the
+/// region.
+///
+/// The refusal has to be forced, and a gone worker is the way that forces it
+/// without changing what is under test: chunking at the seam's own bound makes a
+/// *live* worker refuse nothing, which is the first half of the FIX and the case
+/// above. [`Physics::stop`] is the state `worker_is_gone` names, the state a
+/// region shutdown leaves, and the one that method's own doc says drives the arms
+/// that read it.
+///
+/// The four parts are the review's four locals and they are unwelded, which is
+/// why this rig's ini carries one body more than the chunking rig's: four parts
+/// and the terrain's body are five, and a part the body table refused would be
+/// trimmed out of the record by `reconcile_placed` before the gate ever moved.
+/// The batch this sends is four entries against four slots — one chunk, which a
+/// live worker admits — so the refusal here comes from the worker being gone and
+/// not from the bound, and the two halves of the FIX are witnessed apart. The
+/// record's four parts are the second assertion's, and they are the half this rig
+/// exists for: a root held back keeps the bodies' claim, because the sit route
+/// reads this record as the pin reads `PhysActor != null` and only the gate is
+/// the worker's to answer for.
+#[test]
+fn a_gate_the_worker_did_not_answer_is_not_recorded_as_answered() {
+    let config = Config::parse(CS_TIGHT_INI).expect("the region ini parses");
+    let mut physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let item = cs_item(CS_TIGHT_ROOT_UUID);
+    let mut scene = object_scene(
+        vec![cs_weld(
+            &[
+                CS_TIGHT_ROOT_UUID,
+                CS_TIGHT_CHILD_UUID,
+                CS_TIGHT_THIRD_UUID,
+                CS_TIGHT_FOURTH_UUID,
+            ],
+            CS_DOOR_AT,
+            false,
+            &[Some(item), None, None, None],
+        )],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let root = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(CS_TIGHT_ROOT_UUID))
+        .expect("the linkset admits");
+
+    sync_prim_bodies(&physics, &mut scene, true);
+    assert_eq!(
+        scene.physics_placed.get(&root).map(|prims| prims.len()),
+        Some(4),
+        "the body table took one of the four parts, so the batch below is three entries \
+         and this case is not the four the review measured"
+    );
+    assert!(
+        !cs_gate(&scene, root),
+        "a soundless linkset is subscribed by the store's `hassound` alone, so this pass \
+         has no gate to refuse"
+    );
+
+    // The worker goes, and everything after this line is an error arm.
+    physics.stop();
+
+    runtime.mark(SessionId::Item(item), 0);
+    runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
+    // The two calls of the route under test and not [`hand_to_physics`]: the rest
+    // of that one reads the worker for complexity refusals, camera rays, water,
+    // inertia and sit rays, and this case has stopped it on purpose. The refresh
+    // takes the word and marks the root, and the sync is the pass.
+    refresh_contact_subscriptions(&mut scene);
+    sync_prim_bodies(&physics, &mut scene, false);
+
+    assert!(
+        !cs_gate(&scene, root),
+        "the worker was gone and the record claims the gate anyway, so the next pass \
+         derives the same descriptors, finds the record already carrying the new gate and \
+         skips the root for good — the lost update the review names"
+    );
+    let recorded = scene
+        .physics_placed
+        .get(&root)
+        .unwrap_or_else(|| panic!("the frame placed no bodies for the root {root}"));
+    assert_eq!(
+        recorded.len(),
+        4,
+        "the refused pass took the bodies' claim with it: the record the sit route reads \
+         as the pin reads `PhysActor != null` must still hold every placed part, and only \
+         the gate is the worker's to answer for"
     );
 }
