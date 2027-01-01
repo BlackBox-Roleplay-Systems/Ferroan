@@ -638,8 +638,21 @@ mod tests {
     /// Ferroan's bound has to land before the resize; the refusal is the
     /// observable half of that, and the resize it avoids was measured separately
     /// rather than asserted here.
+    ///
+    /// The read holds `crate::parcels::limits_lock` for its whole body, which it
+    /// did not when this pair was first written and which the attachment test
+    /// below then reddened for. Its two refusals move the same process-global
+    /// counter that test reads across, and `avatar.rows` is refused at one site
+    /// in this crate and no other, so these two tests are the only things that
+    /// can move it: run together in one binary without this lock they interleave
+    /// and the other's exact delta reads two hits too many. The figure says so —
+    /// the whole `ferroan-scene --lib` run reddened the attachment test at
+    /// `left: 3, right: 1`, and 3 is this test's two refusals plus its one. A
+    /// filtered run does not show it, because the two tests then do not share a
+    /// process, which is why the pair needed the full binary and not a name.
     #[test]
     fn a_row_asking_for_more_layers_than_the_bound_is_refused() {
+        let _lock = crate::parcels::limits_lock();
         let element = "<integer>0</integer>";
         let row = format!(
             "<llsd><map><key>wearables</key><array>{}</array></map></llsd>",
