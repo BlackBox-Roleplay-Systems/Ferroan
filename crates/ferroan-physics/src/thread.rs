@@ -916,7 +916,56 @@ pub struct Physics {
     thread: Option<JoinHandle<()>>,
 }
 
+/// A shareable handle on one running worker, for a test that has to use that
+/// worker from two threads at once.
+///
+/// [`Physics`] is `Send` and not `Sync`, because it carries the delivery
+/// receiver and an `mpsc::Receiver` is not shareable between threads. Every
+/// post it makes goes through [`Share`] instead, and a `Share` is cloneable and
+/// `Sync`, so this holds a clone and gives a second thread the request side
+/// without the receiver. A post made on it posts to the same queue the frame's
+/// own posts go to, counts against the same [`REQUEST_QUEUE`] and is refused by
+/// the same refusal, and answers on the receiver the post returns.
+///
+/// Dropping one posts nothing and stops nothing: the worker is shut down through
+/// the [`Physics`] that made it, and a handle outlives no more of the worker
+/// than that handle does. Q932's refused-confirmation-read regression needs it,
+/// and it needs it because of where the read is: `Physics::with_scene` posts a
+/// job and then **blocks** on the answer, so the pass that runs a contact-event
+/// batch and its confirmation read is a thread of its own from the moment it
+/// posts, and the queue has to be filled while it waits. Without a shareable
+/// handle the two threads each need a `&Physics`, and `&T: Send` wants
+/// `T: Sync`.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub struct PhysicsHandle(Share);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PhysicsHandle {
+    /// [`Physics::sit_ray_post`] on a shareable handle. A sit ray is the post to
+    /// fill with: it is queued on [`REQUEST_QUEUE`] like any other, it answers
+    /// on its own receiver, and a local the scene holds no body for is refused by
+    /// the sit-ray arm and moves no body.
+    pub fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        self.0.sit_ray_post(local, camera, offset, av_offset)
+    }
+}
+
 impl Physics {
+    /// A shareable handle on this worker, as [`PhysicsHandle`] explains. The
+    /// frame never takes one; the handle exists for a test that fills the
+    /// request queue from a thread while a pass blocks inside [`Self::with_scene`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn handle(&self) -> PhysicsHandle {
+        PhysicsHandle(self.share.clone())
+    }
+
     /// Starts the thread for the frame. The ini is `[Startup] physics = Jolt`
     /// and the heartbeat is the frame's own period, not a `FrameTime` key.
     /// An ordinary region does not place the stock drop box.
