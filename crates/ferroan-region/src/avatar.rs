@@ -66,19 +66,34 @@ pub enum AvatarError {
 /// attachment rows to the frame between the viewer's attach and its arrival and
 /// Q917 posts the outfit beside them, so the caller hands both on.
 ///
-/// `attachments` is an `Option` and its `None` is not an empty list (Q571g). A
-/// failed fetch keeps the constructor look and answers no rows, and it did not
-/// say the resident wears nothing: it failed. An empty vector is the different
-/// answer — the service replied and the reply carries no rows, which is what an
-/// empty URI and a null result both say — and the frame wears it and saves it. A
-/// `None` reaches the frame the same way and the presence remembers it never read
-/// the rows, so the next appearance save leaves the resident's stored rows alone
+/// `attachments` is an `Option` and its `None` is not an empty list (Q571g). Two
+/// legs answer `None`, and they are one leg: a failed fetch, and a URI the grid
+/// configured no service for. Neither read anything, so neither says the resident
+/// wears nothing — the first failed and the second never asked — and the
+/// constructor appearance is the whole of the answer for both. An empty vector is
+/// the different answer: the service replied and the reply carries no rows, which
+/// is what a null result says, and the frame wears it and saves it. A `None`
+/// reaches the frame the same way and the presence remembers it never read the
+/// rows, so the next appearance save leaves the resident's stored rows alone
 /// instead of replacing them with a list nobody read (`AvatarService.SetAvatar`
 /// deletes every row the written appearance does not carry, `AvatarService.cs`
-/// 112 at Pin10 `7dbaf74dd6`). The caller turns a failed read's no rows into the
-/// constructor's outfit through [`login_outfit`] rather than posting an empty
-/// baseline: C# keeps `new AvatarAppearance()` for a null row
+/// 112 at Pin10 `7dbaf74dd6`). The caller turns a no read's constructor
+/// appearance into the outfit through [`login_outfit`] rather than posting an
+/// empty baseline: C# keeps `new AvatarAppearance()` for a null row
 /// (`LLLoginService.cs` 1070-1073), which is not an empty list.
+///
+/// Q899's review FIX 1 moved the empty-URI leg onto `None`, and the reason is
+/// the frame's rather than this module's. The leg used to answer `Some(vec![])`
+/// — "the service was asked and said nothing" — and `circuit_dispatch.rs` 1823
+/// posted that to the presence it was arriving into, which drained the empty
+/// list into its model and marked the model read. Both owner copy doors then
+/// substituted that empty model for the admitted records the look carried, so a
+/// grid with no avatar-service URI seated an owner whose admitted attachments
+/// were gone from the list both copy doors read, and the next save wrote an
+/// empty outfit over them. The pin reaches that leg no differently from any
+/// other: `Scene.cs` 3436 seats the circuit's appearance into the presence it
+/// creates and `BotManager.cs` 1610 copies the presence's one object, whatever
+/// the read did.
 pub async fn load(
     uri: &str,
     agent_id: Uuid,
@@ -86,14 +101,16 @@ pub async fn load(
     last_name: &str,
 ) -> (AvatarWire, StoredAppearance) {
     let mut wire = AvatarWire::standing(agent_id, 0, first_name, last_name);
-    // The rows start unread, and a read that never comes back leaves them so:
-    // the `None` is the failure, and the empty vector below is the answer.
+    // The rows start unread, and a leg that never read them leaves them so: the
+    // `None` is the failure and the no-service leg below, and the empty vector a
+    // fetch answers is the answer.
     let mut stored = StoredAppearance::default();
     if uri.is_empty() {
         // No service is configured, so the constructor appearance is the whole
-        // answer and there are no rows to have missed: an empty vector is what
-        // an empty URI answers, and not the `None` a failed read leaves.
-        stored.attachments = Some(Vec::new());
+        // answer and no read happened to have missed rows. The leg returns before
+        // it fetches, which is the `None` a failed read leaves and not the empty
+        // vector an answered read does: an empty vector says the service was
+        // asked, and here nothing asked it.
         return (wire, stored);
     }
     match fetch(uri, agent_id).await {
@@ -1114,14 +1131,27 @@ mod tests {
         assert_eq!(stored.attachments.as_deref(), Some(&[][..]));
     }
 
-    /// No service configured is a third answer and not a failure: the
-    /// constructor appearance is the whole of it, and there are no rows to have
-    /// missed. The save queue is closed on this region anyway, so nothing writes
-    /// over a stored row.
+    /// No service configured is not a third answer at all: the leg returns before
+    /// it fetches, so no read happened and the `None` a failed read leaves is the
+    /// honest answer for it too. The constructor appearance is the whole of what
+    /// the resident wears, and [`login_attachments`] projects it either way.
+    ///
+    /// Q899's review FIX 1 is why the two legs now answer alike. The leg used to
+    /// set `Some(vec![])` — "the service was asked and said nothing" — and the
+    /// frame took that for an answer: it drained the empty list into the
+    /// presence's model, marked the model read, and both owner copy doors then
+    /// substituted the empty model for the admitted records the look carried. A
+    /// grid with no avatar-service URI seated an owner whose admitted attachments
+    /// were gone from the list both doors read, and the next save wrote an empty
+    /// outfit over them.
     #[tokio::test]
     async fn an_empty_uri_answers_the_constructor_appearance_and_no_rows() {
         let (_wire, stored) = load("", AGENT, "Wearer", "One").await;
 
-        assert_eq!(stored.attachments.as_deref(), Some(&[][..]));
+        assert!(
+            stored.attachments.is_none(),
+            "nothing was asked, so nothing was read: `None` and not the empty list \
+             an answered read leaves"
+        );
     }
 }

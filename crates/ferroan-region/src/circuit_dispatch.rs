@@ -1753,6 +1753,18 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // the circuit carried was spent on the bake and the baseline and never
         // on the look. `login_outfit` and `login_attachments` are the one
         // answer both halves now take.
+        //
+        // Q899's review round put the same seat on the frame's side, and it is
+        // the reason the attachment half is not only a clone's business:
+        // `Request::Arrive` seeds the presence's model from this look's records
+        // on every leg no read answered, as `Scene.cs` 3436 seats the circuit's
+        // appearance into the presence it creates. So the two halves below are
+        // the appearance the viewer sits in until a read replaces it, and the
+        // `stored_attachments` post below is a replay over that seat and not
+        // the seat's only source — which is what makes a leg that never read
+        // anything leave the admission standing. An attach this path refused
+        // posts nothing, so the arrival drains no rows and neither seeds the
+        // model nor marks it unread.
         let outfit = ferroan_scene::Outfit {
             wearables: stored_wearables.clone(),
             attachments: ferroan_region::avatar::login_attachments(
@@ -1796,14 +1808,18 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 // from the presence's construction, posted between the attach
                 // and the arrival the circuit raises inside `serve_login`
                 // below. The frame answers requests in the order they arrive,
-                // so the arrival finds them. `None` is the failed `getavatar`
-                // `load` answers with (Q571g), and it rides the same post: the
-                // arrival marks the presence as never having read the rows, so
-                // the next appearance save keeps the resident's stored ones
-                // instead of writing an empty set over them. A refusal leaves
-                // the arriving presence with the constructor's empty attachment
-                // half. An attach that failed posts nothing, because there is no
-                // viewer for the rows to wait beside.
+                // so the arrival finds them. `None` is the leg a failed
+                // `getavatar` and a grid that configures no avatar service both
+                // answer with (Q571g, and Q899 FIX 1 for the empty URI), and it
+                // rides the same post: the arrival seeds the presence's model
+                // from the look's records and marks the presence as never
+                // having read the rows, so the admission stands in the list the
+                // two owner copies read and the next appearance save keeps the
+                // resident's stored ones instead of writing an empty set over
+                // them. A refusal leaves the arriving presence with the
+                // constructor's empty attachment half. An attach that failed
+                // posts nothing, because there is no viewer for the rows to
+                // wait beside.
                 if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"
