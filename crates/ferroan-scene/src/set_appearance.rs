@@ -257,11 +257,11 @@ pub struct WornAttachment {
 
 /// A job the frame hands the region's save worker: `SaveAppearance` for one
 /// agent. The worker re-reads the stored row (`getavatar`), replaces its visual
-/// parameters, its height and its attachment rows with these — the presence's
-/// own values when the save is due, as C# resolves the presence when the timer
-/// fires — and writes it back through `setavatar`. The frame keeps no stored
-/// record, so a departure needs no cleanup job: the row outlives the presence
-/// and the worker reads it then.
+/// parameters, its height, its attachment rows and its wearable layers with
+/// these — the presence's own values when the save is due, as C# resolves the
+/// presence when the timer fires — and writes it back through `setavatar`. The
+/// frame keeps no stored record, so a departure needs no cleanup job: the row
+/// outlives the presence and the worker reads it then.
 ///
 /// The attachments travel because the write **replaces** the stored rows rather
 /// than adding to them. `SaveAppearance` hands the service the presence's whole
@@ -297,6 +297,15 @@ pub struct WornAttachment {
 /// into the rows it read back before it writes. The pin has no such merge,
 /// because 923 persists the appearance object 1414 already wrote; the merge is
 /// the price of Ferroan reading the row back instead of holding one.
+///
+/// `wearables` is the outfit the presence holds when the job was queued
+/// (Q917): the stored rows the region seeded, folded with every
+/// `AgentIsNowWearing` the viewer sent since. The worker resolves every item id
+/// in it against the inventory (`SetAppearanceAssets`, 940) before writing the
+/// rows — a zero id and one of the six default items excepted — and takes the
+/// asset the inventory names, so an item the viewer has just put on is stored
+/// with the asset the inventory holds for it, and an item the inventory cannot
+/// name keeps the asset the fold carried over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceSave {
     pub agent: Uuid,
@@ -316,6 +325,48 @@ pub struct AppearanceSave {
     /// Q571g made it. The worker merges this list into the rows it read back
     /// before it writes, and only when [`Self::attachments`] is `None`.
     pub changes: Vec<AttachmentChange>,
+    /// The outfit the presence holds when the job was queued (Q917): the stored
+    /// rows the region seeded, folded with every `AgentIsNowWearing` the viewer
+    /// sent since, in layer order. Every viewer who arrived has one, seeded at
+    /// the attach, so an `AgentSetAppearance`-only change carries the seeded rows
+    /// too; an empty one is an agent the frame's window holds nothing for, and
+    /// the worker then writes the stored rows back untouched.
+    pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
+    /// The slot types every `AgentIsNowWearing` this login sent listed, and
+    /// nothing inferred from the rows (Q917 FIX 3).
+    ///
+    /// `AvatarFactoryModule.MergeNowWearing` collects them into `listedTypes` at
+    /// `AvatarFactoryModule.cs` 1379 — every `wear.Type` it is handed, before it
+    /// looks at an item, so a slot listed with no item is listed and empty, which
+    /// is the clear its own comment at 1401 describes — skips a listed slot at
+    /// 1388, and applies the listed items at 1405. The pin's set is a local of
+    /// that one call and a save runs a five second timer after it, over rows the
+    /// inventory resolution has since rewritten, so the set travels with the job
+    /// rather than being read back off two layers: a slot the viewer never named
+    /// reads as named the moment an asset lands in it, and a slot they cleared
+    /// reads as unnamed the moment the clear empties it to what the baseline
+    /// already held.
+    ///
+    /// `ferroan_scene::outfit_window::Outfit::named` is the set; this is the
+    /// copy the worker reads, taken under the same lock as `wearables`.
+    pub named: std::collections::HashSet<u8>,
+    /// Whether the rows above are **not** a read of the record (Q917 FIX 3).
+    ///
+    /// A login whose `getavatar` failed seeds the frame's outfit window with the
+    /// admitted appearance or the constructor's own (`LLLoginService.cs`
+    /// 1070-1073 gives a login whose avatar service returned null
+    /// `new AvatarAppearance()`), and the viewer's first `AgentIsNowWearing`
+    /// folds into that. Writing the folded set wholesale over the row the worker
+    /// reads at save time then takes every slot the viewer did not name down with
+    /// the one slot they did — the resident's stored custom pants replaced by the
+    /// constructor's defaults. The pin never starts a presence that way, because
+    /// the login service's own read is the baseline and it does not fail there;
+    /// where it does, `MergeNowWearing` 1391-1396 keeps every slot the viewer's
+    /// list did not name at what the agent already has. This is that rule applied
+    /// to the row Ferroan reads at save time: the slots [`AppearanceSave::named`]
+    /// holds are the avatar's, empty ones included, and every other slot stands
+    /// at what the service holds.
+    pub unreadable: bool,
 }
 
 #[cfg(test)]
