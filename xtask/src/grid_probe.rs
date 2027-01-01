@@ -3695,6 +3695,101 @@ mod tests {
         let _ = stub.await;
     }
 
+    /// A failed settle names the presence calls its run directory holds, in the
+    /// order the run's proxies saw them (Q974). The clause is wired through the
+    /// real path rather than left to the readout's own tests: the directory is
+    /// the `SettleContext` field `grid.rs` passes, the capture is the file a
+    /// Ferroan run's presence calls land in when the run bound no `--rust login`
+    /// proxy, and the settle is the one that failed on 31 December with nothing
+    /// to show but a state.
+    #[tokio::test]
+    async fn a_failed_settle_names_the_presence_calls_the_run_directory_holds() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0004);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        // A report, the settle's own poll and a logout, in that order: the shape
+        // a leftover row arrives in, and the one the readout has to be readable
+        // from. The poll is a read and is counted rather than listed.
+        let dir = ferroan_testkit::TempDir::new("settle-presence-calls");
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            ferroan_capture::write_capture(&[
+                presence_call(
+                    0,
+                    &format!(
+                        "METHOD=report&SessionID={left}&UserID={}&RegionID={REGION}",
+                        crate::live::ESTATE_OWNER
+                    ),
+                ),
+                presence_call(
+                    412,
+                    &format!("METHOD=getagents&uuids[]={}", crate::live::ESTATE_OWNER),
+                ),
+                presence_call(
+                    900,
+                    &format!(
+                        "METHOD=logout&SessionID={left}&UserID={}",
+                        crate::live::ESTATE_OWNER
+                    ),
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let context = SettleContext {
+            ferroan_region: true,
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: Some(dir.path().to_path_buf()),
+        };
+        context.ledger.record(owner(), left);
+        let error = settle_services_within(
+            &uri,
+            &uri,
+            crate::live::ESTATE_OWNER,
+            tokio::time::Instant::now() + Duration::from_millis(500),
+            Some(&context),
+        )
+        .await
+        .unwrap_err();
+        // The state it always said, and the order it now says beside it.
+        assert!(error.contains("did not settle"), "{error}");
+        assert!(
+            error.contains("Ferroan-region run relaxes nothing"),
+            "{error}"
+        );
+        assert!(
+            error.contains("presence calls the proxy saw in proxy-robust-private.cap"),
+            "{error}"
+        );
+        assert!(error.contains("2 of 3 changed state"), "{error}");
+        assert!(error.contains("+0ms report session="), "{error}");
+        assert!(error.contains("+900ms logout session="), "{error}");
+        assert!(error.contains("1 read and left out"), "{error}");
+        // A session id is a credential, so the line carries a prefix of it and
+        // no more, even in a failure the harness prints in full.
+        assert!(!error.contains(&left.to_string()), "{error}");
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// One presence call as this run's proxy records it: the request line, the
+    /// length the parser needs and the form the service answers.
+    fn presence_call(time_ms: u64, form: &str) -> ferroan_capture::Record {
+        ferroan_capture::Record {
+            kind: ferroan_capture::Kind::HttpRequest,
+            time_ms,
+            bytes: format!(
+                "POST /presence HTTP/1.1\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            )
+            .into_bytes(),
+        }
+    }
+
     /// GridUser not offline stays a failure, and the recovery never runs.
     #[tokio::test]
     async fn a_griduser_that_is_not_offline_stays_a_failure() {

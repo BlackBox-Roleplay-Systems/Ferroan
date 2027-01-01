@@ -1609,6 +1609,7 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
     let mut total = 0usize;
     let mut reads = 0usize;
     let mut dropped = 0usize;
+    let mut unreadable = 0usize;
     for record in &records {
         if record.kind != Kind::HttpRequest {
             continue;
@@ -1619,10 +1620,16 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
         if request.method != "POST" || request.path != "/presence" {
             continue;
         }
+        // A presence call this could not read is counted and not skipped in
+        // silence. "Holds no presence call" has to mean exactly that, so a
+        // capture holding calls whose body is not text or whose form does not
+        // parse says so instead of reporting a quiet run.
         let Ok(text) = request.text() else {
+            unreadable += 1;
             continue;
         };
         let Ok(fields) = parse_query_string(&text) else {
+            unreadable += 1;
             continue;
         };
         total += 1;
@@ -1650,7 +1657,14 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
         ));
     }
     if total == 0 {
-        return format!("the presence capture {name} holds no presence call");
+        return if unreadable == 0 {
+            format!("the presence capture {name} holds no presence call")
+        } else {
+            format!(
+                "the presence capture {name} holds no readable presence call; \
+                 {unreadable} could not be parsed"
+            )
+        };
     }
     let mut readout = format!(
         "presence calls the proxy saw in {name}: {} of {total} changed state — {}",
@@ -1658,12 +1672,26 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
         writes.join("; ")
     );
     if dropped > 0 {
+        // The bound reports through its own id, once per readout and not once
+        // per dropped write. `observed` is every write the capture held rather
+        // than the position the first drop landed at, because the figure a
+        // reader needs is how much of the order the line is missing.
+        ferroan_diag::drop_bound(
+            ferroan_diag::PROBE_PRESENCE_CALL_LOG,
+            ferroan_diag::Kind::Hard,
+            PRESENCE_CALL_LOG_ENTRIES as u64,
+            (writes.len() + dropped) as u64,
+            "settle presence call log",
+        );
         readout.push_str(&format!(
             "; {dropped} more past the {PRESENCE_CALL_LOG_ENTRIES} listed"
         ));
     }
     if reads > 0 {
         readout.push_str(&format!("; {reads} read and left out"));
+    }
+    if unreadable > 0 {
+        readout.push_str(&format!("; {unreadable} could not be parsed"));
     }
     readout
 }
@@ -2716,6 +2744,31 @@ mod tests {
     fn a_run_with_no_presence_capture_says_nothing() {
         let dir = ferroan_testkit::TempDir::new("presence-capture-absent");
         assert_eq!(presence_call_readout(dir.path()), "");
+    }
+
+    #[test]
+    fn a_presence_call_too_large_to_parse_is_counted_and_not_called_quiet() {
+        // `parse_query_string` refuses a form past `ferroan_http::MAX_FIELDS`,
+        // and this readout's "holds no presence call" has to mean exactly that.
+        // A capture holding presence calls too large to parse would otherwise
+        // report a run that made none, which is the one thing it must never say
+        // about a capture that holds some: a leftover row is precisely the case
+        // where the calls that matter are the ones nobody has explained yet.
+        let dir = ferroan_testkit::TempDir::new("presence-call-unparsable");
+        let mut form = String::from("METHOD=logout&SessionID=00000000");
+        // Distinct keys: `parse_query` ignores a repeated key when it counts, so
+        // one term repeated would parse and this would test nothing.
+        for index in 0..ferroan_http::MAX_FIELDS {
+            form.push_str(&format!("&p{index}="));
+        }
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[presence_request(0, &form)]).unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path());
+        assert!(readout.contains("no readable presence call"), "{readout}");
+        assert!(readout.contains("1 could not be parsed"), "{readout}");
     }
 
     #[test]

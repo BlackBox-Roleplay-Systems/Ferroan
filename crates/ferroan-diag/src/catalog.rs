@@ -1261,6 +1261,16 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many of one run's presence writes a failed settle's error lists, in the
+/// order the run's proxies saw them (`probe.presence-call-log`, Q974). The rest
+/// are counted and named as a count and never as text, and the drop is reported
+/// through this id because the bound is the one place the line can lose the call
+/// that explains a leftover row. The pin has no matching cap -- it has no
+/// harness, no settle and no failure text -- so the bound is ours, and it is a
+/// count and a width because the two grow from different places: an unbounded
+/// `getagents` poll runs every 100 ms for the whole 40-second settle window, and
+/// a session id is a credential.
+pub const PROBE_PRESENCE_CALL_LOG: &str = "probe.presence-call-log";
 /// How many of one principal's logged-in sessions a single lost-logout
 /// recovery probes and clears (`grid.recovery-candidates`, Q812). The
 /// invocation's ledger holds one entry per login the bot made, so the bound is

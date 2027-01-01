@@ -14138,7 +14138,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let bodies = stub.bodies();
-                if bodies.iter().any(|body| seen(body)) {
+                if bodies.iter().any(seen) {
                     return bodies;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
