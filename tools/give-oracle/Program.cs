@@ -3060,13 +3060,13 @@ static class Program
 
     /// <summary>
     /// One item <c>Scene.CreateNewInventoryItem</c>'s private core (1745-1786) built,
-    /// for a create case's reply. It carries the fields <see cref="DescribeNew"/>
-    /// carries for a copy or a link and one of its own: 1769 stores the creation date
-    /// the module was given, so a case that named its date records the value and a
-    /// case that left it null records the fact that the decoder's own
-    /// <c>Util.UnixTimeSinceEpoch()</c> (10426) reached it. Neither a raw run-time
-    /// value nor the absence of one survives a second run, so exactly one of the two
-    /// is present in every row.
+    /// for a create case's reply. Every field below is read off the item the pin
+    /// built and off no case fact, 1769's creation date included: a case that named
+    /// its date records what the item now carries and so witnesses the pass-through
+    /// rather than restating its own input, while a case that left it null records
+    /// the fact that the decoder's own <c>Util.UnixTimeSinceEpoch()</c> (10426)
+    /// reached it, because a raw run-time value does not survive a second run.
+    /// Exactly one of the two is present in every row.
     /// </summary>
     static object DescribeCreate(InventoryItemBase item, CreateCase c)
     {
@@ -3094,7 +3094,7 @@ static class Program
             groupOwned = item.GroupOwned,
             saleType = (int)item.SaleType,
             salePrice = item.SalePrice,
-            creationDate = c.CreationDate,
+            creationDate = c.CreationDate is null ? null : (int?)item.CreationDate,
             creationDateIsNow = c.CreationDate is null,
             experienceId = item.ExperienceID.ToString(),
         };
