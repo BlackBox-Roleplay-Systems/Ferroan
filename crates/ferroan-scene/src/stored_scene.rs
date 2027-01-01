@@ -1410,6 +1410,27 @@ struct RuntimeObjects {
     /// the overlay, so a value does not come back across a link and a
     /// delink, the pin's part-object artifact having no counterpart here.
     buoyancy: HashMap<u32, f32>,
+    /// `SceneObjectPart.m_acceleration` (Q934's review round), by local id: the
+    /// pin's acceleration cache, which its `Acceleration` getter refreshes from a
+    /// physical actor at `SceneObjectPart.cs` 1131 and which `Stop()` (5948-5954)
+    /// assigns `Vector3.Zero` from `DoPhysicsPropertyUpdate` 2517 and
+    /// `UpdatePrimFlags` 4977. An absent entry means the field holds what the
+    /// restore loaded — the `AccelerationX/Y/Z` column the three backends assign
+    /// through the setter (`MySQLSimulationData.cs` 1120-1124,
+    /// `PGSQLSimulationData.cs` 1339-1342, `SQLiteSimulationData.cs`
+    /// 1789-1793) and [`ObjectPart::acceleration`] carries — so the overlay holds
+    /// only the two things that can move the field after a load: a refreshed read
+    /// and a stop. It is written by
+    /// [`StoredScene::record_acceleration`] and zeroed by
+    /// [`StoredScene::track_actor_edits`], and read by
+    /// [`StoredScene::acceleration_cache`]; it retires with the part's runtime
+    /// state as `buoyancy` above does, for the reason `look_at` names — local ids
+    /// come from one region-wide allocator — and with the same artifact: a cache
+    /// value does not come back across a link or a delink, the pin's part-object
+    /// survival having no counterpart here. No column carries it and no serializer
+    /// writes it, so a save stores the restore's value and not a refreshed one;
+    /// [docs/found/Q934.md](../../../docs/found/Q934.md) records that divergence.
+    acceleration: HashMap<u32, [f32; 3]>,
     /// A part's collision-sound runtime state (Q611): `m_lastColliders`,
     /// `m_lastLandCollide` and `LastColSoundSentTime`
     /// (`SceneObjectPart.cs` 363-364, 428), which no column carries and the
@@ -3700,15 +3721,18 @@ impl StoredScene {
     /// - A part the flags leave without an actor loses it (4974–4983).
     /// - A part with no actor gets one through `AddToPhysics(UsePhysics)`,
     ///   physical when the edit asks for physics (4988–4998, 5115–5119).
-    /// - With `physical_prim` off, `DoPhysicsPropertyUpdate` returns before
-    ///   an existing actor turns physical, and before its phantom state is
-    ///   copied from the flags (2499–2500, 2564–2566).
+    /// - With `physical_prim` off, `DoPhysicsPropertyUpdate` returns before an
+    ///   existing actor turns physical or copies its phantom state (2499–2500, 2564–2566).
     /// - Clearing physics on a physical actor whose own phantom state is set
     ///   removes the actor unless it detects volume (2513–2523), whatever the
     ///   flags now say. The next edit that keeps an actor makes a new one.
     ///   A restored volume detector's actor is phantom even with the Phantom
     ///   flag clear (2350–2360), so clearing physics and volume detection
     ///   together removes it too.
+    /// - A part the edit takes out of a physical actor has its acceleration cache
+    ///   zeroed, which is `Stop()` (5948–5954) at two of its four live call sites, 2517
+    ///   and 4977. The `!keeps_actor` branch runs 4977 too, on 4974's phantom term and
+    ///   on its flexible term. [docs/found/Q934.md](../../../docs/found/Q934.md) records the rest.
     ///
     /// The answer is the parts whose angular cache `Stop()` took with their
     /// actor, in link order, and the caller owes each of them a silent zeroing:
@@ -3754,6 +3778,7 @@ impl StoredScene {
         for (index, (previous, part)) in before.iter().zip(after.iter()).enumerate() {
             let is_root = index == 0;
             let id = part.local_id;
+            let changed = flag_edit_changes(previous, part);
             let keeps_actor = actor_clamps_scale(
                 part,
                 is_root,
@@ -3861,7 +3886,7 @@ impl StoredScene {
                 }
                 continue;
             }
-            if !flag_edit_changes(previous, part) {
+            if !changed {
                 continue;
             }
             let had_actor = actor_clamps_scale(
@@ -3924,13 +3949,30 @@ impl StoredScene {
                 stopped.push(id);
             }
         }
+        drop(overrides);
+        // `Stop()` (`SceneObjectPart.cs` 5948-5954) assigns `Acceleration = Vector3.Zero`
+        // through the setter, and the pin calls it from four places. This loop carries the
+        // two that leave a part with no actor: `DoPhysicsPropertyUpdate` 2517, in the
+        // `pa.IsPhysical` arm the `UsePhysics != pa.IsPhysical` test above admits, and
+        // `UpdatePrimFlags` 4977, whose four terms [`prim_flags_stops`] answers.
+        // `end_crossing_kept` carries `SceneObjectGroup.cs` 1857 into the stored part and
+        // not here, safely: `Stop()` removes no actor, so the pin's kept crossing leaves
+        // its read on the actor route at 1129 and never reaches the field the zero went
+        // into. The write lands in the overlay [`Self::record_acceleration`] keeps and not
+        // in the part, so the caller's wholesale store cannot replace it.
+        for id in &stopped {
+            self.runtime().acceleration.insert(*id, [0.0; 3]);
+        }
         stopped
     }
 
     /// Whether the part has a physics actor that is physical — the pin's
     /// `pa is not null && pa.IsPhysical`, where `pa` is the **root's**
     /// `PhysActor` and the test selects the drag's branch
-    /// (`SceneObjectGroup.cs` 4902-4904) and the turn's (5284-5286) alike.
+    /// (`SceneObjectGroup.cs` 4902-4904), the turn's (5284-5286) and — since
+    /// Q934's review round — the acceleration getter's alike
+    /// (`SceneObjectPart.cs` 1129, which is why `frame/scene_acceleration.rs`
+    /// asks this and not the root's flag plus the part's actor presence).
     ///
     /// The root's flags alone do not answer it. A part that clamps no scale has
     /// no actor at all — a region with collidable prims off, an attachment, a
@@ -3958,11 +4000,10 @@ impl StoredScene {
     /// take the direct write the branch selection exists to refuse.
     ///
     /// [`Self::track_actor_edits`] still reads the byte for its own attachment
-    /// term, and the divergence is inert: that reader only suppresses an
-    /// override, `keeps_actor` false taking the `forget` and `continue` at
-    /// 3223–3226, and `Actor::actor`'s gate is `!has_actor || removed` (708), so
-    /// a suppressed override leaves the flags to decide rather than contradicting
-    /// them.
+    /// term, and the divergence is inert: that reader suppresses an override,
+    /// `keeps_actor` false taking the `forget` and `continue` at 3595–3596, and
+    /// the zero beside it reads no attachment byte. `Actor::actor`'s gate is
+    /// `!has_actor || removed` (751), so a suppressed override leaves the flags.
     pub(crate) fn has_physical_actor(&self, local_id: u32) -> bool {
         let Some(root) = self.script_part(local_id) else {
             return false;
@@ -4030,6 +4071,52 @@ impl StoredScene {
             overrides.actor(&part, true, root_flags),
             Actor::Physical { .. }
         )
+    }
+
+    /// `SceneObjectPart.m_acceleration` as a field read (Q934's review round):
+    /// the cache [`Self::record_acceleration`] writes and
+    /// [`Self::track_actor_edits`]'s stop transition zeroes, over the stored
+    /// `ObjectPart.acceleration` the restore loaded, resolved in
+    /// [`Self::script_part`]'s own order and **without its clone** — the NIT the
+    /// review names, which is why this is a field read and not a
+    /// [`Self::script_part`] call. A hidden or unknown part is absent, the null
+    /// host's answer, and the frame's `llGetAccel` answers the zero the pin's
+    /// unloaded field is born as for it.
+    pub(crate) fn acceleration_cache(&self, local_id: u32) -> Option<[f32; 3]> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(cached) = runtime.acceleration.get(&local_id) {
+                return Some(*cached);
+            }
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.acceleration);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let runtime = self.runtime();
+        Some(
+            runtime
+                .posed
+                .get(&local_id)
+                .map_or(entry.snapshot.acceleration, |posed| posed.part.acceleration),
+        )
+    }
+
+    /// `m_acceleration = actor.Acceleration;` (`SceneObjectPart.cs` 1131), the
+    /// one write the pin's getter makes and the reason its cache is not the
+    /// restore's value by the time physics is switched off (Q934's review round,
+    /// second finding). A **direct field write**, so it carries no guard: the
+    /// NaN and infinity test at 1137-1141 belongs to the property's setter,
+    /// which the getter does not go through. The entry is bounded by the parts
+    /// the region admits — the count [region.objects](../../../docs/limits/region.objects.md)
+    /// caps at 100,000 prims — and it retires with them, as the field's own
+    /// note says.
+    pub(crate) fn record_acceleration(&self, local_id: u32, value: [f32; 3]) {
+        self.runtime().acceleration.insert(local_id, value);
     }
 
     /// Link-order parts of every live group, for `CheckGroupsInView`.
@@ -5582,7 +5669,7 @@ impl StoredScene {
     /// Nothing calls it yet, and the reason is the frame's shape rather than an
     /// oversight this row can close: the pin reaches this from the part that
     /// owns the item, and Ferroan's script derez runs on the script thread over
-    /// the held id — the `Request::DerezScript` arm at `frame.rs` 12841, which
+    /// the held id — the `Request::DerezScript` arm at `frame.rs` 14888, which
     /// hands the item to `thread.derez_async` and touches no stored state — so
     /// no frame-thread path learns that one script left while its object
     /// stayed. A root whose script left keeps its entry and its handles. The
@@ -7036,6 +7123,8 @@ impl StoredScene {
             runtime.move_state.remove(id);
             runtime.hover_state.remove(id);
             runtime.buoyancy.remove(id);
+            // Q934: the acceleration cache retires with the rest, as `buoyancy` does.
+            runtime.acceleration.remove(id);
             runtime.last_touch.remove(id);
             // The stored pair is not retired here (Q464): the pin
             // keeps `m_force` and `m_torque` on the part (`SceneObjectPart.cs`
@@ -7136,6 +7225,8 @@ impl StoredScene {
         runtime.move_state.remove(&id);
         runtime.hover_state.remove(&id);
         runtime.buoyancy.remove(&id);
+        // Q934: the acceleration cache retires with the rest, as `buoyancy` does.
+        runtime.acceleration.remove(&id);
         runtime.last_touch.remove(&id);
         // The stored pair is not retired here (Q464): a delinked
         // part keeps the vector its own scripts wrote, the way it keeps its
@@ -12347,6 +12438,8 @@ impl StoredScene {
                     runtime.move_state.remove(id);
                     runtime.hover_state.remove(id);
                     runtime.buoyancy.remove(id);
+                    // Q934: the acceleration cache retires with the rest, as `buoyancy` does.
+                    runtime.acceleration.remove(id);
                     runtime.last_touch.remove(id);
                     runtime.script_forces.remove(id);
                     runtime.linkset.remove(id);
@@ -12384,6 +12477,8 @@ impl StoredScene {
             runtime.move_state.remove(&root_local_id);
             runtime.hover_state.remove(&root_local_id);
             runtime.buoyancy.remove(&root_local_id);
+            // Q934: the acceleration cache retires with the rest, as `buoyancy` does.
+            runtime.acceleration.remove(&root_local_id);
             runtime.last_touch.remove(&root_local_id);
             runtime.script_forces.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
@@ -12445,6 +12540,8 @@ impl StoredScene {
             runtime.move_state.remove(&id);
             runtime.hover_state.remove(&id);
             runtime.buoyancy.remove(&id);
+            // Q934: the acceleration cache retires with the rest, as `buoyancy` does.
+            runtime.acceleration.remove(&id);
             runtime.last_touch.remove(&id);
             runtime.script_forces.remove(&id);
             runtime.linkset.remove(&id);
