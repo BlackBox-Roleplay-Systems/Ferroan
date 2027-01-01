@@ -4,21 +4,27 @@
 with culture `en-US` and writes `digest.json` and `literals.json`. The digest
 is the SHA-256 of one canonical line per case. Wire fields use `Guid`,
 `Convert.ToBase64String` and `float.ToString`. Inbound positions use the pin's
-`(uint)Convert.ToInt32` then `float`. An `offline` body is the query string
+`(uint)Convert.ToInt32` then `float`. A `send` line carries the method name, the
+raw body's length and the member table sorted by member name, and the body itself
+is recorded in `literals.json` beside it. An `offline` body is the query string
 `ServerUtils.BuildQueryString` made of the thirteen fields of
 `OfflineIMDataUtils.GridInstantMessage`, so its escaping is the pin's and not a
 restatement of it, and the replay reads its table off the `off-encode` case.
 
-The five kinds are not one stance. `wire` and `route` are recorded from a model
-of the pin, because the outbound send reaches `PresenceService`, `GridService`
-and `Util.FireAndForget`'s real background threads and a fixture cannot supply
-any of them; routing follows `MessageTransferModule` at Tranquillity
+The six kinds are not one stance, and the split is the point. `wire` and
+`route` are recorded from a model of the pin, because the outbound send reaches
+`PresenceService`, `GridService` and `Util.FireAndForget`'s real background
+threads and a fixture cannot supply any of them; routing follows
+`MessageTransferModule` at Tranquillity
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with scenes, presence and the
 XML-RPC transport supplied by the case, and privilege uses `IPAddress.IsLoopback`
 and `MapToIPv4`, the same normalization as `ControlPlaneAccess.NormalizeAddress`.
+`inbound`, `deliver`, `send` and `offline` are recorded from the pin's own
+assemblies, and in those four nothing is a description of the pin: the pin's code
+runs.
 
-`inbound` and `deliver` are recorded from the pin's own assemblies, which is
-what Q868's finding 7 asked for. The recorder builds `OpenSim.Region.CoreModules`
+`inbound` and `deliver` were the first two, and they answer Q868's finding 7. The
+recorder builds `OpenSim.Region.CoreModules`
 at that revision and drives `MessageTransferModule.processXMLRPCGridInstantMessage`
 213-434 over bare `Scene`s holding seated presences, subscribes
 `InstantMessageModule` to each scene's event manager the way `RegionLoaded`
@@ -57,14 +63,61 @@ The one case that reaches the grid branch then runs deterministically to
 `HandleUndeliverableMessage` 186-205 instead of throwing a null reference into the
 catch at 475-478, and that branch's own outcome is recorded nowhere.
 
-Two controls run before any case and stop the run on failure. One says the
+`send` is the third and the one Q944's closing evidence asked for: the request
+bytes of the pinned C#. Q944 replaced the modelled outbound transport with a real
+one, so the fixture now records what the real one writes. The recorder builds the
+hashtable with `ConvertGridInstantMessageToXMLRPC` 678-707, adds 562's
+`region_handle`, and hands it to `doIMSending` 610-647 with a `GridRegion` whose
+`ServerURI` names an `HttpListener` on the loopback interface — the setter at
+`IGridService.cs` 162-178 is what appends the `/` — so 618's
+`WebUtil.GetNewGlobalHttpClient(10000)` and 619's `GridReq.Send` are the pin's
+own and a fixture hears what a far region would have heard. Neither method is
+overridden. The one thing the fixture repeats is 558-563, because
+`SendGridInstantMessageViaXMLRPCAsync` 489 is private and needs a presence
+service and a grid service to reach; the reply is written by `Nwc.XmlRpc`'s own
+`XmlRpcResponse` and read by its own deserializer, so a reply the pin would
+refuse cannot be mistaken for one it accepted.
+
+What goes into the digest is not the body. `XmlRpcRequest` enumerates a
+`Hashtable`, and .NET randomizes string hashes per process, so two runs of the
+same recorder over the same cases write the same seventeen members in two
+different orders: one run began `send-agent`'s struct with `from_group` and the
+next began it with `region_handle`. A hash over the raw bytes would be a
+different number on every regeneration and would witness nothing but the process
+that wrote it. The canonical line therefore carries the method name, the body's
+length and every member as `name/type/text` sorted by member name, and the raw
+body goes into `literals.json` beside it as evidence and not as a key — which is
+also why that file's `send` rows change order between regenerations while
+`digest.json` does not. The type in the table is the element's own name as it
+came off the wire and not a CLR type name, because the element name is what is
+being compared: 562's boxed `int` becomes `<i4>0</i4>` and an empty message
+becomes `<string />`, and a table of `System.Int32` would agree with a serializer
+that wrote `<int>` and `<string></string>` instead and so would never say.
+
+The Rust side parses `request_body`'s output the same way and compares the two
+sorted tables, so the comparison is order-insensitive on purpose; pretending
+otherwise would be a fixture that passes by luck. It also compares the two bodies
+with their `<member>` elements put into name order, and on every recorded case
+they are the same bytes in the same spelling — the same declaration, the same
+`<i4>`, the same `<string />`, the same `&amp;`, `&lt;` and `&gt;`, the same
+UTF-8 for a name carrying `é` and a message carrying `中` — and differ only in
+the order of the members. They are therefore not byte-identical, and cannot be
+made so, because the order is the one thing .NET will not hold still. The lengths
+are equal on every case and are compared.
+
+Three controls run before any case and stop the run on failure. One says the
 pinned dispatch, the pinned subscription and the recording client all ran; the
-other says the subscription's switch at 146-156 refused a dialog the raise loop
-402-411 still raised on. They are not decoration. The handler's catch-all at
-425-429 answers `{"success":"FALSE"}` for a wiring failure exactly as it answers
-a refusal, and `EventManager` 2136-2140 swallows a delegate that throws, so a
-harness that proved nothing would still write a digest that reads like a record.
-A control failure means the harness broke, not that the pin refused.
+second says the subscription's switch at 146-156 refused a dialog the raise loop
+402-411 still raised on; the third says the pin's serializer reached the
+loopback listener, that the reply came back readable, and that the body it wrote
+carries seventeen members with `region_handle` the one `<i4>` among them. They
+are not decoration. The handler's catch-all at 425-429 answers
+`{"success":"FALSE"}` for a wiring failure exactly as it answers a refusal,
+`EventManager` 2136-2140 swallows a delegate that throws, and `doIMSending`'s
+catch at 637-640 turns a client that never got as far as the wire into the same
+plain `false`, so a harness that proved nothing would still write a digest that
+reads like a record. A control failure means the harness broke, not that the pin
+refused.
 
 Regenerate from the repository root. `FERROAN_REF` names the directory holding
 the reference checkouts; `RequireFerroanRef` in the project file errors when the

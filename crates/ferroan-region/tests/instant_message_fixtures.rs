@@ -2,16 +2,21 @@
 
 //! Digest and literal lines from `tools/instant-message-oracle` on .NET 10.0.14.
 //!
-//! Five kinds, and two stances. `wire` and `route` are recorded from a model of
-//! the pin, because the outbound send reaches services a fixture cannot supply.
-//! `inbound`, `deliver` and `offline` are recorded from the pin's own assemblies:
-//! the recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's text
-//! module to the scene event manager the way `RegionLoaded` does, puts a recording
-//! client on every seated root, and — for the fifth kind — runs the pin's third
-//! arm through `HandleUndeliverableMessage` with `OfflineIMRegionModule` subscribed
-//! to it and a loopback store standing in for the grid's. This file recomputes all
-//! five from the port and compares, so the two stances are held to one standard
-//! and the second is a check on the first rather than a restatement of it.
+//! Six kinds, and two stances — with the second stance now holding four of them.
+//! `wire` and `route` are recorded from a model of the pin, because the outbound
+//! send reaches services a fixture cannot supply. `inbound`, `deliver`, `send`
+//! and `offline` are recorded from the pin's own assemblies: the recorder runs
+//! `processXMLRPCGridInstantMessage`, subscribes the pin's text module to the
+//! scene event manager the way `RegionLoaded` does, and puts a recording client
+//! on every seated root; for `send` it runs `ConvertGridInstantMessageToXMLRPC`
+//! and `doIMSending` unoverridden against a loopback listener, so the bytes below
+//! are compared against bytes the pin's own serializer wrote and not against a
+//! description of them; and for `offline` it runs the pin's third arm through
+//! `HandleUndeliverableMessage` with `OfflineIMRegionModule` subscribed to it and
+//! a loopback store standing in for the grid's. This file recomputes all six from
+//! the port and compares, so the stances are held to one standard and the
+//! recorded ones are a check on the modelled ones rather than a restatement of
+//! them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,6 +30,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use ferroan_config::Config;
+use ferroan_llsd::xml;
+use ferroan_region::grid_send::request_body;
 use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
     RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
@@ -326,6 +333,134 @@ fn route_from(id: &str, report: &SendReport) -> String {
     )
 }
 
+/// One `send` case, read back from the port's own encoder.
+///
+/// [`request_body`] is the whole of the outbound message's serialization, so this
+/// is the same measurement the recorder makes: the recorder parses the bytes the
+/// pin's `XmlRpcRequest` put on the wire, and this parses the bytes
+/// [`request_body`] returns. Both are read into `(member, type, text)` triples and
+/// compared as a set, because the one thing the two cannot agree on is the order.
+fn send_line(case: &Value) -> String {
+    let message = wire_message(case);
+    let key = case["message_key"].as_str().unwrap();
+    let body = request_body(&message, key).unwrap();
+    let sent = read_sent(&body);
+    format!(
+        "SEND {id} method={method} bytes={bytes} table={table}",
+        id = case["id"].as_str().unwrap(),
+        method = sent.method,
+        bytes = body.len(),
+        table = table_of(&sent),
+    )
+}
+
+/// What the pin wrote, read back: the method name and every member of the one
+/// struct the call carries, sorted by member name.
+///
+/// The type is the element's own name as it came off the wire and not a CLR type
+/// name, because the element name is the thing being compared. `XmlValue::Int`
+/// answers `System.Int32`, and a table of CLR names would agree with a serializer
+/// that wrote `<int>` where the pin wrote `<i4>` and so would never tell anyone
+/// that the two disagree.
+fn read_sent(body: &[u8]) -> Sent {
+    let root =
+        xml::parse(body).unwrap_or_else(|error| panic!("the request body is not XML: {error}"));
+    let method = root
+        .child("methodName")
+        .map_or_else(String::new, |element| element.text());
+    let call = root.child("params").unwrap().child("param").unwrap();
+    let members = call.child("value").unwrap().child("struct").unwrap();
+    let mut out = Vec::new();
+    for member in members.elements() {
+        let name = member.child("name").unwrap().text();
+        let typed = member
+            .child("value")
+            .unwrap()
+            .elements()
+            .next()
+            .unwrap_or_else(|| panic!("member {name} carries no typed value"));
+        out.push((name, typed.name.clone(), typed.text()));
+    }
+    // Sorted, and not left in the order the bytes carry it. .NET randomizes string
+    // hashes per process, so the pin's `Hashtable` enumeration order — and with it
+    // the order `XmlRpcRequest` writes the members in — differs from one run of
+    // the recorder to the next. A table that kept the wire order would be a
+    // different hash on every regeneration and a fixture that passed by luck on
+    // the run that happened to agree with the port.
+    out.sort_by(|left, right| left.0.cmp(&right.0));
+    Sent {
+        method,
+        members: out,
+    }
+}
+
+/// The method name and the sorted member table of one request body.
+struct Sent {
+    method: String,
+    members: Vec<(String, String, String)>,
+}
+
+/// The canonical table's one escape, spelled the way `Esc` in
+/// `tools/instant-message-oracle/Program.cs` spells it. A member's text is
+/// whatever the message carried, so it can hold the separator, the field
+/// separator, a backslash or a line break, and the table has to be readable by a
+/// person and reproducible by a program. The two sides have to agree exactly or
+/// the digest cannot match.
+fn esc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\s"),
+            '/' => out.push_str("\\p"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn table_of(sent: &Sent) -> String {
+    sent.members
+        .iter()
+        .map(|(name, kind, text)| format!("{}/{}/{}", esc(name), esc(kind), esc(text)))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// One body with its `<member>` elements put into name order, and nothing else
+/// touched.
+///
+/// This is the measurement behind the claim the fixture makes about the two
+/// serializers: the pin's bytes and [`request_body`]'s are the same bytes in the
+/// same spelling except for the order of the members, and the members' order is
+/// the one thing .NET will not hold still. Sorting both sides' member blocks is
+/// what makes that comparable without pretending the pin's order is
+/// reproducible. Splitting on the two tags is exact here because a `<member>`
+/// block cannot contain a nested one and no `<` survives into a body unescaped.
+fn ordered_members(body: &[u8]) -> String {
+    let text = std::str::from_utf8(body).unwrap();
+    let open = text.find("<struct>").unwrap() + "<struct>".len();
+    let close = text.rfind("</struct>").unwrap();
+    let mut members = Vec::new();
+    let mut rest = &text[open..close];
+    while let Some(start) = rest.find("<member>") {
+        let end = rest.find("</member>").unwrap() + "</member>".len();
+        members.push(&rest[start..end]);
+        rest = &rest[end..];
+    }
+    members.sort();
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..open]);
+    for member in &members {
+        out.push_str(member);
+    }
+    out.push_str(&text[close..]);
+    out
+}
+
 /// What `InstantMessageModule` did to the message, and only when the loop raised.
 ///
 /// `EventManager.cs` 2125-2144 invokes the subscription once per raise, so a case
@@ -537,7 +672,7 @@ impl StoreProbe {
                 // The read runs outside the lock: it waits on a socket for up to
                 // the five seconds above, and the log is held for an assignment
                 // and an increment.
-                let text = request_body(&mut stream);
+                let text = read_post_body(&mut stream);
                 // The body and the count that stands for it go up in the one
                 // critical section, and not one after the other, as
                 // `tests/offline_message.rs`'s probe does (Q964): a reader that
@@ -599,10 +734,11 @@ impl StoreProbe {
     }
 }
 
-/// The request's body, read by its own `Content-Length` and not by the close. The
-/// header block is capped because a client that never ends it would otherwise grow
-/// it without bound.
-fn request_body(stream: &mut TcpStream) -> Option<String> {
+/// The store's request body, read by its own `Content-Length` and not by the
+/// close. The header block is capped because a client that never ends it would
+/// otherwise grow it without bound. Named for what it reads and not for the port's
+/// [`request_body`], which writes the other end of the same comparison.
+fn read_post_body(stream: &mut TcpStream) -> Option<String> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
@@ -806,6 +942,7 @@ fn line_of(case: &Value) -> String {
     match case["kind"].as_str().unwrap() {
         "wire" => wire_line(case),
         "route" => route_line(case),
+        "send" => send_line(case),
         "inbound" => inbound_line(case),
         "deliver" => deliver_line(case),
         "offline" => offline_line(case),
@@ -865,7 +1002,7 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         .collect();
     assert_eq!(
         kinds,
-        BTreeSet::from(["wire", "route", "inbound", "deliver", "offline"]),
+        BTreeSet::from(["wire", "route", "send", "inbound", "deliver", "offline",]),
         "the recorder's kinds changed"
     );
     for kind in &kinds {
@@ -877,13 +1014,14 @@ fn instant_messages_match_dotnet_digest_and_literals() {
             "no literal case records the {kind} kind"
         );
     }
-    // The three kinds the recorder runs from the pin's assemblies carry every case:
-    // their lines are the observations, so a reader comparing the port against the
-    // pin has to be able to see all of them and not a selection. `route` and
-    // `wire` are the transcribed ones and the sample carries eight and two.
+    // The four kinds the recorder runs from the pin's assemblies carry every
+    // case: their lines are the observations, so a reader comparing the port
+    // against the pin has to be able to see all of them and not a selection.
+    // `route` and `wire` are the transcribed ones and the sample carries eight
+    // and two.
     for case in &cases {
         let kind = case["kind"].as_str().unwrap();
-        if !matches!(kind, "inbound" | "deliver" | "offline") {
+        if !matches!(kind, "inbound" | "deliver" | "send" | "offline") {
             continue;
         }
         let id = case["id"].as_str().unwrap();
@@ -899,6 +1037,61 @@ fn instant_messages_match_dotnet_digest_and_literals() {
             .find(|case| case["id"].as_str() == Some(id))
             .unwrap_or_else(|| panic!("literal {id}"));
         assert_eq!(line_of(case), row["line"].as_str().unwrap(), "{id}");
+    }
+    // The `send` rows carry the request body the pin actually wrote, and that is
+    // the evidence the canonical member table stands in for: the table says what
+    // the seventeen members were, the body says what the pin's serializer made of
+    // them — the declaration, the `<i4>` the one boxed `int` became, the
+    // `<string />` an empty message became and the entities a `&`, `<` and `>`
+    // became.
+    //
+    // The comparison is over the body with its `<member>` elements put into name
+    // order, and not over the raw bytes, because the raw bytes are not
+    // reproducible: `XmlRpcRequest` enumerates a `Hashtable`, .NET randomizes
+    // string hashes per process, and two runs of the same recorder over the same
+    // cases wrote the same seventeen members in two different orders. Everything
+    // else about the two bodies is compared as written, so a difference in the
+    // declaration, in an element name, in an escape or in a value still fails
+    // here. The lengths are compared too, which the member comparison implies and
+    // which names the difference when it trips.
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        let case = cases
+            .iter()
+            .find(|case| case["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("literal {id}"));
+        if case["kind"].as_str().unwrap() != "send" {
+            continue;
+        }
+        let recorded = row["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} is a send case and its row carries no body"))
+            .as_bytes();
+        let key = case["message_key"].as_str().unwrap();
+        let mine = request_body(&wire_message(case), key).unwrap();
+        assert_eq!(
+            recorded.len(),
+            mine.len(),
+            "{id}: the pin wrote {} bytes and the port writes {}",
+            recorded.len(),
+            mine.len()
+        );
+        assert_eq!(
+            ordered_members(recorded),
+            ordered_members(&mine),
+            "{id}: the two request bodies differ beyond the order of their members"
+        );
+        // The recorded body is the pin's, and it has to agree with the line the
+        // digest is over as well as with the port's: a body whose members were
+        // not the ones the line names would otherwise pass the comparison above
+        // only by also changing the port's.
+        let sent = read_sent(recorded);
+        assert_eq!(sent.method, "grid_instant_message", "{id}");
+        assert_eq!(
+            sent.members.len(),
+            read_sent(&mine).members.len(),
+            "{id}: the member counts differ"
+        );
     }
 }
 

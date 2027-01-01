@@ -186,6 +186,23 @@ fn messaging_settings(config: &Config) -> Messaging {
     }
 }
 
+/// The `[Messaging]` key value that selects the hypergrid transfer module.
+/// `HGMessageTransferModule.Name` at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+/// returns this literal, `MessageTransferModule.Initialise` 74-80 stops the plain
+/// module when it differs, and Q869's `undeliverable` reads it: under it a
+/// recipient of the local grid is sent for and raises the undeliverable event on
+/// a failed send, while a foreign one stores nothing.
+const HYPERGRID_TRANSFER_MODULE: &str = "HGMessageTransferModule";
+
+/// Whether `[Messaging] MessageTransferModule` names
+/// [`HYPERGRID_TRANSFER_MODULE`]. [`Messaging::enabled`] answers a different
+/// question -- false for any value that is not the plain module's name -- so a
+/// section naming, say, `MyOwnModule` disables both and this is false while that
+/// one is false. The two are read from the same key and answer independently.
+fn hypergrid_transfer(config: &Config) -> bool {
+    config.get("Messaging", "MessageTransferModule") == Some(HYPERGRID_TRANSFER_MODULE)
+}
+
 /// The `[Messaging]` keys Q868 reads, from two modules that read them
 /// independently.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -420,6 +437,16 @@ pub struct RegionConfig {
     /// through. Neither fold is the other's question, so neither field carries
     /// the other's answer.
     pub instant_message_module: bool,
+    /// `[Messaging] MessageTransferModule` names `HGMessageTransferModule`,
+    /// which is `HGMessageTransferModule.Name` (`HGMessageTransferModule.cs`
+    /// 115-118 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and the one
+    /// value that enables that module (its `Initialise` 66-72) while leaving
+    /// the plain one disabled (`MessageTransferModule.Initialise` 74-80).
+    /// [`Messaging::enabled`] is false for any other value the section carries
+    /// as well, and this is the value that selects the hypergrid module rather
+    /// than disabling both: Q944's grid send reads the locality and raises the
+    /// undeliverable event only under it.
+    pub hypergrid_transfer: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -1388,6 +1415,7 @@ impl RegionConfig {
             lure_module,
             messaging: messaging_settings(server),
             instant_message_module,
+            hypergrid_transfer: hypergrid_transfer(server),
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
@@ -11499,7 +11527,7 @@ mod tests {
 
     /// One `[Messaging]` section's worth of configuration, read the way the
     /// region reads it. An empty `messaging` leaves the section out entirely.
-    fn messaging_from(messaging: &str) -> Messaging {
+    fn region_from(messaging: &str) -> RegionConfig {
         let mut text = String::from(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
@@ -11514,7 +11542,11 @@ mod tests {
         }
         RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
             .expect("a configuration the pin reads")
-            .messaging
+    }
+
+    /// The `[Messaging]` half of [`region_from`].
+    fn messaging_from(messaging: &str) -> Messaging {
+        region_from(messaging).messaging
     }
 
     /// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
@@ -11579,6 +11611,92 @@ mod tests {
                 text_subscriber: false,
             }
         );
+    }
+
+    /// Q944's first-pass review, finding 4: `[Messaging] MessageTransferModule`
+    /// is the one key that selects the hypergrid transfer module, and nothing in
+    /// the crate read it, so a region configured for a grid outside the one it
+    /// serves took a route the pin would not have registered and no test could
+    /// see the difference.
+    ///
+    /// The two readers take the one key and answer independently
+    /// ([`hypergrid_transfer`]), and the pin's two `Initialise`s agree about every
+    /// shape the key can take. `MessageTransferModule.Initialise` 70-88 leaves the
+    /// plain module enabled when the section is absent — its `cnf != null` at 75
+    /// is skipped — and disables it on any value that is not its own name.
+    /// `HGMessageTransferModule.Initialise` 65-77 guards on `cnf != null && value
+    /// != Name` and so disables that one on any value that is not
+    /// `HGMessageTransferModule` (`Name` 115-118), which leaves it enabled under
+    /// the same absent section. The last column is the pin's own answer to "does
+    /// the scene hold an `IMessageTransferModule`" (`AddRegion`,
+    /// `MessageTransferModule.cs` 90-101 and `HGMessageTransferModule.cs` 79-88),
+    /// and it is the disjunction of the two readers — which is the question
+    /// `startup.rs` gates the outbound route on, so a key naming neither module
+    /// builds no route and sends nothing.
+    #[test]
+    fn the_transfer_module_key_selects_the_plain_module_or_the_hypergrid_one() {
+        // (the section's text, `Messaging::enabled`, `hypergrid_transfer`, the pin
+        // registers a transfer module).
+        let shapes = [
+            // The shipped region: no section at all, so both modules are enabled
+            // at the pin and the plain one is the one Ferroan reads.
+            ("", true, false, true),
+            // The section present and empty: 77's default passes for the plain
+            // module and is not `HGMessageTransferModule`'s `Name`, so this is the
+            // same shape as no section for one reader and not for the other.
+            ("\n", true, false, true),
+            (
+                "MessageTransferModule=MessageTransferModule\n",
+                true,
+                false,
+                true,
+            ),
+            // The hypergrid shape: the plain module returns at 79 and the HG one
+            // finds its own name, so a region on another grid sends through the
+            // route with `hypergrid` set and stores nothing for a local recipient.
+            (
+                "MessageTransferModule=HGMessageTransferModule\n",
+                false,
+                true,
+                true,
+            ),
+            // A handler of the grid's own: neither module is enabled, the scene
+            // holds no transfer module, and the region must send nothing.
+            (
+                "MessageTransferModule=OtherTransferModule\n",
+                false,
+                false,
+                false,
+            ),
+            // The key written empty. `GetString` returns `""` and not its default,
+            // so both guards fail and this reads like the shape above and not like
+            // the section being absent.
+            ("MessageTransferModule=\n", false, false, false),
+            // The name misspelt by case: `Config::get` is case-sensitive and so is
+            // the pin's `!=`, and neither module is enabled.
+            (
+                "MessageTransferModule=hgmsgtransfermodule\n",
+                false,
+                false,
+                false,
+            ),
+        ];
+        for (messaging, enabled, hypergrid, registers) in shapes {
+            let region = region_from(messaging);
+            assert_eq!(
+                region.messaging.enabled, enabled,
+                "{messaging:?}: [Messaging] MessageTransferModule names {enabled:?} for the plain module"
+            );
+            assert_eq!(
+                region.hypergrid_transfer, hypergrid,
+                "{messaging:?}: [Messaging] MessageTransferModule names {hypergrid:?} for the hypergrid module"
+            );
+            assert_eq!(
+                enabled || hypergrid,
+                registers,
+                "{messaging:?}: the pin's scene holds a transfer module exactly when one of the two readers is on"
+            );
+        }
     }
 
     /// `InstantMessageModule.Initialise` (54-64 at Pin10 `7dbaf74dd6`) reads its

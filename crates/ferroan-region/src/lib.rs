@@ -43,6 +43,7 @@ pub mod give_drive;
 pub mod global_pos;
 pub mod grid;
 pub mod grid_instant_message;
+pub mod grid_send;
 pub mod group_chat;
 pub mod group_member_data;
 pub mod group_notice_delivery;
