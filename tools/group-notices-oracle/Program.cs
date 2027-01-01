@@ -1695,6 +1695,15 @@ public static class Program
 
     static void AddDeclineCase(List<string> lines, Rig rig)
     {
+        // The window opens **here** and not beside the run, because the value it
+        // bounds is the rig item's own `CreationDate` and `InventoryItemBase`'s
+        // constructor stamps it off the clock: `GetItem` answers `Item` and 636 hands
+        // the same object back, so the date 643's create-update carries was minted
+        // when the item was built and not when the dialog ran. A window taken after
+        // the build passes only while both land in the same wall-clock second, which
+        // is an intermittent `verify` failure and not a proof. 13a and 13b take theirs
+        // beside the run and are right to: their copies are minted inside it.
+        long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         rig.Reset();
         string owner = Sender.ToString();
         SeedNotice(rig, owner);
@@ -1709,7 +1718,6 @@ public static class Program
         lines.Add("case 13c decline-trashes-the-attachment");
         lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNoticeInventoryDeclined} agent={MemberA} to_group={Group} notice_id={ChosenNotice}");
         lines.Add($"in  attachment_owner_id={owner} attachment_item_id={Item} item_folder={itemFolderBefore} trash_folder={TrashFolder}");
-        long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         GridInstantMessage[] delivered = rig.RunDialog(
             (byte)InstantMessageDialog.GroupNoticeInventoryDeclined, MemberA, ChosenNotice, null);
         long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
