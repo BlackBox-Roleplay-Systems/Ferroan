@@ -30,7 +30,10 @@
 //! `wrbls8` because fifteen layers is not past `MAXWEARABLE_PV7`. The fixture
 //! is what shows that: a port writing the PV7 `textures` face list, or a
 //! `wrbls8` it did not need, or an attachment map with its keys in another
-//! order, fails here and passes every test written from the same reading.
+//! order, fails here and passes every test written from the same reading. Two
+//! key orders are compared and not one — the document's own, and each
+//! attachment record's three — because the ids are read out of both sides by
+//! name and only the order tells those two writers apart.
 //!
 //! The two outfits differ in one wearable layer and one attachment record, and
 //! the recording runs save, change and change back, so the last two tests are
@@ -279,7 +282,7 @@ fn key_order(bytes: &[u8]) -> Vec<String> {
 }
 
 /// The layer ids one document's `wearables` and `wrbls8` arrays carry, in the
-/// order the pin's `Unpack` concatenates them (983-990).
+/// order the pin's `Unpack` concatenates them (978 and 984–985).
 fn packed_layers(bytes: &[u8]) -> Vec<Vec<AppearanceItem>> {
     let document = from_xml(bytes).unwrap();
     let map = document.as_map().unwrap();
@@ -314,6 +317,22 @@ fn packed_attaches(bytes: &[u8]) -> Vec<AttachmentRecord> {
                 asset: uuid(attached, "asset"),
             }
         })
+        .collect()
+}
+
+/// The keys each of a document's attachment records carries, in the order that
+/// document wrote them. [`packed_attaches`] reads the three by name and so
+/// cannot see a writer that ordered them differently; the pin's
+/// `AvatarAttachment.Pack` writes `point`, `item` and `asset` at 61–63 and the
+/// recording carries them in that order, which is the figure this compares.
+/// `Map` is an `IndexMap`, so `keys()` is the document's order and not a hash
+/// order on either side.
+fn attach_key_order(bytes: &[u8]) -> Vec<Vec<String>> {
+    let document = from_xml(bytes).unwrap();
+    let map = document.as_map().unwrap();
+    array(map, "attachments")
+        .iter()
+        .map(|element| element.as_map().unwrap().keys().cloned().collect())
         .collect()
 }
 
@@ -463,7 +482,20 @@ fn the_key_order_ferroan_packs_is_the_one_the_pin_writes() {
         assert_eq!(
             packed_attaches(&mine),
             case.attaches,
-            "case {}: point, item and asset, in the pin's key order",
+            "case {}: point, item and asset",
+            case.name
+        );
+        // The attachment records' own key order, which the comparison above
+        // reads by name and so cannot see: a `pack` that wrote `item` before
+        // `point`, or `asset` first, carries the same three values under the
+        // same three keys and passes every assertion above and in the file.
+        // The pin writes them at `AvatarAttachment.Pack` 61–63 and the
+        // recording carries them in that order, so this is the write's order
+        // and not a figure this test chose.
+        assert_eq!(
+            attach_key_order(&mine),
+            attach_key_order(case.xml.as_bytes()),
+            "case {}: every attachment record's keys, in the order the pin wrote them",
             case.name
         );
     }
