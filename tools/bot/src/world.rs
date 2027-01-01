@@ -274,7 +274,7 @@ pub fn deselect_objects(agent: Agent, local_ids: &[u32]) -> ObjectDeselect {
 /// one (`LandManagementModule.cs` 1711-1727, `ClientOnParcelObjectOwnerRequest`).
 /// A select on its own therefore reads whatever the last recount left, and an empty
 /// list sends **nothing at all**, because `SendForceClientSelectObjects`'
-/// `while (ObjectIDs.Count > 0)` (`LLClientView.cs` 6925) never runs for one.
+/// `while (ObjectIDs.Count > 0)` (`LLClientView.cs` 6928) never runs for one.
 ///
 /// `ParcelData` carries the local id and nothing else; there is no return-id list
 /// on this packet and none is wanted, since the answer is a tally and not a
@@ -1018,7 +1018,7 @@ mod tests {
     /// `LandObject.SendForceObjectSelect` (1750-1772 at Pin10 `7dbaf74dd6`) picks
     /// its filter from `return_type`, and a builder that set the parcel and left the
     /// type at its default would send a request the region answers with an empty
-    /// `primsOverMe` -- which `LLClientView.cs` 6925 sends **nothing** for, so the
+    /// `primsOverMe` -- which `LLClientView.cs` 6928 sends **nothing** for, so the
     /// step would look untried rather than wrong and no run would say so. The field
     /// is asserted here because it is the one the filter is chosen from.
     #[test]

@@ -65,16 +65,27 @@
 //! * `MoveInventoryItem` (268) is `Scene.MoveInventoryItem` (1685-1700), which
 //!   calls `MoveItems` at 1691 and then `SendBulkUpdateInventory` once per item
 //!   at **1694-1699**. **That is not a circuit packet, and the reason this
-//!   row's `untried.txt` line used to carry was wrong about it**:
-//!   `SendBulkUpdateInventory` (`LLClientView.cs` 2843-2859) delegates to
-//!   `IEventQueue`, and the only two implementations in the pinned tree are
-//!   `EventQueueGetHandlers.cs` and `EventQueueGetModule.cs`, whose
-//!   `SendBulkUpdateInventoryItem` (466-516) builds an LLSD document, calls
-//!   `StartEvent("BulkUpdateInventory")` and finishes with
-//!   `Enqueue(EndEventToBytes(sb), avatarID)` -- the HTTP event queue, a
-//!   channel this walk does not read. A move therefore owes the same fetch as a
+//!   row's `untried.txt` line used to carry was wrong about it**. The chain runs
+//!   through three methods and ends on the HTTP event queue:
+//!   `LLClientView.SendBulkUpdateInventory` (2843-2853) hands an item to
+//!   `SendBulkUpdateInventoryItem` (2855-2859), which asks
+//!   `Scene.RequestModuleInterface<IEventQueue>()` and calls
+//!   `eq?.SendBulkUpdateInventoryItem(item, m_agentId, transationID)` (2858);
+//!   the pinned tree has **one** implementation of that interface,
+//!   `EventQueueGetModule`, a partial class declared over
+//!   `EventQueueGetModule.cs` 50 and `EventQueueGetHandlers.cs` 38, whose
+//!   `SendBulkUpdateInventoryItem` (`EventQueueGetHandlers.cs` 466-516) opens
+//!   with `StartEvent("BulkUpdateInventory")` (470), fills the document with
+//!   `LLSDxmlEncode2.AddElem` and finishes with
+//!   `Enqueue(EndEventToBytes(sb), avatarID)` (515). `Enqueue` is the caps
+//!   module's own queue and not the circuit, so a move owes the same fetch as a
 //!   rename, and the fetch witness the brief rules for the four is the only
-//!   witness either server can give.
+//!   witness either server can give. A first draft of this paragraph named
+//!   `EventQueueGetModule.cs` as the file holding 466-516 and called the two
+//!   halves of one partial class two implementations; both are corrected here
+//!   rather than left, because the claim the paragraph rests on -- that the
+//!   answer leaves by a channel this walk does not read -- is the claim a
+//!   reviewer checks first.
 //! * `RemoveInventoryItem` (270) is `Scene.RemoveInventoryItem` (1855-1863),
 //!   which deletes the items and returns. It sends nothing, and a deletion has
 //!   no answer packet to look for anywhere.

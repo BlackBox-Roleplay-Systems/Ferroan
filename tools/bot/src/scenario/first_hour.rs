@@ -422,7 +422,7 @@ static PROFILE_ANSWERS: [MsgId; 1] = [AvatarPropertiesReply::ID];
 static MESSAGE_ANSWERS: [MsgId; 1] = [InstantMessagePacket::ID];
 /// What answers `select-land`, and the only thing that does.
 ///
-/// `LandObject.SendForceObjectSelect` (1743-1780 at Pin10 `7dbaf74dd6`) ends with
+/// `LandObject.SendForceObjectSelect` (1743-1782 at Pin10 `7dbaf74dd6`) ends with
 /// `remote_client.SendForceClientSelectObjects(resultLocalIDs)`, and
 /// `LLClientView.SendForceClientSelectObjects` (6920-6962) writes a
 /// `ForceObjectSelect` -- Low 205, unencoded, a header and up to 251 local ids a
@@ -430,7 +430,7 @@ static MESSAGE_ANSWERS: [MsgId; 1] = [InstantMessagePacket::ID];
 /// circuit that asked is the whole answer.
 ///
 /// **An empty selection sends nothing at all**, which is the fact this step's
-/// shape rests on: the pin's `while (ObjectIDs.Count > 0)` (6925) never runs for an
+/// shape rests on: the pin's `while (ObjectIDs.Count > 0)` (6928) never runs for an
 /// empty list, so a region whose `primsOverMe` is stale is indistinguishable on the
 /// wire from one that refused, and both record [`Verdict::Missing`] rather than a
 /// wrong answer. [`first_hour_inventory`]'s two create lists and this one are the
@@ -531,7 +531,7 @@ fn circuit_of(id: &str) -> Where {
         // The four steps of [`first_hour_inventory::knocked`] have no arm: they are
         // answered above, on the circuit that asked, and an arm here would be a
         // second list to keep in step with the first.
-        // `LandObject.SendForceObjectSelect` (1743-1780) ends with
+        // `LandObject.SendForceObjectSelect` (1743-1782) ends with
         // `remote_client.SendForceClientSelectObjects`, and `remote_client` is the
         // one that asked. Nothing else sends the message.
         "select-land" => Where::Owner,
@@ -1803,7 +1803,7 @@ async fn knock(
             };
             // The recount first, because `primsOverMe` is refilled only by a prim
             // count update and an empty selection sends nothing at all
-            // (`LLClientView.cs` 6925): a select on its own can be answered by
+            // (`LLClientView.cs` 6928): a select on its own can be answered by
             // silence from a region that is working correctly, and
             // `ClientOnParcelObjectOwnerRequest` (`LandManagementModule.cs`
             // 1711-1727) is the packet that triggers it.
