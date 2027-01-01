@@ -37,6 +37,15 @@ What it records, and where each piece comes from:
   list and its counter are both private, so the rule is measured on .NET 10.0.15
   and recorded in [docs/found/Q899.md](../../docs/found/Q899.md) rather than
   reasoned from the source.
+- **A fourth that wears past `MAXWEARABLE_PV7`.** Outfit D is outfit A plus one
+  wear at `AvatarWearable.UNIVERSAL` (16), so `SetWearable` (516-531) resizes
+  `m_wearables` to seventeen and the copy is the first length here past
+  `MAXWEARABLE_PV7` (60) — which is what `Pack` branches on (804, 811-819) and
+  what makes `universal` the one case whose document carries `wrbls8`. Layer 15
+  (PHYSICS) is left empty by the resize and layer 16 carries the drawn pair, so
+  the case and `save` differ in exactly one layer and in nothing else. It is
+  recorded last of the five, so the four above it keep the indices the consuming
+  test's vacuity guard names them by.
 - **Save, change, change back.** Each case is the pin's own wide copy —
   `new AvatarAppearance(source)`, the constructor at 229 that passes
   `copyWearables: true, copyBaked: true` — and the change-back case is compared
@@ -56,14 +65,16 @@ What it records, and where each piece comes from:
   `AvatarAppearance` whose `Unpack` fills it, the way `SpawnBot` reads the column
   (1074-1091), with the ids it answers recorded beside the ids that went in.
   `Unpack` concatenates `wrbls8` after `wearables` rather than placing it at
-  index 16 (983-990), which is the order the pin's own `Pack` wrote them out.
-  **This recording cannot show that, and does not claim to**: fifteen layers is
-  not past `MAXWEARABLE_PV7`, so no case carries a `wrbls8` at all and there is
-  nothing in the document for the concatenation to order. The split is witnessed
-  by `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does` in
-  `crates/ferroan-scene/src/appearance_data.rs`, which is a Rust round trip and
-  not a compare against the pin; recording an appearance past
-  `MAXWEARABLE_PV7` would be the oracle's half of it.
+  index 16 (983-990), which is the order the pin's own `Pack` wrote them out. The
+  `universal` case is the oracle's half of that: its document carries `wrbls8`
+  ahead of `wearables`, its `unpack_layers` is 17 and not the constructor's
+  fifteen, and layer 16 comes back filled, so a read that took only `wearables`
+  answers sixteen here and reddens. What one entry does not witness is the tail's
+  own order — a concatenation and a placement at 16 answer the same list — and two
+  entries would take eighteen layers, past the pin's `MAX_WEARABLES` (75). The
+  split is also witnessed by `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does`
+  in `crates/ferroan-scene/src/appearance_data.rs`, which is a Rust round trip and
+  not a compare against the pin.
 
 `default_bakes` records what the default constructor's texture bakes to, which
 decides whether `Pack` takes its early return at 788-789 and writes no

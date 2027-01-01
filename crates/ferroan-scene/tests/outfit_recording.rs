@@ -25,14 +25,17 @@
 //! `pack` writes `serial`, `height`, `aphz`, `wearables`, `te8`, `visualparams`
 //! and `attachments` — the PV8 branch, which the default context takes because
 //! `VersionInfo.SimulationServiceVersionSupportedMax` is 0.8
-//! (`EntityTransferContext.cs` 34-40, `VersionInfo.cs` 79) — and carries no
-//! `wrbls8` because fifteen layers is not past `MAXWEARABLE_PV7`. The fixture
-//! is what shows that: a port writing the PV7 `textures` face list, or a
-//! `wrbls8` it did not need, or an attachment map with its keys in another
-//! order, fails here and passes every test written from the same reading. Two
-//! key orders are compared and not one — the document's own, and each
-//! attachment record's three — because the ids are read out of both sides by
-//! name and only the order tells those two writers apart.
+//! (`EntityTransferContext.cs` 34-40, `VersionInfo.cs` 79). Four of the five
+//! cases carry no `wrbls8` because fifteen layers is not past
+//! `MAXWEARABLE_PV7`; the fifth wears `UNIVERSAL` at layer 16, and its document
+//! carries the key ahead of `wearables`, which is the pin's own witness for the
+//! split and for the concatenation `Unpack` answers. The fixture is what shows
+//! both: a port writing the PV7 `textures` face list, or a `wrbls8` it did not
+//! need, or a `wrbls8` it wrote after `wearables`, or an attachment map with its
+//! keys in another order, fails here and passes every test written from the same
+//! reading. Two key orders are compared and not one — the document's own, and
+//! each attachment record's three — because the ids are read out of both sides
+//! by name and only the order tells those two writers apart.
 //!
 //! Two outfits differ in one wearable layer and one attachment record and the
 //! recording runs them through save, change and change back, so two of the tests
@@ -44,14 +47,19 @@
 //! reaches its points 6, 4 and 8 out of ascending order and lifts two of them
 //! before wearing them again, and its case carries the one figure here a sorted
 //! walk cannot answer: the pin enumerates 8, 4, 6 and a read that ordered the
-//! points by value answers 4, 6, 8 against the same document.
+//! points by value answers 4, 6, 8 against the same document. A fourth wears
+//! `AvatarWearable.UNIVERSAL`, the one slot past `MAXWEARABLE_PV7`, so its copy
+//! is seventeen layers long and its case is the only one whose document carries
+//! `wrbls8`.
 //!
 //! What the recording cannot carry, and is not claimed to. The pin's
 //! `AvatarAppearance` default constructor fills six wearable slots
 //! (`SetDefaultWearables` 327-330) and Ferroan's `Outfit::default` is the empty
 //! pair, standing in for the defaults as `crate::bot::empty_appearance` records
-//! (Q631); the fixture's fifteen layers with six of them filled are the pin's
-//! and not Ferroan's. `AvatarLook` carries no serial and no cache, so `pack` is
+//! (Q631); the fixture's layers are the pin's and not Ferroan's — fifteen with
+//! six of them filled in four cases, and seventeen in the wide one, whose layer
+//! 15 the resize left empty and whose layer 16 is `UNIVERSAL`. `AvatarLook`
+//! carries no serial and no cache, so `pack` is
 //! handed `Imported::default` here and writes the zero an appearance Ferroan
 //! built never set and neither cache key. The recording witnesses that both
 //! absences are the pin's own and not only this crate's: every case's `serial`
@@ -71,6 +79,15 @@ use ferroan_scene::outfit::{AppearanceItem, AttachmentRecord, Outfit, wearable_l
 use uuid::Uuid;
 
 const RECORDING: &str = include_str!("../../../fixtures/outfit/outfits.txt");
+
+/// The `layers` figure the `universal` case answers, and the one figure in the
+/// recording the other four cannot: `AvatarWearable.UNIVERSAL` is 16
+/// (`AvatarWearable.cs` 74), `SetWearable` resizes `m_wearables` to
+/// `wearableId + 1` and fills the slot it added (`AvatarAppearance.cs`
+/// 521-527), so a copy wearing it carries seventeen layers — two more than the
+/// bare constructor's fifteen and the first length past `MAXWEARABLE_PV7` (60)
+/// that makes `Pack` write `wrbls8` (811-819).
+const UNIVERSAL_LAYERS: usize = 17;
 
 /// One `case` block of the recording: the ids the wide copy carries, the LLSD
 /// its `Pack` produced, and what the pin's own `Unpack` read back out of it.
@@ -169,16 +186,29 @@ fn cases() -> Vec<Case> {
     if let Some(finished) = current.take() {
         out.push(finished);
     }
-    assert_eq!(out.len(), 4, "the recording carries four cases");
+    assert_eq!(out.len(), 5, "the recording carries five cases");
     assert!(
         bakes > 0,
         "the bare constructor's texture bakes to bytes, so `Pack` does not take its early return"
     );
     for case in &out {
         assert!(!case.xml.is_empty(), "case {} carries its row", case.name);
+        // Every case but the wide one carries the bare constructor's own layer
+        // count, which is the vacuity guard for both loop tests: a copy that
+        // dropped a layer answers fewer than the default's and reddens here
+        // rather than comparing one short list against another. The wide case is
+        // two longer on purpose and `UNIVERSAL_LAYERS` is the figure it has to
+        // answer, so the exception is named by the case and not by a hole in the
+        // guard.
+        let expected = if case.name == "universal" {
+            UNIVERSAL_LAYERS
+        } else {
+            default_layers
+        };
         assert_eq!(
-            case.layer_count, default_layers,
-            "case {}: the wide copy carries every layer the bare constructor does",
+            case.layer_count, expected,
+            "case {}: the wide copy carries the layers it is recorded to carry, \
+             the bare constructor's own unless it is the wide case",
             case.name
         );
         assert_eq!(case.serial, default_serial, "case {}", case.name);
@@ -648,6 +678,114 @@ fn the_order_case_carries_the_pins_sequence_and_not_a_sorted_one() {
         points(&order.attaches),
         points(&sorted),
         "8, 4, 6 is not what a walk in numeric order answers, and the other \
-         three cases carry nothing that tells those two readers apart"
+         four cases carry nothing that tells those two readers apart"
+    );
+}
+
+/// The wide case, and the one figure in the recording the other four cannot
+/// carry. Outfit D wears `AvatarWearable.UNIVERSAL` (16) over outfit A's layers
+/// and its two records, so `SetWearable` resizes `m_wearables` to seventeen
+/// (`AvatarAppearance.cs` 521-527) and `Pack` takes its `wrbls8` branch (811-819)
+/// under the 0.8 context: the layer past 15 goes under its own key, inserted at
+/// 817 and therefore **ahead of** `wearables` at 828, and `Unpack` allocates
+/// `wears.Count + wears8Count` (978) and fills the tail at `i + wears.Count`
+/// (984-985).
+///
+/// What each figure here witnesses. The two counts, on both sides of the row: the
+/// copy `Pack` was handed carries seventeen and the pin's own `Unpack` answered
+/// seventeen, which is the count 978 resizes to and not the constructor's fifteen
+/// — so a read that took only `wearables` answers sixteen here and reddens. The
+/// two slots the resize added: PHYSICS (15) left an empty `AvatarWearable` by
+/// 525-526 and UNIVERSAL filled at 528-530, so the array is seventeen long with
+/// one layer in its tail and not two, and the tail layer is at index 16. The two
+/// array counts out of the pin's document: sixteen under `wearables`, which is
+/// `MAXWEARABLE_PV7` and the count 818 sets `count` back to, and one under
+/// `wrbls8`, which is the array 813 sized to `count - MAXWEARABLE_PV7`. And the
+/// key order, which the loop test above compares for every case and which this is
+/// the first case that can redden.
+///
+/// What it does not carry, and does not claim: with one entry past 16 a
+/// concatenation and an index placement answer the same list, so the tail's own
+/// order is not witnessed here. Two entries would take eighteen layers, past the
+/// pin's `MAX_WEARABLES` (75), and the split's own order is witnessed by
+/// `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does` in
+/// `crates/ferroan-scene/src/appearance_data.rs`, which is a Rust round trip and
+/// not a compare against the pin.
+#[test]
+fn the_universal_case_carries_the_layers_past_maxwearable_pv7() {
+    let cases = cases();
+    let wide = cases
+        .iter()
+        .find(|case| case.name == "universal")
+        .expect("the recording carries a universal case");
+    let save = &cases[0];
+    assert_eq!(save.name, "save");
+
+    assert_eq!(
+        wide.layer_count, UNIVERSAL_LAYERS,
+        "the copy `Pack` was handed carries seventeen layers"
+    );
+    assert_eq!(
+        wide.layer_count,
+        save.layer_count + 2,
+        "two more than the save case, which carries the bare constructor's own, \
+         and `UNIVERSAL` is the slot that makes it so"
+    );
+    assert_eq!(
+        wide.reread_layer_count, UNIVERSAL_LAYERS,
+        "and the pin's own read answered seventeen, which is `wears.Count + \
+         wears8Count` at 978 and not the constructor's count"
+    );
+
+    assert!(
+        wide.layers[15].is_empty(),
+        "layer 15 is PHYSICS and empty: `Array.Resize` at 524 filled it with an \
+         empty `AvatarWearable` and nothing wore it"
+    );
+    assert_eq!(
+        wide.layers[16].len(),
+        1,
+        "layer 16 is UNIVERSAL and carries the one item the outfit wore"
+    );
+    assert_eq!(
+        wide.reread[16], wide.layers[16],
+        "and the pin's read put that layer at index 16, which is 985's \
+         `i + wears.Count`"
+    );
+    assert!(
+        wide.reread[15].is_empty(),
+        "and left 15 empty beside it, so the tail is one layer and not two"
+    );
+
+    assert_eq!(
+        key_order(wide.xml.as_bytes()).join(","),
+        "serial,height,aphz,wrbls8,wearables,te8,visualparams,attachments",
+        "`wrbls8` at 817 ahead of `wearables` at 828, the order 811-819 writes"
+    );
+    let document = from_xml(wide.xml.as_bytes()).unwrap();
+    let map = document.as_map().unwrap();
+    assert_eq!(
+        array(map, "wearables").len(),
+        16,
+        "layers 0..15 under `wearables`, `MAXWEARABLE_PV7` (60) being the count 818 \
+         sets `count` back to"
+    );
+    assert_eq!(
+        array(map, "wrbls8").len(),
+        1,
+        "and the one layer past it under `wrbls8`"
+    );
+
+    // The guard for the whole case: it is the save case plus two layers, so
+    // every figure above is about the split and not about an outfit no other
+    // case in the file describes.
+    assert_eq!(
+        &wide.layers[..save.layers.len()],
+        &save.layers[..],
+        "the save case's own ids in the save case's own layers"
+    );
+    assert_eq!(
+        wide.attaches, save.attaches,
+        "and the same two records, which is why the case is about the layers"
     );
 }

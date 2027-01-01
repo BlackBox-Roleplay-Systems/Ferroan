@@ -18,16 +18,20 @@
 // takes `Pack`'s `sendPV8` branch (781-845): `te8` rather than the `textures`
 // face list, and `wrbls8` past `MAXWEARABLE_PV7`.
 //
-// The recording is three outfits. The first two differ in exactly one wearable
+// The recording is four outfits. The first two differ in exactly one wearable
 // layer and one attachment record and run through save, change and change back;
 // the third reaches its points 6, 4 and 8 out of ascending order and lifts two
 // of them before wearing them again, so the sequence `GetAttachments` answers,
 // `Pack` writes and `Unpack` reads back is 8, 4, 6 and not a sorted walk's
-// 4, 6, 8. Every item and asset id is compared: the wide copy of each, the LLSD
-// its `Pack` produces, and the ids a fresh appearance's `Unpack` reads back out
-// of it. The change-back case is compared against the save case by this program
-// and by the consuming test, so a copy that loses an id reddens here and not
-// only in Rust.
+// 4, 6, 8. The fourth wears `AvatarWearable.UNIVERSAL`, layer 16, the one slot
+// past `MAXWEARABLE_PV7`, so its copy is seventeen layers long and its row is
+// the one here that takes `Pack`'s `wrbls8` branch (811-819): `wrbls8` written
+// ahead of `wearables`, and `Unpack` concatenating the tail at 978 and 984-985
+// rather than placing it at its own index. Every item and asset id is compared:
+// the wide copy of each, the LLSD its `Pack` produces, and the ids a fresh
+// appearance's `Unpack` reads back out of it. The change-back case is compared
+// against the save case by this program and by the consuming test, so a copy
+// that loses an id reddens here and not only in Rust.
 //
 //   cargo xtask outfit generate   (writes fixtures/outfit/outfits.txt)
 //   cargo xtask outfit verify     (compares against the committed file;
@@ -82,6 +86,12 @@ static class Program
     static readonly UUID OrderAssetB = new("d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4");
     static readonly UUID OrderItemC = new("d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5");
     static readonly UUID OrderAssetC = new("d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6");
+
+    // Outfit D's UNIVERSAL layer, the one slot past `MAXWEARABLE_PV7` (72) and the
+    // last of the pin's own `MAX_WEARABLES` (75), which is what makes its copy
+    // seventeen layers long. The ids are drawn as the rest are.
+    static readonly UUID UniversalItem = new("e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1");
+    static readonly UUID UniversalAsset = new("e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2");
 
     static int Main(string[] args)
     {
@@ -154,6 +164,40 @@ static class Program
         return appearance;
     }
 
+    /// Outfit D, the wide case: outfit A's layers and its two records, plus one
+    /// wear at `AvatarWearable.UNIVERSAL` (16). `SetWearable` (516-531) resizes
+    /// `m_wearables` to `wearableId + 1` and fills every slot it added with an
+    /// empty `AvatarWearable`, so the copy is seventeen layers long with PHYSICS
+    /// (15) left empty and layer 16 carrying these ids — two more than the
+    /// fifteen `DefaultWearables` (`AvatarWearable.cs` 226-253) installs, and the
+    /// first length past `MAXWEARABLE_PV7` (60).
+    ///
+    /// That length is what `Pack` branches on. `count` is `m_wearables.Length`
+    /// (804) under a 0.8 context, `count > MAXWEARABLE_PV7` (811) writes `wrbls8`
+    /// for the layers from 16 up and then sets `count = MAXWEARABLE_PV7`, so the
+    /// row carries `wrbls8` — inserted at 817, ahead of `wearables` at 828 — with
+    /// the one layer past 15, and `wearables` with layers 0..15. `Unpack` then
+    /// allocates `wears.Count + wears8Count` (978) and fills the tail at
+    /// `i + wears.Count` (984-985), a concatenation and not an index placement:
+    /// with one entry the two agree, so what this case witnesses is that the
+    /// pin's own read answers seventeen layers with layer 16 filled and not
+    /// fifteen, and that the key is in the document at all and ahead of
+    /// `wearables`.
+    ///
+    /// Outfit A's layers and records are worn rather than a fresh appearance's,
+    /// so `universal` and `save` differ in exactly one layer and in nothing else,
+    /// which is the consuming test's guard that the two extra layers are the only
+    /// difference.
+    static AvatarAppearance UniversalOutfit()
+    {
+        AvatarAppearance appearance = Outfit(ShirtA, ShirtAssetA, HudA, HudAssetA);
+        appearance.SetWearable(
+            AvatarWearable.UNIVERSAL,
+            new AvatarWearable(UniversalItem, UniversalAsset)
+        );
+        return appearance;
+    }
+
     /// `SetAttachment(point, item, asset)`, the wear write (634-688), which
     /// answers whether anything changed and this program throws on a refusal
     /// rather than record one.
@@ -183,6 +227,12 @@ static class Program
         body.Append("\n");
         body.Append("# A third reaching its points 6, 4, 8 and lifting 6 and 8, whose records come back 8, 4, 6.");
         body.Append("\n");
+        body.Append("# A fourth wearing UNIVERSAL, layer 16, so its copy carries seventeen layers and its row is");
+        body.Append("\n");
+        body.Append("# the one that takes `wrbls8`: that key ahead of `wearables`, and `Unpack` concatenating the");
+        body.Append("\n");
+        body.Append("# tail after it rather than placing it at its own index.");
+        body.Append("\n");
         body.Append("# Regenerate with `cargo xtask outfit generate`; verify with `cargo xtask outfit verify`.\n");
         body.Append("# pin ").Append(revision).Append('\n');
         body.Append("# columns: see fixtures/outfit/README.md\n");
@@ -197,13 +247,16 @@ static class Program
         AvatarAppearance outfitA = Outfit(ShirtA, ShirtAssetA, HudA, HudAssetA);
         AvatarAppearance outfitB = Outfit(ShirtB, ShirtAssetB, HudB, HudAssetB);
         AvatarAppearance outfitC = OrderOutfit();
+        AvatarAppearance outfitD = UniversalOutfit();
 
         string saved = Record(body, "save", new AvatarAppearance(outfitA));
         Record(body, "change", new AvatarAppearance(outfitB));
         string back = Record(body, "change-back", new AvatarAppearance(outfitA));
-        // The order case, recorded last so the three cases above keep the
-        // indices the consuming test's vacuity guard names them by.
+        // The order case and then the wide one, recorded last of the five so the
+        // four above them keep the indices the consuming test's vacuity guard
+        // names them by.
         Record(body, "order", new AvatarAppearance(outfitC));
+        Record(body, "universal", new AvatarAppearance(outfitD));
 
         // The comparison the brief asks for, made here as well as in Rust: a
         // copy that dropped an id would leave the two blocks apart.

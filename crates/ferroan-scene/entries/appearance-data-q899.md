@@ -181,17 +181,25 @@ What this module adds is the form and the bounds, so the door that lands writes
 through one and the read that lands reads with one.
 
 The form is witnessed rather than asserted. [tools/outfit-oracle](../../../tools/outfit-oracle/README.md)
-runs the pin's own `Pack` and `Unpack` over three outfits — two that differ in
-one wearable layer and one attachment record, and a third whose attachment
-records answer 8, 4, 6 in the pin's enumeration order and not in a numeric one —
+runs the pin's own `Pack` and `Unpack` over four outfits — two that differ in
+one wearable layer and one attachment record, a third whose attachment records
+answer 8, 4, 6 in the pin's enumeration order and not in a numeric one, and a
+fourth that wears `UNIVERSAL` at layer 16 so its copy is seventeen layers long —
 and records the row each writes beside the ids each reads back out of it, and
 `crates/ferroan-scene/tests/outfit_recording.rs` holds `unpack` against the pin's
 serialized row and `pack` against its key order, its two binaries and its ids.
 The key order the recording shows is the one this module writes: `serial`,
 `height`, `aphz`, `wearables`, `te8`, `visualparams`, `attachments`, with no
-`textures`, no `wrbls8` at fifteen layers and no `bakedcache` — every recorded
-case has `serial 0` and a null `m_cacheitems`, so the recording witnesses the
-shape a row without an imported pair has and not the shape one with it has. The
+`textures`, no `bakedcache`, and no `wrbls8` in the four cases that carry fifteen
+layers. The fifth is past `MAXWEARABLE_PV7` and its document carries `wrbls8`
+after `aphz` and before `wearables`, which is where 817 and 828 put it and where
+`pack`'s 336–346 write it: sixteen layers under `wearables`, which is
+`MAXWEARABLE_PV7` and the count 818 sets `count` back to, and the one layer past
+15 under `wrbls8`. `unpack` reads the two keys back in that order and answers
+seventeen layers, so the split is witnessed against the pin's own document and
+not only against a Rust round trip. Every recorded case has `serial 0` and a null
+`m_cacheitems`, so the recording witnesses the shape a row without an imported
+pair has and not the shape one with it has. The
 two cache keys land between the `te8` and the `visualparams`, where 835, 845–853
 and 856–857 write them, and
 `an_imported_serial_and_cache_survive_the_load_and_the_save` in the module's own
