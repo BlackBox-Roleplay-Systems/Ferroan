@@ -474,18 +474,18 @@ fn the_save_posts_changed_inventory_to_a_listening_script() {
 
     let control = save_changed_says(false);
     assert!(
-        control.iter().any(|line| *line == arrival),
+        control.contains(&arrival),
         "the start's own arrival change rides, so the listener is wired and the pump \
          delivers: {control:?}"
     );
     assert!(
-        !control.iter().any(|line| *line == inventory),
+        !control.contains(&inventory),
         "with no save, nothing posts Changed.INVENTORY: {control:?}"
     );
 
     let saved = save_changed_says(true);
     assert!(
-        saved.iter().any(|line| *line == inventory),
+        saved.contains(&inventory),
         "1440-1441's `TriggerScriptChangedEvent(Changed.INVENTORY)` reaches the prim's \
          scripts after a write that landed, so a script that reloads on it hears the \
          save and not only its own start: {saved:?}"
