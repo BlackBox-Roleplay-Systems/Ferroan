@@ -2296,7 +2296,14 @@ mod tests {
         // reaches.
         animator.update(&ground(CONTROL_UP_POS, 450));
         assert_eq!(animator.current(), Movement::Jump);
-        assert_eq!(animator.take_jump_press(), Some(JUMP_IMPULSE));
+        // The report is compared against the pin's own number and not against
+        // `JUMP_IMPULSE`, which is what both press sites write: comparing the
+        // report against the constant compares the impulse against itself, and
+        // a constant that had drifted from the pin would still pass here. The
+        // next line is the other direction, the constant against the pin's
+        // `m_scenePresence.Jump(9.4f)` at 449 and 465.
+        assert_eq!(animator.take_jump_press(), Some(9.4));
+        assert_eq!(JUMP_IMPULSE, 9.4, "the constant is the pin's literal");
         // Taken, so the frame that collected it leaves nothing behind for the
         // next post to launch a second time.
         assert_eq!(
@@ -2337,7 +2344,8 @@ mod tests {
         animator.update(&ground(CONTROL_UP_POS | CONTROL_FINISH_ANIM, 0));
         assert_eq!(animator.current(), Movement::Jump);
         assert_eq!(animator.state(), MOTION_JUMPING);
-        assert_eq!(animator.take_jump_press(), Some(JUMP_IMPULSE));
+        // The pin's literal, for the reason the prejump test's comment gives.
+        assert_eq!(animator.take_jump_press(), Some(9.4));
         assert_eq!(animator.take_jump_press(), None);
 
         // Still held with `FINISH_ANIM` through the flight: the jumping branch
