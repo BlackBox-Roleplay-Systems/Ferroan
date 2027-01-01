@@ -1105,6 +1105,14 @@ pub enum SceneCall {
     /// message could not be delivered, and that is a packet and not a scene
     /// reply.
     PrivateMessage(crate::private_message::Packet),
+    /// `ImprovedInstantMessage` whose dialog is `GroupNotice`, 32 (Q942). One
+    /// post, no answer: the create path (`GroupsModule.cs` 427-533) stores a row
+    /// and sends the members who accept notices an instant message each, and what
+    /// the viewer that sent it gets back is either nothing at all — every refusal
+    /// at 436, 442, 482 and 491 answers an alert, and 430, 448 and 475 answer
+    /// nothing — or the notice the group now holds, which reaches it through the
+    /// fan-out at 513-531 like every other member's.
+    GroupNoticeSend(crate::group_notice_send::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -3178,8 +3186,11 @@ pub struct WriteHoldRelease {
 
 impl WriteHoldRelease {
     /// The driver has taken one of the region's shared [`CreateWriteSlots`]
-    /// places and is inside `GroupsService.CreateGroup`. From here a circuit that
-    /// goes away is waited out across the write.
+    /// places and is inside `GroupsService.CreateGroup`, or the region has
+    /// marked a post whose arm it will run whole: the group notice's create path
+    /// (Q942's FIX 1) marks the hold synchronously with the post and spans the
+    /// store write and the member walk together. From here a circuit that goes
+    /// away is waited out across the work.
     ///
     /// Takes the half by reference and not by value: the same half gives the hold
     /// up when the write returns, and a driver that is refused before it writes
@@ -3323,14 +3334,20 @@ pub enum SceneAnswer {
     /// it becomes available, ending after the last, and the receiver gives
     /// `None` once every part has been read.
     ///
-    /// One create reaches this shape and no other. `GroupsModule.CreateGroup`
+    /// Two posts reach this shape and no other. `GroupsModule.CreateGroup`
     /// sends the (340) at 1013, then `SendAgentGroupDataUpdate` reaches
     /// 1640-1649 for the 387 and the title and only then 1552 for the
     /// membership rows, and each of the three is available at a different
     /// moment behind a different read. Carrying all three in one
     /// [`SceneResult`] made the viewer wait for an account lookup that has
     /// nothing to do with its create, and made a failure of the last read throw
-    /// away the other two.
+    /// away the other two. The group notice's create path (Q942's FIX 1)
+    /// reaches it for the other reason — ordering, not multiplicity: the pin
+    /// runs the notice on the client's one job queue, so the region answers it
+    /// only when the arm's work is done and a (58) list request the viewer
+    /// sends just after cannot overtake. Its one part carries the arm's end,
+    /// and the post's void answer closure drops it as the pin's `void` arm
+    /// reaches no packet.
     ///
     /// The caller drives the driver and reads the parts together, sending each
     /// part the moment it arrives; [`SceneAnswer::reply`] has no single answer
@@ -3414,11 +3431,22 @@ impl SceneAnswer {
     /// read them. The worker drops the driver there, cancelling the account read
     /// behind them with it.
     ///
+    /// The group notice's arm (Q942's FIX 1) takes the mark the other way and
+    /// wider: `group_notice_post` marks the hold synchronously with the post and
+    /// gives it up when the whole arm returns, because the worker polls the gone
+    /// arm first and a mark taken inside the driver would leave the window
+    /// between the two open — a circuit going away inside it would cancel the
+    /// notice before it started, and the pin's dequeued action has no such
+    /// window. What that retention costs across departed circuits is bounded the
+    /// same way and not by this worker: the region holds the notice's place
+    /// (`region.group-notice-posts`) for the whole arm.
+    ///
     /// What the wait costs across circuits is the places, and not the drivers:
     /// the worker releases the queue behind the request the moment the circuit
     /// goes, marked or not, and a driver is retained only while it holds one of
-    /// them, so at most [`CreateWriteSlots::total`] workers are retained for the
-    /// whole region and not one per departed circuit.
+    /// the region's places — a create's write slot or the notice's post — so the
+    /// workers retained for the whole region are bounded by those figures and
+    /// not by the count of circuits that left.
     pub fn parts_holding_writes(
         driver: impl std::future::Future<Output = ()> + Send + 'static,
         parts: mpsc::Receiver<SceneResult>,
@@ -4070,6 +4098,20 @@ enum Row {
 /// figure (`groups.create-write-slots`) and not by the count of circuits that
 /// left. The preliminary reads and the wait for a place are cancellable with the
 /// driver.
+///
+/// The group notice's post (Q942's FIX 1) is the queue's second producer of
+/// marked parts answers, and it orders against the queue rather than through it:
+/// the pin runs the notice on the client's one job queue, so the region answers
+/// it only when the arm's work is done and a (58) list request the viewer sends
+/// just after cannot overtake it. Its mark is taken synchronously with the post
+/// and spans the whole arm — the store write and the member walk together —
+/// because this worker polls the gone arm first and a mark taken inside the
+/// driver would leave the window between the two open, in which a circuit going
+/// away would cancel the notice before it started; the pin's dequeued action has
+/// no such window. The retention it costs is bounded the same way and not by
+/// this worker: the region holds the notice's place (`region.group-notice-posts`)
+/// for the whole arm, so at most that figure of notice drivers are retained
+/// across every departing circuit.
 fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<GroupRequest>) {
     let (answers, answers_rx) = mpsc::channel(MAX_GROUP_REQUESTS);
     let (jobs, mut queue) = mpsc::channel::<GroupJob>(MAX_GROUP_REQUESTS);
@@ -8423,8 +8465,9 @@ impl State {
             // value. The offer (Q625), the module's three other arms
             // (Q665: accept 5, decline 6, task accept 10, task decline 11), a
             // group chat session's four (Q753) and the five private-message
-            // dialogs (Q943) have a Ferroan path; the remaining dialogs post
-            // nothing, as the pin's `switch` falls through for them.
+            // dialogs (Q943) and a group notice (Q942) have a Ferroan path;
+            // the remaining dialogs post nothing, as the pin's `switch` falls
+            // through for them.
             if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
                 let dialog = block.dialog;
@@ -8575,6 +8618,49 @@ impl State {
                             bucket: block.binary_bucket.clone(),
                         }),
                     );
+                } else if dialog == crate::group_notice_send::DIALOG_GROUP_NOTICE {
+                    // Q942: a group notice. The pin's `GroupsModule` reads this
+                    // dialog's arm of `OnInstantMessage` (427-533), which the
+                    // client raises `OnInstantMessage` for at `LLClientView.cs`
+                    // 9148 with the same `GridInstantMessage` the two branches
+                    // above build, so the five fields below are 9132-9145 read
+                    // off the same block by the same switch. The dialog is not
+                    // carried because one dialog has one post, and the notice id
+                    // is not taken from `MessageBlock.ID`: 453 mints its own.
+                    //
+                    // The bucket rides whole and unbounded here. Its first byte
+                    // and its length are 458's test, its decode is 467's, and
+                    // every bound it meets is the decode's own
+                    // (`ferroan_llsd`'s input budget and the region's bucket
+                    // caps); capping it in the switch would put a second,
+                    // different cut in front of the one the pin makes.
+                    //
+                    // Q942's FIX 1: the post rides this circuit's one group
+                    // worker, the queue the (58) and (60) arms already ride,
+                    // and not `post_scene`. The pin registers
+                    // `ImprovedInstantMessage` async at 8546 on the client's
+                    // one `m_asyncPacketProcess` (555, 786) — its concurrency
+                    // is 1 (`JobEngine.cs` 71, 75) and one action runs to
+                    // completion before the next is taken (246) — so a list
+                    // request the viewer sends just after a notice always reads
+                    // the group with that notice stored, and the worker is
+                    // where that order lives here. The region answers the post
+                    // only when the arm's work is done
+                    // (`group_notice_post`'s marked parts answer). The answer
+                    // is void: the pin's arm returns nothing and the viewer
+                    // reads no packet for dialog 32.
+                    self.request_group_notice_send(
+                        expect,
+                        crate::group_notice_send::Packet {
+                            from_agent: expect.agent_id,
+                            to_group: block.to_agent_id,
+                            from_agent_name: ferroan_protocol::field_to_string(
+                                &block.from_agent_name,
+                            ),
+                            message: message_str(&block.message),
+                            bucket: block.binary_bucket.clone(),
+                        },
+                    )?;
                 }
             }
         } else if packet.id == AcceptFriendship::ID {
@@ -15927,6 +16013,12 @@ mod tests {
                 // is a packet the sender's own feed carries, and it comes back on
                 // the feed and not as this answer.
                 | SceneCall::PrivateMessage(_)
+                // Q942's group notice is a post with no answer either: the
+                // create path stores a row and sends the members who accept
+                // notices, and the sender's own outcome is an alert or nothing
+                // (`GroupsModule.cs` 436, 442, 482, 491 and the three silent
+                // returns at 430, 448 and 475), never a reply to this packet.
+                | SceneCall::GroupNoticeSend(_)
                 | SceneCall::EstateChangeInfo(_)
                 // Q726's estate commands answer Applied too: the restart is the
                 // pin's void delegate, and the home and kick raises answer
@@ -16290,6 +16382,88 @@ mod tests {
         assert_eq!(data.group_name, b"East\0");
         assert_eq!(data.active_group_id, Uuid::from_u128(0x0a));
         assert_eq!(data.group_powers, 33554440);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// Q451's review FIX B: the 387 the circuit queues carries the group the
+    /// scene named for the agent, and the circuit posts **that same group to
+    /// the frame beside it** — for the agent the packet names, once per 387.
+    /// The pin writes `ActiveGroupId` on the client view inside
+    /// `SendAgentDataUpdate` (`LLClientView.cs` 3165-3168), the one door every
+    /// agent-data update goes through, and this is the one place in the crate
+    /// that builds an `AgentDataUpdate`, so the post lands where the pin's
+    /// write does. The frame holds it because `GiveToTempWearer` reads the
+    /// recipient's active group off its controlling client
+    /// (`LSLSystemAPI.cs` 3981) and `SceneObjectGroup.SetOwner` writes it to
+    /// every part (3928): without the post a flags-0 deed to a viewer would
+    /// carry the zero group.
+    #[tokio::test]
+    async fn the_387_posts_the_group_it_names_to_the_frame() {
+        use ferroan_protocol::msgs::{AgentDataUpdate, AgentDataUpdateRequest};
+        let group = Uuid::from_u128(0x451b);
+        let posted: Arc<Mutex<Vec<(Uuid, Uuid)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&posted);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            if let SceneCall::ActiveGroup(named) = call {
+                recorder.lock().unwrap().push((_agent, named));
+            }
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::AgentDataUpdateRequest => {
+                    Ok(SceneReply::AgentDataUpdate(super::SceneAgentData {
+                        first_name: "Chat".to_string(),
+                        last_name: "Bot".to_string(),
+                        group_title: "Member".to_string(),
+                        group_name: "East".to_string(),
+                        active_group_id: group,
+                        group_powers: 33554440,
+                    }))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = AgentDataUpdateRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let mut replies = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            if let Some(packet) = recv(&sock, &mut buf, Duration::from_millis(100)).await
+                && packet.id == AgentDataUpdate::ID
+            {
+                replies.push(packet.decode::<AgentDataUpdate>().unwrap());
+            }
+        }
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(
+            replies[0].agent_data.active_group_id, group,
+            "the 387 did not carry the group the scene named"
+        );
+        // The post rides the same serve loop as the packet, so it is read after
+        // the datagram the test waited for and not before it.
+        let posted = posted.lock().unwrap().clone();
+        assert_eq!(
+            posted,
+            vec![(agent.agent_id, group)],
+            "the circuit posted {} for the group it named in the 387, where the pin writes `ActiveGroupId` on the client view for the agent the update is for (3164-3168) and one 387 went out",
+            posted.len(),
+        );
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
