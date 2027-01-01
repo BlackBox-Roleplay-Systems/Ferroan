@@ -64,7 +64,7 @@
 //! entry to `face_list.Count`. Every key inside a face is optional — `:936` to
 //! `:961` reads all eight through `TryGet*` — so an empty map is a valid face.
 //!
-//! On Ferroan that second hop is a **refusal**: `fetch_caps.rs` 1132-1133 answers
+//! On Ferroan that second hop is a **refusal**: `fetch_caps.rs` 1133-1134 answers
 //! `upload_error("mesh upload is not stored")`, so the row reads PASS on the pin and
 //! FAIL on Ferroan. That is what walking the hop is for — before it the table showed
 //! a closed door as open. A gaps line excuses a MISSING and not a FAIL, so the row
@@ -88,14 +88,14 @@
 //! factors at `0.0f` (57, 59, whose own comment carries the `0.5f` it replaced), so
 //! the product is 0 and the rounding is truncated away: **the pin prices a mesh
 //! upload at 0**. The run measured 0 on both servers, and Ferroan answers 0 for a
-//! different reason and says so (`fetch_caps.rs` 975-977: the mesh cost is a stub
+//! different reason and says so (`fetch_caps.rs` 976-978: the mesh cost is a stub
 //! it does not compute), so the two columns agreeing on a price of 0 is not
 //! evidence that the pricing is ported. `docs/found/Q937.md` records it.
 //!
 //! # What the shirt step's subject is
 //!
 //! An uploaded texture, relabelled as a wearable by the update block itself, and
-//! not a clothing item. `fetch_caps::upload_kind` (2193) has no wearable branch,
+//! not a clothing item. `fetch_caps::upload_kind` (2207) has no wearable branch,
 //! so Ferroan refuses `inventory_type: "wearable"` at the offer with `"this upload
 //! type is not served by this capability"` while the pin serves it
 //! (`BunchOfCaps.cs` 718-730 maps `wearable` + `clothing` to `InventoryType
@@ -878,7 +878,7 @@ async fn exchange(
 /// through an arm that needs no geometry. `inventory_type` is `object` for a mesh
 /// and `texture` for a texture: those are the two the reference's own type map
 /// recognises (`BunchOfCaps.cs` 699-739) and the two `upload_kind` in
-/// `fetch_caps.rs` 2193 reads.
+/// `fetch_caps.rs` 2207 reads.
 fn offer(folder: Uuid, mesh: bool) -> Llsd {
     let mut request = Llsd::new_map();
     if mesh {
@@ -1013,7 +1013,7 @@ fn offer_read(upload: &Upload, mesh: bool) -> Heard {
     }
     // A mesh's own numbers are the two that differ between the servers: the reference
     // prices a model through `MeshModelCost` and Ferroan's stub prices 0
-    // (`fetch_caps.rs` 976-983), and the reference answers a fee breakdown where the
+    // (`fetch_caps.rs` 977-984), and the reference answers a fee breakdown where the
     // stub answers zeros. Both stay in the note, so the recording says which region
     // offered what even where the two verdicts agree.
     let offered = if mesh {
@@ -3300,7 +3300,7 @@ mod tests {
         // Either way it is a wrong reply and not a silence: the region answered, and
         // what it said is that it will not serve the upload. Against Ferroan this is
         // where the mesh row lands, that region answering "mesh upload is not stored"
-        // at `fetch_caps.rs` 1132-1133 — a FAIL and not a MISSING, so no gaps line
+        // at `fetch_caps.rs` 1133-1134 — a FAIL and not a MISSING, so no gaps line
         // excuses it and the row carries none.
         let heard = read(true, refused("missing model information."), None);
         assert!(heard.answer.is_none());
@@ -3372,7 +3372,7 @@ mod tests {
         // The mesh's note also carries the two numbers that differ between the
         // servers, and the texture's carries neither: the reference prices a model
         // through `MeshModelCost` and answers a fee breakdown, while the stub prices 0
-        // (`fetch_caps.rs` 976-983) and answers zeros.
+        // (`fetch_caps.rs` 977-984) and answers zeros.
         let mut priced = offered("upload", "/abc");
         priced.insert("data", Llsd::new_map());
         let note = read(true, priced, Some(completed(item, asset)))

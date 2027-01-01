@@ -71,7 +71,7 @@
 #
 # `upload-mesh` is **not** here and cannot be. It records FAIL on Ferroan, not
 # MISSING: the capability gives an uploader URL and then refuses the model posted
-# to it (`crates/ferroan-region/src/fetch_caps.rs` 1132-1133, "mesh upload is not
+# to it (`crates/ferroan-region/src/fetch_caps.rs` 1133-1134, "mesh upload is not
 # stored"), and `judge` refuses to excuse a wrong answer however it answered. The
 # row's door is Q919 part 1 and the compare stays red on it until that lands; the
 # report of this round says so rather than listing a line that would not help.
