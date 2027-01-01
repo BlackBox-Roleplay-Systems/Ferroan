@@ -232,7 +232,7 @@ pub struct UploadedAsset {
     pub description: String,
 }
 
-/// Why [`AssetXferUploader::start_upload`] or [`Uploaders::begin`] refused.
+/// Why [`AssetXferUploader::start_upload`] or [`Uploaders::request_xfer_uploader`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// 204-211: the uploader is not in `UploadState.New`, so a second
@@ -244,7 +244,7 @@ pub enum Refusal {
         /// The ceiling.
         max: usize,
     },
-    /// [`Uploaders::begin`] past [`MAX_OPEN_UPLOADS`]. Ferroan's own.
+    /// [`Uploaders::request_xfer_uploader`] past [`MAX_OPEN_UPLOADS`]. Ferroan's own.
     TooManyOpen {
         /// The ceiling.
         max: usize,
