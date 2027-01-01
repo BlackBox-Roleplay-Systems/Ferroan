@@ -2383,9 +2383,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ScriptTeleport {
         // Q482c: the C# run writes the fixture beside its captures; the
-        // Ferroan run compares its own legs against the same constants.
+        // Ferroan run compares its own legs against the same constants. The
+        // selection goes with it, because the Ferroan home's arrival height
+        // follows the `[Startup]` key the harness wrote for it and not one
+        // constant (Q924).
         let capture = if ferroan {
-            login_capture::script_teleport::compare(&root)?
+            login_capture::script_teleport::compare(&root, spec.physics)?
         } else {
             login_capture::script_teleport::extract(&root)?
         };
@@ -2520,7 +2523,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{comparison}\n{proxy_report}", report.lines))
     } else if ferroan && compare == ferroan_bot::register::Compare::Avatars {
         let roots = login_capture::compare_two_roots(&root)?;
-        let comparison = avatars_capture::compare_avatars(&root)?;
+        let comparison = avatars_capture::compare_avatars(&root, spec.physics)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,
@@ -2542,7 +2545,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             report.lines
         ))
     } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
-        let comparison = parcel_hide_capture::compare(&root)?;
+        let comparison = parcel_hide_capture::compare(&root, spec.physics)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,
@@ -4823,7 +4826,16 @@ fn start_region_with(
     }
     // Q830: the pose owner is Ferroan's own decision, made once when the scene
     // opens from the region's ini, and the only run that can witness it is a
-    // Ferroan one. A Ferroan run with physics on and without the line fails.
+    // Ferroan one. A Ferroan run without the line fails.
+    //
+    // Every Ferroan start asks for it now. Before Q924 the gate asked only the
+    // Jolt, BasicPhysics and course starts, on the premise that a run with no
+    // `--physics` flag asked the ini no question; the premise was wrong, because
+    // the region inherits `physics = ubODE` from the pin's shipped ini master and
+    // Q924 put that name among the collision engines. A shipped run therefore
+    // resolves to the characters, and an ungated shipped start is how the wrong
+    // owner went unread off the log while the arrival height it produces reddened
+    // somewhere else.
     //
     // The course is the one start that does not map its flag. `--physics` asks the
     // ini a question and `expected_pose_owner` answers what the region would then
@@ -4832,7 +4844,7 @@ fn start_region_with(
     // walk, so mapping its flag would let a run with no physics at all pass a row
     // about the physics character. It asks for the characters line whatever the flag
     // selected, and a stand-in course run fails here instead of passing.
-    if spec.ferroan && (spec.physics.is_jolt() || spec.physics.is_basic() || spec.physics_course) {
+    if spec.ferroan {
         let (owner, required_by) = if spec.physics_course {
             (
                 live::POSE_OWNER_CHARACTERS,
