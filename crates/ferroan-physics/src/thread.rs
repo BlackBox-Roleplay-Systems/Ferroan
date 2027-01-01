@@ -3816,8 +3816,14 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                     // that carries no character job, so the scene's flag never
                     // outlives the heartbeat that asked for it.
                     scene.set_step_record(record_steps);
+                    // `frame_seconds as f32` is the `Simulate` argument the pin
+                    // carries down to `ReportStep` as `timeStep`
+                    // (`JoltScene.cs` 3300, Pin10) and on to `ApplyStepState`'s
+                    // `StepAcceleration` divisor (3199), which is the whole
+                    // heartbeat and not the `n * dt` the backend actually drained
+                    // (3299 — `DrainCoversSeconds`, used only at 710 and 998).
                     scene
-                        .advance(step.count, dt, engine.collision_steps)
+                        .advance(step.count, dt, frame_seconds as f32, engine.collision_steps)
                         .map_err(|_| Refusal::Simulation)
                 }
                 _ => Ok(()),
