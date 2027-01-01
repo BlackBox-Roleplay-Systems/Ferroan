@@ -1973,7 +1973,11 @@ pub(crate) fn push_json_string(text: &str, out: &mut String) {
 
 /// `XmlTextWriter.WriteBase64` and `Convert.ToBase64String` on the pin's
 /// runtime emit one continuous string. No 76-column line break.
-fn base64(data: &[u8]) -> String {
+///
+/// `crate::oar::save_parcels_settings` writes a parcel's `<Bitmap>` through the
+/// same call, so the two writers cannot drift apart on the one encoding both
+/// archive formats use.
+pub(crate) fn base64(data: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     let mut index = 0usize;
@@ -2126,7 +2130,17 @@ impl Out {
     }
 }
 
-fn escape(text: &str, out: &mut String) {
+/// `XmlTextWriter`'s escaping of element content, measured on .NET 10 against
+/// every codepoint the two archive writers reach: `&`, `<` and `>` as entities,
+/// the control ranges `0x00`–`0x08`, `0x0B`, `0x0C`, `0x0E`–`0x1F` plus U+FFFE
+/// and U+FFFF as `&#xNN;`, and quotes, the tab, the line feed, the carriage
+/// return, DEL, U+0085, U+00AD, U+2028, U+2029, U+FEFF and every other
+/// character raw.
+///
+/// `crate::oar::save_parcels_settings` writes the `settings/` and `landdata/`
+/// members through the same rule, so a parcel name carrying markup or a
+/// character outside ASCII escapes the same way in both writers.
+pub(crate) fn escape(text: &str, out: &mut String) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
