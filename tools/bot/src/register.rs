@@ -244,8 +244,9 @@ pub enum Compare {
     FirstHour,
     /// Q893. Each side records what its own region did to the one avatar a
     /// script tried to move: the position before, the position after, the position
-    /// the region's own update blocks observed, whether a `TeleportLocal` packet
-    /// went out, and what the script said. A run judges nothing on its own,
+    /// the region's own update blocks observed, the first of those blocks read
+    /// again at or after the script's answer line, whether a `TeleportLocal`
+    /// packet went out, and what the script said. A run judges nothing on its own,
     /// because one column of a two-column comparison is not a comparison: the two
     /// recordings meet in `live compare script-teleport-narrow`, and that verdict
     /// is a function of the pair and not of the order the pair is given in.
