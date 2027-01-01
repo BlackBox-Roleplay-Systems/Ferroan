@@ -1446,6 +1446,38 @@ fn settle_verdict(band: &[(u64, Vec3, f32)], quiet: Duration) -> Option<Settle> 
     None
 }
 
+/// What the band's last two samples say: the span between their stamps in
+/// milliseconds, and the distance between their positions in metres.
+///
+/// `None` when the band holds fewer than two samples, and each refusal sentence
+/// then spells the case out on its own - one sample carries no pair to compare,
+/// and an empty band is the approach's own poses having left none at all.
+///
+/// The span carries the guard [`settle_verdict`] carries and a subtraction does
+/// not. A pair whose stamps do not increase carries no interval, the same as the
+/// two rows of one re-sent block that share a stamp, and [`SETTLE_SPAN_MS`] being
+/// 200 makes `0` the gate's own no-span: a pair the gate reads as carrying no
+/// interval is a pair the sentence reports as `0 ms`. Read with a bare `-` it was
+/// instead a pair that panicked inside the message reporting the refusal on a
+/// debug build and printed the wrapped difference on a release one - a span in
+/// milliseconds no run was ever quiet for, in the one sentence a reader checks a
+/// never-settled run against.
+///
+/// One function and not the two reads the messages used to carry, which took the
+/// band's last entry by index and subtracted the stamps by hand while the gate
+/// beside them read the same pair with a guard: the sentence a refusal reports and
+/// the verdict it reports are off one arithmetic now, and the index is gone with
+/// the guard that had to justify it.
+fn band_pair(band: &[(u64, Vec3, f32)]) -> Option<(u64, f32)> {
+    let last = band.last()?;
+    let index = band.len().checked_sub(2)?;
+    let previous = band.get(index)?;
+    Some((
+        last.0.saturating_sub(previous.0),
+        (last.1 - previous.1).length(),
+    ))
+}
+
 /// The wall's approach, the re-review's third FIX verbatim: "use the same short
 /// approach from beyond the high step on both servers, and record that each
 /// walker reaches it."
@@ -1639,17 +1671,19 @@ async fn approach_wall(
         }
         if Instant::now() >= deadline {
             let quiet_ms = u64::try_from(last_change.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return Err(match band.len().checked_sub(2) {
+            return Err(match band_pair(&band) {
                 // The moving control's own sentence. The walker got to the band and
                 // never stopped, which is a different finding from never arriving and
-                // has to carry how far it moved in order to stay unfounded.
-                Some(index) => format!(
+                // has to carry how far it moved in order to stay unfounded. The pair is
+                // read by [`band_pair`] and not by an index, so the span it carries is
+                // the gate's span and no pair of stamps can make it wrap.
+                Some((span_ms, step)) => format!(
                     "the watcher saw the walker at the wall and never saw it stop: {} \
                      samples inside the band, the last two {} ms and {:.4} m apart, \
                      and the pose stream quiet {} ms when the {} ms deadline ran out",
                     band.len(),
-                    band[band.len() - 1].0 - band[index].0,
-                    (band[band.len() - 1].1 - band[index].1).length(),
+                    span_ms,
+                    step,
                     quiet_ms,
                     WAIT.as_millis()
                 ),
@@ -1963,18 +1997,20 @@ async fn place_and_walk(
         }
         if Instant::now() >= deadline {
             let quiet_ms = u64::try_from(last_change.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return Err(match band.len().checked_sub(2) {
+            return Err(match band_pair(&band) {
                 // The moving control's own sentence, and the same one [`approach_wall`]
                 // makes: a leg whose walker got somewhere and never stopped is a
                 // different finding from one that never arrived, and has to carry how
-                // far it moved to stay unfounded.
-                Some(index) => format!(
+                // far it moved to stay unfounded. Both read the pair through
+                // [`band_pair`], so neither reports a span the gate would not have
+                // accepted.
+                Some((span_ms, step)) => format!(
                     "the leg's walker never came to rest: {} samples in the band, the \
                      last two {} ms and {:.4} m apart, and the pose stream quiet {} ms \
                      when the {} ms deadline ran out",
                     band.len(),
-                    band[band.len() - 1].0 - band[index].0,
-                    (band[band.len() - 1].1 - band[index].1).length(),
+                    span_ms,
+                    step,
                     quiet_ms,
                     WAIT.as_millis()
                 ),
@@ -3746,6 +3782,196 @@ mod tests {
             1,
             "`wall_face` reads the wall's box {} times and not once",
             face.matches("COURSE[3]").count()
+        );
+    }
+
+    /// What the band's last two samples say, on the four shapes a band takes.
+    ///
+    /// [`band_pair`] feeds both refusal sentences and [`settle_verdict`] reads the
+    /// same stamps beside it, so the numbers it returns are the numbers a run
+    /// reports. Four bands and the one shape each of them exists for: the pair
+    /// whose stamps increase, which carries a span and a step; the pair the C#
+    /// recording ends on, two rows of one block sharing stamp 17228 and 0.0006 m
+    /// apart, which carries a step and no interval; a pair whose stamps run
+    /// backwards, which carries a step and no interval either and is the shape a
+    /// bare subtraction answers with a wrapped difference; and a band of one sample
+    /// or of none, which carries no pair at all and leaves each sentence to say so.
+    ///
+    /// The stamps and the two positions are the C# recording's own, so 608 ms and
+    /// 0.7797 m are the walk step `the_settle_gate_refuses_both_recorded_tails`
+    /// measures off the same file and 0.0006 m is the pair inside [`SETTLE_TOL`]
+    /// that only the stamp rule turns away. The last block is what ties the sentence
+    /// to the verdict and it is taken off [`settle_verdict`] itself and not off the
+    /// bound: the gate reads the same backwards pair as carrying no interval and
+    /// answers the quiet form, so the `0 ms` a sentence carries is the gate's own
+    /// no-span and not a span of another kind the two reads could have disagreed
+    /// about.
+    ///
+    /// A wrong implementation reddens here and nowhere else. `saturating_sub` taken
+    /// for a bare `-` panics on the backwards pair in this debug build and prints
+    /// `2^64 - 608` on a release one; `band.last()` taken for `band.first()` reads
+    /// the earlier sample as the later and reddens the walking case with a span of
+    /// `0` for a pair that walked 608 ms; and the index's `checked_sub` taken for
+    /// `band.len() - 2` reddens the one-sample band by panicking on the subtraction
+    /// that was supposed to guard it, an empty band returning before it reaches one.
+    /// All four were run over the crate - the three above and the indexed form put
+    /// back into `approach_wall`'s message, which the source witness below catches -
+    /// and each came back rc 101 with the file's md5 read back equal.
+    #[test]
+    // `138.0430` is the capture's own spelling of row 41 of
+    // `.scratch/logs/rerun/cs-pose-samples.txt`, the row
+    // `the_settle_gate_refuses_both_recorded_tails` copies beside it, and
+    // `clippy::excessive_precision` asks for `138.043`: a shorter text for the same
+    // `f32`, and a different one from the row this fixture copies. The bits are
+    // equal so both reads take the same rows either way, and the file's spelling is
+    // the one kept, for the reason that test's own `allow` records - the text beside
+    // a fixture is the text a reader meets.
+    #[allow(clippy::excessive_precision)]
+    fn the_pair_a_refusal_reports_is_the_pair_the_gate_reads() {
+        let at = |stamp: u64, x: f32| (stamp, Vec3::new(x, 128.4, 25.948), 0.25);
+        // Increasing stamps: the C# recording's own walk, 608 ms over 0.7797 m.
+        let walking = vec![at(16620, 137.2639), at(17228, 138.0436)];
+        let (span, step) = band_pair(&walking).expect("a band of two samples carries a pair");
+        assert_eq!(span, 608, "the C# stamp gap moved off 608 ms");
+        assert!(
+            (step - 0.7797).abs() < 1.0e-4,
+            "the C# walk step measures {step} m and not the 0.7797 m the file carries"
+        );
+
+        // Equal stamps: the two rows of one block at 17228, 0.0006 m apart and
+        // inside [`SETTLE_TOL`] by a factor of sixteen. The gate turns them away on
+        // the stamp alone, so the sentence carries a step and no interval.
+        let shared = vec![at(17228, 138.0436), at(17228, 138.0430)];
+        let (span, step) = band_pair(&shared).expect("a band of two samples carries a pair");
+        assert_eq!(span, 0, "the two rows sharing stamp 17228 carry a span");
+        assert!(
+            (step - 0.0006).abs() < 1.0e-4,
+            "the re-sent block's two rows measure {step} m and not the 0.0006 m the \
+             review measured"
+        );
+        assert!(
+            step <= SETTLE_TOL,
+            "the pair is {step} m apart and not inside the {SETTLE_TOL} m tolerance, \
+             so the tolerance alone would have refused it and the stamp rule is \
+             witnessed by nothing"
+        );
+
+        // Backwards stamps: the same two rows in the other order. This is the shape
+        // the review named - a bare subtraction wraps it to `2^64 - 608` ms on a
+        // release build and panics inside the message on a debug one, where
+        // `saturating_sub` reports the gate's own no-span.
+        let backwards = vec![at(17228, 138.0436), at(16620, 137.2639)];
+        let (span, step) = band_pair(&backwards).expect("a band of two samples carries a pair");
+        assert_eq!(
+            span, 0,
+            "a pair whose stamps run backwards carries a span of {span} ms, so the \
+             subtraction wrapped and the sentence reports an interval no run was ever \
+             quiet for"
+        );
+        assert!(
+            (step - 0.7797).abs() < 1.0e-4,
+            "the backwards pair measures {step} m and not the 0.7797 m the same two \
+             positions measure in order, so the step is read off one sample and not \
+             off the pair"
+        );
+
+        // One sample and none: no pair, and each sentence spells the case out.
+        assert_eq!(
+            band_pair(&walking[..1]),
+            None,
+            "a single sample carried a pair, so the sentences' one-sample arm is \
+             unreachable"
+        );
+        assert_eq!(band_pair(&[]), None, "an empty band carried a pair");
+
+        // And the agreement the two reads have to have, taken off the verdict itself
+        // and not off the bound: the gate reads that same backwards pair as carrying
+        // no interval and answers the quiet form, so the `0 ms` a sentence carries is
+        // the gate's own no-span and not a span of another kind the two reads could
+        // have disagreed about.
+        match settle_verdict(&backwards, Duration::from_millis(SETTLE_SILENCE_MS * 2)) {
+            Some(Settle::Quiet { at_ms, .. }) => assert_eq!(
+                at_ms, 16620,
+                "the quiet form names the sample the band holds last, which on a \
+                 backwards band is the earlier stamp and not the later one"
+            ),
+            other => panic!(
+                "the backwards pair under a silent clock read {other:?} and not the \
+                 quiet form, so the gate took a pair whose stamps do not increase as an \
+                 interval and the sentence's `0 ms` is not its no-span"
+            ),
+        }
+    }
+
+    /// Both refusal sentences ask [`band_pair`] for the pair, and the indexed form
+    /// is gone from the production half.
+    ///
+    /// [`band_pair`] is pure and the test above drives it, but what has to be
+    /// witnessed is that the two production paths call it. [`approach_wall`] and
+    /// [`place_and_walk`] each need a region, two sessions and a pose circuit, no
+    /// test can call either, and the fault the first-pass review named sits in the
+    /// message and not in the gate: the sentence took the band's last entry by
+    /// index and subtracted the two stamps by hand while [`settle_verdict`] read
+    /// that same pair with a guard, in the round that wrote both. Such a message
+    /// compiles, passes every other test in this module, and panics inside the
+    /// refusal it is writing on a debug build or prints a wrapped span on a release
+    /// one. The counts are of the call in each function and of the absence of the
+    /// form over the whole production half, so a third deadline message cannot join
+    /// without the same read.
+    #[test]
+    fn the_two_refusal_sentences_read_the_pair_through_one_function() {
+        let source = include_str!("physics_course.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let half = squashed(production);
+        let approach = squashed(function_source(
+            production,
+            "async fn approach_wall(",
+            "world::teleport_to_looking_at(",
+        ));
+        let leg = squashed(function_source(
+            production,
+            "async fn place_and_walk(",
+            "for index in 0..steps",
+        ));
+        for (name, text) in [
+            ("approach_wall", approach.as_str()),
+            ("place_and_walk", leg.as_str()),
+        ] {
+            assert_eq!(
+                text.matches("band_pair(&band)").count(),
+                1,
+                "`{name}` asks for the band's pair {} times and not once, so the \
+                 sentence its deadline reports is not the pair the gate reads",
+                text.matches("band_pair(&band)").count()
+            );
+        }
+        // And the indexed form is gone, not only from the two messages: a third
+        // place reading a band's tail by index is a third read of the stamps, and
+        // the guard that had to justify that index would have to be argued there
+        // again.
+        assert_eq!(
+            half.matches("band[band.len()-1]").count(),
+            0,
+            "the production half indexes a band's last entry {} times, so its tail is \
+             read off an index and not off [`band_pair`]",
+            half.matches("band[band.len()-1]").count()
+        );
+        // The gate's own read is the one the sentences now agree with, and it is
+        // still a checked subtraction and not the `-` this removed.
+        let gate = squashed(function_source(
+            production,
+            "fn settle_verdict(",
+            "SETTLE_SILENCE_MS",
+        ));
+        assert_eq!(
+            gate.matches("last.0.checked_sub(previous.0)").count(),
+            1,
+            "`settle_verdict` guards the stamp subtraction {} times and not once, so \
+             the pair the sentence reports and the pair the verdict is taken on are \
+             no longer the same read",
+            gate.matches("last.0.checked_sub(previous.0)").count()
         );
     }
 
