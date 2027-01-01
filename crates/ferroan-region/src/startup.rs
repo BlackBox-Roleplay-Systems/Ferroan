@@ -1885,9 +1885,26 @@ async fn stage_workers(
         // full-queue refusal for a write nothing would perform.
         match frame.appearance_inbox() {
             Some(inbox) if !config.avatar_server_uri.is_empty() => {
+                // Q917: the inventory service resolves the outfit the job
+                // carries to the assets the items name. A region without its
+                // URI passes `None`, and the worker then writes the stored rows
+                // and none of what the viewer listed, which it logs.
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory =
+                    http.and_then(|http| InventoryClient::new(&config.inventory_server_uri, http));
                 appearance_save = Some(ferroan_region::appearance_save::spawn(
                     inbox,
                     config.avatar_server_uri.clone(),
+                    inventory,
+                    // Q917 FIX 4: the frame takes the resolutions the worker's
+                    // inventory lookups named, the way the pin's
+                    // `SetAppearanceAssets` writes them onto the presence it
+                    // resolves (AvatarFactoryModule.cs 921, 970).
+                    Arc::clone(frame),
                 ));
             }
             Some(_inbox) => {
