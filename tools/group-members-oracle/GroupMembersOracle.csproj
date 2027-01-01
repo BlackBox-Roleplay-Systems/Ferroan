@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.GroupMembersOracle</RootNamespace>
     <AssemblyName>GroupMembersOracle</AssemblyName>
-    <Description>Q762 (P5.24b): the (366)/(367) group members exchange on the pin's own client stack, and the GroupMemberData cap's LLSD-XML replies, recorded from the pinned code.</Description>
+    <Description>Q762 (P5.24b) and Q763 (P5.25): the (366)/(367) group members exchange, the (371)/(372) role data exchange and the (373)/(374) role members exchange on the pin's own client stack, and the GroupMemberData cap's LLSD-XML replies, recorded from the pinned code.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
