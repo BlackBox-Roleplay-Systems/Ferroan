@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Eight
+// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Nine
 // runs of one scene that can rez, each its own harness:
 //
 // - rez: a full-permission object item, the scene's own bypass answer (true
@@ -76,6 +76,24 @@
 //   recording holds `units 5` — the pin's own count of the copy — `added 1`, the
 //   rezzed root named with the bytes `GetRezReadySceneObjects` 1277 copies out of
 //   the item, and the item still in the prim.
+// - nan (Q450f): the same item at the position the prim stands on, but a
+//   rotation holding one NaN component. `RezChecked` tests the rotation first —
+//   `RezRotationIsNaN` at 6463, ahead of the null host at 6464, the 10 m rule at
+//   6466 and the lookup at 6472 all — and 6530-6535 shouts "Unable to create
+//   requested object. Position is invalid.", the position text for a rotation
+//   being the pin's own, and returns with no sleep. The recording holds `added
+//   0`, the item still in the prim, that text on DEBUG_CHANNEL and none of the
+//   three permission questions, which are all asked after 6463's return. The NaN
+//   is made at run time by `llSqrt(-1.0)`, the route the tree already uses for
+//   one: LSL source carries no literal for it (`Sets/PartCamera.cs` 122-131) and
+//   the pin's `(float)Math.Sqrt` answers a sign-set NaN for a negative argument,
+//   `0xffc00000` on x86-64, which the engine's own `ll_sqrt` matches
+//   (`executor.cpp` 3916-3926). What no section held before this one is the
+//   branch itself. `far` cannot show it — its item is 20 m out, so 6469 refuses
+//   whatever order the two checks run in — while here 6466's rule is satisfied at
+//   zero distance and 6472's lookup by a name the prim holds, so 6463 is the only
+//   gate that can refuse and a port that turned the NaN into a number would
+//   answer the success branch and reach `World.RezObject` at 6485.
 //
 // The scene that can rez is the first deliverable of the row, and the reason
 // this set exists is that the harness scene already answers it. Every path that
@@ -136,6 +154,12 @@ internal static partial class Program
             // the unit count the copy holds — and this source carries no
             // `object_rez` handler, so those two lines are the whole of the run.
             AppendScriptRez(sb, yengine, "pair", PairSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true, itemName: PairItemName);
+            // Q450f: the same call at the prim's own position, but a rotation
+            // holding one NaN component, which `RezChecked` tests at 6463 ahead
+            // of the distance rule and the lookup both. `said` stays two — the
+            // marker and the shout — and, as `far` holds, the run carries no
+            // `canrez`, `bypass` or `propagate` line.
+            AppendScriptRez(sb, yengine, "nan", RezNanSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true);
             return sb.ToString();
         }
 
@@ -147,11 +171,12 @@ internal static partial class Program
                 ("script-rez-far.lsl", FarSource),
                 ("script-rez-inner.lsl", RezScriptSource),
                 ("script-rez-pair.lsl", PairSource),
+                ("script-rez-nan.lsl", RezNanSource),
             };
     }
 
     // The object item every run of this helper stores, by name and id. The asset
-    // id is the helper's own for six of the eight (`TestHelpers.ParseTail(0x10)`,
+    // id is the helper's own for seven of the nine (`TestHelpers.ParseTail(0x10)`,
     // TaskInventoryHelpers.cs 204), fixed because each run stores one item in one
     // harness: `scripted` names its own below and `noasset` replaces it further
     // down still.
@@ -177,7 +202,7 @@ internal static partial class Program
     // section of any set stores under — the rule the tool's README names after
     // Q546's first generate run. The object asset gets its own id for the same
     // reason in the other direction: this section's stored document is not the
-    // other five's, and naming the same id for two documents is the sort of
+    // other eight's, and naming the same id for two documents is the sort of
     // thing a later section would inherit by accident. `00004511`-`00004513`
     // follow the Q450b and Q450c sets' `0000450b`-`00004510`
     // (`OnRez.cs` 136-137, `ObjectRez.cs` 162-171) without meeting them.
@@ -452,7 +477,7 @@ internal static partial class Program
 
     private static string Num(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-    // The five sources. Every one says a marker first, so the run's pump has a
+    // The six sources. Every one says a marker first, so the run's pump has a
     // line to wait for before the rez answers; the success runs say a second
     // line from `object_rez`, which is the pin's own proof that the rezzed root's
     // key reached the calling script (LSLSystemAPI.cs 6413-6420).
@@ -550,6 +575,48 @@ internal static partial class Program
                 }
                 llSay(0, "units " + (string)units);
                 llRezObject(result, <12.5, 40.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
+            }
+        }
+        """;
+
+    // Q450f: the rotation the pin refuses first. `RezChecked` opens with
+    // `RezRotationIsNaN(rot)` at 6463, ahead of the null host at 6464, the 10 m
+    // rule at 6466 and the lookup at 6472, and `RezRotationIsNaN` 6530-6535
+    // shouts "Unable to create requested object. Position is invalid." — the
+    // position text for a rotation being the pin's own and not a slip this row
+    // records — and returns with no sleep. The item is the one the prim holds and
+    // the position is `PrimAt` (`Program.cs` 46), so 6466's rule and 6472's
+    // lookup are both satisfied and the rotation is the only gate left that can
+    // refuse; `far` cannot show that, its item being 20 m out, and the two
+    // sections together say what neither says alone. The NaN is made at run time:
+    // LSL source carries no literal for one and the pin's compiler cannot be
+    // handed one for the infinities either (`Sets/PartCamera.cs` 122-131, TB309,
+    // `GenVisitor.cs` 87-95 at Pin10), so it is an expression the engine
+    // evaluates. `llSqrt` is the tree's own route to one — `lookat-om-nan.lsl`
+    // and `part-camera-non-finite.lsl` already carry it — because the pin's
+    // `(float)Math.Sqrt` answers a sign-set NaN for a negative argument,
+    // `0xffc00000` on x86-64, and the engine's `ll_sqrt` runs the same hardware
+    // and returns the same bits (`executor.cpp` 3916-3926, measured against the
+    // built pin's `LSLSystemAPI`, docs/found/Q335.md). The field is `RezNanSource`
+    // and not `NanSource` because every file under `Sets/` is one partial class,
+    // and `ListMatch.cs` 81 already claims that name for the division's NaN: the
+    // two declarations are one type with two definitions, CS0102 on this build
+    // 33 s into a `dotnet build` that had already compiled every OpenSim
+    // assembly, and the census in `xtask/src/oracle_sets.rs` refuses the shape as
+    // text without a .NET — measured by renaming it back and watching
+    // `every_shared_partial_project_names_no_member_the_compiler_refuses` redden
+    // with both files named.
+    private static readonly string RezNanSource = """
+        // Q450f: a rotation holding one NaN component. RezChecked 6463 tests the
+        // rotation before the 10 m rule at 6466 and the lookup at 6472, and
+        // RezRotationIsNaN 6530-6535 shouts the invalid-position text and
+        // returns with no sleep.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "start");
+                llRezObject("box", <12.5, 40.0, 23.0>, ZERO_VECTOR, <llSqrt(-1.0), 0.0, 0.0, 1.0>, 7);
             }
         }
         """;
