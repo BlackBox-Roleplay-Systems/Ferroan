@@ -420,6 +420,10 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         let mut answered: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut held: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut refused = false;
+        // Whether a refusal this pass took came from a worker whose thread is
+        // gone. One chunk's answer settles it either way — a disconnected channel
+        // stays disconnected — so this is an `or` and not a last write.
+        let mut gone = false;
         for (batch, batch_roots) in chunks {
             let count = batch.len();
             match physics.set_scene_prim_contact_events(batch) {
@@ -442,6 +446,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                     log::error!("ferroan-scene: physics contact subscriptions: {error}");
                     held.extend(batch_roots);
                     refused = true;
+                    gone |= worker_is_gone(&error);
                 }
             }
         }
@@ -463,6 +468,40 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             if !held.contains(root) && answered.contains(root) {
                 scene.physics_placed.insert(*root, prims.clone());
             }
+        }
+        // Q932 review FIX 3: keeping the old gate is half of a retry, and the
+        // other half is that anything looks at the root again. Both marks a pass
+        // lives on are spent by now — `refresh_contact_subscriptions` took the
+        // script thread's one-shot word and the loop above took the dirty roots
+        // — so an unmarked root is a root the frame never looks at again while
+        // the script's state stands still, and the subscription is lost for the
+        // life of the region however live the worker is. That is the review's
+        // measurement: the request queue full for the subscription pass, the
+        // queue drained, four ordinary frame handoffs, and the falling prim at
+        // 1.5000 m against a placement of 3 m with **zero** deliveries in 120
+        // heartbeats. The contact happened and nobody was told.
+        //
+        // Marking the held roots is the retry's drive, and it is the frame's own
+        // mark and not a second queue of pending gates, so no bound is added and
+        // no limit id goes with it: the roots a pass can name here are the roots
+        // it built gate groups for, which come off the placed set `physics.scene-bodies`
+        // caps on bodies, and the mark set is the store's own and every mark in it
+        // already names a root of the region. The next pass re-derives from the
+        // store and the script's live words rather than from anything this pass
+        // remembered, so a word that moved while the queue was full is carried, a
+        // word that moved back is not sent, and a root the region removed in
+        // between answers no prims and leaves nothing marked. The refusal being
+        // retried against is already counted, under `physics.request-queue`, by
+        // the post that took it.
+        //
+        // A gone worker is the one exception, and it is the record's own rule
+        // (`worker_is_gone`, which the placement sync's error arm reads for the
+        // claim retraction): the thread's channel is disconnected, no capacity
+        // comes back, and a re-mark would spend a frame and an error line per
+        // chunk for the life of the region to send a post that cannot land.
+        if !gone && !held.is_empty() {
+            let pending: Vec<u32> = held.into_iter().collect();
+            scene.objects.mark_subscription_refresh(&pending);
         }
     }
     if remove.is_empty() && place.is_empty() {

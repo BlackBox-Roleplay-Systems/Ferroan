@@ -12657,15 +12657,23 @@ impl StoredScene {
     /// Marks every root in `roots` for the sync's next pass, under the reason
     /// that passes no `applyDynamics` (Q932).
     ///
-    /// The one caller is the frame's contact-subscription refresh
-    /// (`frame/scene_contact_subscription.rs`), which marks the roots the worker
-    /// holds on the pass a running script's subscription word moved. The pin's
-    /// answer to that is `SceneObjectGroup.aggregateScriptEvents` walking
-    /// **every** part of the group when the root's masked events change
-    /// (`SceneObjectGroup.cs` 3118-3125 at Pin10) and each part re-reading its
-    /// own at `SceneObjectPart.cs` 5499, so the walk is the pin's and not
-    /// Ferroan's; what narrows it is that Ferroan's descriptor build cooks
-    /// nothing and the sync's own diff answers which gates moved.
+    /// Two callers, both the frame's contact-subscription leg, and both marking
+    /// the roots the worker holds. [`refresh_contact_subscriptions`]
+    /// (`frame/scene_contact_subscription.rs`) is the first: it marks them on the
+    /// pass a running script's subscription word moved. The pin's answer to that
+    /// is `SceneObjectGroup.aggregateScriptEvents` walking **every** part of the
+    /// group when the root's masked events change (`SceneObjectGroup.cs`
+    /// 3118-3125 at Pin10) and each part re-reading its own at
+    /// `SceneObjectPart.cs` 5499, so the walk is the pin's and not Ferroan's;
+    /// what narrows it is that Ferroan's descriptor build cooks nothing and the
+    /// sync's own diff answers which gates moved.
+    /// [`sync_prim_bodies`] (`frame/run.rs`) is the second, and it marks the same
+    /// roots for the same reason on the pass *after* a gate the worker did not
+    /// answer: that pass holds the record back at the gate the worker holds, and
+    /// holding it back is only half a retry, because the word that raised the
+    /// refresh and the marks the sync took are both spent by then and nothing
+    /// else would look at the root again while the script's state stands still
+    /// (Q932 review FIX 3).
     ///
     /// A root already marked keeps the reason it was marked unless that reason
     /// is [`PhysicsDirty::ApplyPhysics`], which
