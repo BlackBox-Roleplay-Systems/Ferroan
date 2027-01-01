@@ -15,7 +15,8 @@
 //! circuits are captured; the harness compares them with the C# capture.
 //!
 //! C# answers the owner's added item with an `UpdateCreateInventoryItem`
-//! (`Scene.Inventory.cs` 635). Ferroan holds that reply for P2.8d2
+//! (`InventoryAccessModule.cs` 635 at Pin10 `7dbaf74dd6` -- `Scene.Inventory.cs`
+//! has a 635 too, and it is `item.Folder = f.ID`). Ferroan holds that reply for P2.8d2
 //! (`crates/ferroan-scene/src/take.rs` 53), as the P2.5c1 record and the
 //! object-properties fixture did, so the trace does not compare it; the
 //! take oracle's `createUpdates` keeps the gap visible.

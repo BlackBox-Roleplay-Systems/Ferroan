@@ -2617,6 +2617,23 @@ pub const BOT_LOGIN_BODY: &str = "bot.login-body";
 pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
 pub const BOT_SEED_BODY: &str = "bot.seed-body";
 pub const BOT_EVENT_BODY: &str = "bot.event-body";
+/// The bytes of one HTTP reply the scenario's own readers accept: the folder
+/// listing behind the first hour's four fetch steps, the texture upload's
+/// completion poll, the texture walk's get, and the two-stage bake exchange.
+/// One id for all four, because the bound is one bound -- `BODY_LIMIT` at
+/// `tools/bot/src/scenario.rs` 66, which `bakes.rs` used to hold a second copy
+/// of -- and a readout that named the call site would say which of the four
+/// crossed it rather than how far past the limit the reply went.
+///
+/// The bound was already there and was already 8 MiB; what it did not do was
+/// stop the read. `Response::bytes()` buffers the whole body and the length was
+/// compared with the limit afterwards, so a region behind a proxy -- which sends
+/// no `Content-Length`, and a folder listing large enough to matter arrives one
+/// way or the other -- could put the reply in memory before the check ran. The
+/// read now goes through `crate::body::read_limited`, which checks a declared
+/// length first and then every chunk, so the limit bounds how much is held and
+/// not only which reply is accepted.
+pub const BOT_CAP_BODY: &str = "bot.cap-body";
 pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 /// The bytes of one Q922 first-hour expected-gap list, read back from
