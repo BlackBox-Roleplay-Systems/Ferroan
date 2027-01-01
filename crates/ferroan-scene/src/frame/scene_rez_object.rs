@@ -33,8 +33,10 @@
 //! [`crate::script_rez::ScriptRezAnswer`] are the pin's own, and they are the
 //! whole of what crosses back: `sleep_ms` as [`LaneOutcome::delay_ms`], which
 //! is `ScriptSleep(100)` at 6476 on a missing item and at 6496 on a success and
-//! nothing on the four refusals between them, and nothing at all for the
-//! refusal's text. The pin's `ShoutError` (658-662) reaches
+//! nothing on the other four of `RezChecked`'s six branches — the NaN rotation
+//! at 6463, the distance at 6466-6469, the not-an-object at 6479-6483 and the
+//! world's own refusal at 6485-6494 — and nothing at all for the refusal's
+//! text. The pin's `ShoutError` (658-662) reaches
 //! `HostSimChat` (670-683), which is `Scene.SimChat` from the body's own
 //! thread, and the frame owns the scene (D39), so the frame speaks it at the
 //! point of refusal — before the reply, in the pin's order — and the lane's
@@ -232,7 +234,12 @@ fn vector_arg(args: &[LaneArg], name: &str, index: usize) -> Result<[f32; 3], La
 /// crosses as its bit pattern, which is what
 /// [`crate::script_rez::Refusal::InvalidRotation`] needs of it: a port that
 /// turned the NaN into a number would answer the success branch and rez the
-/// object the pin refuses at 6463.
+/// object the pin refuses at 6463. The recording's `nan` section and
+/// `the_nan_rotation_rez_says_what_the_recording_says_places_nothing_and_pauses_nothing`
+/// in `crate::frame::tests::rez_lane_replay` are that branch's witness end to
+/// end; the two gates behind it are witnessed separately, at
+/// [`crate::script_rez::Refusal::InvalidRotation`]'s own unit test and at
+/// `a_nan_rotation_component_crosses_as_its_bits` in `ferroan_scripting::lane`.
 fn rotation_arg(args: &[LaneArg], name: &str, index: usize) -> Result<[f32; 4], LaneFault> {
     match args.get(index) {
         Some(LaneArg::Rotation(components)) => Ok(*components),
