@@ -194,8 +194,34 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             .physics_placed
             .get(&root)
             .is_some_and(|old| old.iter().any(|prim| prim.local == root));
+        // Q932 review FIX 5: this root's parts whose gate the worker **may**
+        // have taken while an earlier pass's confirmation read was refused,
+        // each carrying the gate the descriptor asks for **now**. That read
+        // runs after the setter has been over every entry, so a refused one
+        // confirms none of the writes that landed and the record keeps the gate
+        // the worker was placed with for every part of the batch. The record is
+        // then wrong in a way the diff below cannot see: a script whose word
+        // returns to its previous value puts the descriptor back at the gate the
+        // record holds, the equality test skips the root, and the part the
+        // worker moved is never sent again. Those parts join the group anyway —
+        // Pin10 reapplies the subscription to **every** part when the root's
+        // masked events change (`SceneObjectGroup.cs` 3117-3125 over
+        // `SceneObjectPart.cs` 5439), subtracting the handler before it adds it
+        // and skipping nothing for standing at the value asked for, so a retry
+        // sends a part whether or not its gate moved. The set is empty on every
+        // pass but the ones after a refused read and the scan is over this
+        // root's parts alone, so the common frame costs one `is_empty`.
+        let uncertain: Vec<(u32, bool)> = if scene.physics_gate_uncertain.is_empty() {
+            Vec::new()
+        } else {
+            prims
+                .iter()
+                .filter(|prim| scene.physics_gate_uncertain.contains(&prim.local))
+                .map(|prim| (prim.local, prim.wants_contact_events))
+                .collect()
+        };
         if let Some(old) = scene.physics_placed.remove(&root) {
-            if old == prims {
+            if old == prims && uncertain.is_empty() {
                 scene.physics_placed.insert(root, old);
                 continue;
             }
@@ -230,11 +256,32 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 })
                 .collect();
             let gates: Vec<(u32, bool)> = if same_parts {
-                old.iter()
+                let moved = old
+                    .iter()
                     .zip(&prims)
                     .filter(|(was, now)| was.wants_contact_events != now.wants_contact_events)
                     .map(|(_, now)| (now.local, now.wants_contact_events))
-                    .collect()
+                    .collect::<Vec<_>>();
+                if uncertain.is_empty() {
+                    moved
+                } else {
+                    // FIX 5: appended and not merged, so a part whose gate moved
+                    // is sent once with the gate it moved to and an uncertain
+                    // part whose gate stands is sent with the one it stands at.
+                    // The set is the membership test and not a scan of `moved`,
+                    // for the reason `in_chunk` below gives: a linkset longer
+                    // than the bound has parts in both kinds at once, and a scan
+                    // per part is quadratic in the region's part cap.
+                    let mut gates = moved;
+                    let mut sent: std::collections::BTreeSet<u32> =
+                        gates.iter().map(|(local, _)| *local).collect();
+                    for (local, wants) in uncertain {
+                        if sent.insert(local) {
+                            gates.push((local, wants));
+                        }
+                    }
+                    gates
+                }
             } else {
                 Vec::new()
             };
@@ -306,6 +353,16 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 continue;
             }
             remove.extend(old.iter().map(|prim| prim.local));
+            // FIX 5: the root falls through to the remove-and-place below and
+            // the recreate hands the worker the descriptor's gate for every part
+            // it places, so nothing this root had left uncertain survives it.
+            // `old` and `prims` are not the same parts here — that is why the
+            // root fell through — so both lists go, which is also what keeps the
+            // set bounded by the record: a local leaves with the entry that
+            // names it.
+            for prim in old.iter().chain(&prims) {
+                scene.physics_gate_uncertain.remove(&prim.local);
+            }
         }
         if !prims.is_empty() {
             scene.physics_placed.insert(root, prims.clone());
@@ -495,7 +552,14 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 //
                 // A read the worker refuses vouches nothing from the chunk, as an
                 // `Err` below does: the record keeps the gate the worker was
-                // placed with and the retry mark drives it again.
+                // placed with and the retry mark drives it again. FIX 4's half of
+                // the answer, and not the whole of it, which is what FIX 5 adds:
+                // a record keeping the old gate drives a retry only while the
+                // descriptor still differs from it, and a script whose word comes
+                // back to its previous value puts the two back together. So the
+                // refused read leaves every local of the chunk in
+                // `Scene::physics_gate_uncertain`, and the loop above sends those
+                // parts whatever gate stands for them.
                 Ok(found) => {
                     applied += found;
                     held.extend(batch_roots);
@@ -504,12 +568,37 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                     match physics.scene_prim_states(&locals) {
                         Ok(states) => {
                             for ((local, wants), state) in batch.iter().zip(&states) {
-                                let held_here = state.is_some()
-                                    || physics
-                                        .set_scene_prim_contact_events(vec![(*local, *wants)])
-                                        .is_ok_and(|found| found == 1);
-                                if held_here {
+                                if state.is_some() {
                                     vouched.insert(*local);
+                                    continue;
+                                }
+                                // The readout answers nothing for this one, which
+                                // leaves the probe as the only answer on whether
+                                // the setter wrote it.
+                                match physics
+                                    .set_scene_prim_contact_events(vec![(*local, *wants)])
+                                {
+                                    Ok(1) => {
+                                        vouched.insert(*local);
+                                    }
+                                    // The scene holds the local neither as a part
+                                    // nor as a welded child, so the setter wrote
+                                    // nothing for it and no write of it is left
+                                    // to confirm. FIX 5 drops it from the
+                                    // uncertain set if an earlier pass left it
+                                    // there, which is what keeps a phantom out of
+                                    // the set for good rather than resending it
+                                    // for the life of the region.
+                                    Ok(_) => {
+                                        scene.physics_gate_uncertain.remove(local);
+                                    }
+                                    // The probe is refused, and that is the
+                                    // read's own refusal one entry later: the
+                                    // setter ran over this one too, the write may
+                                    // have landed, and nothing says it did.
+                                    Err(_) => {
+                                        scene.physics_gate_uncertain.insert(*local);
+                                    }
                                 }
                             }
                         }
@@ -518,6 +607,15 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                                 "ferroan-scene: physics contact subscriptions: which parts the \
                                  worker holds: {error}"
                             );
+                            // Q932 review FIX 5: this read is the only place that
+                            // says which of the batch's entries the setter wrote,
+                            // and a refused one says nothing at all — the record
+                            // below keeps the gate the worker was placed with for
+                            // every part of it, some of which the worker has in
+                            // fact taken. So every local of the batch stays
+                            // uncertain until the worker confirms a write for it,
+                            // and the retry mark below drives exactly that.
+                            scene.physics_gate_uncertain.extend(locals.iter().copied());
                         }
                     }
                 }
@@ -538,6 +636,17 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 "ferroan-scene: {applied} of {wanted} prims changed their contact subscription \
                  in place; the rest keep the gate the physics scene placed them with"
             );
+        }
+        // Q932 review FIX 5: a part the worker confirmed in this pass leaves the
+        // uncertain set, which is the half of the review's rule that ends the
+        // retry — the record now says what the worker holds, so the next pass's
+        // diff finds the move the part owes and nothing is sent again for a
+        // confirmation the worker already gave. Guarded on the set being
+        // non-empty because it is empty on every pass but the ones after a
+        // refused read, and `vouched` holds the whole placed set on the ordinary
+        // one, which a `retain` would walk for nothing.
+        if !scene.physics_gate_uncertain.is_empty() {
+            scene.physics_gate_uncertain.retain(|local| !vouched.contains(local));
         }
         // A gate is recorded as applied where the worker answered for **that
         // part**, and keeps the gate the worker was placed with where it did

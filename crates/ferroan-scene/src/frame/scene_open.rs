@@ -654,6 +654,7 @@ impl TerrainFrame {
             sit_waiting: Vec::new(),
             physics_sit_gate: false,
             physics_placed: HashMap::new(),
+            physics_gate_uncertain: std::collections::BTreeSet::new(),
             held_bodies: Vec::new(),
             #[cfg(test)]
             pending_rays: 0,

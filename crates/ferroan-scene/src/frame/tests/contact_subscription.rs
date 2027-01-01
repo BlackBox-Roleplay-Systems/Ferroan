@@ -2471,3 +2471,517 @@ fn a_gate_applied_for_part_of_a_root_is_resent_when_the_word_comes_back() {
         seen = deliveries.iter().any(|delivery| delivery.prim == struck);
     }
 }
+
+// How many times the refused-read rig below runs before the case gives up on the
+// refusal it needs. The refusal is a race between the filler thread's next post
+// and the frame's wake on the batch's answer, and the filler takes it a little
+// under two runs in three on an idle machine, so twelve attempts leave the case
+// failing on its own bound rather than on the race about one run in sixty
+// thousand.
+const CS_RIG_ATTEMPTS: usize = 12;
+
+/// A confirmation read the request queue refuses leaves the gate the worker
+/// **may** have taken in the batch the read ran over, and the part whose write
+/// landed is sent again when the script's word comes back.
+///
+/// Q932 review FIX 5, over the rig beside this one and with the review's own
+/// measure of it: the queue filled "between the short batch and its confirmation
+/// read", "the worker applied one of two writes and the read returned
+/// `Refused(Full)`. I drained the queue and restored the handler. After four
+/// ordinary handoffs the frame reported the struck prim subscribed. The falling
+/// prim landed on it, and the worker reported zero deliveries over 120
+/// heartbeats."
+///
+/// **Why a refused read is worse than a refused batch.** FIX 4 made the record
+/// answer per part, and the read is what tells it which parts those were:
+/// `scene_prim_states` answers a local the scene does not hold with `None`, and
+/// a local it answers `Some` for is one the setter wrote. A refused read answers
+/// nothing, so the blend at the end of the pass writes the gate the worker was
+/// **placed** with for every part of the batch — the struck part's included,
+/// though the worker took its write. That is the record FIX 3 and FIX 4 each
+/// corrected, and it is wrong in the one way the next pass's diff cannot see: a
+/// script whose word returns to its previous value puts the descriptor back at
+/// the gate the record holds, the equality test at the top of `sync_prim_bodies`
+/// finds the two the same and skips the root, and the part the worker moved is
+/// never sent again. `JoltScene.IsSubscribedPrim` (`JoltScene.cs` 3428-3429 at
+/// Pin9 `41f18f983b`) asks the struck part's own `SubscribedEvents()`
+/// (`JoltPrim.cs` 2296), and the tracker adds a collider only for a side that
+/// resolves to a subscribed prim (`collision.rs` 396-401), so the worker reports
+/// no delivery for a contact it did see. The pin has no such test:
+/// `SceneObjectGroup.aggregateScriptEvents` (3117-3125 at Pin10 `7dbaf74dd6`)
+/// walks **every** part when the root's masked events change and
+/// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5414-5447) re-derives and
+/// re-applies each one, subtracting the handler before it adds it and skipping
+/// nothing for standing at the value asked for (5439).
+///
+/// **The fix keeps the uncertainty and the retry spends it.** A refused read
+/// leaves every local of the batch in `Scene::physics_gate_uncertain`, and a root
+/// with an uncertain part joins the diff whether or not its descriptors differ,
+/// carrying the gate the descriptor asks for **now**. A local leaves the set when
+/// the worker confirms the write and when its root is re-placed, since the
+/// recreate hands the worker the descriptor's gate. The set is bounded by the
+/// placed record for the reason FIX 3's mark gives, adds no bound of its own, and
+/// no limit id goes with it.
+///
+/// **How the rig refuses one read and no other post.** The batch's post and the
+/// read's are twenty lines apart inside one call, and `Physics::with_scene`
+/// **blocks** between them, so the queue has to be brought to the bound by a
+/// thread while the call waits. The worker is parked across the whole stage, the
+/// filler takes the queue to `REQUEST_QUEUE - 1` and then opens the hold, and
+/// from there it spins on the refusals: a post that did not reach the worker
+/// answers on its receiver at once and holds no record, so a spin costs nothing
+/// but the attempts.
+///
+/// **The fill stops one short of the bound, and that is the whole rig.** The
+/// batch has to be posted **and answered** for the short arm to run at all, so a
+/// queue already at the bound when the batch posts refuses it whole: no setter
+/// runs, no gate moves, the read is never reached, and the record keeps the gate
+/// the batch was placed with for a reason that has nothing to do with a refused
+/// read. One slot short leaves the batch's post somewhere to go. The spin is what
+/// refuses the read — the batch's take leaves the queue one short again, and the
+/// filler is mid-loop for that slot while this thread is a couple of microseconds
+/// from waking on the answer.
+///
+/// **Which is why the rig runs up to `CS_RIG_ATTEMPTS` times.** The two are that
+/// close and the filler wins a little under two runs in three. The verdict is the
+/// record's own reading and not an assertion that reddens: the struck part at the
+/// gate it was **placed** with and the part the worker does not hold at the gate
+/// the script last published for it is a refused read, and the struck part at
+/// `false` — the gate the script asked for, vouched from a read that answered —
+/// is the accepted case the rig beside this one witnesses. A lost race runs the
+/// rig again; a rig that never refuses runs out of attempts and fails naming both
+/// readings.
+///
+/// **The filler holds a `PhysicsHandle` and not a `&Physics`.** `Physics` is
+/// `Send` and not `Sync`, because it carries the delivery receiver, so two
+/// threads each holding a `&Physics` would want `Physics: Sync`. The handle is
+/// the request side alone and posts to the same queue against the same bound.
+///
+/// **The delivery is the review's measure and not a restatement of it.** No gate
+/// field is readable from the worker — `SceneCounts`, `SceneBodyState` and
+/// `PrimBodyState` carry none — so the worker's own subscription is observable
+/// only through a contact it reports, and the falling prim is the only witness
+/// there is.
+#[test]
+fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
+    // The rig below drives a race that is not this test's to win. The batch's
+    // post and the read's are twenty lines apart inside one call, and between
+    // them the worker answers the batch and this thread wakes on the answer, so
+    // the filler's next post and the read's post are a couple of microseconds
+    // apart and which lands first is the machine's. The rig therefore runs until
+    // the read is refused, `CS_RIG_ATTEMPTS` times at most, and each attempt
+    // takes a fresh worker and a fresh script thread: the attempt that answers
+    // leaves the record vouched, the gate standing where the script asked for it,
+    // and both words where the rig's middle stage put them.
+    //
+    // The bound is the rig's own health check and not a tolerance. A run in which
+    // the read answered every time fails on it rather than witnessing the
+    // accepted read the rig above witnesses, and the failure names both readings.
+    //
+    // The script thread comes out of the loop with the rest, and that is load
+    // bearing rather than tidiness. `ScriptThread`'s drop submits `Command::Stop`,
+    // and the thread runs `SharedRuntime::clear` on its way out, which drops every
+    // mark and with it every published word. A thread dropped when the loop ends
+    // takes the struck part's word with it, so the word the stages below restore
+    // publishes against a mark that no longer stands, the derivation reads zero,
+    // and the case measures a script that stopped rather than one whose word came
+    // back. The leading underscore is the point: nothing reads the binding, the
+    // binding is what keeps the thread alive. The stages inside the loop run
+    // against the attempt's own thread either way, since each attempt makes a
+    // fresh pair and the previous one goes at the end of its iteration.
+    let mut attempt = 0usize;
+    let (mut scene, physics, _thread, runtime, struck, dropper, struck_item) = loop {
+        attempt += 1;
+        let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+        let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+        let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+        physics
+            .set_scene_terrain(&cells)
+            .expect("the terrain is laid");
+
+        let thread = ScriptThread::start().expect("the script thread starts");
+        let runtime = thread.shared_runtime();
+        let struck_item = cs_item(CS_STUCK_UUID);
+        let unheld_item = cs_item(CS_UNHELD_UUID);
+        // The dropper carries no item, as the rig beside this one gives it: a part
+        // with a script and no published word stands at the same zero mask as one
+        // with no script, and giving it none at all takes away the one way its gate
+        // could move while the case below moves the other two.
+        let mut scene = object_scene(
+            vec![
+                cs_weld(&[CS_DROPPED_UUID], CS_FALL_AT, true, &[None]),
+                cs_weld(&[CS_STUCK_UUID], CS_STUCK_AT, false, &[Some(struck_item)]),
+                cs_weld(&[CS_UNHELD_UUID], CS_UNHELD_AT, false, &[Some(unheld_item)]),
+            ],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        scene.script_runtime = Some(Arc::clone(&runtime));
+        let local = |uuid: u128| {
+            scene
+                .objects
+                .local_id_of_uuid(Uuid::from_u128(uuid))
+                .unwrap_or_else(|| panic!("the store holds no part for {uuid:#x}"))
+        };
+        let struck = local(CS_STUCK_UUID);
+        let unheld = local(CS_UNHELD_UUID);
+        let dropper = local(CS_DROPPED_UUID);
+
+        // ── The struck part, placed and subscribed ───────────────────────────────
+        assert!(
+            scene.physics_placed.is_empty(),
+            "a hand-built scene arrives with its roots already marked for the sync, so this \
+         stage places the whole region and the rig measures a body table it never meant \
+         to fill"
+        );
+        assert!(
+            scene
+                .objects
+                .set_text(struck, Some("Struck".to_owned()), None),
+            "the edit that marks the struck part for the sync"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(
+            physics
+                .scene_prim_state(struck)
+                .expect("the read")
+                .is_some(),
+            "the struck part is not in the worker's scene, so the gate below has no body to \
+         move and no actor for the contact to be gated on"
+        );
+        assert!(
+            !cs_gate(&scene, struck),
+            "a soundless part is subscribed by the store's `hassound` alone, whose first \
+         conjunct is `collision_sound_type >= 0`, so the pass below has nothing to move"
+        );
+
+        // The word rises and the gate is answered whole: one entry, one chunk, and
+        // the record and the worker both stand at the gate the script asked for. This
+        // is the gate the refused read below has to leave the record standing at.
+        runtime.mark(SessionId::Item(struck_item), 0);
+        runtime.publish_subscription(
+            SessionId::Item(struck_item),
+            cs_bit(ObjectEvent::CollisionStart),
+        );
+        hand_to_physics(&physics, &mut scene);
+        assert!(
+            cs_gate(&scene, struck),
+            "the struck part's word did not reach the worker on an ordinary pass, so the \
+         unsubscribe below has nothing to take away"
+        );
+
+        // ── Park the worker and fill its request queue ───────────────────────────
+        // The same hold and the same fill the two rigs above use, and for the same
+        // reason: the queue is what refuses the placement below, and a fill that
+        // dispatched at a real part would move the bodies the delivery at the end
+        // reads.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        physics
+            .hold_worker(entered_tx, release_rx)
+            .expect("the parked heartbeat reaches the worker");
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker is inside the held heartbeat");
+        let mut waiting = Vec::with_capacity(REQUEST_QUEUE);
+        for _ in 0..REQUEST_QUEUE {
+            waiting.push(physics.sit_ray_post(
+                CS_SIT_LOCAL,
+                CS_FALL_AT,
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+            ));
+        }
+        let queued = waiting.len();
+        let probe =
+            physics.sit_ray_post(CS_SIT_LOCAL, CS_FALL_AT, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]);
+        assert!(
+            matches!(probe.try_recv(), Ok(Err(Refusal::Full))),
+            "the request queue took all {queued} posts and the one past them was not refused, \
+         so the placement below is answered and this case witnesses a claim the worker \
+         does hold"
+        );
+
+        // ── A placement the live worker refuses, and the claim that stays ────────
+        assert!(
+            scene
+                .objects
+                .set_text(unheld, Some("Unheld".to_owned()), None),
+            "the edit that marks the part for the sync the full queue refuses"
+        );
+        hand_to_physics(&physics, &mut scene);
+
+        // The hold opens and the queue drains. Every answer is a job the worker took,
+        // so an empty queue here is the capacity the pass below is answered against.
+        release_tx.send(()).expect("the hold opens");
+        let mut pending = queued;
+        let drained = Instant::now() + Duration::from_secs(30);
+        while pending > 0 {
+            for receiver in &mut waiting {
+                if receiver.try_recv().is_ok() {
+                    pending -= 1;
+                }
+            }
+            assert!(
+                Instant::now() < drained,
+                "{pending} of the {queued} queued sit rays were never answered once the hold \
+             opened, so the worker is not serving the request queue again and the pass \
+             below would be refused for a reason this case does not name"
+            );
+            if pending > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // The claim stayed and the body never came: the record names a part the
+        // worker does not hold, which is the entry that answers none below and makes
+        // the batch short.
+        assert!(
+            scene.physics_placed.contains_key(&unheld),
+            "the refused placement took the claim back, so no entry below names a local the \
+         scene does not hold and the chunk is answered whole"
+        );
+        assert!(
+            physics
+                .scene_prim_state(unheld)
+                .expect("the read")
+                .is_none(),
+            "the worker holds a body for the part the refused placement claimed, so the \
+         chunk below is answered whole and this case witnesses nothing"
+        );
+
+        // ── The two words move, and the queue is filled under the pass ───────────
+        runtime.publish_subscription(SessionId::Item(struck_item), 0);
+        runtime.mark(SessionId::Item(unheld_item), 0);
+        runtime.publish_subscription(
+            SessionId::Item(unheld_item),
+            cs_bit(ObjectEvent::CollisionStart),
+        );
+
+        // The second park, and the reason is the queue's: the pass below posts its
+        // batch and blocks on the answer, so the fill that refuses the read has to
+        // land while a thread is waiting, and a worker that is serving cannot be
+        // made to refuse anything. The queue is empty going in — every ray above was
+        // answered, and the placement pass the refused `set_text` ran had its own
+        // posts refused by the full queue and so never entered it.
+        let (entered2_tx, entered2_rx) = mpsc::channel();
+        let (release2_tx, release2_rx) = mpsc::channel();
+        physics
+            .hold_worker(entered2_tx, release2_rx)
+            .expect("the parked heartbeat reaches the worker");
+        entered2_rx
+            .recv_timeout(CS_WAIT)
+            .expect("the worker is inside the held heartbeat");
+
+        // The shareable handle, because the fill is a thread of its own and the pass
+        // below runs on this one: `Physics` is `Send` and not `Sync`, so two
+        // `&Physics` on two threads would want `Physics: Sync`, and the handle is
+        // the request side alone.
+        let handle = physics.handle();
+        let stop = AtomicBool::new(false);
+        let stop_flag = &stop;
+        let mut waiting = std::thread::scope(|scope| {
+            // The filler. It fills the queue to one slot short of the bound, opens
+            // the hold, and then spins on the refusals: a post that did not reach the
+            // worker answers on its receiver at once and holds no record, so a spin
+            // costs nothing but the attempts, and every slot the worker frees is
+            // offered again before the read can be posted into it.
+            //
+            // The order of the three is the whole rig. The fill comes first and
+            // stops one short of the bound, so the batch below posts into the last
+            // slot and is **accepted** — a queue already at the bound refuses the
+            // batch whole, no setter runs and the read is never reached. The hold
+            // opens after the fill, so the batch meets a queue with room and the
+            // worker meets one that is about to be full. The spin is what refuses the
+            // read: the batch's post and the read's are twenty lines apart inside one
+            // call, `Physics::with_scene` blocks between them, and the queue has to
+            // hold the bound by the time the worker answers the batch. It does,
+            // because the fill's own posts keep the queue at the bound while the
+            // worker serves it, and the batch's take leaves one slot free for the
+            // filler's next post to take — a post the filler is mid-loop for, and
+            // this thread is several microseconds away from waking on the answer.
+            //
+            // The rays are the fill because a sit ray is a request-queue post that
+            // answers on its own receiver, and `CS_SIT_LOCAL` is a local the scene
+            // holds no body for, so the worker answers a miss and moves no body the
+            // delivery at the end reads.
+            let filler = scope.spawn(move || {
+                let mut waiting = Vec::new();
+                let mut filled = 0usize;
+                let mut opened = false;
+                while !stop_flag.load(Ordering::Acquire) {
+                    let receiver = handle.sit_ray_post(
+                        CS_SIT_LOCAL,
+                        CS_FALL_AT,
+                        [0.0, 0.0, 1.0],
+                        [0.0, 0.0, 0.0],
+                    );
+                    if matches!(receiver.try_recv(), Ok(Err(_))) {
+                        continue;
+                    }
+                    waiting.push(receiver);
+                    filled += 1;
+                    if !opened && filled == REQUEST_QUEUE - 1 {
+                        opened = true;
+                        let _ = release2_tx.send(());
+                    }
+                }
+                waiting
+            });
+            // The pass, on this thread: it posts the batch, blocks inside
+            // `Physics::with_scene` on the answer, and posts the read.
+            hand_to_physics(&physics, &mut scene);
+            stop.store(true, Ordering::Release);
+            filler.join().expect("the filler thread")
+        });
+        let total = waiting.len();
+        assert!(
+            total >= REQUEST_QUEUE - 1,
+            "the filler took only {total} posts, so the queue was never at the bound when \
+         the pass below ran and the read was not refused for the reason this case names"
+        );
+        // The queue has to be empty again before the four handoffs below, or their
+        // batches are refused for a reason this case does not name. The answers come
+        // in the order the posts went in, so the scan runs forward from a cursor and
+        // not from the front every time.
+        let mut pending = total;
+        let mut cursor = 0usize;
+        let drained = Instant::now() + Duration::from_secs(30);
+        while pending > 0 {
+            for receiver in &mut waiting[cursor..] {
+                if receiver.try_recv().is_ok() {
+                    cursor += 1;
+                    pending -= 1;
+                } else {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < drained,
+                "{pending} of the {total} sit rays the filler queued were never answered once \
+             the pass finished, so the worker is not serving the request queue again and \
+             the four handoffs below would be refused for a reason this case does not name"
+            );
+            if pending > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // ── The record the refused read left, and the attempt's verdict ──────────
+        // The struck part's entry was applied — the setter ran over it and the worker
+        // holds its body — and the read that would have said so was refused, so the
+        // blend wrote the gate the part was placed with and nothing else moved. The
+        // two readings together are what the attempt witnessed: the struck part is at
+        // the gate it was **placed** with, and the part the worker does not hold is at
+        // the gate the script last published for it. A read that answered vouches the
+        // struck part and the record takes the gate the script asked for — `false`
+        // here, which is the accepted case the rig above asserts — and the rig runs
+        // again. The unheld part is the other half of the witness: a record written
+        // with a gate nobody took would mean the refused read confirmed a write for a
+        // local the scene does not hold, which no arm of the setter does.
+        if cs_gate(&scene, struck) && !cs_gate(&scene, unheld) {
+            break (
+                scene,
+                physics,
+                thread,
+                runtime,
+                struck,
+                dropper,
+                struck_item,
+            );
+        }
+        assert!(
+            attempt < CS_RIG_ATTEMPTS,
+            "the rig ran {CS_RIG_ATTEMPTS} times and the confirmation read answered every \
+         time, so no attempt refused it and this case witnessed the accepted read the rig \
+         above witnesses instead: the filler's post never landed between the batch's \
+         answer and the read's post. The record reads the struck part at {} and the part \
+         the worker does not hold at {}",
+            cs_gate(&scene, struck),
+            cs_gate(&scene, unheld),
+        );
+    };
+
+    // ── The word comes back ──────────────────────────────────────────────────
+    // The script's word moves back to the mask it stood at before the rig, which
+    // is the review's own case: the record holds the gate the part was **placed**
+    // with, the descriptor is built to the same gate, and the equality test at the
+    // top of `sync_prim_bodies` compares the two and finds them the same. What
+    // carries the part is then not the diff but the uncertainty the refused read
+    // left, and this assertion is the readout of whether it did: the record has to
+    // come back to the gate the worker holds, which on the fixed tree is the gate
+    // the script asks for and on the unfixed one is the gate the worker was told
+    // to take and never confirmed.
+    runtime.publish_subscription(
+        SessionId::Item(struck_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    // Four ordinary frame handoffs, as the review's own count.
+    for _ in 0..4 {
+        hand_to_physics(&physics, &mut scene);
+    }
+    assert!(
+        cs_gate(&scene, struck),
+        "the restored word did not reach the record on an ordinary handoff, so the \
+         attempt below measures a rig that reported nothing at all"
+    );
+
+    // ── The dropper falls on the struck part, and the struck part is told ────
+    assert!(
+        scene
+            .objects
+            .set_text(dropper, Some("Dropper".to_owned()), None),
+        "the edit that marks the dropper for the sync"
+    );
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        physics
+            .scene_prim_state(dropper)
+            .expect("the read")
+            .is_some(),
+        "the dropper is not in the worker's scene, so the contact below never happens \
+         and the case would pass on a rig that reported nothing at all"
+    );
+
+    let struck_z = || {
+        physics
+            .scene_prim_state(struck)
+            .expect("the prim readout")
+            .map(|state| state.position[2])
+    };
+    let dropper_z = || {
+        physics
+            .scene_prim_state(dropper)
+            .expect("the prim readout")
+            .map(|state| state.position[2])
+    };
+    let mut deliveries = Vec::new();
+    let mut seen = false;
+    let mut reported = 0usize;
+    let deadline = Instant::now() + CS_WAIT;
+    let mut beats = 0u32;
+    while !seen {
+        assert!(
+            Instant::now() < deadline && beats < CS_CHUNK_BEATS,
+            "the struck part was told of nothing in {beats} heartbeats of \
+             {CS_CHUNK_STEP:.3} s and the worker reported {reported} deliveries in all, \
+             none of them against it, with the dropper at {} m and the struck part at {} \
+             m: the refused confirmation read left the record at the gate the part was \
+             placed with, the word came back to that same gate, and the diff skipped the \
+             root against a record the worker had already moved past",
+            dropper_z()
+                .map(|z| format!("{z:.4}"))
+                .unwrap_or_else(|| "gone".to_owned()),
+            struck_z()
+                .map(|z| format!("{z:.4}"))
+                .unwrap_or_else(|| "gone".to_owned()),
+        );
+        physics
+            .heartbeat(CS_CHUNK_STEP)
+            .expect("the worker takes the heartbeat");
+        beats += 1;
+        deliveries.clear();
+        physics.collision_deliveries(&mut deliveries);
+        reported += deliveries.len();
+        seen = deliveries.iter().any(|delivery| delivery.prim == struck);
+    }
+}

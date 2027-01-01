@@ -1101,6 +1101,36 @@ pub(super) struct Scene {
     /// gave keeps the batch's claims — the worker may still hold those
     /// bodies — until the next correction.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
+    /// Q932 review FIX 5: of the parts [`Self::physics_placed`] names, the
+    /// locals whose contact-event gate the worker **may** have taken and the
+    /// frame has not since confirmed either way. A short batch answers a count
+    /// and not a list, so `run.rs`'s sync asks the worker which locals it holds
+    /// ([`Physics::scene_prim_states`] through the seam); the setter has already
+    /// run over every entry by then, so a read that post is refused confirms
+    /// **none** of the writes that landed and the record keeps the gate the
+    /// worker was placed with for every part of the batch. That record is wrong
+    /// in a way the next pass's diff cannot see: a script whose word returns to
+    /// its previous value puts the descriptor back at the gate the record holds,
+    /// the equality test at the top of that loop skips the root, and the part
+    /// the worker moved is never sent again — and
+    /// `JoltScene.IsSubscribedPrim` (`JoltScene.cs` 3428-3429 at Pin9
+    /// `41f18f983b`) asks the struck part's own `SubscribedEvents()`
+    /// (`JoltPrim.cs` 2296), so the worker reports no delivery for a contact it
+    /// did see. Pin10 has no such test: `SceneObjectGroup.aggregateScriptEvents`
+    /// (3117-3125) walks **every** part when the root's masked events change and
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5414-5447) re-derives
+    /// and re-applies each one, subtracting the handler before it adds it, with
+    /// no skip for standing at the value asked for (5439) — so a retry has to
+    /// send a part whose gate stands where the record says it does.
+    ///
+    /// A local leaves the set when the worker confirms the write (a chunk
+    /// answered whole, or a per-part probe answering `1`) and when its root is
+    /// re-placed, because the recreate hands the worker the descriptor's gate.
+    /// Bounded by the placed set for the reason and under the id [`Self::physics_placed`]
+    /// gives: every local in here is a local of a root the record holds, and the
+    /// record is what `physics.scene-bodies` caps on bodies. It adds no bound of
+    /// its own and no limit id goes with it.
+    pub(super) physics_gate_uncertain: std::collections::BTreeSet<u32>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
