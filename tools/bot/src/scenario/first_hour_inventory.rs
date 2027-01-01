@@ -122,7 +122,10 @@
 //! Ferroan's, cited above; the *recording* of it is the third C# leg, which
 //! PASSed `create-folder` on "a folder called first hour 967 folder under its
 //! parent" once the type was corrected, and which can only have come out of
-//! `categories`, since [`Folder::folders`] is filled from nowhere else.
+//! `categories`, since [`Folder::folders`] is filled from nowhere else. That
+//! quote is the wording the witness had when the leg ran: [`describe`] now
+//! names the id beside the name, and no leg has been re-run since, so the
+//! recording is of the name-and-parent witness and not of the id one.
 //!
 //! The second leg carries one finding of its own, and it is about the region and
 //! not the reader: `create-folder` was refused and the six steps behind it still
