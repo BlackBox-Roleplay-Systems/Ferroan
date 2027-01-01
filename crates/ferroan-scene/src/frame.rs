@@ -6162,6 +6162,15 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Vec<crate::attachments::StoredAttachment>>,
     },
+    /// The look one presence carries, read back after the arrival built it
+    /// (Q899). The answer is the region's witness that the `getavatar` read
+    /// `serve_agent` made is the one the look holds beside the seven fields
+    /// the viewer packets read — [`AvatarLook::outfit`] and not the
+    /// presence's live model, which [`Request::StoredAttachmentRows`] answers.
+    PresenceLook {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Arc<AvatarLook>>>,
+    },
     /// The stored `_ap_` rows one attached viewer's arrival carries (Q571e),
     /// posted by the region between its attach and its arrival. The
     /// [`Request::Arrive`] that follows drains them into the presence it
@@ -9383,6 +9392,25 @@ impl TerrainFrame {
     ) -> Result<Pending<Vec<crate::attachments::StoredAttachment>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::StoredAttachmentRows { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The look one presence's arrival built, read back after
+    /// [`TerrainFrame::arrive`] (Q899) — an NPC's seat, else its viewer's link,
+    /// in [`Scene::presence_look`]'s order and without
+    /// [`Scene::root_look`]'s child test. The region's witness that the
+    /// `getavatar` read it made is the one the look holds beside the seven
+    /// fields the viewer packets read, [`AvatarLook::outfit`] and not the
+    /// presence's live model: [`TerrainFrame::stored_attachment_rows`] answers
+    /// the `_ap_` rows the arrival posted to the presence, which the two are
+    /// not kept in step over (`frame/inbound.rs`'s Q899 divergence note). An
+    /// agent the frame holds no presence for answers `None`.
+    pub fn presence_look(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<Arc<AvatarLook>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PresenceLook { agent, reply })?;
         Ok(answer)
     }
 
@@ -18050,6 +18078,27 @@ fn answer(
                     })
                     .unwrap_or_default(),
             );
+        }
+        Request::PresenceLook { agent, reply } => {
+            // The two doors a presence carries a look through, in the order
+            // `Scene::presence_look` reads them: a seated NPC's, else an open
+            // viewer's link. This is that reader's owned half rather than a
+            // third implementation of it, and not `Scene::root_look`'s, which
+            // adds the `!ownerSP.IsChildAgent` the two bot doors and the outfit
+            // save apply and answers a view child no look at all. Both doors
+            // already hold an `Arc`, so the answer is a clone of one and not a
+            // copy of a struct. An agent the frame holds no presence for answers
+            // `None`, as a view child seated before any attach does.
+            let seat = scene
+                .presences
+                .get(&agent)
+                .and_then(|avatar| avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look)));
+            let _ = reply.send(seat.or_else(|| {
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| Arc::clone(&viewer.link.look))
+            }));
         }
         Request::StoredAttachments { agent, rows } => {
             // Q571e: the region posts the stored `_ap_` rows between the

@@ -23274,6 +23274,164 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The other half of the same read, walked whole: the `getavatar` answer
+    /// becomes the look the arrival builds, beside the seven fields the viewer
+    /// packets read. The case above witnesses the same read's `_ap_` rows having
+    /// reached the **presence**, through the post `serve_agent` makes between the
+    /// attach and the arrival; this one witnesses the `AvatarLook.outfit` that
+    /// post never touches — the `Wearable` layers and the attachment records
+    /// held beside them.
+    ///
+    /// It is the only witness either has. `crates/ferroan-scene`'s own cases
+    /// drive the NPC and bot doors, `crates/ferroan-region/src/avatar.rs`'s stop
+    /// at `avatar::load`'s `Arrival` value, and
+    /// `serve_agent`'s file carries no test module, so dropping `outfit` from the
+    /// `AvatarLook` literal in `circuit_dispatch.rs` — or the
+    /// `ferroan_scene::worn_attachments` call beside it — leaves every test in
+    /// the tree green. [`TerrainFrame::presence_look`] is the door that reads the
+    /// look back, added for this case and answering
+    /// [`TerrainFrame::stored_attachment_rows`]: one read, two halves, one
+    /// reaching the presence and one the look.
+    ///
+    /// Both expectations are the pin's own and not this run's. The stub answers
+    /// the stored fields `fixtures/avatar/appearance.json`'s "empty and extended
+    /// slots" read records at Pin10 `7dbaf74dd6` — a `Wearable 0` whose nil item
+    /// `AvatarWearable.Add` drops (`AvatarAppearance.cs` 153–154), a `Wearable
+    /// 20` that reaches layer 20 through the method's `Array.Resize` (421), and
+    /// the two `_ap_` keys that parse to the same point 5, the later lifting the
+    /// earlier's appends (`AvatarAppearance.cs` 645–646) — written the way
+    /// `AvatarServerPostHandler.GetAvatar` writes a row the service holds, and
+    /// compared against that read's recorded `appearance`: 21 layers, the four
+    /// defaults where no row reaches and nothing at 4–19, and one attachment
+    /// record at point 5 carrying the id the later key leaves. The reader behind
+    /// those layers is witnessed for all 26 recorded reads by
+    /// `stored_rows_decode_like_the_pin8_appearance_reader`
+    /// (`crates/ferroan-services/src/avatar/appearance_tests.rs`); what this case
+    /// adds is that the answer reaches the look the region builds.
+    ///
+    /// The wearable row this read records is the index-less form, `Wearable 20`,
+    /// which the pin's reader reads at index 0 (`IAvatarService.cs` 376–379); no
+    /// recorded read carries an indexed `Wearable <type>:<index>` row beside an
+    /// `_ap_` row, so none is compared here against the pin's answer. The indexed
+    /// form is recorded at reads 3–7 and witnessed by that reader's own case and
+    /// by `crates/ferroan-region/src/avatar.rs`'s.
+    #[tokio::test]
+    async fn the_arrivals_look_carries_the_outfit_the_avatar_service_answered() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("empty and extended slots"))
+            .expect("the recorded read this case answers");
+
+        // The fields the pin's reader was handed, and the `AvatarType` the pin's
+        // own handler writes beside them (`AvatarData.ToKeyValuePairs` 182; the
+        // stored `Data` the fixture records does not carry it and
+        // `ToAvatarAppearance` reads none of it).
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+        let outfit = &look.outfit;
+
+        // The wearable half: a layer for every slot the pin's read produced,
+        // every id the pin's read put in one, in the pin's own order.
+        let layers = read["appearance"]["wearables"]
+            .as_array()
+            .expect("the recorded wearables");
+        assert_eq!(
+            outfit.wearables.len(),
+            layers.len(),
+            "the look holds a layer for every slot the pin's read produced"
+        );
+        for (index, recorded) in layers.iter().enumerate() {
+            let want: Vec<[String; 2]> = recorded
+                .as_array()
+                .expect("a recorded layer is a list of pairs")
+                .iter()
+                .map(|pair| {
+                    [
+                        pair[0].as_str().expect("a recorded item").to_owned(),
+                        pair[1].as_str().expect("a recorded asset").to_owned(),
+                    ]
+                })
+                .collect();
+            let got: Vec<[String; 2]> = outfit.wearables[index]
+                .items()
+                .iter()
+                .map(|item| [item.item.to_string(), item.asset.to_string()])
+                .collect();
+            assert_eq!(got, want, "layer {index} of the look's outfit");
+        }
+
+        // The attachment half: the records the read's `_ap_` rows leave, which is
+        // what `worn_attachments` answers and what the presence's own model does
+        // not carry for this agent until the arrival posts the rows.
+        let mut want: Vec<(i32, String, String)> = Vec::new();
+        for record in read["appearance"]["attachments"]
+            .as_array()
+            .expect("the recorded attachments")
+        {
+            let point = record["point"].as_i64().expect("a recorded point");
+            for pair in record["items"].as_array().expect("a recorded item list") {
+                want.push((
+                    point as i32,
+                    pair[0].as_str().expect("a recorded item").to_owned(),
+                    pair[1].as_str().expect("a recorded asset").to_owned(),
+                ));
+            }
+        }
+        let got: Vec<(i32, String, String)> = outfit
+            .attachments
+            .iter()
+            .map(|record| {
+                (
+                    record.point,
+                    record.item.to_string(),
+                    record.asset.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got, want,
+            "the look wears the attachment records the read's `_ap_` rows leave, \
+             each carrying the nil asset a service row produces (`IAvatarService.cs` 411)"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// A reply with no record in it: the shape `AvatarServerPostHandler` answers
     /// when the service holds no row, and the shape a transport failure leaves
     /// the connector with. This is the failed login read of Q571g.
