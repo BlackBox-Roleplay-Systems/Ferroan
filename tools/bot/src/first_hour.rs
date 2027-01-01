@@ -132,8 +132,13 @@ impl Step {
 /// bottom of this file holds the two lists to each other in both directions: a
 /// knocked step in the untried list and an unknocked one out of it are both errors.
 ///
-/// In the order [`STEPS`] lists them, which is the order the recording carries and
-/// the order a reader of the table expects to find them.
+/// In [`STEPS`] order, which is the order the recording carries, the order a
+/// reader of the table expects to find them and the order the walk's own test
+/// compares against: `teleport-map`, `make-friendship` and `end-friendship` are
+/// Q936's, and their answers are bounded by
+/// `tools/bot/src/scenario/first_hour_people_travel.rs` and not by that file's
+/// `answers`, which lists message numbers and cannot say which of them answers on
+/// which circuit.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
@@ -144,6 +149,9 @@ pub const KNOCKED: &[&str] = &[
     "copy-item",
     "move-item",
     "delete-item",
+    "teleport-map",
+    "make-friendship",
+    "end-friendship",
     "instant-message",
     "look-at-profile",
     "build-object",

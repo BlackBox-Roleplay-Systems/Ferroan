@@ -20,30 +20,29 @@
 # clothes and Q931's shirt edit.
 #
 # Q967 taught nine of those fifteen and left six named here, so this file went from
-# thirty data lines to twenty-one. The nine are `create-folder`, `create-notecard`,
-# `create-script`, `rename-item`, `copy-item`, `move-item`, `delete-item`,
-# `open-object-contents` and `select-land`. The six that stay are `fly`, `sit`,
-# `wear-attachment`, `take-off-attachment`, `script-into-object` and
-# `script-out-of-object`, and all six still name Q967: the item that taught the
-# nine is the item that has to say what is left of them.
+# thirty data lines to twenty-one, and the three of Q936's that
+# `scenario/first_hour_people_travel.rs` knocks have taken it to eighteen. The nine
+# are `create-folder`, `create-notecard`, `create-script`, `rename-item`,
+# `copy-item`, `move-item`, `delete-item`, `open-object-contents` and
+# `select-land`. The six that stay are `fly`, `sit`, `wear-attachment`,
+# `take-off-attachment`, `script-into-object` and `script-out-of-object`, and all
+# six still name Q967: the item that taught the nine is the item that has to say
+# what is left of them.
 fly	Q967	the viewer's fly control bit is not bounded from the pin yet
 sit	Q967	sitting needs a seeded sit target, which the seeded-sit row owns
 change-clothes	Q937	the appearance blob belongs to the set-appearance row, and Q937 carries Q917's comparison with it
 wear-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
 take-off-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
-teleport-map	Q936	a teleport leaves the region the rest of the walk needs
-teleport-landmark	Q936	a teleport leaves the region the rest of the walk needs
-teleport-home	Q936	a teleport leaves the region the rest of the walk needs
-teleport-offer	Q936	a teleport leaves the region the rest of the walk needs
-make-friendship	Q936	the door's answer is not bounded from the pin yet
-end-friendship	Q936	the door's answer is not bounded from the pin yet
-find-person	Q936	the door's answer is not bounded from the pin yet
-create-group	Q936	the door's answer is not bounded from the pin yet
-join-group	Q936	the door's answer is not bounded from the pin yet
-leave-group	Q936	the door's answer is not bounded from the pin yet
+teleport-landmark	Q970	the pin makes a landmark without an upload, from the avatar's own position (InventoryAccessModule 205-222 at Pin10), so this is a door the walk has not built
+teleport-home	Q970	the harness's account is the estate owner the home region names, so the pin's land-owner case lets it set home; the walk has not built the door
+teleport-offer	Q970	a viewer sends an offer as StartLure and not as an instant message, and the pin's LureModule is on by default; the walk has not built the door
+find-person	Q970	the people search is AvatarPickerRequest and the pin always replies to it; the reason this step carried was FindAgent's, which tracks a friend on the map
+create-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
+join-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
+leave-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 script-into-object	Q967	the door's answer is not bounded from the pin yet
 script-out-of-object	Q967	the door's answer is not bounded from the pin yet
 upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
 upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
-log-out-in	Q936	logging out ends the walk; the run's teardown does it
+log-out-in	Q970	the walk does not log out inside a run; the inventory read and the relogin it needs are already in this crate
 edit-shirt-save	Q937	Q931 owns editing a shirt and saving it, and Q937 carries it

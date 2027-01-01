@@ -26,6 +26,18 @@
 # door on both sides; the whole determination, with the run's own log witnesses,
 # is in `docs/found/Q922.md`.
 #
+# `instant-message` and `make-friendship` were rows here and are not any more.
+# Both began to pass on the merged tree, and the merge of `origin/main` at
+# `379e9663a3` is what brought that tree in: #1215 carries Q914's friends work,
+# which `make-friendship` answers through
+# `crates/ferroan-client/src/circuit.rs` 7206's arm for `AcceptFriendship` (297)
+# and the region's accept, and Q943's private-message relay, which
+# `instant-message` answers through `crates/ferroan-region/src/private_message.rs`
+# 36 -- the file that names P6.52 of the phase 6 plan, the row the `instant-message`
+# line used to name as its closer, as P5.119. A listed step that begins to pass
+# fails the compare, so a line the run witnesses cannot stay; the run and both
+# determinations are in `docs/found/Q936.md`.
+#
 # `instant-message` was the file's other row and is not one any more, and the
 # paragraph that described it is kept below rather than deleted because the pin's
 # chain in it is still the answer to "why is this not a gap". Q922 wrote the row
@@ -69,3 +81,4 @@
 # the shared set-up ships it rather than reconfigure it to hide a fact about the
 # pin (`docs/found/Q922.md`), and Q967 did the same.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
+end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
