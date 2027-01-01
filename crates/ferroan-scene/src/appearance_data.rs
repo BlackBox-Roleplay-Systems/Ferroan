@@ -664,6 +664,54 @@ mod tests {
         );
     }
 
+    /// The other of the two array counts `avatar.rows` bounds. `Unpack` appends
+    /// every element of the attachments array and bounds nothing (1047–1059), so
+    /// a stored row's attachment count comes off the wire exactly as its layer
+    /// count does, and the read reports the refusal once under `avatar.rows` and
+    /// the route `bot.load-persistent` names.
+    #[test]
+    fn a_row_asking_for_more_attachments_than_the_bound_is_refused() {
+        // The counter is process-global and every other door in this crate that
+        // refuses under the same id moves it, so the before/after readings hold
+        // the lock every counter-reading test takes.
+        let _lock = crate::parcels::limits_lock();
+        let element = "<map><key>point</key><integer>4</integer>\
+                       <key>item</key><uuid>11111111-1111-1111-1111-111111111111</uuid>\
+                       <key>asset</key><uuid>22222222-2222-2222-2222-222222222222</uuid></map>";
+        let row = format!(
+            "<llsd><map><key>attachments</key><array>{}</array></map></llsd>",
+            element.repeat(MAX_ROWS as usize + 1)
+        );
+        let before = crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse");
+        assert!(
+            matches!(unpack(row.as_bytes()), Err(AppearanceDataError::Bound)),
+            "one attachment past the bound is refused"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),
+            before + 1,
+            "and the refusal reports once"
+        );
+
+        // At the bound the read answers, so the refusal is past the count and not
+        // at it: 4,096 records are read and nothing is reported for them.
+        let at = format!(
+            "<llsd><map><key>attachments</key><array>{}</array></map></llsd>",
+            element.repeat(MAX_ROWS as usize)
+        );
+        let read = unpack(at.as_bytes()).expect("the bound itself is admitted");
+        assert_eq!(
+            read.outfit.attachments.len(),
+            MAX_ROWS as usize,
+            "every record the bound allows is read, in the order it arrived"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),
+            before + 1,
+            "and an admitted read is silent"
+        );
+    }
+
     /// A document that is LLSD and not a map, and a key holding a value the pin
     /// would not read, are both errors and neither is a panic: `SpawnBot`'s cast
     /// at 1080 and its `AsUUID` and `AsInteger` calls throw inside the pin's one
