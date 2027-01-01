@@ -7866,6 +7866,26 @@ mod tests {
                 recorded_create_calls(case),
                 "{what}: Ferroan's calls are the pin's, in the order the pin made them"
             );
+            // 177's and 629's read carry the folder type they asked for and the
+            // mock's timeline names the method and not the term, so the type is
+            // compared off the posted bodies and not off the order: a worker that
+            // asked for the wrong type would still match the timeline above.
+            let asked: Vec<String> = recorded_type_lookups(case)
+                .iter()
+                .map(|code| code.to_string())
+                .collect();
+            if !asked.is_empty() {
+                let posted: Vec<String> = mock
+                    .of_method("GETFOLDERFORTYPE")
+                    .iter()
+                    .map(|body| field_of(&form_fields(body), "TYPE"))
+                    .collect();
+                assert_eq!(
+                    posted, asked,
+                    "{what}: and the folder type each read asked for, which the recording \
+                     names on its own `folderForType:` lines"
+                );
+            }
             assert_eq!(
                 fixture_flag(expected, "threw", &what),
                 fixture_flag(input, "addThrows", &what),
@@ -7896,6 +7916,98 @@ mod tests {
                     let answer = create_update_item(&item);
                     for row in &rows {
                         assert_create_update(&answer, row, &what);
+                    }
+                    // The request as well as the reply. `add_item` posts twenty-two
+                    // terms (`crates/ferroan-region/src/inventory.rs` 374-421) and
+                    // the row carries twenty of them as values; the three that
+                    // follow a drawn one are read conditionally, as `assert_stored`
+                    // reads Q912's two, and `GroupOwned` is spelled the connector's
+                    // way and not the recording's.
+                    if let Some(body) = mock.of_method("ADDITEM").first() {
+                        let fields = form_fields(body);
+                        let one = |key: &str| field_of(&fields, key);
+                        // Every case here makes exactly one item, so the one row the
+                        // recording carries is the row the one add posted.
+                        let row = &rows[0];
+                        for (term, key) in [
+                            ("Folder", "folder"),
+                            ("Owner", "owner"),
+                            ("Name", "name"),
+                            ("Description", "description"),
+                            ("CreatorId", "creatorId"),
+                            ("CreatorData", "creatorData"),
+                            ("GroupID", "groupId"),
+                            ("ExperienceID", "experienceId"),
+                        ] {
+                            assert_eq!(
+                                one(term),
+                                fixture_text(row, key, &what),
+                                "{what}: the add carries the row's own {key}"
+                            );
+                        }
+                        for (term, key) in [
+                            ("AssetType", "assetType"),
+                            ("InvType", "invType"),
+                            ("CurrentPermissions", "currentPermissions"),
+                            ("BasePermissions", "basePermissions"),
+                            ("NextPermissions", "nextPermissions"),
+                            ("EveryOnePermissions", "everyOnePermissions"),
+                            ("GroupPermissions", "groupPermissions"),
+                            ("SalePrice", "salePrice"),
+                            ("SaleType", "saleType"),
+                            ("Flags", "flags"),
+                        ] {
+                            assert_eq!(
+                                one(term),
+                                fixture_number(row, key, &what).to_string(),
+                                "{what}: the add carries the row's own {key}"
+                            );
+                        }
+                        assert_eq!(
+                            one("GroupOwned"),
+                            if fixture_flag(row, "groupOwned", &what) {
+                                "True"
+                            } else {
+                                "False"
+                            },
+                            "{what}: 1767's boolean, spelled the way the connector writes it"
+                        );
+                        assert!(
+                            fixture_flag(row, "idGenerated", &what),
+                            "{what}: the row's id is a drawn one, which 1756 made"
+                        );
+                        let drawn_id: Uuid = one("ID")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{what}: the add's item id: {error}"));
+                        assert_eq!(
+                            drawn_id.get_version_num(),
+                            4,
+                            "{what}: 1756's UUID.Random() is a version 4"
+                        );
+                        match &row["assetId"] {
+                            serde_json::Value::Null => assert!(
+                                fixture_flag(row, "assetIdDrawn", &what),
+                                "{what}: a null asset id is one the run drew, and the row says so"
+                            ),
+                            _ => assert_eq!(
+                                one("AssetID"),
+                                fixture_text(row, "assetId", &what),
+                                "{what}: the add carries the id the store left on the asset"
+                            ),
+                        }
+                        let dates = values(&fields, "CreationDate");
+                        assert_eq!(dates.len(), 1, "{what}: the add carries one creation date");
+                        let date: i64 = dates[0].parse().unwrap_or_else(|error| {
+                            panic!("{what}: the add's creation date: {error}")
+                        });
+                        assert_date(
+                            date,
+                            match row["creationDate"].as_i64() {
+                                Some(want) => RecordedDate::Fixed(want),
+                                None => RecordedDate::Now,
+                            },
+                            &what,
+                        );
                     }
                     assert_eq!(
                         fixture_array(expected, "callbackIds", &what).len(),
@@ -7938,6 +8050,33 @@ mod tests {
                     "{what}: 309-312's text over the rig's own region, position and handle"
                 );
             }
+        }
+
+        // The wording as well as the count, and read over the whole array rather
+        // than per case so that it cannot pass vacuously: twenty-two of these
+        // twenty-three record no alert at all and only
+        // `create-the-add-is-refused-and-no-folder-is-found` walks 1781's road, so
+        // a per-case loop would assert nothing on twenty-two of them.
+        //
+        // The worker's alert carries no text — `OpDelivery::FailedToCreate` is a
+        // marker and the frame builds the packet from `CREATE_FAILED_ALERT` — so
+        // the frame's own test, which compares the packet against that same
+        // constant, is the code witnessing itself, and the recording is the only
+        // thing that ties the two together. This is the wording Q912's copy replay
+        // asserts over its eleven, over the create's twenty-three.
+        let alerts: Vec<String> = cases.iter().flat_map(recorded_alerts).collect();
+        assert!(
+            !alerts.is_empty(),
+            "no recorded create alert at all, so the wording below would prove nothing \
+             and `create-the-add-is-refused-and-no-folder-is-found` has left the fixture"
+        );
+        for alert in &alerts {
+            assert_eq!(
+                alert.as_str(),
+                ferroan_scene::inventory_ops::CREATE_FAILED_ALERT,
+                "the alert 1781 raises is the constant's word for word, and the recording \
+                 is the only thing that says so"
+            );
         }
     }
 

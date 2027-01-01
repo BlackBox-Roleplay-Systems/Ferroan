@@ -2008,6 +2008,18 @@ static class Program
         // to the rig.
         public List<object> StoredAssets { get; } = [];
         public List<InventoryFolderBase> FolderWrites { get; } = [];
+
+        /// <summary>
+        /// Q948: the lock the purge's two lists go in under. The purge handler
+        /// (703-718) hands its work to <c>Util.FireAndForget</c>, so
+        /// <see cref="FolderWrite"/> runs on a pool thread the case's own thread has
+        /// already left, and a wait that saw the call term could otherwise serialise
+        /// <c>folders</c> before the row it carried was added — one run recording an
+        /// empty list for the three purge cases and the next recording a full one.
+        /// The row goes in first and the call term second, under this lock, so a wait
+        /// that sees the term sees the row with it.
+        /// </summary>
+        public readonly object WriteGate = new();
     }
 
     /// <summary>One folder's items and subfolders, in storage order.</summary>
@@ -3227,8 +3239,14 @@ static class Program
     /// </summary>
     static bool FolderWrite(Rig rig, string call, InventoryFolderBase folder, FolderCase c)
     {
-        rig.Calls.Add(call);
-        rig.FolderWrites.Add(folder);
+        // The row first and the call term second, under one lock, for the reason
+        // `Rig.WriteGate` records: `WaitFor` waits on the term and the fixture is
+        // written from the row, so the two have to land together or in that order.
+        lock (rig.WriteGate)
+        {
+            rig.FolderWrites.Add(folder);
+            rig.Calls.Add(call);
+        }
         if (c.WriteThrows) throw new InvalidOperationException("the fixture's write failed");
         return !c.WriteRefused;
     }
@@ -3240,8 +3258,13 @@ static class Program
     /// </summary>
     static void WaitFor(Rig rig, string call)
     {
-        for (int i = 0; i < 500 && !rig.Calls.Contains(call); i++)
+        for (int i = 0; i < 500; i++)
+        {
+            bool landed;
+            lock (rig.WriteGate) landed = rig.Calls.Contains(call);
+            if (landed) return;
             Thread.Sleep(10);
+        }
     }
 
     /// <summary>
