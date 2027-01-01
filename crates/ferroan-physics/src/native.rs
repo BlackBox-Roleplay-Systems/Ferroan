@@ -44817,9 +44817,11 @@ mod tests {
             }
         }
 
-        // On the head, and not past it: from the first state the rider's centre is
-        // two stand half-heights above the walker's within 0.02 m, which is the
+        // On the head, and not past it: from the first walked state the rider's
+        // centre is no more than a millimetre above the exact two stand
+        // half-heights and no more than 0.02 m inside them, which is the
         // penetration a supported character settles into and not a fall through.
+        // The recording sits 0.0066 m inside on all 127 states from 5 on.
         let touch = RIDER_STAND_HALVES * stand_half;
         for index in 1..rec.frames {
             let above = f32::from_bits(rec.riders[index].position[2])

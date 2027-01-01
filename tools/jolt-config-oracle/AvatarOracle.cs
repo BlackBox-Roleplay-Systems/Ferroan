@@ -1815,8 +1815,8 @@ static partial class RecordOracle
     // the terrain's body 16777216 and never on the rise's. The rider is supported
     // from state 1 — `supported` with no ground body at all, the support being
     // the other character and not a contact the backend can name a body for — at
-    // z 28.1435, which is 0.0065 m inside the exact touch the walker's own seat
-    // at 26.0500 allows, and x 171.5930, 0.1621 m behind the walker it is
+    // z 28.1435, which is 0.0066 m inside the exact touch the walker's own seat
+    // at 26.0500 allows, and x 171.5930, 0.1622 m behind the walker it is
     // pressing on. The review's own two rows are 171.7548
     // (0.2452 m) per heartbeat and 171.7551 (0.2449 m) at 45 Hz, the latter
     // walking on once the rider had slid off onto the rise; at 11 Hz nothing
@@ -2509,9 +2509,12 @@ static partial class RecordOracle
             {
                 // Q946's review FIX 1: the rider's identity, so the Rust replay
                 // builds the same second character and picks it out of the drain
-                // by its user data rather than by its order. The two handles are
-                // the pin's own body ids; the replay reads them and asserts the
-                // rise's, not the terrain's, is what the rider comes to rest on.
+                // by its user data rather than by its order. The replay reads
+                // `rider_user_data` and nothing else of these three; the two
+                // handles are the pin's own body ids and are recorded as evidence
+                // only. The rider comes to rest on no body at all in this channel:
+                // `ground` is `none` on all 132 of its lines and the support is
+                // the other character, which the backend cannot name a body for.
                 text.Append("rider_user_data ").Append(RiderUserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
                 text.Append("rider_handle ").Append(RiderHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
                 text.Append("rider_marker_handle ").Append(RiderMarkerHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
