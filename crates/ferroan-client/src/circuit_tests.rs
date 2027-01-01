@@ -30476,7 +30476,7 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
 /// **The agent assertion cannot tell the connection's id apart from a
 /// sender-supplied one, and no test at this door can.** A decoy in the block's
 /// `AgentData.AgentID` would be the right experiment and is not available:
-/// `valid_packet_ids` (`circuit.rs` 13285-13298) reads both ids out of the body and
+/// `valid_packet_ids` (`circuit.rs` 13758-13771) reads both ids out of the body and
 /// refuses the packet unless they are the circuit's, so a switch reading the block's
 /// field and one reading `expect.agent_id` are handed the same number and no packet
 /// reaches either. That rule is witnessed upstream, by
