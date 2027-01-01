@@ -88,17 +88,18 @@ pub enum AppearanceDataError {
     NotAMap,
     /// The document carries past [`MAX_ROWS`] wearable layers or attachment
     /// records. The pin's `Unpack` bounds neither — it resizes to
-    /// `wears.Count + wears8Count` (983–990) and appends every element of the
-    /// attachments array (1047–1059) — so this is Ferroan's bound and it
+    /// `wears.Count + wears8Count` (978) and appends every element of the
+    /// attachments array (1053–1056) — so this is Ferroan's bound and it
     /// reports through `avatar.rows`.
     #[error("the stored appearance carries past its bound")]
     Bound,
     /// A key holds a value the pin's `Unpack` would not read: a `serial` that is
     /// not a number, a `height` or an `aphz` that is not a real, a wearable
-    /// element that is not a map of two uuids, an attachment that is not a map
-    /// of a point and two uuids. The pin throws inside its one `try`
-    /// (960–1063) and the catch leaves the appearance half unpacked, which is
-    /// not an answer this crate can hand back as a look, so it is an error here.
+    /// *layer* that is not an array (981, 985), an element inside one that is
+    /// not a map of two uuids, an attachment that is not a map of a point and
+    /// two uuids. The pin throws inside its one `try` (960–1063) and the catch
+    /// leaves the appearance half unpacked, which is not an answer this crate
+    /// can hand back as a look, so it is an error here.
     #[error("a stored appearance key holds a value the pin would not read")]
     Value,
 }
@@ -222,9 +223,9 @@ fn pack_attachment(record: &AttachmentRecord) -> Llsd {
 /// here would put a value in a row that never carried it.
 ///
 /// The wearable layers are `wearables` followed by `wrbls8`, concatenated and
-/// not interleaved: `Unpack` allocates `wears.Count + wears8Count` layers and
-/// fills the second run at `i + wears.Count` (983–990), which is the order the
-/// pin's own `Pack` wrote them out and not the type index they came from. The
+/// not interleaved: `Unpack` allocates `wears.Count + wears8Count` layers (978)
+/// and fills the second run at `i + wears.Count` (984–985), which is the order
+/// the pin's own `Pack` wrote them out and not the type index they came from. The
 /// items of every layer go through [`WearableLayers::add`] as they arrive, the
 /// pin's `Add` (151-165), so a nil item is dropped and a layer holds five on the
 /// read as it does on the write; [`crate::outfit::wearable_layers`] is the same
@@ -249,6 +250,22 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
         }
         layers.reserve(array.len());
         for element in array {
+            // The element's own cast, guarded as `array_of` guards the key's and
+            // as the attachment loop below guards its elements': the pin casts
+            // every element at 981 and 985 inside the one `try` at 960, so a
+            // layer that is not an array throws there and the catch at
+            // 1064-1067 logs "unpack failed badly" and leaves `m_wearables`
+            // holding the nulls the resize at 978 allocated — a half-built
+            // appearance no caller can read, recorded at
+            // `docs/tranquillity-bugs/avatar-appearance-unpack-leaves-null-layers.md`.
+            // `Llsd::as_array` answers the empty slice for anything that is not
+            // an array rather than `None`, so an unguarded read here pushed an
+            // empty layer and a corrupt row read as a resident wearing nothing
+            // rather than as a row this crate refuses. The test is therefore
+            // `is_array` and not a pattern on what the read answers.
+            if !element.is_array() {
+                return Err(AppearanceDataError::Value);
+            }
             // One layer is built through `WearableLayers::add`, the pin's `Add`
             // (`AvatarWearable.cs` 151-165), as its elements arrive and not by
             // collecting the layer and cutting it after: `Add` drops a nil item
@@ -304,9 +321,10 @@ fn cell<'a>(map: &'a Map, key: &str) -> &'a Llsd {
     map.get(key).unwrap_or(&NOTHING)
 }
 
-/// `map[key]` read as an array, the `(OSDArray)` cast `Unpack` makes at 963 and
-/// 977 and 1049. Absent is the empty run; a key holding something else is the
-/// cast throwing inside the pin's `try` (960–1063).
+/// `map[key]` read as an array, the `(OSDArray)` cast `Unpack` makes for each of
+/// the three keys this reader takes: `wrbls8` at 969, `wearables` at 975 and
+/// `attachments` at 1052. Absent is the empty run; a key holding something else
+/// is the cast throwing inside the pin's `try` (960–1063).
 fn array_of<'a>(map: &'a Map, key: &str) -> Result<&'a [Llsd], AppearanceDataError> {
     match map.get(key) {
         None => Ok(&[]),
@@ -634,7 +652,7 @@ mod tests {
 
     /// A document asking for more layers than `avatar.rows` leaves is refused and
     /// not sized to. The pin's `Unpack` resizes to `wears.Count + wears8Count`
-    /// (983-990) with no bound of its own, so the count comes off the wire and
+    /// (978) with no bound of its own, so the count comes off the wire and
     /// Ferroan's bound has to land before the resize; the refusal is the
     /// observable half of that, and the resize it avoids was measured separately
     /// rather than asserted here.
@@ -653,7 +671,15 @@ mod tests {
     #[test]
     fn a_row_asking_for_more_layers_than_the_bound_is_refused() {
         let _lock = crate::parcels::limits_lock();
-        let element = "<integer>0</integer>";
+        // A filler that is a layer the pin would read: an empty array, which is
+        // what a resident wearing nothing at that type stores. It was an
+        // `<integer>` until Q899's first-pass review named the unguarded element
+        // cast, and an integer element is not a layer at all — the pin throws on
+        // it at 981 — so once `unpack` refuses one this document is a wrong-typed
+        // row and not an over-long one, and the second half below stopped
+        // reaching `wrbls8`'s count. The count is this test's subject and the
+        // element's type is the other's.
+        let element = "<array></array>";
         let row = format!(
             "<llsd><map><key>wearables</key><array>{}</array></map></llsd>",
             element.repeat(MAX_ROWS as usize + 1)
@@ -664,8 +690,9 @@ mod tests {
         );
 
         // The two keys share one count: `wearables` filling the bound leaves
-        // nothing for `wrbls8`, which `Unpack` concatenates at 983-990 rather
-        // than replacing, and a row that carries both is refused on the second.
+        // nothing for `wrbls8`, which `Unpack` concatenates into the one resize
+        // at 978 and fills at 984–985 rather than replacing, and a row that
+        // carries both is refused on the second.
         let both = format!(
             "<llsd><map><key>wearables</key><array>{}</array>\
              <key>wrbls8</key><array>{element}</array></map></llsd>",
@@ -678,7 +705,7 @@ mod tests {
     }
 
     /// The other of the two array counts `avatar.rows` bounds. `Unpack` appends
-    /// every element of the attachments array and bounds nothing (1047–1059), so
+    /// every element of the attachments array and bounds nothing (1053–1056), so
     /// a stored row's attachment count comes off the wire exactly as its layer
     /// count does, and the read reports the refusal once under `avatar.rows` and
     /// the route `bot.load-persistent` names.
@@ -741,6 +768,17 @@ mod tests {
         ));
         assert!(matches!(
             unpack(b"<llsd><map><key>wearables</key><integer>3</integer></map></llsd>"),
+            Err(AppearanceDataError::Value)
+        ));
+        // The element-level cast `array_of` cannot see: a layer that is not an
+        // array, beside the key that is. The pin casts every element at 981 and
+        // 985 inside the one `try` at 960, and the attachment element's own cast
+        // at 1055 is answered with the same error as this one's.
+        assert!(matches!(
+            unpack(
+                b"<llsd><map><key>wearables</key>\
+                  <array><integer>1</integer></array></map></llsd>"
+            ),
             Err(AppearanceDataError::Value)
         ));
         assert!(matches!(

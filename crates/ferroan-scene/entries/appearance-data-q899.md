@@ -24,8 +24,8 @@ and not the faces they were baked from, so a row carrying only it answers no
 texture rather than a face list rebuilt into bytes nobody asked for. The
 wearable layers come back as `wearables` followed by `wrbls8`, **concatenated and
 not interleaved**, because `Unpack` allocates `wears.Count + wears8Count` layers
-and fills the second run at `i + wears.Count` (983–990): the order the pin's own
-`Pack` wrote them out and not the type index they came from.
+(978) and fills the second run at `i + wears.Count` (984–985): the order the pin's
+own `Pack` wrote them out and not the type index they came from.
 
 Three divergences are the module's own and are named in its code. `Unpack` starts
 from the constructor appearance and overwrites what the map holds, so a key the
@@ -40,13 +40,35 @@ row held. `bakedcache` and `bc8` are left out because the look carries no
 
 Two bounds the pin does not have, both under `avatar.rows`' 4,096 and reported
 through `ferroan_diag::refuse` on route `bot.load-persistent`: the layer count an
-`Unpack` resize would allocate (983–990) and the length of the attachment append
-loop (1047–1059). Every other refusal is a value the pin's one `try` (960–1063)
-would throw on and its catch would take for the constructor appearance — a
-document that is LLSD and not a map, an array key holding something else, a
-`serial` that is not a number — and `AppearanceDataError` carries all of them so
-the caller lands on the constructor appearance the way `SpawnBot` does and not on
-a refusal of the bot.
+`Unpack` resize would allocate (978) and the length of the attachment append loop
+(1053–1056). Every other refusal is a value the pin's one `try` (960–1063) would
+throw on and its catch would take for the constructor appearance — a document that
+is LLSD and not a map, an array key holding something else, a wearable **layer**
+that is not an array (981, 985), a `serial` that is not a number — and
+`AppearanceDataError` carries all of them so the caller lands on the constructor
+appearance the way `SpawnBot` does and not on a refusal of the bot.
+
+The layer's own cast is the last of the three element casts in the rows this
+module reads that the pin makes with no type test of its own, and Q899's
+first-pass review named it. `Unpack` type-tests each of the three keys — `wrbls8`
+at 967 and 969, `wearables` at 973 and 975, `attachments` at 1050 and 1052 — and
+then casts every element with no test of its own: 981 and 985 for a layer, 1055
+for an attachment record. (The `bakedcache` and `bc8` loops at 1013 and 1026 do
+the same, and this module reads neither.) The catch at 1064–1067 logs "unpack failed
+badly" and returns, so a row whose `wearables` array holds one element that is
+not an array leaves `m_wearables` resized at 978 and holding nulls past the
+element that threw — an appearance whose layer count is right and whose contents
+no caller can read, recorded in
+[docs/tranquillity-bugs/avatar-appearance-unpack-leaves-null-layers.md](../../../docs/tranquillity-bugs/avatar-appearance-unpack-leaves-null-layers.md).
+Ferroan does not reproduce the swallow. `Llsd::as_array` answers the empty slice
+for anything that is not an array rather than `None`, so reading a layer through
+it unguarded pushed an empty layer and a corrupt row read back as a resident
+wearing nothing at that type; `unpack` now tests the element with `is_array` and
+answers `AppearanceDataError::Value`, which the key's own cast and the attachment
+element's cast already answered. AGENTS §1 reproduces a reference bug only where
+something depends on it, and what depends on the pin's half-built appearance is a
+null dereference — at 266 in the wide copy, at 528 in `SetWearable` — and not a
+value any viewer or server reads.
 
 Nothing calls `pack` or `unpack` from production yet. The column has no producer:
 `crate::bot_persistence::PersistentBotWrite::appearance` is opaque bytes a test
