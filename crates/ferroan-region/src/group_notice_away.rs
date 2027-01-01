@@ -26,10 +26,13 @@
 // Ported to Rust for Ferroan from
 //   Addons/OpenSim.Addons.Groups/GroupNoticeSender.cs
 //   Addons/OpenSim.Addons.Groups/GroupsModule.cs
+//   Source/OpenSim.Region.Framework/Interfaces/IMessageTransferModule.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// Both carry the notice above and the repository LICENSE supplies the same BSD
-// terms. Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: MIT
+// All three carry the notice above, and the Tranquillity repository LICENSE
+// supplies the same BSD terms for code that carries none. The third is named
+// for the `ToRootOnly = false` default at 49 that `GroupNoticeSender.cs` 90
+// relies on by passing two arguments. Ferroan changes: Copyright (c) 2026
+// Ferroan contributors, SPDX-License-Identifier: MIT
 
 //! The away queue (Q768, row P5.28b): the group notice messages of the members
 //! who are not roots in this process, and the wave that carries them.
