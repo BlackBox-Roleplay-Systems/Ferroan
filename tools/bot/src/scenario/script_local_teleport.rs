@@ -18,6 +18,16 @@
 //! into. Both install `fixtures/scripted-objects/local-teleport`, whose script
 //! calls `osLocalTeleportAgent` on the avatar that spoke to it.
 //!
+//! The second row runs on the Ferroan region alone, and not because the harness
+//! could not run it there. The pinned region puts its own land rule over the
+//! spawn position before the avatar is in the region at all, so a seed that bans
+//! the account on every parcel refuses the login and the script door never fires;
+//! the constant that message is held in, beside the one the `limits` row uses,
+//! carries the pin's structure. The run uncovered a divergence of its own -- the
+//! pinned region refuses that login and Ferroan admits it -- and the divergence is
+//! at the login and not at the door, which Ferroan answers the way the pin's
+//! `LocalTeleport` answers it.
+//!
 //! # This is the real path and not a probe
 //!
 //! The item's first ask was a way to run the script door on a live region of both

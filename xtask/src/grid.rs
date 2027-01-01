@@ -2451,10 +2451,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ))
     } else if compare == ferroan_bot::register::Compare::LocalTeleport {
         // Q893. Both sides run alone and each reports the four fields its own
-        // region recorded for its own two legs; the two sides meet in
-        // `live compare script-teleport-narrow` and `live compare
-        // script-teleport-refuse`, whose verdict is a function of the pair and
-        // not of the order the pair is given in.
+        // region recorded for its own two legs; for `script-teleport-narrow` the
+        // two sides meet in `live compare script-teleport-narrow`, whose verdict
+        // is a function of the pair and not of the order the pair is given in.
+        // `script-teleport-refuse` runs on this region alone and keeps its
+        // recording for the same reason, the pinned region refusing that login
+        // before its script door can fire.
         //
         // The recording is kept before the capture is finished and before
         // anything else this arm can fail on, for the reason Q922's arm gives:

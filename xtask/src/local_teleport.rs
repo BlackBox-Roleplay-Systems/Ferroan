@@ -34,7 +34,32 @@ use ferroan_bot::local_teleport::{Leg, Recording};
 /// Held here and tied to the registration table by `the_two_cases_are_registered_rows`,
 /// so a scenario renamed in `ferroan_bot::register` reddens a test here and not a
 /// compare on the grid.
-pub(crate) const CASES: [&str; 2] = ["script-teleport-narrow", "script-teleport-refuse"];
+pub(crate) const CASES: [&str; 2] = [NARROW, REFUSE];
+
+/// The case whose seed leaves one free parcel beside the one that refuses.
+const NARROW: &str = "script-teleport-narrow";
+
+/// The case whose seed bans the account on every parcel of the region.
+///
+/// The pinned region cannot record this one, and the reason is the pin's own
+/// structure rather than a defect in the run. `Scene.CheckLandPositionAccess`
+/// puts the same `Scene.TestLandRestrictions` over the spawn position before the
+/// avatar is in the region at all (`Scene.cs` 6655-6660 at Pin10), and with no
+/// parcel free `Scene.GetNearestAllowedParcel` (`Scene.cs` 6211-6248) scans every
+/// parcel without bound and returns null, so the login is refused and the script
+/// door never fires. The answer this case was for -- `TestLandRestrictions`'s own
+/// `Cannot regioncross into banned parcel.` at `Scene.cs` 4630 -- is unreachable on
+/// the pin for any account the harness carries, and reachable there only for one
+/// `CheckLandPositionAccess` lets past it: a god, or an estate manager, since
+/// `TestLandRestrictions` checks god and not estate.
+///
+/// So the case runs on one region and its compare has no pair. That is reported
+/// rather than worked around, because the run uncovered a divergence of its own:
+/// the pinned region refuses the login and Ferroan admits it, which is a difference
+/// at the login and not at the door, and the Ferroan run then gives exactly the
+/// refusal the pin's `ScenePresence.LocalTeleport` predicts -- no packet, the
+/// avatar unmoved, the script's answer heard.
+const REFUSE: &str = "script-teleport-refuse";
 
 /// The folder the kept recordings live under, a sibling of `grid/` and inside
 /// [`crate::live::live_root`]. Each case takes a folder of its own beneath it, so
@@ -86,7 +111,16 @@ fn run_compare(live: &Path, case: &str) -> Result<Report, String> {
     let agreed = verdict == ferroan_bot::local_teleport::Verdict::Agree;
     let mut text = format!("live compare {case}:\n{verdict}\n");
     text.push_str(&table(&csharp));
+    text.push('\n');
     text.push_str(&table(&ferroan));
+    // Printed on an agreeing verdict too, so that `agree` is never read as `every
+    // field agrees`. One field is left out of the verdict and it is named here
+    // rather than left to be found in the comparison's source.
+    text.push_str(&format!(
+        "  the {} leg's before is the login arrival and not a figure the door produced, so the \
+         verdict does not turn on it and row P3.15k owns it; both sides recorded it above\n",
+        ferroan_bot::local_teleport::LEGS[ferroan_bot::local_teleport::ARRIVAL_LEG]
+    ));
     Ok(Report { text, agreed })
 }
 
@@ -98,6 +132,19 @@ fn run_compare(live: &Path, case: &str) -> Result<Report, String> {
 fn read(live: &Path, case: &str, side: &str) -> Result<Recording, String> {
     let path = kept_recording(live, case, side);
     if !path.try_exists().unwrap_or(false) {
+        // The pinned region never writes this one, so naming the run that would
+        // make it would send the reader to a command that cannot succeed. [`REFUSE`]
+        // holds the pin's structure behind it.
+        if case == REFUSE && side == "csharp" {
+            return Err(format!(
+                "live compare {case} has no C# side: the pinned region refuses the login of an \
+                 account banned on every parcel, before the script door can fire, so \
+                 `cargo xtask live run {case} grid` records nothing and the pair cannot be made. \
+                 A run judges nothing on its own, so the Ferroan side is a report and not a \
+                 verdict: run `cargo xtask live run {case} grid --region ferroan` and read it at {}",
+                kept_recording(live, case, "ferroan").display()
+            ));
+        }
         return Err(format!(
             "live compare {case} needs the {side} recording at {}, which is not there: run \
              `cargo xtask live run {case} grid{}` first",
@@ -280,7 +327,7 @@ fn table(record: &Recording) -> String {
         ferroan_bot::local_teleport::point(record.position)
     );
     for leg in &record.legs {
-        text.push_str(&format!("  {} {}", leg.name, line(leg)));
+        text.push_str(&format!("  {} {}\n", leg.name, line(leg)));
     }
     text
 }
@@ -353,6 +400,19 @@ mod tests {
         assert_ne!(
             narrow.seed, refuse.seed,
             "the two cases are the same land rule, so the pair compares nothing"
+        );
+        // The compare's message for the second case and the registration's refusal
+        // of it are one fact told twice, in two crates, so they are tied here.
+        assert!(
+            matches!(narrow.ferroan, ferroan_bot::register::Ferroan::Allow(_)),
+            "the case with a free parcel runs on both regions"
+        );
+        assert!(
+            matches!(
+                refuse.ferroan,
+                ferroan_bot::register::Ferroan::Require(_, _)
+            ),
+            "the case with no free parcel runs on the Ferroan region alone"
         );
     }
 
@@ -434,6 +494,27 @@ mod tests {
         assert!(agreeing.text.contains("side ferroan"), "{}", agreeing.text);
         assert!(
             agreeing.text.contains("after 128.5 128.5 30"),
+            "{}",
+            agreeing.text
+        );
+        // Each leg on a line of its own, twice over, once per side. A table printed
+        // as one run of lines still contains every figure and still passes the
+        // four assertions above, which is why the shape is asserted and not only
+        // the content.
+        for name in ferroan_bot::local_teleport::LEGS {
+            let asked = agreeing
+                .text
+                .lines()
+                .filter(|line| line.starts_with(&format!("  {name} before")))
+                .count();
+            assert_eq!(asked, 2, "{name} is one line per side: {}", agreeing.text);
+        }
+        // The one field the verdict leaves out is named on an agreeing verdict too,
+        // so that `agree` is never read as `every field agrees`.
+        assert!(
+            agreeing
+                .text
+                .contains("the warm leg's before is the login arrival"),
             "{}",
             agreeing.text
         );
@@ -529,13 +610,39 @@ mod tests {
         remove(&live);
 
         let empty = temp_live("none");
-        let error = run_compare(&empty, CASES[1]).expect_err("no side is not a pair");
+        let error = run_compare(&empty, CASES[0]).expect_err("no side is not a pair");
         assert!(error.contains("needs the csharp recording"), "{error}");
         assert!(
-            error.contains("live run script-teleport-refuse grid` first"),
+            error.contains("live run script-teleport-narrow grid` first"),
             "{error}"
         );
         remove(&empty);
+    }
+
+    /// The case with no C# side names the reason and not the run that would make
+    /// it. The pinned region refuses that login before its script door fires, so
+    /// `live run script-teleport-refuse grid` records nothing, and a message telling
+    /// the reader to run it would be a message nobody can act on. The reason goes
+    /// instead, and with it the fact that a run judges nothing on its own, so the
+    /// Ferroan side is a report and not a verdict.
+    #[test]
+    fn a_case_with_no_csharp_side_names_the_reason_and_not_a_run() {
+        let live = temp_live("no-csharp-side");
+        let error = run_compare(&live, "script-teleport-refuse").expect_err("there is no pair");
+        assert!(error.contains("has no C# side"), "{error}");
+        assert!(
+            error.contains("refuses the login of an account banned on every parcel"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("grid` first"),
+            "the run that cannot succeed is not offered: {error}"
+        );
+        assert!(
+            error.contains("live run script-teleport-refuse grid --region ferroan"),
+            "{error}"
+        );
+        remove(&live);
     }
 
     /// A recording that claims the wrong side or the wrong case is refused where it

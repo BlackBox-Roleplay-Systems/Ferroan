@@ -247,9 +247,11 @@ pub enum Compare {
     /// `TeleportLocal` packet went out, and what the script said. A run judges
     /// nothing on its own, because one column of a two-column comparison is not
     /// a comparison: the two recordings meet in `live compare
-    /// script-teleport-narrow` or `live compare script-teleport-refuse`, and
-    /// that verdict is a function of the pair and not of the order the pair is
-    /// given in.
+    /// script-teleport-narrow`, and that verdict is a function of the pair and
+    /// not of the order the pair is given in. `script-teleport-refuse` keeps its
+    /// recording and has no pair to meet it, the pinned region refusing that
+    /// login, so its `live compare` names the side that cannot exist and the
+    /// reason and offers no verdict.
     LocalTeleport,
 }
 
@@ -634,11 +636,11 @@ const HELP_SCRIPT_TELEPORT_NARROW: &str = concat!(
 /// Q893's second shape: every cell of the region refuses the account, so the
 /// door has nowhere to narrow to and the pin's `LocalTeleport` returns having
 /// written nothing and sent no packet.
-const HELP_SCRIPT_TELEPORT_REFUSE: &str = concat!(
-    "       cargo xtask live run script-teleport-refuse grid --region ferroan --scripted local-teleport\n",
-    "       cargo xtask live run script-teleport-refuse grid --scripted local-teleport\n",
-    "       cargo xtask live compare script-teleport-refuse\n",
-);
+///
+/// Ferroan only, and the help shows one invocation as [`HELP_LIMITS`] shows one:
+/// [`SCRIPT_TELEPORT_REFUSE_CSHARP`] gives the reason the row prints when the
+/// region is C#.
+const HELP_SCRIPT_TELEPORT_REFUSE: &str = "       cargo xtask live run script-teleport-refuse grid --region ferroan --scripted local-teleport\n";
 
 const HELP_TEMP_OBJECTS: &str = concat!(
     "       cargo xtask live run temp-objects grid\n",
@@ -672,6 +674,23 @@ const HELP_ASSETS: &str = concat!(
 );
 
 const LIMITS_REGION: &str = "the limits scenario runs on the Ferroan region";
+
+/// Q893's second shape's C# refusal, and a difference between the two regions
+/// rather than a limitation of the harness.
+///
+/// The pinned region puts `Scene.TestLandRestrictions` over the spawn position
+/// before the avatar is in the region at all -- `Scene.CheckLandPositionAccess`
+/// at `Scene.cs` 6655-6660 -- and with no parcel free
+/// `Scene.GetNearestAllowedParcel` (`Scene.cs` 6211-6248) scans every parcel
+/// without bound and returns null, so the login is refused and the script door
+/// never fires. The branch this case was for is unreachable on the pin for an
+/// account the harness carries; it is reachable there only for one
+/// `CheckLandPositionAccess` lets past it, a god or an estate manager, since
+/// `TestLandRestrictions` checks god and not estate. Ferroan admits the login the
+/// pin refuses, which is a divergence at the login and not at the door.
+const SCRIPT_TELEPORT_REFUSE_CSHARP: &str = "the script-teleport-refuse scenario runs on the \
+ Ferroan region: the pinned region refuses the login of an account banned on every parcel, \
+ before its script door can fire, so it records nothing to compare";
 
 /// `in_all` rows stay in the order `all` runs them. `texture` and `inventory`
 /// are the asset pair, so they stay last among those seven.
@@ -1214,8 +1233,13 @@ pub const SCENARIOS: &[Scenario] = &[
     .help(122, HELP_SCRIPT_TELEPORT_NARROW),
     row(
         "script-teleport-refuse",
+        // `Require` and not `Allow`: the pinned region refuses this login before
+        // the script door can fire, so a C# run records nothing and the compare
+        // has no pair. [`SCRIPT_TELEPORT_REFUSE_CSHARP`] gives the reason the run
+        // prints, and `Compare::LocalTeleport` is kept because the row still keeps
+        // its recording, as `limits` keeps `Compare::Proxy`.
         Flags::Any,
-        Ferroan::Allow(41),
+        Ferroan::Require(41, SCRIPT_TELEPORT_REFUSE_CSHARP),
         Bot::LocalTeleport,
         Compare::LocalTeleport,
     )

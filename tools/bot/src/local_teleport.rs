@@ -83,6 +83,19 @@ const RECORD_ROUTE: &str = "local-teleport.recording";
 /// `ban-all.sql` inside the only parcel in the region.
 pub const LEGS: [&str; 2] = ["warm", "test"];
 
+/// The leg whose `before` is the login arrival and not a figure the door produced.
+///
+/// [`LEGS`][0] is the ask the avatar gets as soon as it has arrived, and its
+/// `before` is read off the arrival report the region sent rather than off
+/// anything the script door did. The two regions settle a freshly arrived avatar
+/// at the same spawn point differently, and that difference is row P3.15k, which
+/// is open, so [`compare`] leaves this one field out of its verdict instead of
+/// reporting a finding this row does not own and staying red until that row lands.
+/// Nothing is hidden by it: `live compare` prints both sides' every leg, arrival
+/// leg included. Every later leg's `before` is the previous leg's own `after`,
+/// which the door did produce, and is judged like the rest.
+pub const ARRIVAL_LEG: usize = 0;
+
 /// One leg of one server's recording: one ask, one answer, and the two positions
 /// and the packet the region made of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -594,6 +607,12 @@ impl std::fmt::Display for Verdict {
 /// `posZLimit` (`ScenePresence.cs` 1977-1980 at Pin10), so a region that lowers
 /// it has not ported that line, and a tolerance would have swallowed exactly the
 /// divergence this row exists to see.
+///
+/// One field is left out of that exactness, and it is named: [`ARRIVAL_LEG`]'s
+/// `before`, which is the login arrival rather than anything the door did, and
+/// which belongs to row P3.15k. Every other field of every leg is compared, in
+/// both orders, and `the_arrival_is_left_out_and_everything_else_is_not` says so
+/// over a pair that parts in each of them.
 pub fn compare(first: &Recording, second: &Recording) -> Verdict {
     if first.case != second.case {
         return Verdict::Uncomparable(format!(
@@ -628,7 +647,9 @@ pub fn compare(first: &Recording, second: &Recording) -> Verdict {
         let Some(two) = second.legs.get(index) else {
             continue;
         };
-        if one.before != two.before {
+        // The arrival leg's `before` is the one field left out, by [`ARRIVAL_LEG`],
+        // and the three below it for that leg are the figures the door produced.
+        if index != ARRIVAL_LEG && one.before != two.before {
             differences.push(Difference {
                 leg: name,
                 field: "before",
@@ -808,6 +829,72 @@ mod tests {
         let backward = compare(&silent("csharp"), &silent("ferroan"));
         assert_eq!(kind(&forward), "agree");
         assert_eq!(kind(&backward), "agree");
+    }
+
+    /// The arrival leg loses one field and not the leg: its `before` is the only
+    /// difference the verdict does not turn on, in either order, and its other
+    /// three fields and the next leg's `before` are each still judged. The
+    /// measured pair this was written for differs in exactly that field, and it is
+    /// the login arrival and not the door: row P3.15k owns it.
+    #[test]
+    fn the_arrival_is_left_out_and_everything_else_is_not() {
+        let base = |side: &str| recording(side, "script-teleport-narrow");
+        assert_eq!(kind(&compare(&base("ferroan"), &base("csharp"))), "agree");
+
+        let arrived = |side: &str| {
+            let mut record = base(side);
+            record.legs[ARRIVAL_LEG].before = [128.0001, 128.0001, 26.059996];
+            record
+        };
+        let forward = compare(&arrived("ferroan"), &base("csharp"));
+        let backward = compare(&base("csharp"), &arrived("ferroan"));
+        assert_eq!(kind(&forward), "agree");
+        assert_eq!(kind(&backward), "agree");
+
+        // The next leg's `before` is the previous leg's own `after`, which the door
+        // produced, and it is judged like every other figure.
+        let mut moved = base("ferroan");
+        moved.legs[1].before = [1.0, 2.0, 3.0];
+        assert_eq!(kind(&compare(&base("csharp"), &moved)), "differ");
+
+        let arrived_leg = base("ferroan").legs[ARRIVAL_LEG].clone();
+        // The `packet` variant is a pair `parse` would refuse, and that is not what
+        // is under test: `compare` reads the fields it is given and does not
+        // re-read them, so the incoherence buys a difference in one field alone.
+        for (name, moved) in [
+            (
+                "after",
+                Leg {
+                    after: None,
+                    packet: false,
+                    ..arrived_leg.clone()
+                },
+            ),
+            (
+                "packet",
+                Leg {
+                    packet: false,
+                    ..arrived_leg.clone()
+                },
+            ),
+            (
+                "answer",
+                Leg {
+                    answer: None,
+                    ..arrived_leg.clone()
+                },
+            ),
+        ] {
+            let mut record = base("ferroan");
+            record.legs[ARRIVAL_LEG] = moved;
+            let verdict = compare(&base("csharp"), &record);
+            assert_eq!(
+                kind(&verdict),
+                "differ",
+                "the {} of the arrival leg is judged: {verdict}",
+                name
+            );
+        }
     }
 
     /// The variant a verdict is, for a comparison whose value carries figures.

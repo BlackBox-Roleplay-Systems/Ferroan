@@ -2327,8 +2327,6 @@ mod tests {
             "       cargo xtask live run script-teleport-narrow grid --scripted local-teleport\n",
             "       cargo xtask live compare script-teleport-narrow\n",
             "       cargo xtask live run script-teleport-refuse grid --region ferroan --scripted local-teleport\n",
-            "       cargo xtask live run script-teleport-refuse grid --scripted local-teleport\n",
-            "       cargo xtask live compare script-teleport-refuse\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
             "       cargo xtask live run ferrobot [grid [--region ferroan]]\n",
