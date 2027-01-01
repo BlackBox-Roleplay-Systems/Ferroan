@@ -34,7 +34,7 @@
 //           (GroupsModule.cs 90 and 530-531) is polled rather than read once:
 //           a message queued at 531 shows up there and nowhere else.
 //   split   Case 4 records the Subject and Message the pin stored separately,
-//           from the AddGroupNotice arguments (503-511), for a body with two
+//           from the AddGroupNotice arguments (503-508), for a body with two
 //           pipes: the split is at the first (446-451) and the second stays in
 //           the message. Case 4 also records the rejoined message
 //           CreateGroupNoticeIM later builds at 1175.
@@ -767,7 +767,7 @@ public static class Program
 
         // Case 4: the split is at the FIRST '|' (446), so the second stays in
         // the message. Both halves are read back from the arguments the pin
-        // passed AddGroupNotice (503-511), and the stored pair is what
+        // passed AddGroupNotice (503-508), and the stored pair is what
         // CreateGroupNoticeIM later rejoins at 1175.
         rig.Reset();
         rig.Connector.Membership = Membership(Group, (ulong)GroupPowers.SendNotices);
