@@ -19,7 +19,7 @@ then performs 680's `InventoryService.GetFolder(f.Owner, f.ParentID)` and answer
 parent's name is then simply absent from 683–685's sentence and the item is still
 placed.
 
-Five roads post the notice and then their own reply, in that order, so the frame
+Six roads post the notice and then their own reply, in that order, so the frame
 writes 681, 682 and 686 before packet 267 as 661 does: `take_drive.rs`'s
 `copy_bundle` (the take's copy, through
 [`TerrainFrame::inventory_placement`](../../../crates/ferroan-scene/src/frame/scene_placement.rs),
@@ -28,10 +28,14 @@ because a copy holds no job place and no captured circuit of its own),
 `give_drive.rs`'s `give_service` (the give's store, Q941 FIX 1: the trio rides
 between the add 1431 called and the no-copy removal 1433–1440, the order
 661-inside-the-add gives, and the give's own answer follows through `give_done`),
-and `inventory_ops_drive.rs`'s `move_task_item_job` (the drag out of an object,
+`inventory_ops_drive.rs`'s `move_task_item_job` (the drag out of an object,
 Q941 FIX 2: the trio rides between the add 2067 called and the reply 714 sends,
-the order 661-inside-the-add gives, and the 2069 removal follows the reply).
-The sixth road is Q912's edit worker: `inventory_ops_drive.rs`'s
+the order 661-inside-the-add gives, and the 2069 removal follows the reply), and
+`inventory_ops_drive.rs`'s `remove_task_item_job` (the delete out of an object,
+Q917 FIX 1: `RemoveTaskInventory` reads the Trash folder at 1916 and calls
+`MoveTaskInventoryItem` at 1922, so the same 2067 add is reached and the trio
+rides between it and the 714 reply, with the 1931 removal following the reply).
+The seventh road is Q912's edit worker: `inventory_ops_drive.rs`'s
 `create_new_inventory_item`
 matches the three outcomes and sends
 [`OpDelivery::Placement`](../../../crates/ferroan-scene/src/inventory_ops.rs) ahead
@@ -44,7 +48,8 @@ The seat it resolved rides the notice as an `Arc<ViewerFeed>` (Q941 FIX 3), so t
 three write on the seat 679 saved and not on whichever seat holds the owner when
 the delivery lands.
 
-Five cases drive the take, the buy's two posts, the give's one and the drag's one,
+Six cases drive the take, the buy's two posts, the give's one, the drag's one and
+the delete's one,
 because a frame
 with no viewer seated drops what it is posted and the recorded link case was the
 only one that reached 661:
@@ -53,12 +58,13 @@ only one that reached 661:
 `a_refused_first_buy_add_tells_the_buyer_where_it_landed_before_the_reply` and
 `a_refused_first_contents_add_tells_the_buyer_and_answers_no_item` in `buy_drive.rs`,
 `a_refused_give_add_tells_the_recipient_where_it_landed` in `give_drive.rs`, and
-`a_refused_first_drag_add_tells_the_mover_where_it_landed_before_the_reply` in
+`a_refused_first_drag_add_tells_the_mover_where_it_landed_before_the_reply` and
+`a_refused_first_delete_add_tells_the_remover_where_it_landed_before_the_reply` in
 `inventory_ops_drive.rs`.
 Each seats the item's owner over a feed carrying a circuit's session, installs the
 sink the region installs at startup, and reads back the two elements and the packets
 — what they witness is the road (676's owner, 13574's session, the order ahead of
-the caller's own answer — packet 267 on the take, buy and drag roads, the removal the
+the caller's own answer — packet 267 on the take, buy, drag and delete roads, the removal the
 give's service log shows between the second `ADDITEM` and the `DELETEITEMS` — the
 two folder names 683 and 685 compose) and not the elements' bytes,
 which [`placement.rs`](../../../crates/ferroan-scene/src/placement.rs)'s own tests
@@ -139,6 +145,25 @@ the pre-fix behaviour. The 2069 removal is the frame's `move_task_item_done`,
 posted after the reply on the same channel; over the test's bare frame the
 completion finds no part and returns silently, and the removal over a real part is
 Q915's own witness.
+
+The delete out of an object is the same road reached a second way, and Q917's FIX 1
+is what closed it. `RemoveTaskInventory` (`Scene.Inventory.cs` 1899–1944) reads the
+Trash folder at 1916 and calls `MoveTaskInventoryItem` at 1922, which reaches the
+2067 add above, so 661 runs inside it here too and the pin's three go out before
+711–715's reply and before 1931's removal. `remove_task_item_job` tested the add's
+`Err` and dropped its `Ok` — the same shape as the drag's, and for the same reason
+it compiled and went unnoticed through the join and the repair after it. The arm
+now matches the outcome exactly as the drag's does, and
+`a_refused_first_delete_add_tells_the_remover_where_it_landed_before_the_reply` is
+its twin over the mock service: 1916's Trash read, the refused first store, the
+fallback's type-folder read, the seated remover's two elements and alert, and the
+packet 267 after. The mutation check behind it is the drag's — never spending the
+outcome reddens it at the method sequence's missing `GETFOLDER`, which is the
+pre-fix behaviour the review measured as 0 elements and 1 packet. One mock knob
+answers both `GETFOLDERFORTYPE` reads, so the item is refused for the Trash folder
+and the fallback stores it in the same folder, and 639–643's root is never reached;
+the 1931 removal is the frame's `remove_task_item_done`, which over the test's bare
+frame finds no part and drops.
 
 The review's FIX 5 made the order itself a witness. Its isolated mutation — posting
 1777's create reply immediately before 661's trio on the moved arm — passed both
