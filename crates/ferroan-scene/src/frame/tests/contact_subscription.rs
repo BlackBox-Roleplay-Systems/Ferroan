@@ -2840,9 +2840,39 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
             // answers on its own receiver, and `CS_SIT_LOCAL` is a local the scene
             // holds no body for, so the worker answers a miss and moves no body the
             // delivery at the end reads.
+            //
+            // The check inside the loop has to tell four outcomes apart and not
+            // two, because `try_recv` takes the answer with it. A post the worker
+            // has already taken and served answers `Ok(Ok(_))` **at the check**,
+            // and pushing that receiver hands the drain below a receiver with no
+            // answer in it. The drain breaks at the first receiver that is not
+            // ready, so the case fails on its own health check and the pending
+            // count it names is everything from that receiver onward: **1 of the
+            // 418** is one eaten receiver out of 417 real ones, and 795 of the
+            // 2503 is the same fact further in. Release reproduces it at 21 runs
+            // in 300 and debug at 0 in 400 of the same case, which is why four
+            // rounds of debug runs never reddened on it and the check chain's
+            // release leg did. Only the first arm occupies a slot, so the hold
+            // still opens at one slot short of the bound and the race the rig is
+            // built to win is untouched.
+            //
+            // The guard is a guard and not a store after the call because the
+            // filler's only exit is the flag and the scope joins it: a panic inside
+            // `hand_to_physics` below — a dead worker makes `Physics::with_scene`'s
+            // answer recv fail, and the call carries `.expect`s of its own —
+            // unwinds past any store and leaves the filler spinning on refusals
+            // for the life of the process, with the join then blocking on it. The
+            // block under the spawn is what puts that store **before** the join,
+            // since the filler has to see the flag to end and a guard left to the
+            // end of the closure would drop after it.
+            struct FillStop<'a>(&'a AtomicBool);
+            impl Drop for FillStop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
             let filler = scope.spawn(move || {
                 let mut waiting = Vec::new();
-                let mut filled = 0usize;
                 let mut opened = false;
                 while !stop_flag.load(Ordering::Acquire) {
                     let receiver = handle.sit_ray_post(
@@ -2851,12 +2881,25 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
                         [0.0, 0.0, 1.0],
                         [0.0, 0.0, 0.0],
                     );
-                    if matches!(receiver.try_recv(), Ok(Err(_))) {
-                        continue;
+                    match receiver.try_recv() {
+                        // Nothing buffered: the post took a slot and its answer is
+                        // coming. This is the only arm a fill is counted by.
+                        Err(mpsc::TryRecvError::Empty) => waiting.push(receiver),
+                        // Refused: the post never entered the queue and answers on
+                        // its own receiver at once, holding no record. Once the
+                        // queue is at the bound this is what the spin is made of.
+                        Ok(Err(_)) => {}
+                        // Accepted and already served: the worker took the post and
+                        // answered it between the post and this check, so the answer
+                        // came with the check and the slot is free again. Pushing it
+                        // would give the drain a receiver with nothing in it.
+                        Ok(Ok(_)) => {}
+                        // The worker's thread is gone and no answer can come. There
+                        // is nothing to push and nothing to count, and the drain
+                        // below would wait out its deadline for it.
+                        Err(mpsc::TryRecvError::Disconnected) => {}
                     }
-                    waiting.push(receiver);
-                    filled += 1;
-                    if !opened && filled == REQUEST_QUEUE - 1 {
+                    if !opened && waiting.len() >= REQUEST_QUEUE - 1 {
                         opened = true;
                         let _ = release2_tx.send(());
                     }
@@ -2865,8 +2908,10 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
             });
             // The pass, on this thread: it posts the batch, blocks inside
             // `Physics::with_scene` on the answer, and posts the read.
-            hand_to_physics(&physics, &mut scene);
-            stop.store(true, Ordering::Release);
+            {
+                let _stop = FillStop(stop_flag);
+                hand_to_physics(&physics, &mut scene);
+            }
             filler.join().expect("the filler thread")
         });
         let total = waiting.len();

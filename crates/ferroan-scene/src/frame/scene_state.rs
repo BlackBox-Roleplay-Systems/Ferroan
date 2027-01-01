@@ -1123,9 +1123,15 @@ pub(super) struct Scene {
     /// no skip for standing at the value asked for (5439) — so a retry has to
     /// send a part whose gate stands where the record says it does.
     ///
-    /// A local leaves the set when the worker confirms the write (a chunk
-    /// answered whole, or a per-part probe answering `1`) and when its root is
-    /// re-placed, because the recreate hands the worker the descriptor's gate.
+    /// A local leaves the set in three places. It leaves when the worker confirms
+    /// the write (a chunk answered whole, or a per-part probe answering `1`), and
+    /// when its root is re-placed, because the recreate hands the worker the
+    /// descriptor's gate. It also leaves when a per-part probe answers nothing for
+    /// a local the scene holds neither as a part nor as a welded child: the setter
+    /// wrote nothing for it, so no write of it is left to confirm, and that arm is
+    /// what keeps a phantom out of the set for good rather than resent for the
+    /// life of the region. A refused probe is the one arm that puts a local back,
+    /// the write having run over it while nothing says it landed.
     /// Bounded by the placed set for the reason and under the id [`Self::physics_placed`]
     /// gives: every local in here is a local of a root the record holds, and the
     /// record is what `physics.scene-bodies` caps on bodies. It adds no bound of

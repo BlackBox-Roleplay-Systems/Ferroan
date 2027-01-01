@@ -507,6 +507,20 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // `physics.scene-bodies` caps on bodies. It adds no bound of its own and
         // no limit id goes with it, for the reason FIX 3's mark below gives.
         let mut vouched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        // Of the same entries, the locals the chunks **carried** to the worker at
+        // all. The retry mark needs the difference between this set and `vouched`,
+        // because not every part of a deferred root travels: `gates` carries the
+        // parts whose gate moved and that root's uncertain locals, and a part of
+        // the root in neither never leaves this thread, so it is in neither set
+        // and a `vouched` test over the whole descriptor reads it as unanswered.
+        // It is not. Its gate did not move and it was not in doubt, so the blend
+        // below writes its record at the gate it stands at whether or not anything
+        // was confirmed for it, and the next derivation finds nothing to move —
+        // which is the frame the mark exists to skip. `asked` is what tells a part
+        // the worker never saw from one it saw and did not answer. Bounded by the
+        // placed set for the reason `vouched` gives: one entry per part the pass
+        // sent, and those are parts of the roots `physics.scene-bodies` caps.
+        let mut asked: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut refused = false;
         // Whether a refusal this pass took came from a worker whose thread is
         // gone. One chunk's answer settles it either way — a disconnected channel
@@ -514,6 +528,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         let mut gone = false;
         for (batch, batch_roots) in chunks {
             let count = batch.len();
+            asked.extend(batch.iter().map(|(local, _)| *local));
             // The copy is for the short-answer arm below, which has to ask about
             // the chunk's own entries after the call has taken them. The block
             // runs only where a gate moved and a chunk is at most the bound, so
@@ -549,6 +564,20 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 // unheld local and not one per entry, so a chunk at the bound
                 // with one phantom in it costs one read and one probe rather than
                 // the bound's worth of probes.
+                //
+                // The worst case of that is the whole chunk, and it is reachable:
+                // every entry of a placement the queue refused while it was full
+                // names a local the worker holds no body for, the read answers
+                // `None` for each and the probe runs once for each, so a chunk at
+                // the bound costs the bound's worth of posts on top of the chunk
+                // itself. The retry mark drives the root again next frame and the
+                // cost repeats for as long as the desync stands, which is the cost
+                // this entry discloses and points at `docs/found/Q932.md` for:
+                // the root re-derives every frame and logs per chunk per frame.
+                // It is bounded and not a new bound: every local probed here is
+                // an entry of a chunk `physics.contact-batch` already took, so
+                // the count is at that id's figure and no second limit row goes
+                // with it.
                 //
                 // A read the worker refuses vouches nothing from the chunk, as an
                 // `Err` below does: the record keeps the gate the worker was
@@ -717,7 +746,15 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // A root every part of which the worker answered is left out: its record
         // was written above with the gates the worker holds, so the next pass's
         // diff finds nothing to move and the mark would spend a frame to send a
-        // post the diff then skips.
+        // post the diff then skips. "Answered" is over the parts the chunks
+        // **carried** and not over every part of the root, which is what the test
+        // below reads off `asked` and not off `vouched` alone: `gates` carries the
+        // parts whose gate moved and the root's uncertain locals, so a part of a
+        // linkset that is in neither never left this thread, and the blend above
+        // writes its record at the gate it stands at without anything having been
+        // confirmed for it. A `vouched` test over the whole descriptor calls that
+        // part unanswered, and a root holding one is re-marked every frame its
+        // other parts stay in a chunk the worker answers short.
         //
         // A gone worker is the one exception, and it is the record's own rule
         // (`worker_is_gone`, which the placement sync's error arm reads for the
@@ -728,7 +765,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             let pending: Vec<u32> = gate_deferred
                 .iter()
                 .filter(|(root, _)| held.contains(root))
-                .filter(|(_, prims)| prims.iter().any(|prim| !vouched.contains(&prim.local)))
+                .filter(|(_, prims)| {
+                    prims
+                        .iter()
+                        .any(|prim| asked.contains(&prim.local) && !vouched.contains(&prim.local))
+                })
                 .map(|(root, _)| *root)
                 .collect();
             if !pending.is_empty() {
