@@ -114,9 +114,14 @@
 //! One seam is left open and is named in docs/found/Q450e.md: **the velocity of
 //! the call is not applied.** See [`plan`]'s own note on it.
 //!
-//! The LSL functions are not bound here: Q450 binds `llRezObject`,
-//! `llRezAtRoot`, `llRezObjectWithParams` and `llGodLikeRezObject` onto this
-//! call. `llRezObjectWithParams`'s `REZ_*` rule list (`LSLSystemAPI.cs`
+//! Two of the four LSL calls are bound to this module and no more (Q450f):
+//! `llRezObject` and `llRezAtRoot` (`LSLSystemAPI.cs` 6403-6407), whose bodies
+//! live in `src/frame/scene_rez_object.rs` and run on the async lane's drain
+//! worker, each shims popping the five operands last argument first and handing
+//! the body to `RunAsync` (`SyscallShim.cs` 2198-2211, 3869-3882) and then
+//! blocking on the [`ScriptRezAnswer`] the frame thread answers.
+//! `llRezObjectWithParams` is Q450g's and `llGodLikeRezObject` is not rowed yet.
+//! `llRezObjectWithParams`'s `REZ_*` rule list (`LSLSystemAPI.cs`
 //! 21270–21360) and the start string it stores at 6437 are its own, and
 //! [`ScriptRezAnswer::start_parameter`] carries only the integer the two
 //! plain calls pass.

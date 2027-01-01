@@ -208,7 +208,7 @@ fn refusals(id: &str) -> u64 {
 
 #[test]
 fn a_refusal_answers_at_once_and_the_queue_stays_empty() {
-    let (scene, mut queue) = rez_scene();
+    let (mut scene, mut queue) = rez_scene();
     let (tx, mut rx) = oneshot_pair();
     scene.script_rez_call(request("nowhere", AT), tx);
     let got = rx.try_recv().expect("a refusal answers without the queue");
@@ -221,7 +221,7 @@ fn a_refusal_answers_at_once_and_the_queue_stays_empty() {
 
 #[test]
 fn an_admitted_call_queues_the_hosts_facts_and_the_scenes_answers() {
-    let (scene, mut queue) = rez_scene();
+    let (mut scene, mut queue) = rez_scene();
     scene.objects.set_bypass_permissions(false);
     scene.objects.set_propagate_permissions(false);
     let (tx, _rx) = oneshot_pair();
@@ -251,7 +251,7 @@ fn the_queue_caps_at_sixteen_jobs_and_a_closed_queue_answers_the_same() {
     static SCRIPT_REZ_METRICS: Mutex<()> = Mutex::new(());
     let _guard = SCRIPT_REZ_METRICS.lock().unwrap();
 
-    let (scene, mut queue) = rez_scene();
+    let (mut scene, mut queue) = rez_scene();
     let before = refusals(ferroan_diag::REGION_SCRIPT_REZ_JOBS);
     // The documented value, so moving the constant leaves this red rather than
     // green: `docs/limits/region.script-rez-jobs.md` says 16 jobs, and the
@@ -287,7 +287,7 @@ fn the_queue_caps_at_sixteen_jobs_and_a_closed_queue_answers_the_same() {
 
     // A closed queue — the worker gone — answers the same refusal, and the
     // caller is not left holding an answer nobody will send.
-    let (scene, queue) = rez_scene();
+    let (mut scene, queue) = rez_scene();
     drop(queue);
     let (tx, mut rx) = oneshot_pair();
     scene.script_rez_call(request("box", AT), tx);
@@ -305,7 +305,7 @@ fn the_placement_refuses_a_part_or_an_item_that_left_the_scene() {
     // The asset is a real one, and the last case places with it: a missing
     // asset refuses on its own (`a_missing_asset_is_the_pins_null`), so a test
     // that refused for that reason would stay green with the guard deleted.
-    let (scene, mut queue) = rez_scene();
+    let (mut scene, mut queue) = rez_scene();
     let job = {
         let (tx, _rx) = oneshot_pair();
         scene.script_rez_call(request("box", AT), tx);
@@ -340,7 +340,7 @@ fn a_no_copy_item_leaves_the_prim_only_where_the_region_does_not_bypass() {
     // serial steps.
     let asset = pin_asset();
     for bypass in [true, false] {
-        let (scene, mut queue) = rez_scene();
+        let (mut scene, mut queue) = rez_scene();
         scene.objects.set_bypass_permissions(bypass);
         let job = {
             let (tx, _rx) = oneshot_pair();
@@ -472,7 +472,7 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
 #[test]
 fn a_linked_or_coalesced_asset_answers_the_failure_text_and_places_nothing() {
     for case in ["linked-single", "took-coalesced"] {
-        let (scene, mut queue) = rez_scene();
+        let (mut scene, mut queue) = rez_scene();
         scene.objects.set_bypass_permissions(false);
         let before = scene.objects.live_prim_count();
         let (tx, _rx) = oneshot_pair();
@@ -517,7 +517,7 @@ fn a_linked_or_coalesced_asset_answers_the_failure_text_and_places_nothing() {
 /// — the pin's close on rezzing the same no-copy item twice.
 #[test]
 fn a_no_copy_item_a_child_holds_is_rezzed_and_taken_from_the_child() {
-    let (scene, mut queue) = child_scene();
+    let (mut scene, mut queue) = child_scene();
     scene.objects.set_bypass_permissions(false);
     let child = scene
         .objects
@@ -620,7 +620,7 @@ fn wire_crc_of(scene: &Scene, local_id: u32) -> u32 {
 /// the calling part's own name answers "Child" and fails here.
 #[test]
 fn the_groups_name_the_failure_text_quotes_is_the_roots() {
-    let (scene, mut queue) = child_scene();
+    let (mut scene, mut queue) = child_scene();
     let (caller, _got) = oneshot_pair();
     scene.script_rez_call(request("box", AT), caller);
     let (job, _reply) = queue.try_recv().expect("the admitted job");

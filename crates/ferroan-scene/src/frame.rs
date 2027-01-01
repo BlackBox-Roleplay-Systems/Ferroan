@@ -1175,6 +1175,15 @@ mod scene_url_response;
 // edit here, as Q856's and Q844b's rows did.
 mod scene_rez_new_script;
 
+// Q450f (P4.G6.4 part (b))'s own module, not a Q795 move: the two rez lane
+// calls `llRezObject` and `llRezAtRoot` — ids 45000 and 45001 — whose bodies
+// and factory live there and nowhere else. The rez path they reach is
+// `crate::script_rez`'s, which Q450d and Q450e landed with its `Request`
+// variant and its two dispatch arms, so this file carries the declaration, the
+// two refusal shouts and nothing else; the lane factory's slot on the script
+// thread is Q474's damage factory's mirror, as Q451's transfer factory is.
+mod scene_rez_object;
+
 // Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
 // — the drain the frame loop runs over the script ends the store recorded, the
 // two holds the frame thread owns that it releases first, and the post to the
@@ -17680,7 +17689,14 @@ fn answer(
             memberships,
             scripts,
         } => {
+            // The caller is read off the job before the job is moved into the
+            // plan (Q450f): a refusal the placement answers carries the pin's
+            // own text, and the part that spoke the call is the part that speaks
+            // it, as `RezChecked`'s `ShoutError` reaches `HostSimChat`, which
+            // reads `m_host`.
+            let caller = job.caller;
             let answer = scene.script_rez_place(*job, asset, &memberships);
+            scene.speak_script_rez_refusal(&caller, &answer);
             // The answer goes out **before** the hand-off (Q450e). `object_rez`
             // was posted inside `script_rez_place` already, so the post is ahead
             // of anything the hand-off can start; answering first is what stops
@@ -27785,8 +27801,17 @@ impl Scene {
     /// answers at once; an admitted job carries the caller's reply, so the
     /// answer rides back through [`ScriptRezAsset`] and no second table keys
     /// it by an id.
+    ///
+    /// `&mut self` because a refusal speaks (Q450f). [`script_rez::Refusal::error`]
+    /// gives the text the pin shouts and `HostSimChat` (670-683 at Pin10) is
+    /// `Scene.SimChat`, which the frame owns the scene for (D39), so
+    /// [`Self::speak_script_rez_refusal`] runs it here and before the reply, in
+    /// the pin's order: the line goes out, then `RezChecked` returns null and
+    /// the body answers. The two arms below that answer
+    /// [`script_rez::ScriptRezAnswer::job_queue`] stay silent, because Ferroan's
+    /// own queue refusal has no text and the pin has no queue.
     fn script_rez_call(
-        &self,
+        &mut self,
         request: script_rez::ScriptRezRequest,
         reply: oneshot::Sender<script_rez::ScriptRezAnswer>,
     ) {
@@ -27825,6 +27850,7 @@ impl Scene {
             config,
         ) {
             script_rez::Stage::Refused(answer) => {
+                self.speak_script_rez_refusal(&request.caller, &answer);
                 let _ = reply.send(answer);
             }
             script_rez::Stage::Job(job) => match self.script_rez_tx.try_send((job, reply)) {
@@ -27847,6 +27873,49 @@ impl Scene {
                     let _ = reply.send(script_rez::ScriptRezAnswer::job_queue());
                 }
             },
+        }
+    }
+
+    /// One script-rez refusal's DEBUG_CHANNEL line (Q450f): the pin's own text,
+    /// cut and prefixed by [`script_error_shout`] and spoken by the calling
+    /// part, as `RezChecked`'s `ShoutError` (658-662) reaches `HostSimChat`
+    /// (670-683) and `HostSimChat` is `Scene.SimChat`. The two arms of
+    /// [`Self::script_rez_call`] and the [`Request::ScriptRezAsset`] arm both
+    /// run it before they send the reply, which is the pin's order: the line
+    /// goes out, then the body returns null and answers.
+    ///
+    /// [`script_error_shout`] carries the cut, so the line goes through
+    /// [`Self::spoken_line`] and not [`Self::build_chat`], which would cut a
+    /// second time; the pin cuts once, inside `ShoutError`. `HostSimChat` runs
+    /// no `ChatSleep`, so nothing pauses here either and the two pauses this row
+    /// has are `ScriptSleep(100)`'s, which ride the answer's `sleep_ms` and not
+    /// the line. A part the scene does not hold, a hidden one and a frame with
+    /// no sink are the pin's null host (671-672): nothing is spoken and the
+    /// answer still goes out.
+    fn speak_script_rez_refusal(
+        &mut self,
+        caller: &SceneOwner,
+        answer: &script_rez::ScriptRezAnswer,
+    ) {
+        let Some(text) = answer.error.as_deref() else {
+            return;
+        };
+        let Some(source) = self.scene_chat_speaker(caller) else {
+            return;
+        };
+        let Some(chat) = self.spoken_line(
+            source,
+            DEBUG_CHAT_TYPE,
+            DEBUG_CHANNEL,
+            &script_error_shout(text),
+            ChatViewers::Audience,
+            Uuid::nil(),
+        ) else {
+            return;
+        };
+        self.deliver_script_chat(&chat);
+        if let Some(sink) = self.chat_sink.as_ref() {
+            sink.deliver(chat);
         }
     }
 
@@ -45540,6 +45609,13 @@ mod tests {
     mod region_identity_replay;
     mod remote_load_replay;
     mod return_objects_replay;
+    // Q450f's two bound rez calls through a running script, and the two figures
+    // the recording cannot carry: the 100 ms `RezChecked` leaves on a missing item
+    // (6476) and on a success (6496), which the harness's sleep counter does not
+    // count, and the over-distance refusal (6466-6469) the recording was missing
+    // until this row added it as `Sets/Rez.cs`'s seventh section. The rig adds
+    // the region's script-rez worker's half, which no frame test has had.
+    mod rez_lane_replay;
     mod rez_linked;
     // Q897's new-script row's own tests: the four `rez_script_cases` the pin's
     // recording holds, replayed through the frame's `Request::RezNewScript` arm,
