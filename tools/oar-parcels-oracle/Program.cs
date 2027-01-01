@@ -191,6 +191,116 @@ static class Program
         };
     }
 
+    // The writer's own output for the option dictionaries the console can leave
+    // behind, for the names its escaping has to carry, and for the five booleans
+    // it writes in two spellings (Q681). Each entry records the dictionary handed
+    // to `LandDataSerializer.Serialize` beside the
+    // text it returned, so the comparison is of the writer's bytes and not of
+    // what the reader later made of them. The `files` block above is the same
+    // writer over one dictionary, the empty one `Xml` builds.
+    static Dictionary<string, object> Writers()
+    {
+        // `save oar --publish` and `save oar --publish-`: the same key with
+        // `true` and with `false` beside it. The serializer asks
+        // `ContainsKey("wipe-owners")` at 200, 203 and 225 and reads the value
+        // nowhere, so the two texts have to come out equal.
+        var published = Land("3a", "Publish", Local1, Group1, true, Bits(64, (x, y) => x < 32 && y < 32),
+            (Local2, AccessList.Access));
+        published.Description = "published <parcel> & \"field\"";
+
+        var marked = Land("3b", "West & field <b>\"q\" 's'", Local1, Group1, false, Bits(64, (_, y) => y < 32));
+        marked.Description = "a < parcel > & \"b\"";
+        marked.MediaURL = "http://media.example/a?x=1&y=2";
+        marked.MusicURL = "http://music.example/<m>";
+        marked.MediaType = "text/html&more";
+
+        var wide = Land("3c", "\u00dcn\u00efc\u00f8de \u6f22\u5b57 \U0001f600 caf\u00e9", Local1, Group1, false,
+            Bits(64, (x, y) => x == y));
+        wide.Description = "caf\u00e9 \u00e0 la \u6f22\u5b57";
+        wide.MediaDescription = "\u201cquoted\u201d \u00e9moticon \U0001f600";
+
+        // The control ranges and the two non-characters the writer escapes as
+        // `&#xNN;`, beside the DEL, U+0085, U+00AD, U+2028, U+2029 and U+FEFF it
+        // passes through raw, and the U+FFFE and U+FFFF it escapes.
+        var controlled = Land("3d", "ctl\u0000\u0007\u0008\u000b\u000c\u001f", Local1, Group1, false,
+            Bits(64, (_, y) => y == 1));
+        controlled.Description = "\u007f\u0085\u00ad\u2028\u2029\ufeff\ufffe\uffffe9 done";
+
+        var writers = new Dictionary<string, object>
+        {
+            ["wipe-owners-false"] = Write(published, new Dictionary<string, object> { ["wipe-owners"] = false }),
+            ["wipe-owners-true"] = Write(published, new Dictionary<string, object> { ["wipe-owners"] = true }),
+            ["markup"] = Write(marked, []),
+            ["non-ascii"] = Write(wide, []),
+            ["controls"] = Write(controlled, []),
+        };
+
+        // Q681's FIX, part 2: the five booleans `LandDataSerializer.Serialize`
+        // writes, each with a column over the three cases below that no other
+        // case has. `MediaLoop` (`LandDataSerializer.cs` 222) and `ObscureMOAP`
+        // (223) are written as `Boolean.ToString()`, `True` and `False`, and
+        // `SeeAVs`, `AnyAVSnds` and `GrpAVSnds` (248-250) as `1` and `0`, so the
+        // two spellings are witnessed by different elements and a writer that
+        // used one for the other reddens here.
+        //
+        //         field            column   a b c
+        //         MediaLoop          001    0 0 1
+        //         ObscureMedia       010    0 1 0
+        //         SeeAVs             011    0 1 1
+        //         AnyAVSounds        100    1 0 0
+        //         GroupAVSounds      101    1 0 1
+        //
+        // The name in the table is the `LandData` property the case assigns and
+        // not always the element it is written as: `ObscureMedia` goes out as
+        // `ObscureMOAP` (223), `AnyAVSounds` as `AnyAVSnds` (249) and
+        // `GroupAVSounds` as `GrpAVSnds` (250).
+        //
+        // `MediaLoop` differs from `ObscureMedia` in b and in c, `SeeAVs` from
+        // `AnyAVSounds` in all three, and `GroupAVSounds` is false in b — the
+        // three the review asked for. Every column differs from every other and
+        // none is constant down the three, so a writer reading a neighbour's
+        // field or writing a constant reddens on one of them. Two cases cannot
+        // do both for five booleans, a column being two bits wide and there only
+        // four two-bit patterns, so three is the minimum.
+        //
+        // Everything else in the three is the same, `MediaAutoScale` among it at
+        // its `LandData` default of 0, so the only elements that move between
+        // them are these five.
+        var booleanCases = new (string Letter, string Tail, bool MediaLoop, bool ObscureMedia,
+            bool SeeAVs, bool AnyAVSounds, bool GroupAVSounds)[]
+        {
+            ("a", "3e", false, false, false, true, true),
+            ("b", "3f", false, true, true, false, false),
+            ("c", "40", true, false, true, false, true),
+        };
+        foreach (var (letter, tail, mediaLoop, obscureMedia, seeAvs, anyAvSounds, groupAvSounds)
+                     in booleanCases)
+        {
+            var booleans = Land(tail, $"Booleans {letter}", Local1, Group1, false,
+                Bits(64, (_, y) => y < 16));
+            booleans.MediaLoop = mediaLoop;
+            booleans.ObscureMedia = obscureMedia;
+            booleans.SeeAVs = seeAvs;
+            booleans.AnyAVSounds = anyAvSounds;
+            booleans.GroupAVSounds = groupAvSounds;
+            writers[$"booleans-{letter}"] = Write(booleans, []);
+        }
+
+        return writers;
+    }
+
+    static object Write(LandData land, Dictionary<string, object> options) => new
+    {
+        options = options.ToDictionary(kv => kv.Key,
+            kv => kv.Value switch
+            {
+                null => "null",
+                bool flag => flag ? "true" : "false",
+                _ => kv.Value.ToString(),
+            }),
+        text = LandDataSerializer.Serialize(land, options),
+    };
+
     // The global ids the files carry. A file without one gets a random id.
     static readonly Dictionary<string, UUID> FileIds = new()
     {
@@ -627,6 +737,7 @@ static class Program
                 }).ToArray(),
                 files = files.ToDictionary(kv => kv.Key, kv => kv.Value),
                 fileIds = FileIds.ToDictionary(kv => kv.Key, kv => kv.Value.ToString()),
+                writers = Writers(),
                 cases = rows,
             };
             var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };

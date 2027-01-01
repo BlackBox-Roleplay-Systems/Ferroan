@@ -1,4 +1,60 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (MPL-2.0):
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs,
+//   Source/Phlox.ScriptEngine/SlConst.cs,
+//   Source/OpenSim.Region.CoreModules/World/Wind/WindVolumeStore.cs, and 6
+//   more.
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs,
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs,
+//   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs, and 3 more.
+// Also cited, under its own notice (MIT):
+//   Source/OpenSim.Region.PhysicsModules.ConvexDecompositionDotNet/Quaternion.cs.
+// Also cited, under its own notice (Apache-2.0):
+//   Source/InWorldz.Phlox/Compiler/DefaultConstants.cs,
+//   Source/InWorldz.Phlox/Types/Defaults.cs,
+//   Source/InWorldz.Phlox/Glue/SyscallShim.cs, and 3 more.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/ScriptBase/LSL_Constants.cs
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//   Source/Phlox.ScriptEngine/SlConst.cs
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
+//   Source/OpenSim.Region.PhysicsModules.ConvexDecompositionDotNet/Quaternion.cs
+//   plus 120 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The region frame thread. [D6](../../../docs/DECISIONS.md) keeps it off the
@@ -106,12 +162,14 @@ use ferroan_scripting::{
     HostSay,
     HttpReleaseHook,
     ItemFacts,
+    LandFacts,
     LinkMessagePost,
     ListValue,
     NoWorld,
     ObjectEvent,
     OsslError,
     OsslGate,
+    OsslWorld,
     POST_DATASERVER_BYTES,
     POST_LINK_TEXT_BYTES,
     // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
@@ -252,6 +310,7 @@ use crate::notecard::{
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
+use crate::object_item_save::{ObjectItemPhase, ObjectItemSave, ObjectItemSaveAnswer};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::objects::{InventoryItem, omv_uuid};
 use crate::owner_names::{
@@ -263,8 +322,8 @@ use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
     INV_TYPE_LSL, NEW_SCRIPT_ARRIVAL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome,
-    RezInventoryAnswer, StartArrival, decide_async, gate_facts_from, remote_load_arrival,
-    rez_arrival,
+    RezInventoryAnswer, SAVED_SCRIPT_ARRIVAL, StartArrival, decide_async, gate_facts_from,
+    remote_load_arrival, rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
@@ -543,6 +602,26 @@ mod scene_estate_groups;
 // nothing else. One delta can carry any of the six bits, and the three arms run
 // in the pin's worker's order.
 mod scene_estate_experiences;
+// Q721's (P5.52a) own module, beside Q720's as the same rule asks: the row adds
+// no banner group to this file, so the revocation walk `UpdateScriptExperiencePerms`
+// is and the grant end `EndExperienceGrant` is live in their own `impl Scene`
+// from the start. This file carries the declaration, the `experience_allowed`
+// field `scene_state.rs` declares and `scene_open.rs` builds, the three request
+// variants and their dispatch arms below, in the order the list carries them —
+// `ExperienceAllowed`, which installs the cache the walk reads, `ExperienceModule`,
+// which records whether the pin's `AddRegion` 70-71 would have subscribed at all,
+// and `ExperienceRevoke`, which the region's `ExperiencePreferences` PUT raises
+// for the block cause — and the three `TerrainFrame` doors the region reaches. The pin's subscription at
+// `AddRegion` 75 and its handler at 78–81 are the parcel-entry cause, and this
+// file's call beside `avatar_entering_new_parcel` in `note_parcel_crossings` is
+// where it fires.
+//
+// `RevokeWalk` is re-exported because `Request` is `pub(crate)` and
+// `TerrainFrame::experience_revoke` is `pub`, so the type the block cause's
+// answer carries has to be reachable from both; `DeniedPost` is held only inside
+// `Scene` and stays `pub(crate)`.
+pub use scene_experience_revoke::RevokeWalk;
+mod scene_experience_revoke;
 // Q703's own module, beside the join's as the same rule asks: the `land clear`
 // door and the frame's reset behind it, while this file is being split
 // (Q795c); the map the reset leaves is `parcels::clear` and the commands are
@@ -714,8 +793,19 @@ mod scene_part_camera;
 // name order and the `mod tests` line beside it. The two stored motion fields
 // the writes land on are `ScriptFieldEdit::Velocity` and
 // `ScriptFieldEdit::AngularVelocity` in `crate::stored_scene`. `llGetAccel`
-// is Q465b's and is not bound here: binding id 46501 stays free for it.
+// is Q465b's and is not bound here: its tenth name of the family is the next
+// module's, at binding id 46501.
 mod scene_velocity_mass;
+// Q934's (P4.G8.2b) own module, and Q465b's next part: the one handler `llGetAccel`
+// needs — the pin's three gates at `LSLSystemAPI.cs` 2130-2131 and the
+// actor-or-cache read at `SceneObjectPart.cs` 1126-1134 — lives in its own
+// `impl Scene` from the start, and this file carries only the declaration, the
+// one dispatch arm below in name order and no body of one. The binding is
+// `crates/ferroan-scripting/src/bindings/get_accel.cpp` at id 46501, the id
+// Q465 left free for this row out of its own 46500-46509 block, and the
+// `scene_ids` name the arm matches on arrives by the glob above as every row's
+// does.
+mod scene_acceleration;
 
 // Q199a (P3.79a)'s own module, not a Q795 move: the physics sit host — the
 // `[Jolt] PhysicsSit` gate read, the off-thread dispatch behind its bounded
@@ -828,6 +918,16 @@ mod scene_item_running;
 mod scene_landmark_teleport;
 mod scene_link_inventory;
 mod scene_object_animation;
+// Q896's own module (P5.104a), written into it from the start as Q795c's split
+// asks of a feature: the two object-side item saves' gates and their one write,
+// which are `Scene.Inventory.cs`'s `CapsUpdateItemAsset` object branch (743-860)
+// and `CapsUpdateTaskInventoryScriptAsset` (885-965). This file carries the
+// `mod` line, the declaration, the two doors and the one dispatch arm below, and
+// no body. The words the region sends and takes are `object_item_save`, the
+// gates the two arms share are `object_permissions`, and the start a saved
+// script's write is followed by is the held door the three above share,
+// `Request::StartRegionScript`.
+mod scene_object_item_save;
 // Q757's own module, in the same run: the `ObjectOwner` post into the inbound
 // queue and the frame's apply behind it, while this file is being split
 // (Q795c). The port of the pin's `Scene.ObjectOwner` body and of its deed gate
@@ -847,6 +947,13 @@ mod scene_ossl_health;
 // `Request` declaration and its dispatch arm below, and no body; the two element
 // writers and the alert text are `crate::placement`'s.
 mod scene_placement;
+// Q534's wind-parameter row: the three `os*` wind calls of P4.G18.5 — the
+// active model's name, the parameter write and the parameter read — whose
+// bodies, the weather's door and the host-owner resolver live in their own
+// module. New methods of this row land there and not in this file, which is
+// busy; the declaration above and the dispatch arms below are the only edits
+// it carries, as Q532's and Q474's rows set.
+mod scene_ossl_wind;
 mod scene_position;
 // Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
 // below is: the row adds no banner group to this file, so the face, material and
@@ -3190,6 +3297,47 @@ impl<T> Pending<T> {
     }
 }
 
+/// A place a caller spent against a bound of its own and this frame gives back
+/// when it **consumes** the request that carries it (Q721's review FIX B).
+///
+/// The request channel is created unbounded (`scene_open.rs` 297's
+/// `mpsc::channel()`), so a caller's bound has no hold on a request once it is
+/// posted: the caller's own future can be dropped by the transport while the
+/// request waits, and a place released by that drop is released before the work
+/// the request stands for has run. Sixteen callers that gave up while the frame
+/// was busy would then queue sixteen whole-region scans with the caller's counter
+/// reading zero, which undoes the bound's purpose — the count is meant to say how
+/// many scans are outstanding, and it would say none while they were queued.
+///
+/// So the place rides with the request and is given back by whoever drops it:
+/// the dispatch arm, after the work has run, or the channel, when the frame stops
+/// before it does. [`Reservation::new`]'s closure is the give-back and nothing
+/// else — the bound the place stands under, the counter it decrements and the
+/// figure it decrements against are the caller's, and this crate neither names nor
+/// bounds them.
+pub struct Reservation {
+    give: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Reservation {
+    /// A place whose give-back is `give`, called exactly once, when the
+    /// [`Reservation`] is dropped.
+    pub fn new(give: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            give: Some(Box::new(give)),
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // `take` and not a move out of `self`, because `Drop` takes `&mut self`.
+        if let Some(give) = self.give.take() {
+            give();
+        }
+    }
+}
+
 /// One slot in a caller's bound on the frame round trips it has outstanding
 /// (Q868). The caller's bound counted the slot up before handing this over; the
 /// slot goes back when this is dropped, whether the frame consumed the request
@@ -3382,8 +3530,9 @@ pub enum ViewerAlert {
 }
 
 /// Where a start's parcel answer comes from (Q897 FIX 1). [`Self::Given`] is
-/// the caller's, for the three doors that were here before this enum and hand an
-/// answer down — and the answer is each door's own, not necessarily a parcel
+/// the caller's, for the four doors that hand an answer down — the three that
+/// were here before this enum and `start_saved_script`, Q896's fourth — and the
+/// answer is each door's own, not necessarily a parcel
 /// that door read: the remote load reads no parcel at all and passes a constant
 /// `true`, its own recorded divergence (`crates/ferroan-region/src/remote_load_drive.rs`,
 /// docs/found/Q452.md), so `Given` means "supplied, from wherever" and never
@@ -4259,6 +4408,20 @@ pub(crate) enum Request {
         row: Option<crate::estate_store::StoredEstate>,
         reply: oneshot::Sender<()>,
     },
+    /// The region's experience permission cache, installed the way
+    /// [`Self::EstateExperienceDoor`] installs Q720's door and
+    /// [`Self::AccountNames`] installs the account names. The frame thread reads
+    /// it inside the revocation walk (`ExperienceModule.cs` 664 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and the walk runs here (D39),
+    /// so the cache comes to the frame and the answers do not go to it: the pin's
+    /// dictionary is read on whichever thread raised the trigger, and a mirror in
+    /// the scene would have to be kept level with all three of its writers by a
+    /// region that is not looking. [`TerrainFrame::set_experience_allowed`] is
+    /// the door and [`crate::ExperienceAllowed`] the shape.
+    ExperienceAllowed {
+        cache: Option<Arc<dyn crate::ExperienceAllowed>>,
+        reply: oneshot::Sender<()>,
+    },
     /// Tests run the estate Experience batch's idle flush so a drain can read
     /// what one flush sent. It rides the same channel as the delta it follows, so
     /// the flush lands after every request posted before it and before any posted
@@ -4268,6 +4431,40 @@ pub(crate) enum Request {
     #[cfg(test)]
     ExperienceFlush {
         reply: oneshot::Sender<()>,
+    },
+    /// Whether the region's `[Experience]` module is on (Q721's review FIX 1), the
+    /// pin's `AddRegion` 70-75 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+    /// returning before its `OnAvatarEnteringNewParcel` subscription when
+    /// `m_Enabled` is false. [`TerrainFrame::set_experience_module`] is the door
+    /// and [`Self::ExperienceAllowed`] the shape it rides beside.
+    ExperienceModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// The block cause of the revocation walk (Q721): the region's
+    /// `ExperiencePreferences` PUT stored a `false`, the experience service
+    /// answered, and the pin's `SetExperiencePermissions` reaches
+    /// `UpdateScriptExperiencePerms` at 382 inside `if(updated)` (370) and
+    /// `if (!allow)` (377) with `via_agent` true and the blocked Experience named.
+    ///
+    /// The reply carries the walk's outcome (Q721's review FIX 3), and the region
+    /// awaits it before the CAPS PUT answers: the pin's 382 is a plain synchronous
+    /// call inside `SetExperiencePermissions`, which returns at 386 and whose
+    /// caller builds and sends the HTTP reply after it returns
+    /// (`BaseHttpServer.cs` 711-717 at Pin10), so the viewer's block confirmation
+    /// follows the walk and not the post. The frame still never waits for the
+    /// experience service, and the request still rides this frame's own channel
+    /// behind every request posted before it, which is the order the pin's two
+    /// causes keep when they come together.
+    ExperienceRevoke {
+        agent: Uuid,
+        experience: Uuid,
+        reply: oneshot::Sender<scene_experience_revoke::RevokeWalk>,
+        /// The caller's place under its own bound, given back when this request is
+        /// consumed and not when the caller's future was dropped (Q721's review
+        /// FIX B, [`Reservation`]). `None` is a caller with no bound of its own —
+        /// the frame's own cases, which drive the walk and spend nothing.
+        reservation: Option<Reservation>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -4984,6 +5181,21 @@ pub(crate) enum Request {
         ids: Vec<Uuid>,
         reply: oneshot::Sender<Result<Vec<(Uuid, BuildGroupCosts)>, TerrainError>>,
     },
+    /// One task-inventory row of one prim, read back after a save wrote it
+    /// (Q896). The pin's own read, `part.Inventory.GetInventoryItem(part.LocalId,
+    /// itemID)`, which `Scene.CapsUpdateItemAsset`'s two arms reach at
+    /// `Scene.Inventory.cs` 767-772 and 904 and whose answer both the gates and
+    /// the write take the row from. `None` is a part or an item the scene does
+    /// not hold. The read runs on the frame thread, so it sees a runtime prim and
+    /// every edit the frame has applied (D6), as [`TerrainFrame::item_experience`]'s
+    /// does; the region binds it as its own witness that the row a completion
+    /// wrote is the row the recording ends at, the witness
+    /// [`TerrainFrame::stored_attachment_rows`] is for the arrival's.
+    ObjectItemRow {
+        object: Uuid,
+        item: Uuid,
+        reply: oneshot::Sender<Option<crate::objects::InventoryItem>>,
+    },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
         prim: Uuid,
@@ -5647,6 +5859,23 @@ pub(crate) enum Request {
         outfit_name: String,
         owner: Uuid,
         reply: oneshot::Sender<crate::npc::BotSaveOutfitVerdict>,
+    },
+    /// One of the two object-side item saves the caps post (Q896, P5.104a):
+    /// `UpdateNotecardTaskInventory` through `UpdateInventoryItemAsset`'s object
+    /// branch and `UpdateScriptTaskInventory` through its own handler, at the
+    /// pin's `Scene.CapsUpdateItemAsset` object arm (743-860) and
+    /// `Scene.CapsUpdateTaskInventoryScriptAsset` (885-965). `phase` says which
+    /// of the pin's three moments this is: the offer's handler, the scene call's
+    /// gates ahead of the region's store, or the scene call's write, which the
+    /// script arm also records the item's script end ahead of. The answer is
+    /// [`ObjectItemSaveAnswer`]; the bodies are `frame/scene_object_item_save.rs`.
+    SaveObjectItemAsset {
+        agent: Uuid,
+        object: Uuid,
+        item: Uuid,
+        kind: ObjectItemSave,
+        phase: ObjectItemPhase,
+        reply: oneshot::Sender<ObjectItemSaveAnswer>,
     },
     /// One script-driven `RegionSettings.Save()` admitted on the frame thread
     /// (Q803). The job rides the frame's own bounded queue to the region's
@@ -8765,6 +8994,83 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the region's experience permission cache (Q721): the
+    /// `m_ExperiencePermissions` counterpart the revocation walk reads at
+    /// `ExperienceModule.cs` 664 inside every call, reached through
+    /// [`crate::ExperienceAllowed`] because the cache lives one crate up.
+    /// `None` removes it, and the walk then reads the pin's 664 false branch —
+    /// an empty allowed set, so the next parcel entry or the next block revokes
+    /// every grant the avatar gave.
+    ///
+    /// The region installs one before it serves a login, beside
+    /// [`TerrainFrame::set_experience_door`]; the install rides the frame's own
+    /// request channel so it cannot race a revocation behind it. A stopped frame
+    /// refuses it, as it refuses every request.
+    pub fn set_experience_allowed(
+        &self,
+        cache: Option<Arc<dyn crate::ExperienceAllowed>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceAllowed { cache, reply })?;
+        Ok(answer)
+    }
+
+    /// Install or remove the region's `[Experience]` module subscription (Q721's
+    /// review FIX 1), the pin's `AddRegion` 70-75 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, which returns before it
+    /// subscribes `OnAvatarEnteringNewParcel` when `m_Enabled` is false. `false`
+    /// leaves the parcel-entry cause unraised however the cache stands, which is
+    /// the state a disabled region is in: its `RegionLoaded` (95-96) returns
+    /// before it registers the caps, resolves the service or subscribes
+    /// `OnNewClient`, so nothing ever fills the permission cache and a walk that
+    /// ran would read 664's false branch and clear every grant the avatar gave.
+    ///
+    /// The region calls this before it serves a login, beside
+    /// [`TerrainFrame::set_experience_allowed`], and the install rides the frame's
+    /// own request channel so it cannot race a revocation behind it. A stopped
+    /// frame refuses it, as it refuses every request.
+    pub fn set_experience_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// Raise the block cause of the revocation walk (Q721), the
+    /// `UpdateScriptExperiencePerms` call `SetExperiencePermissions` makes at 382
+    /// when the avatar blocked an Experience from the experience profile.
+    ///
+    /// The `Pending` answers what the walk made of it (Q721's review FIX 3) and
+    /// the region awaits it before the CAPS PUT replies, which is the pin's own
+    /// order: 382 is synchronous inside `SetExperiencePermissions`, that method
+    /// returns at 386, and its caller sends the HTTP reply after it returns
+    /// (`BaseHttpServer.cs` 711-717 at Pin10). The frame never waits for the
+    /// experience service either. The request rides the frame's own channel behind
+    /// every request posted before it, which is the order two causes keep when
+    /// they come together; a stopped frame refuses the post and the caller logs
+    /// the refusal, as [`TerrainFrame::item_experience`] and the estate doors do.
+    ///
+    /// `reservation` is the caller's place under its own bound (Q721's review FIX
+    /// B), and it rides the request rather than the caller's future: the transport
+    /// can drop the future that holds this [`Pending`] while the request waits, and
+    /// a place given back by that drop is given back before the scan has run. The
+    /// dispatch arm gives it back after the walk, and a frame that stops before it
+    /// consumes the request gives it back on the floor.
+    pub fn experience_revoke(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        reservation: Option<Reservation>,
+    ) -> Result<Pending<scene_experience_revoke::RevokeWalk>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceRevoke {
+            agent,
+            experience,
+            reply,
+            reservation,
+        })?;
+        Ok(answer)
+    }
+
     /// Run the estate Experience batch's idle flush now (Q720), answering once
     /// the flush has run and its sends are on the feeds.
     ///
@@ -9306,6 +9612,29 @@ impl TerrainFrame {
     ) -> Result<Pending<Option<Uuid>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ItemExperience {
+            object,
+            item,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// One task-inventory row of one prim, read back (Q896). The pin's own read,
+    /// `part.Inventory.GetInventoryItem(part.LocalId, itemID)`, which
+    /// `Scene.CapsUpdateItemAsset`'s two arms reach at `Scene.Inventory.cs`
+    /// 767-772 and 904; `None` is a part or an item the scene does not hold. The
+    /// read runs on the frame thread, so it sees a runtime prim and every edit
+    /// the frame has applied (D6), as [`Self::item_experience`]'s does — which is
+    /// what makes it a witness and not an echo: a row a completion wrote through
+    /// [`Self::save_object_item_asset`] is the row this answers, because both ran
+    /// on that thread and the second ran after the first.
+    pub fn object_item_row(
+        &self,
+        object: Uuid,
+        item: Uuid,
+    ) -> Result<Pending<Option<crate::objects::InventoryItem>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectItemRow {
             object,
             item,
             reply,
@@ -13469,6 +13798,120 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One of the two object-side item saves the caps post (Q896, P5.104a):
+    /// `UpdateNotecardTaskInventory` and the `UpdateScriptTask` pair, whose pins
+    /// are `Scene.CapsUpdateItemAsset`'s object branch (`Scene.Inventory.cs`
+    /// 743-860) and `Scene.CapsUpdateTaskInventoryScriptAsset` (885-965).
+    ///
+    /// With [`ObjectItemPhase::Offer`] this is the offer's gate and the answer is
+    /// [`ObjectItemSaveAnswer::Offered`] carrying the row it read, or
+    /// [`ObjectItemSaveAnswer::Refused`] carrying the pin's own reason. With
+    /// [`ObjectItemPhase::Save`] it is the scene call's gates, run again at the
+    /// completion and ahead of the region's store, and the answer is the same
+    /// two — the offered row's words are the ones the pin's `CreateAsset`
+    /// (`Scene.Inventory.cs` 852) mints the asset under. With
+    /// [`ObjectItemPhase::Commit`] it is the write, and the answer is
+    /// [`ObjectItemSaveAnswer::Saved`], `stopped` saying whether the frame also
+    /// recorded the item's script end, or [`ObjectItemSaveAnswer::Refused`].
+    ///
+    /// The three run different gates in different orders, because the pin's two
+    /// handlers and its two scene calls do, and `frame/scene_object_item_save.rs`
+    /// carries each one step by step. What none of them does is store the asset,
+    /// answer the viewer or start the script: the asset store is a region-side
+    /// service call, the two LLSD texts and the three alerts are the capability's,
+    /// and the start is [`Self::start_saved_script`]'s, which the region posts
+    /// after this one's reply.
+    ///
+    /// Both the read and the write run on the frame thread, so each sees a runtime
+    /// prim and every edit the frame has applied (D6), as [`Self::item_experience`]'s
+    /// does. No size crosses to it: the uploaded bytes never do, the region has
+    /// already refused an over-long upload under `region.save-upload-bytes`, and
+    /// the `compile_target` is bounded under `region.save-compile-target` before
+    /// it rides in [`crate::object_item_save::ObjectItemCommit`]. The row's own
+    /// words are the store's.
+    pub fn save_object_item_asset(
+        &self,
+        agent: Uuid,
+        object: Uuid,
+        item: Uuid,
+        kind: ObjectItemSave,
+        phase: ObjectItemPhase,
+    ) -> Result<Pending<ObjectItemSaveAnswer>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SaveObjectItemAsset {
+            agent,
+            object,
+            item,
+            kind,
+            phase,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Start one saved object script on the region's script thread (Q896,
+    /// P5.104a): the pin's `part.Inventory.CreateScriptInstanceEr(item.ItemID, 0,
+    /// false, DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 957), which
+    /// `Scene.CapsUpdateTaskInventoryScriptAsset` runs once it has written the new
+    /// asset onto the row. The region posts this after
+    /// [`Self::save_object_item_asset`] has answered
+    /// [`ObjectItemSaveAnswer::Saved`].
+    ///
+    /// **No caller yet, and no case witnesses this door.** The start leg is not
+    /// open: the two script-task names are refused at the region and counted
+    /// under `region.save-task-requests` — the refusal
+    /// `frame/scene_object_item_save.rs` 200–201 records, and
+    /// `docs/found/Q896.md`:3 for the half of the row that is served. So this
+    /// door's `admit_source_len` refusal and [`SAVED_SCRIPT_ARRIVAL`]'s three
+    /// figures are written and unreached, and a case cut now would freeze an
+    /// arrival shape the pin has not been driven through a save. They are named
+    /// here rather than left for a reader to search for a caller and find none.
+    ///
+    /// The arrival is [`SAVED_SCRIPT_ARRIVAL`], a `NewRez` state source with
+    /// `PostOnRez` false and the start parameter 0 the call itself passes, so
+    /// `state_entry` runs and no arrival changed. It is named rather than reused
+    /// from the three doors below so the four reads stay apart: a change to one
+    /// door's reason must not silently move another's.
+    ///
+    /// The door is [`Self::start_rez_script`]'s in every other respect — the same
+    /// held session, the same re-read of the stored row, the same answers, the
+    /// same `parcel_allows` — and it is held rather than one-shot for Q275's third
+    /// ruling's reason: a script a viewer has just saved may speak more than a few
+    /// times in its `state_entry`, and the one-shot door zeroes the sleep each of
+    /// its eight windows opens with. The re-read is what carries the pin's order
+    /// from this side: the row it reads holds the asset id the save wrote, so the
+    /// script that starts is the script that was saved and not the one that was.
+    ///
+    /// **The stop comes before this, on an earlier iteration.** The frame's loop
+    /// drains the script ends at `frame/run.rs` 607 and the requests at 661, so an
+    /// end the save recorded is posted to the script thread's one command channel
+    /// before a start queued from the save's reply can be. The two never arrive in
+    /// the other order and no caller has to sequence them.
+    pub fn start_saved_script(
+        &self,
+        item: RegionScriptItem,
+        source: &[u8],
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+    ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
+            return Ok(answer);
+        }
+        self.request(Request::StartRegionScript {
+            item,
+            source: source.to_vec(),
+            arrival: SAVED_SCRIPT_ARRIVAL,
+            parcel: ParcelDecision::Given(parcel_allows),
+            sink,
+            layout,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Post one `link_message` to every script of the stored prim `part`
     /// (Q243, P4.9): the region's half of the pin's `llMessageLinked` post.
     ///
@@ -16227,6 +16670,15 @@ fn answer(
             scene.estate_base = row;
             let _ = reply.send(());
         }
+        Request::ExperienceAllowed { cache, reply } => {
+            // Q721: the region's experience permission cache, installed before
+            // the first login beside the estate model and the two doors, and
+            // replaced when the region rebuilds its caps chain. A `None` puts the
+            // walk back on the pin's 664 false branch — an empty allowed set, so
+            // the next parcel entry revokes every grant the avatar gave.
+            scene.experience_allowed = cache;
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::ExperienceFlush { reply } => {
             // Past the batch's own deadline whatever the last posted request set,
@@ -16238,6 +16690,52 @@ fn answer(
                 Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
             );
             let _ = reply.send(());
+        }
+        Request::ExperienceModule { enabled, reply } => {
+            // Q721's review FIX 1, the pin's `AddRegion` 70-75 at Pin10: the
+            // subscription is made only when `[Experience] Enabled` is the literal
+            // "true", so the region tells the frame which of the two states it is
+            // in and the parcel-entry call site below reads it. Rides the same
+            // channel as the cache and the doors, installed before the first login,
+            // so a revocation can never be queued behind an install that had not
+            // landed yet.
+            scene.experience_module = enabled;
+            let _ = reply.send(());
+        }
+        Request::ExperienceRevoke {
+            agent,
+            experience,
+            reply,
+            reservation,
+        } => {
+            // Q721's block cause, `ExperienceModule.cs` 382 at Pin10: the
+            // region's PUT stored the `false`, the service answered, and the
+            // walk runs here on the frame thread (D39) with `via_agent` true and
+            // the blocked Experience named, so 704 posts 4 and 682–683's branch
+            // is the one that can reach a grant of that Experience whatever mask
+            // the engine recorded. The avatar the scene holds no presence for ends
+            // the walk at 658's read, which is the pin's 380
+            // `TryGetScenePresence` and not a new refusal.
+            //
+            // The reply carries what the walk made of it (Q721's review FIX 3).
+            // The pin's 382 is a plain synchronous call inside
+            // `SetExperiencePermissions`, which returns at 386 and whose caller
+            // builds and sends the HTTP reply after it returns
+            // (`BaseHttpServer.cs` 711-717 at Pin10), so the viewer's block
+            // confirmation is sent strictly after the revocation walk has run.
+            // Answering here is what puts Ferroan's PUT in that order: the region
+            // awaits this reply before it replies, and a second `Allow` that
+            // landed after the block cannot be read by a walk that has not run
+            // yet and leave the grant standing.
+            let walked = scene.update_script_experience_perms(agent, true, experience);
+            let _ = reply.send(walked);
+            // Q721's review FIX B: the caller's place under its own bound is given
+            // back here and not by the caller's future, so the count the caller
+            // keeps says how many scans are outstanding while they are outstanding.
+            // After the walk and after the answer, which is the last thing this
+            // request does; a request the frame never consumes because it stopped
+            // first is dropped with the channel and gives its place back there.
+            drop(reservation);
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -16828,6 +17326,13 @@ fn answer(
             // thread is the only holder of it. A read that thread declined goes
             // out as the `Err` and not as the null actor's cost.
             let _ = reply.send(scene.build_costs(physics, &ids));
+        }
+        Request::ObjectItemRow {
+            object,
+            item,
+            reply,
+        } => {
+            let _ = reply.send(scene.object_item_row(object, item));
         }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
@@ -17628,6 +18133,20 @@ fn answer(
             let answer = scene.save_bot_outfit(bot, &outfit_name, owner);
             let _ = reply.send(answer);
         }
+        Request::SaveObjectItemAsset {
+            agent,
+            object,
+            item,
+            kind,
+            phase,
+            reply,
+        } => {
+            // Q896's two object-side item saves, on the frame thread (P5.104a):
+            // the gates and the one write are `frame/scene_object_item_save.rs`,
+            // and the asset store, the two LLSD texts and the three alerts are the
+            // region's, which is what sends this and what answers the viewer.
+            let _ = reply.send(scene.save_object_item_asset(agent, object, item, kind, phase));
+        }
         Request::SaveRegionSettings {
             use_estate_sun,
             done,
@@ -18199,7 +18718,7 @@ fn answer(
                             // evaluation sits at the load's completion, ahead of
                             // the first timeslice
                             // (`PhloxExecutionScheduler.cs` 594), which is later
-                            // than here, and the three `Given` doors keep an
+                            // than here, and the four `Given` doors keep an
                             // answer their own caller supplied. A parcel change
                             // landing while the load waits in the script thread's
                             // queue, between this read and the first drive, is
@@ -29293,6 +29812,23 @@ impl Scene {
             SCENE_OS_GET_HEAL_RATE => self.scene_os_get_heal_rate(call),
             SCENE_OS_SET_HEALTH => self.scene_os_set_health(call),
             SCENE_OS_SET_HEAL_RATE => self.scene_os_set_heal_rate(call),
+            // Q534's three wind calls (P4.G18.5): the active model's name
+            // `osWindActiveModelPluginName`, the parameter write
+            // `osSetWindParam` and the parameter read `osGetWindParam`. All
+            // three bodies are `frame/scene_ossl_wind.rs`, this row's own
+            // module, and no body of one lives here; each opens with the pin's
+            // own `OsslCheck` level — `TlNone` for the name and `TlVeryLow`
+            // for the two parameter calls — which `scene_ossl_check` resolves
+            // against the calling part's owner and item. The write is the
+            // row's one gated call with a second door: with the weather store
+            // on, `osSetWindParam` admits only the estate staff or a god
+            // (`WindVolumeRules.cs` 144-148) and refuses every other script
+            // silently, while the name and the read carry no door.
+            SCENE_OS_GET_WIND_PARAM => self.scene_os_get_wind_param(call),
+            SCENE_OS_SET_WIND_PARAM => self.scene_os_set_wind_param(call),
+            SCENE_OS_WIND_ACTIVE_MODEL_PLUGIN_NAME => {
+                self.scene_os_wind_active_model_plugin_name(call)
+            }
             // Q490's six prim media bindings (P4.G10.4): the set, the get and
             // the clear on the script's own part and on one link. The bodies
             // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
@@ -29396,6 +29932,14 @@ impl Scene {
             SCENE_GET_VEL => self.scene_get_vel(call, physics),
             SCENE_SET_ANGULAR_VELOCITY => self.scene_set_angular_velocity(call, physics),
             SCENE_SET_VELOCITY => self.scene_set_velocity(call, physics),
+            // Q934's (P4.G8.2b) one arm, and the tenth name of the family above:
+            // `llGetAccel` (`LSLSystemAPI.cs` 2128-2133 at Pin10) over
+            // `SceneObjectPart.Acceleration` 1123-1149 and `JoltPrim.Acceleration`
+            // 1989-1991, with the pin's three gates at 2130-2131; the handler is
+            // this row's own module, `frame/scene_acceleration.rs`, and no body of
+            // one lives here. The row's edit to this file is this comment, the one
+            // arm, the `mod` line above and no `mod tests` line of its own.
+            SCENE_GET_ACCEL => self.scene_get_accel(call, physics),
             // Q542's ten sit-range and stand-target calls (P4.G21.3): the two
             // sit-target reads over Q479's fields, the two stand-offset writes
             // and their two link forms, and the two sit active range reads and
@@ -40758,12 +41302,30 @@ impl Scene {
     /// [`SceneCall::item`] shape — read the pin's null item. The position is
     /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
     /// fail closed whatever the position holds — Q418's and Q546's stances,
-    /// as the gate row in `ossl_gate.rs` records.
+    /// as the gate row in `ossl_gate.rs` records. The one exception is Q534's
+    /// wind write, which reads the estate tokens through
+    /// [`Self::scene_ossl_check_world`] and its own world; D229 records the
+    /// limitation for every other caller and closes it one row at a time.
     fn scene_ossl_check(
         &self,
         level: ThreatLevel,
         function: &'static str,
         call: &SceneCall,
+    ) -> Result<(), OsslError> {
+        self.scene_ossl_check_world(level, function, call, &NoWorld)
+    }
+
+    /// [`Self::scene_ossl_check`] with the world the caller supplies, so a row
+    /// whose grant reads a fact this frame can answer answers it instead of
+    /// refusing. The host owner, the item and the `[0.0; 3]` position are the
+    /// same three the [`NoWorld`] path builds: only the world's six reads
+    /// differ, and a world that answers none of them is [`NoWorld`] again.
+    fn scene_ossl_check_world(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        call: &SceneCall,
+        world: &dyn OsslWorld,
     ) -> Result<(), OsslError> {
         let host_owner = self
             .scene_owner_local(&call.owner)
@@ -40775,7 +41337,7 @@ impl Scene {
             host_position: [0.0; 3],
             item: item.as_ref(),
         };
-        self.ossl.check_call(level, function, &caller, &NoWorld)
+        self.ossl.check_call(level, function, &caller, world)
     }
 
     // ---- Q511 (P4.G14.1): the six `os` teleport bodies ----
@@ -45341,6 +45903,29 @@ fn note_parcel_crossings(scene: &mut Scene) {
         // the guard above fires then as well. `send_parcel_at` is not a
         // second raiser: the pin's parcel push is `SendLandUpdateToClient`,
         // called at 517 from `SendLandUpdate`, which its handler calls at 462.
+        //
+        // The experience module's handler is a third subscriber of the same
+        // trigger, subscribed in `AddRegion` at 75 with its body at 78–81
+        // (`ExperienceModule.cs` at Pin10
+        // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), so it runs on the first
+        // entry as well and its `via_agent` is false — 80's own argument — which
+        // is 704's reason 17. Its place against the land-management module's is
+        // what `PluginRegistration` lists and neither this file nor the pin's
+        // can read it; both are `AddRegion` subscribers, and the environment
+        // module's is provably last for the reason above. The walk reads the
+        // presence's position and writes the grant words, and neither the notify
+        // nor the refresh reads either, so the two `AddRegion` subscribers' order
+        // is not observable here and the walk runs before the provably-last one.
+        //
+        // And it runs only when the region's `[Experience]` module is on
+        // (Q721's review FIX 1): `AddRegion` (70-71 at Pin10) returns before the
+        // subscription at 75 when `m_Enabled` is false, so a disabled region has
+        // no handler subscribed and this call site has no subscriber to be. The
+        // gate is on the subscription and not on the walk, which is why a
+        // hand-built scene that calls the walk directly is unaffected.
+        if scene.experience_module {
+            scene.update_script_experience_perms(agent, false, Uuid::nil());
+        }
         scene.avatar_entering_new_parcel(agent);
     }
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
@@ -45487,6 +46072,29 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    // Q721's review FIX 5: the `experience_permissions_denied` post the script
+    // thread's shared command queue refused, held for the next tick and re-offered.
+    // Neither of this feature's other two rigs meets that arm —
+    // `experience_revoke` holds a hand-built scene with no thread at all, and
+    // `experience_revoke_frame` drives a running frame whose thread is taking
+    // commands and whose queue is nowhere near full — so the hold, the mark that
+    // bounds it and the re-offer are driven here through a real `ScriptThread`
+    // whose worker is parked inside one command and whose queue is then filled.
+    mod experience_denied_backlog;
+    // Q721's revocation walk's own cases: the branches of
+    // `UpdateScriptExperiencePerms` (656–699) read off the grant they leave, and
+    // the one link between the parcel-entry cause and the walk that no other run
+    // witnesses. Named for the row and not for a fixture, as Q532's `ossl_health`
+    // and Q809's `permissions_state` set.
+    mod experience_revoke;
+    // Q721's review FIX 6: the same walk raised through a **running frame**, where
+    // the denial can actually be delivered. The rig above holds a hand-built scene
+    // whose script clock has no thread, so `post_experience_denied` answers at its
+    // guard without posting and the grant is read back instead; this one starts a
+    // region on the frame's own script thread and reads the granter, the mask, the
+    // recipient and the reason off the sink the region start was handed, compared
+    // against the same recording's `events[0]` row.
+    mod experience_revoke_frame;
     mod force_release_stand_up;
     mod forced_link_refusals;
     mod forced_link_replay;
@@ -45561,6 +46169,11 @@ mod tests {
     mod oar_parcels_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    // Q896's two effects of 856's `UpdateInventoryItem` that are not fields of the
+    // row: the inventory serial the contents cache is keyed on and the
+    // `Changed.INVENTORY` a listening script hears. Named for what it witnesses and
+    // not with a `_replay` suffix, because no recording drives it.
+    mod object_item_save_effects;
     mod object_owners_replay;
     mod object_rez_replay;
     mod onrez_replay;
@@ -45576,6 +46189,12 @@ mod tests {
     mod ossl_health_replay;
     mod ossl_info_replay;
     mod ossl_terrain_replay;
+    // Q534's wind row's own tests: the three `os*` wind calls' gates at the
+    // three levels the pin names, the weather's door and the swallowed writes.
+    // The name is the row's and not the fixture's, which the replay module
+    // beside it carries, as Q532's `ossl_health` and `ossl_health_replay` set.
+    mod ossl_wind;
+    mod ossl_wind_replay;
     mod parcel_experience_entries;
     mod parcel_freeze_eject_replay;
     mod parcel_join;
@@ -45611,6 +46230,15 @@ mod tests {
     mod rez_script_resume;
     mod save_appearance_replay;
     mod scale_replay;
+    // Q934's (P4.G8.2b) handler tests, beside the module they drive rather than
+    // beside `acceleration_worker`, which is this family's witness for the figure
+    // under the call and not for the call. The name is the module's.
+    mod scene_acceleration;
+    // Q934's (P4.G8.2b) replay of `fixtures/script-oracle/acceleration.txt`, the
+    // five sections' recorded lines driven through the frame's own region-start
+    // path rather than through the handler directly, as `velocity_mass_replay` is
+    // beside `velocity_mass_worker`.
+    mod scene_acceleration_replay;
     mod scene_admin;
     mod scene_grab_movement;
     mod scene_grab_replay;
@@ -45891,6 +46519,10 @@ mod tests {
             off_region_send: None,
             experience_door: None,
             experience_batch: scene_estate_experiences::ExperienceBatch::default(),
+            experience_allowed: None,
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
+            experience_denial_items: std::collections::HashSet::new(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -71404,6 +72036,10 @@ mod tests {
             off_region_send: None,
             experience_door: None,
             experience_batch: scene_estate_experiences::ExperienceBatch::default(),
+            experience_allowed: None,
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
+            experience_denial_items: std::collections::HashSet::new(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
