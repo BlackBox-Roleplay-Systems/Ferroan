@@ -7835,9 +7835,9 @@ mod tests {
     ///
     /// The review's fifth finding: the HTTP request ran to completion after the
     /// deadline check, so a valid reply held for 16 seconds was accepted at
-    /// `first_hour.rs` 2540 by a step that allows 15 (`crate::first_hour::STEP_WAIT`
-    /// at `tools/bot/src/first_hour.rs` 46). The reviewer delayed a response by 16
-    /// seconds and the walk took it.
+    /// `tools/bot/src/scenario/first_hour.rs` 2642 by a step that allows 15
+    /// (`crate::first_hour::STEP_WAIT` at `tools/bot/src/first_hour.rs` 46). The
+    /// reviewer delayed a response by 16 seconds and the walk took it.
     ///
     /// The wait's deadline is the only deadline there is: the shared client allows
     /// 90 seconds at `tools/bot/src/login.rs` 121, and the request runs on that one.
@@ -7892,11 +7892,11 @@ mod tests {
     ///
     /// The review's seventh finding. With no reply to the setup rez, the contents
     /// step recorded MISSING although it never sent `RequestTaskInventory`: the
-    /// early returns at `first_hour.rs` 1824 and 1846 handed
-    /// [`Built::standing`] `None`'s heard straight to [`Knock::Heard`], and
+    /// early returns at `tools/bot/src/scenario/first_hour.rs` 1888 and 1915
+    /// handed [`Built::standing`] `None`'s heard straight to [`Knock::Heard`], and
     /// [`resolve`] reads an empty heard as silence from a region -- the one verdict
     /// that means a request actually went out and came back nothing
-    /// (`crate::first_hour` at `tools/bot/src/first_hour.rs` 342).
+    /// ([`Verdict::Missing`]).
     ///
     /// Nothing went out here either. The box is the step's own setup: [`standing_box`]
     /// rezzes one, waits for the update that names it, and only then does the door
@@ -7950,11 +7950,13 @@ mod tests {
     /// [`a_contents_step_with_no_standing_box_blames_no_unsent_request`] for the
     /// second of the two, and for a reason of its own beyond symmetry. `select-land`
     /// sends **two** requests before the one it is judged on -- the recount first,
-    /// because `primsOverMe` is refilled only by a prim count update and an empty
-    /// selection sends nothing at all -- and its arm is a separate early return at
-    /// `first_hour.rs` 1846 rather than a shared one. A fix at the contents door
-    /// alone left this one recording MISSING for a `ForceObjectSelect` the box's
-    /// absence had already made unsent.
+    /// because the select walks `primsOverMe` and an empty list sends nothing at
+    /// all (`LLClientView.cs` 6928), and the recount is the request that rebuilds
+    /// it from nothing; `world.rs`'s note on the builder carries the pin's lines
+    /// for the select and the recount -- and its arm is a separate early return
+    /// rather than a shared one. A fix at the contents door alone left this one
+    /// recording MISSING for a `ForceObjectSelect` the box's absence had already
+    /// made unsent.
     #[tokio::test]
     async fn a_land_step_with_no_standing_box_blames_no_unsent_request() {
         let (mut owner, _region) = loopback().await;

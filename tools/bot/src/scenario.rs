@@ -3994,7 +3994,7 @@ mod tests {
     /// posts five times in a row.
     ///
     /// `get_bytes` is `fetch_texture`'s read and it retries five times on every
-    /// failure (`scenario.rs` 2841-2849), so an unbounded reply here is not one
+    /// failure (`scenario.rs` 2849-2857), so an unbounded reply here is not one
     /// buffer but five -- and the loop's own bound is a count of attempts and not a
     /// count of bytes.
     #[tokio::test]
