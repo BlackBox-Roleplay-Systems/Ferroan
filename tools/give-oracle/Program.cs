@@ -4106,8 +4106,9 @@ static class Program
         new("a-category-the-viewer-creates"),
         // 1252's `(short)folderType` over a zero. `FolderType` declares no member
         // spelled zero — its lowest is `Texture = 0` — so a viewer sending 0 sends a
-        // defined type and the handler stores it without comment, and 1264's reply
-        // writes it under the builder family's zero spelling.
+        // defined type and 1253 is asked to store it without comment. The zero stops
+        // there: 1257 reassigns `folder` to the read-back row, and the 1261-1269
+        // reply carries the stored folder's type and not the request's.
         new("a-category-of-type-zero", Type: 0),
         // 1245-1246's cut. Eighty units, cut to 63 before the service is asked, so
         // the row 1253 hands over carries the cut and the reply carries what the
