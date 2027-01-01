@@ -1422,17 +1422,17 @@ fn settle_verdict(band: &[(u64, Vec3, f32)], quiet: Duration) -> Option<Settle> 
     // absence, so it is the answer when both forms hold.
     if let Some(index) = band.len().checked_sub(2) {
         let previous = &band[index];
-        if let Some(span) = last.0.checked_sub(previous.0) {
-            if span >= SETTLE_SPAN_MS {
-                let step = (last.1 - previous.1).length();
-                if step <= SETTLE_TOL {
-                    return Some(Settle::Still {
-                        from_ms: previous.0,
-                        to_ms: last.0,
-                        step,
-                        hold: last.2,
-                    });
-                }
+        if let Some(span) = last.0.checked_sub(previous.0)
+            && span >= SETTLE_SPAN_MS
+        {
+            let step = (last.1 - previous.1).length();
+            if step <= SETTLE_TOL {
+                return Some(Settle::Still {
+                    from_ms: previous.0,
+                    to_ms: last.0,
+                    step,
+                    hold: last.2,
+                });
             }
         }
     }
@@ -1629,10 +1629,10 @@ async fn approach_wall(
         // The live view, for the fail-fast alone: a pose the samples skipped, because
         // its block carried no plane or named no local id this circuit knows, is
         // still a pose the watcher saw and still a walker the wall did not hold.
-        if let Some(position) = watcher.seen.peer_terse.or(watcher.seen.position) {
-            if let Reach::Miss(down, side) = judge(position) {
-                return Err(miss(down, side));
-            }
+        if let Some(position) = watcher.seen.peer_terse.or(watcher.seen.position)
+            && let Reach::Miss(down, side) = judge(position)
+        {
+            return Err(miss(down, side));
         }
         if let Some(settle) = settle_verdict(&band, last_change.elapsed()) {
             break settle;
@@ -3307,6 +3307,15 @@ mod tests {
     /// sample - and every assertion below is on the stamp, the position and the
     /// verdict, so a placeholder does no harm.
     #[test]
+    // `128.3930` and `138.0430` are the capture's own spelling of rows 39 and 41
+    // of `.scratch/logs/rerun/cs-pose-samples.txt`, and
+    // `clippy::excessive_precision` asks for `128.393` and `138.043`: a shorter
+    // text for the same `f32`, and a different one from the row this fixture
+    // copies. The bits are equal so the gate reads the same rows either way, and
+    // the file's spelling is the one kept, for the reason
+    // `script_teleport_capture.rs`'s `FERROAN_SPAWN` records - the text beside a
+    // fixture is the text a reader meets.
+    #[allow(clippy::excessive_precision)]
     fn the_settle_gate_refuses_both_recorded_tails() {
         let at = |stamp: u64, x: f32, y: f32, z: f32| (stamp, Vec3::new(x, y, z), 0.25);
         // C#, the last six rows of the file: four blocks at stamp 16620 and two at
@@ -3435,7 +3444,7 @@ mod tests {
         let at = |stamp: u64, x: f32| (stamp, Vec3::new(x, 128.4, 25.948), 0.2980);
         // The still pair: 4 mm over 608 ms, the recorded tail's own shape with the
         // displacement taken out of it.
-        let still = vec![at(16620, 138.0400), at(17228, 138.0440)];
+        let still = vec![at(16620, 138.04), at(17228, 138.044)];
         match settle_verdict(&still, Duration::ZERO) {
             Some(Settle::Still {
                 from_ms,
@@ -3526,7 +3535,7 @@ mod tests {
         );
         // The still pair preferred over the quiet one when both hold, because it
         // carries a displacement and not only an absence.
-        let both = vec![at(16620, 138.0400), at(17228, 138.0440)];
+        let both = vec![at(16620, 138.04), at(17228, 138.044)];
         match settle_verdict(&both, Duration::from_millis(SETTLE_SILENCE_MS * 2)) {
             Some(Settle::Still { .. }) => {}
             other => {

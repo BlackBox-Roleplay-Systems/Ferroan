@@ -521,9 +521,9 @@ impl ObservedAvatar {
 
     /// The samples kept so far, without taking them.
     ///
-    /// The wall approach's settle gate reads the stream while the run is still going
-    /// - it judges every block the watcher receives against the wall's face and
-    /// looks for a still pair or a silence at the tail - and
+    /// The wall approach's settle gate reads the stream while the run is still
+    /// going - it judges every block the watcher receives against the wall's face
+    /// and looks for a still pair or a silence at the tail - and
     /// [`ObserverSession::take_pose_samples`] still drains the whole list once the
     /// run is finished with it, so the two cannot be one method: one borrows and
     /// one moves. `None` while the sampler is unarmed, which is every scenario but
