@@ -10,6 +10,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Xml;
 using Nini.Config;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
@@ -119,6 +121,7 @@ static class Program
             ["wearables"] = wearables,
             ["cached"] = cached,
             ["set_appearance"] = SetAppearance(),
+            ["is_now_wearing"] = IsNowWearing(),
             ["texture_bakes"] = TextureBakes(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
@@ -848,6 +851,472 @@ static class Program
         return Convert.ToHexString(data, 0, length).ToLowerInvariant();
     }
 
+    // -----------------------------------------------------------------------
+    // Q917: a change of clothes is kept and seen
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The ids the Q917 cases name, so the recording is the same on every run
+    /// and no two cases share an item. They are past every id the other sections
+    /// use. <see cref="AvatarWearable.DEFAULT_SHIRT_ITEM"/> is named rather than
+    /// invented because the guard at `AvatarFactoryModule.cs` 962-967 compares
+    /// against it, and an invented id would witness nothing.
+    /// </summary>
+    static readonly UUID Q917Known = Id(0x911);
+    static readonly UUID Q917KnownAsset = Id(0x918);
+    static readonly UUID Q917DefaultAsset = Id(0x919);
+    static readonly UUID Q917Unknown = Id(0x915);
+    static readonly UUID Q917Sentinel = Id(0x916);
+    static readonly UUID Q917Folder = Id(0x900);
+
+    /// <summary>
+    /// The six items the unguarded-slot cases store, each under its own asset.
+    /// </summary>
+    static readonly (UUID Item, UUID Asset)[] Q917Stored =
+    {
+        (Id(0x920), Id(0x930)), (Id(0x921), Id(0x931)), (Id(0x922), Id(0x932)),
+        (Id(0x923), Id(0x933)), (Id(0x924), Id(0x934)), (Id(0x925), Id(0x935))
+    };
+
+    /// <summary>
+    /// `AgentIsNowWearing`, the four things the pinned code does with it and
+    /// Ferroan has to do the same:
+    ///
+    /// * `handler` — the rows `LLClientView.HandlerAgentIsNowWearing`
+    ///   (9364-9380) lifts off the packet, in packet order, and the early return
+    ///   its first three lines make when nobody subscribed.
+    /// * `merge` — what `AvatarFactoryModule.MergeNowWearing` (1370-1410) makes
+    ///   of those rows against an outfit the presence already holds, and the
+    ///   `changed` its `SameItemIds` (1412-1428) answers.
+    /// * `stored` — the row form `AvatarData(AvatarAppearance)`
+    ///   (`IAvatarService.cs` 214-274) writes and `ToAvatarAppearance` (274-440)
+    ///   reads back, each key with the escape `ServerUtils.BuildXmlResponse`
+    ///   (441) puts on the wire.
+    /// * `resolution` — the legs of `SetAppearanceAssets` (936-1002) against a
+    ///   rig's own inventory.
+    ///
+    /// The packet a viewer sends is recorded as `packet_hex` beside the rows it
+    /// carries, so a port is held to the bytes and not only to the count. Every
+    /// id below is fixed; the one thing a rig makes at random, the folder a real
+    /// item of this agent goes in, is used and never recorded.
+    /// </summary>
+    static JsonObject IsNowWearing()
+    {
+        // The packet a viewer sends: a shirt it has changed, a pants slot it has
+        // cleared, and a second item into the shirt's slot, which is what
+        // `AvatarWearable` layers.
+        (UUID item, byte slot)[] three =
+        {
+            (Q917Known, (byte)AvatarWearable.SHIRT),
+            (UUID.Zero, (byte)AvatarWearable.PANTS),
+            (Id(0x913), (byte)AvatarWearable.SHIRT)
+        };
+        var handler = new JsonArray();
+        using (Wire wire = Wire.Open())
+        {
+            handler.Add(NowWearingCase(wire, "three-rows", three, true));
+            handler.Add(NowWearingCase(wire, "no-subscriber", three, false));
+            handler.Add(NowWearingCase(wire, "no-rows", Array.Empty<(UUID, byte)>(), true));
+        }
+
+        var merge = new JsonArray
+        {
+            MergeCase("a-changed-shirt", AvatarWearable.DefaultWearables,
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            // The pin's own reason for the merge: a partial list must not delete
+            // the slots it does not name.
+            MergeCase("a-partial-list-deletes-nothing", AvatarWearable.DefaultWearables,
+                new[] { (Id(0x913), (byte)AvatarWearable.JACKET) }),
+            MergeCase("a-zero-item-clears-its-slot", AvatarWearable.DefaultWearables,
+                new[] { (UUID.Zero, (byte)AvatarWearable.SHIRT) }),
+            // `SameItemIds` compares item ids and never assets, so a list that
+            // says what is already worn is not a change and nothing is saved.
+            MergeCase("an-unchanged-list-is-not-a-change", AvatarWearable.DefaultWearables,
+                new[] { (AvatarWearable.DEFAULT_SHIRT_ITEM, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("a-zero-alongside-an-item-is-not-a-clear", AvatarWearable.DefaultWearables,
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT), (UUID.Zero, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("a-listed-slot-is-replaced-not-appended", TwoLayerShirt(),
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("an-asset-carries-over-and-is-not-a-change", CarriedShirt(),
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("a-universal-slot-grows-the-set", AvatarWearable.DefaultWearables,
+                new[] { (Q917Known, (byte)AvatarWearable.UNIVERSAL) }),
+            MergeCase("a-slot-past-a-short-set", OneSlot(),
+                new[] { (Id(0x913), (byte)AvatarWearable.JACKET) }),
+            MergeCase("a-null-set", null,
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("six-items-in-one-slot-keep-five", AvatarWearable.DefaultWearables,
+                new[]
+                {
+                    (Q917Stored[0].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[1].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[2].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[3].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[4].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[5].Item, (byte)AvatarWearable.SHIRT)
+                })
+        };
+
+        var stored = new JsonArray
+        {
+            StoredCase("defaults", AvatarWearable.DefaultWearables),
+            StoredCase("a-changed-shirt", ChangedShirt()),
+            StoredCase("a-two-item-shirt", TwoLayerShirt()),
+            StoredCase("a-slot-past-fifteen", SeventeenSlots()),
+            StoredCase("empty", EmptyWearables())
+        };
+
+        return new JsonObject
+        {
+            ["handler"] = handler,
+            ["merge"] = merge,
+            ["stored"] = stored,
+            ["resolution"] = Resolution()
+        };
+    }
+
+    /// <summary>
+    /// One `AgentIsNowWearing` case: the packet a viewer would send, the rows
+    /// the handler lifts off it, what the subscriber heard, and what the handler
+    /// sent back. `sent` is zero in every case: the handler only lifts the rows
+    /// and invokes the event, and the region behind it says at 1345-1346 that it
+    /// does not send the appearance either, arming only the save. With
+    /// `subscribe` false nothing is subscribed, which is the handler's own first
+    /// three lines (9365-9367) — it returns before it casts the packet when
+    /// `OnAvatarNowWearing` is null, so the rows the viewer sent are heard as
+    /// nothing at all.
+    /// </summary>
+    static JsonObject NowWearingCase(
+        Wire wire, string name, (UUID item, byte slot)[] rows, bool subscribe)
+    {
+        var packet = new AgentIsNowWearingPacket();
+        packet.AgentData.AgentID = Agent;
+        packet.AgentData.SessionID = Session;
+        packet.WearableData = new AgentIsNowWearingPacket.WearableDataBlock[rows.Length];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            packet.WearableData[i] = new AgentIsNowWearingPacket.WearableDataBlock
+            {
+                ItemID = rows[i].item,
+                WearableType = rows[i].slot
+            };
+        }
+        packet.Header.Reliable = true;
+        packet.Header.Sequence = 1;
+        packet.Header.Zerocoded = true;
+
+        var listed = new JsonArray();
+        foreach ((UUID item, byte slot) in rows)
+            listed.Add(new JsonObject { ["item"] = item.ToString(), ["type"] = slot });
+
+        (JsonArray heard, int sent) = wire.NowWearing(packet, subscribe);
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["agent"] = Agent.ToString(),
+            ["session"] = Session.ToString(),
+            ["rows"] = listed,
+            ["packet_hex"] = OnWire(packet),
+            ["subscribe"] = subscribe,
+            ["heard"] = heard,
+            ["sent"] = sent
+        };
+    }
+
+    /// <summary>
+    /// One `MergeNowWearing` (1370-1410) case. `stored` is what the presence
+    /// already holds and `listed` what the viewer says, and both are recorded as
+    /// rows so a port that reorders, drops or duplicates one is caught by the
+    /// bytes and not by a count. `stored_len` and `merged_len` are the array
+    /// widths, which is where a slot past the end shows.
+    /// </summary>
+    static JsonObject MergeCase(
+        string name, AvatarWearable[] existing, (UUID item, byte slot)[] list)
+    {
+        var now = new List<AvatarWearingArgs.Wearable>();
+        var listed = new JsonArray();
+        foreach ((UUID item, byte slot) in list)
+        {
+            now.Add(new AvatarWearingArgs.Wearable(item, slot));
+            listed.Add(new JsonObject { ["item"] = item.ToString(), ["type"] = slot });
+        }
+        AvatarWearable[] merged = AvatarFactoryModule.MergeNowWearing(existing, now, out bool changed);
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["stored_len"] = existing?.Length ?? 0,
+            ["stored"] = LayersJson(existing),
+            ["listed"] = listed,
+            ["changed"] = changed,
+            ["merged_len"] = merged.Length,
+            ["merged"] = LayersJson(merged)
+        };
+    }
+
+    /// <summary>
+    /// One case of the stored row form. `AvatarData`'s constructor (214) writes
+    /// the outfit into `Data` and `ToAvatarAppearance` (274) reads it back into a
+    /// fresh appearance, so `worn` and `read` are the same outfit seen from
+    /// either side of the store and `fields` is what crosses the wire between
+    /// them. Each key is recorded with `XmlConvert.EncodeLocalName`'s form
+    /// beside its own, because the reader matches on the decoded one —
+    /// `Wearable 4:0` starts with `"Wearable "` and its escaped form does not —
+    /// and because `ServerUtils.ScanXmlResponse` (473-481) decodes with
+    /// `XmlConvert.DecodeName` on the way back.
+    /// </summary>
+    static JsonObject StoredCase(string name, AvatarWearable[] wearables)
+    {
+        // The builder's own array, not one rebuilt through `Add`. `ClearWearables`
+        // makes a legacy fifteen-slot set (`AvatarAppearance.cs` 320-325), so a
+        // rebuild would silently drop the two slots past it that
+        // `a-slot-past-fifteen` exists to carry, and the writer is driven off the
+        // array's own length (`IAvatarService.cs` 231) rather than off a bound.
+        // `Add`'s five-per-slot cap and its zero-ignore are witnessed by the
+        // builders and by the merge cases, not here.
+        AvatarAppearance appearance = new();
+        appearance.Wearables = wearables;
+        AvatarData data = new(appearance);
+        var fields = new JsonArray();
+        foreach (KeyValuePair<string, string> pair in data.Data.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            fields.Add(new JsonObject
+            {
+                ["name"] = pair.Key,
+                ["encoded"] = XmlConvert.EncodeLocalName(pair.Key),
+                ["value"] = pair.Value
+            });
+        }
+        AvatarAppearance back = data.ToAvatarAppearance();
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["worn_len"] = appearance.Wearables.Length,
+            ["worn"] = LayersJson(appearance.Wearables),
+            ["fields"] = fields,
+            ["read_len"] = back.Wearables.Length,
+            ["read"] = LayersJson(back.Wearables),
+            ["serial"] = back.Serial,
+            ["height"] = back.AvatarHeight.ToString("R", CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// What `SetAppearanceAssets` (936-1002) does to an outfit whose every slot
+    /// holds <see cref="Q917Sentinel"/>, so what comes out says which leg touched
+    /// it: the inventory's asset for an item the inventory names, the sentinel
+    /// for one it does not, and the sentinel for one the "ignore ruth's assets"
+    /// guard (962-967) skips even though the inventory does name it. `rooted` is
+    /// the measurement the outer `if` (944) makes, taken here rather than
+    /// asserted, and a stranger's id is the leg that answers false.
+    ///
+    /// The zero-item leg (949-957) is not recorded, because it cannot be reached:
+    /// the only way into an `AvatarWearable` is `Add` (151), which returns on a
+    /// zero id at 153-154, so no layer the writer can build holds a zero row for
+    /// the loop to skip. The merge cases record what `Add` does with a zero id
+    /// instead, and Ferroan keeps the branch only to match the pin's order.
+    /// </summary>
+    static JsonObject Resolution()
+    {
+        SaveRig rig = SaveRig.Open(false, false, 0x9170000);
+        Scene scene = rig.Scene;
+        UUID folder = UserInventoryHelpers.CreateInventoryItem(
+            scene, "the folder", Q917Folder, UUID.Zero, Agent, InventoryType.Notecard).Folder;
+
+        Store(scene, folder, Q917Known, Q917KnownAsset);
+        Store(scene, folder, AvatarWearable.DEFAULT_SHIRT_ITEM, Q917DefaultAsset);
+        foreach ((UUID item, UUID asset) in Q917Stored)
+            Store(scene, folder, item, asset);
+
+        var module = new AvatarFactoryModule();
+        module.AddRegion(scene);
+        MethodInfo resolve = typeof(AvatarFactoryModule).GetMethod(
+            "SetAppearanceAssets", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("the pin has no private SetAppearanceAssets");
+
+        var inventory = new JsonArray();
+        foreach ((UUID item, UUID asset) in Q917Stored)
+            inventory.Add(new JsonObject { ["item"] = item.ToString(), ["asset"] = asset.ToString() });
+        inventory.Add(new JsonObject
+        {
+            ["item"] = AvatarWearable.DEFAULT_SHIRT_ITEM.ToString(),
+            ["asset"] = Q917DefaultAsset.ToString()
+        });
+        inventory.Add(new JsonObject
+        {
+            ["item"] = Q917Known.ToString(),
+            ["asset"] = Q917KnownAsset.ToString()
+        });
+
+        var cases = new JsonArray
+        {
+            ResolutionCase(scene, resolve, module, Agent,
+                "a-known-item-takes-the-inventories-asset",
+                new[] { (AvatarWearable.BODY, Q917Known) }, AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            ResolutionCase(scene, resolve, module, Agent,
+                "an-unknown-item-keeps-its-slot",
+                new[] { (AvatarWearable.SKIN, Q917Unknown) }, AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            // The item is in the inventory, so only the guard keeps the sentinel.
+            ResolutionCase(scene, resolve, module, Agent,
+                "a-default-item-is-skipped-whole",
+                new[] { (AvatarWearable.SHIRT, AvatarWearable.DEFAULT_SHIRT_ITEM) },
+                AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            // Slot 6 is past the six slots `DefaultWearables` fills, so
+            // `DefaultWearables[6][0]` is the indexer's zero and the guard does
+            // not fire: an item the inventory names is resolved here.
+            ResolutionCase(scene, resolve, module, Agent,
+                "an-empty-default-slot-is-not-guarded",
+                new[] { (AvatarWearable.SHOES, Q917Stored[0].Item) },
+                AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            // Slots 15 and 16 are past the guard's own bound, `i <
+            // DefaultWearables.Length`, and the appearance has to be widened for
+            // the loop to reach them at all.
+            ResolutionCase(scene, resolve, module, Agent,
+                "a-slot-past-the-legacy-bound-is-not-guarded",
+                new[] { (AvatarWearable.UNIVERSAL, Q917Stored[1].Item) },
+                AvatarWearable.MAX_WEARABLES),
+            ResolutionCase(scene, resolve, module, Agent,
+                "two-known-items-in-one-slot",
+                new[] { (AvatarWearable.PANTS, Q917Known), (AvatarWearable.PANTS, Q917Stored[2].Item) },
+                AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            ResolutionCase(scene, resolve, module, Stranger,
+                "a-stranger-has-no-inventory",
+                new[] { (AvatarWearable.BODY, Q917Known) }, AvatarWearable.LEGACY_VERSION_MAX_WEARABLES)
+        };
+        return new JsonObject { ["inventory"] = inventory, ["cases"] = cases };
+    }
+
+    /// <summary>
+    /// One run of the private `SetAppearanceAssets` over a set the caller builds
+    /// with the sentinel in every slot. `width` is the appearance's own array
+    /// length, which the pin's constructor makes
+    /// <see cref="AvatarWearable.LEGACY_VERSION_MAX_WEARABLES"/> and
+    /// `ToAvatarAppearance` grows to whatever the stored rows name.
+    /// </summary>
+    static JsonObject ResolutionCase(
+        Scene scene, MethodInfo resolve, AvatarFactoryModule module, UUID agent, string name,
+        (int slot, UUID item)[] worn, int width)
+    {
+        AvatarAppearance appearance = new();
+        appearance.ClearWearables();
+        if (width != appearance.Wearables.Length)
+        {
+            var widened = new AvatarWearable[width];
+            for (int i = 0; i < width; i++)
+                widened[i] = new AvatarWearable();
+            appearance.Wearables = widened;
+        }
+        foreach ((int slot, UUID item) in worn)
+            appearance.Wearables[slot].Add(item, Q917Sentinel);
+
+        JsonArray before = LayersJson(appearance.Wearables);
+        int length = appearance.Wearables.Length;
+        bool rooted = scene.InventoryService.GetRootFolder(agent) is not null;
+        resolve.Invoke(module, new object[] { agent, appearance });
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["agent"] = agent.ToString(),
+            ["rooted"] = rooted,
+            ["worn_len"] = length,
+            ["before"] = before,
+            ["after"] = LayersJson(appearance.Wearables),
+            ["after_len"] = appearance.Wearables.Length
+        };
+    }
+
+    /// <summary>
+    /// Stores one item under a fixed id and a fixed asset, the way
+    /// <see cref="SaveRig.Seed"/> stores the item a save case offers, with the
+    /// trigger off so a seeding store is not heard as an upload.
+    /// </summary>
+    static void Store(Scene scene, UUID folder, UUID item, UUID asset)
+    {
+        scene.AddInventoryItem(new InventoryItemBase
+        {
+            ID = item,
+            Name = "the wearable",
+            Description = "what it is",
+            AssetID = asset,
+            Owner = Agent,
+            AssetType = (int)AssetType.Clothing,
+            InvType = (int)InventoryType.Wearable,
+            CurrentPermissions = uint.MaxValue,
+            BasePermissions = (uint)OpenMetaverse.PermissionMask.All,
+            Folder = folder
+        }, false);
+    }
+
+    /// <summary>
+    /// One layer set as rows: every slot, every item in it, in the order the set
+    /// holds them. A slot past the array's end is not a row —
+    /// `AvatarWearable`'s indexer answers `WearableItem(Zero, Zero)` there (208)
+    /// and the row would say nothing.
+    /// </summary>
+    static JsonArray LayersJson(AvatarWearable[] wearables)
+    {
+        var layers = new JsonArray();
+        if (wearables is null)
+            return layers;
+        for (int i = 0; i < wearables.Length; i++)
+        {
+            if (wearables[i] is null)
+                continue;
+            for (int j = 0; j < wearables[i].Count; j++)
+            {
+                WearableItem item = wearables[i][j];
+                layers.Add(new JsonObject
+                {
+                    ["type"] = i,
+                    ["index"] = j,
+                    ["item"] = item.ItemID.ToString(),
+                    ["asset"] = item.AssetID.ToString()
+                });
+            }
+        }
+        return layers;
+    }
+
+    /// <summary>
+    /// A set whose only item is one the inventory will not be asked about, with
+    /// an asset already in the slot, so a listed row carries that asset over
+    /// (`MergeNowWearing` 1401-1404) and `changed` stays false.
+    /// </summary>
+    static AvatarWearable[] CarriedShirt()
+    {
+        AvatarWearable[] wearables = EmptyWearables();
+        wearables[AvatarWearable.SHIRT].Add(Q917Known, Q917Sentinel);
+        return wearables;
+    }
+
+    /// <summary>A set one slot wide, so a listed slot past its end grows it.</summary>
+    static AvatarWearable[] OneSlot() => new[] { new AvatarWearable() };
+
+    /// <summary>The default outfit with the shirt changed rather than added to.</summary>
+    static AvatarWearable[] ChangedShirt()
+    {
+        AvatarWearable[] wearables = AvatarWearable.DefaultWearables;
+        wearables[AvatarWearable.SHIRT].Wear(Q917Known, Q917KnownAsset);
+        return wearables;
+    }
+
+    /// <summary>
+    /// A set as wide as the wire's own table, every slot filled: the two the
+    /// legacy bound stops at, Physics (15) and Universal (16), included, which
+    /// is what `AvatarData`'s writer is driven off the array's own length for
+    /// (`IAvatarService.cs` 222-243).
+    /// </summary>
+    static AvatarWearable[] SeventeenSlots()
+    {
+        AvatarWearable[] wearables = new AvatarWearable[AvatarWearable.MAX_WEARABLES];
+        for (int i = 0; i < wearables.Length; i++)
+        {
+            wearables[i] = new AvatarWearable();
+            wearables[i].Add(Id(0x940 + i), Id(0x950 + i));
+        }
+        return wearables;
+    }
+
     /// <summary>
     /// The two-stage upload as the region runs it: `UploadBakedTextureModule.RegisterCaps`
     /// with `Cap_UploadBakedTexture = localhost`, the cap's own handler, then the
@@ -1512,6 +1981,61 @@ static class Program
                 throw new InvalidOperationException("the async packet engine did not drain within 30 seconds");
         }
 
+        /// <summary>
+        /// Hand a packet to the client the way the UDP reader does —
+        /// `ProcessInPacket` (12990), which drops a packet its own drop set names
+        /// and otherwise calls `ProcessPacketMethod` (777) — and return the rows
+        /// the subscriber heard, in the order `HandlerAgentIsNowWearing` (9364)
+        /// lifted them, beside the count of packets the handler put on the wire.
+        ///
+        /// The handler is registered async (8556), so `ProcessPacketMethod` hands
+        /// it to `m_asyncPacketProcess` and returns at once, and `QueueJob` (184)
+        /// drops the job outright while the engine is stopped — which a rig that
+        /// never called `Start` (816) leaves it. So the engine is started here and
+        /// a marker job is queued behind the packet: one worker drains one FIFO
+        /// queue, so waiting for the marker waits for the handler, and the wait
+        /// ends whether or not anything was subscribed.
+        ///
+        /// With `subscribe` false nothing is subscribed, which is the handler's
+        /// first three lines: it returns before it casts the packet when
+        /// `OnAvatarNowWearing` is null. The subscriber is taken off again so a
+        /// case that runs after this one hears nothing it did not earn.
+        /// </summary>
+        public (JsonArray Heard, int Sent) NowWearing(AgentIsNowWearingPacket packet, bool subscribe)
+        {
+            var heard = new JsonArray();
+            var drained = new ManualResetEventSlim();
+            AvatarNowWearing subscriber = (_, args) =>
+            {
+                foreach (AvatarWearingArgs.Wearable wear in args.NowWearing)
+                {
+                    heard.Add(new JsonObject
+                    {
+                        ["item"] = wear.ItemID.ToString(),
+                        ["type"] = wear.Type
+                    });
+                }
+            };
+            if (subscribe)
+                client.OnAvatarNowWearing += subscriber;
+            try
+            {
+                client.m_asyncPacketProcess.Start();
+                udp.PacketsSent.Clear();
+                client.ProcessInPacket(packet);
+                if (!client.m_asyncPacketProcess.QueueJob("q917 drain", () => drained.Set()))
+                    throw new InvalidOperationException("the packet engine refused the drain marker");
+                if (!drained.Wait(TimeSpan.FromSeconds(30)))
+                    throw new InvalidOperationException("the packet engine never drained");
+            }
+            finally
+            {
+                if (subscribe)
+                    client.OnAvatarNowWearing -= subscriber;
+            }
+            return (heard, udp.PacketsSent.Count);
+        }
+
         public void Dispose()
         {
             try
@@ -1642,6 +2166,14 @@ static class Program
         SaveRig numericEditors = SaveRig.Open(true, false, 0x857_6000, "1", 0);
         SaveRig noEngineChoice = SaveRig.Open(true, false, 0x857_7000, engineChoice: false);
         SaveRig hypergrid = SaveRig.Open(true, false, 0x857_8000, inventoryModule: "HGInventoryAccessModule");
+        // The two rigs Q896's object arm needs. Both are seated and both run with
+        // permissions enforced, because `CanEditObjectInventory` (1390-1403) is
+        // the gate that decides the object cases and a bypassing region cannot
+        // refuse one. The second's prim belongs to a stranger, which needs a prim
+        // of its own: a rig mints one and every object case in it saves into that
+        // one, so a case that needs a different owner needs a different rig.
+        SaveRig obj = SaveRig.Open(true, false, 0x857_9000);
+        SaveRig objStranger = SaveRig.Open(true, false, 0x857_A000);
         var cases = new JsonArray
         {
             SaveCase(seated, new() { Name = "notecard" }),
@@ -1677,6 +2209,103 @@ static class Program
             SaveCase(seated, new() { Name = "no-such-item", ItemId = MissingItem }),
             SaveCase(seated, new() { Name = "no-item-id", ItemId = UUID.Zero }),
             SaveCase(seated, new() { Name = "a-task-item", TaskId = SavedObject }),
+            // Q896's object arm, the notecard half: `UpdateNotecardTaskInventory`
+            // (254) and the `task_id` branch of `UpdateInventoryItemAsset`
+            // (66-104) are one handler and one delegate, and the scene call is
+            // `Scene.CapsUpdateItemAsset`'s second branch (760-859). The script
+            // half of the same row is the open remainder and records nothing.
+            SaveCase(obj, new()
+            {
+                Name = "an-object-notecard", Cap = "UpdateNotecardTaskInventory", InPrim = true
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-that-is-not-there", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, ItemId = MissingItem
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-of-another-type", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, InvType = InventoryType.Texture, Asset = AssetType.Texture
+            }),
+            // Two cases set the row's two type fields apart, one in each
+            // direction, and between them they say which number each leg of the
+            // pin's path reads. `ItemAssetType` (145-155) answers
+            // `(sbyte)taskItem.Type`, the **asset** type, and `CreateAsset` at
+            // `Scene.Inventory.cs` 852 stores `(sbyte)item.Type` as the stored
+            // asset's own type; `InvType` is the number the scene call's switch
+            // reads at 777. Every object case elsewhere seeds the two equal, a
+            // notecard being 7 in both enums and a texture 0 in both — the
+            // figures this recording's own `notecard` and
+            // `a-texture-at-the-notecard-cap` cases carry — so on those a leg
+            // that read the other field would record the same bytes as one that
+            // reads the right one, the shape Q536's recording closed with its
+            // gesture (`Type` 21 over `InvType` 20).
+            //
+            // The first of the two is a notecard's inventory type over a
+            // texture's asset type: the pin refuses it "item is not of this
+            // type" at 106-114 and mints no uploader, so it witnesses the offer
+            // reading `Type` and not `InvType`, and a gate that read `InvType`
+            // would admit it.
+            //
+            // The second is the other direction, and it is the reason the two
+            // fields are seeded apart at all. A row whose asset type is a
+            // notecard's and whose inventory type is not passes the offer —
+            // 106-114 compares `ItemAssetType`, which reads `Type` — and the
+            // scene call's switch (777-850) then reads that inventory type,
+            // matches none of its six cases and, having no default, falls
+            // through to the store at 852-856: no gate, no alert, and the asset
+            // stored under the row's own words and its own asset type. It is the
+            // only case that stores anything whose two type fields differ, so it
+            // is the only one that tells a store reading `InvType` from one
+            // reading `Type`, and the only one that tells 788's chat — which sits
+            // inside the switch's notecard case and not inside the cap's name —
+            // from one sent unconditionally.
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-whose-asset-type-is-another",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                InvType = InventoryType.Notecard, Asset = AssetType.Texture
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-whose-inventory-type-is-another",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                InvType = InventoryType.Texture, Asset = AssetType.Notecard
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-that-is-not-there", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, ItemId = MissingItem, TaskId = SavedObject
+            }),
+            SaveCase(objStranger, new()
+            {
+                Name = "an-object-a-stranger-owns", Cap = "UpdateNotecardTaskInventory",
+                InPrim = true, PrimOwner = Stranger
+            }),
+            SaveCase(obj, new()
+            {
+                Name = "an-object-notecard-the-item-bits-refuse",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The gate's own witness, and the case above it is its pair: the same
+            // prim, the same asset type and the same bits `CanEditNotecard`'s
+            // prim-inventory branch refuses (1466-1469 wants Modify *and* Copy),
+            // differing only in the inventory type, 7 in that one and 0 in this.
+            // The pin's 782 sits inside the switch's notecard case, so the branch
+            // never runs on this row and the save stores it, while on the case
+            // above it the branch runs and refuses at the upload. A completion
+            // that asked `CanEditNotecard` on the cap's name rather than on the
+            // switch's arm would refuse this one too and record a failed upload
+            // where the pin recorded a store.
+            SaveCase(obj, new()
+            {
+                Name = "an-object-item-of-another-inventory-type-the-bits-refuse",
+                Cap = "UpdateNotecardTaskInventory", InPrim = true,
+                InvType = InventoryType.Texture, Asset = AssetType.Notecard,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
             SaveCase(seated, new()
             {
                 Name = "an-item-without-modify-or-copy",
@@ -2372,6 +3001,22 @@ static class Program
         public UUID ItemId = SavedItem;
         public UUID TaskId = UUID.Zero;
         public string Target;
+
+        /// <summary>
+        /// Q896's object arm: the item lives in a prim's task inventory and not
+        /// in the agent's, and the case runs under a name whose handler is
+        /// `UpdateNotecardItemAsset` on the prim's side
+        /// (`BunchOfCaps.cs` 254). `SeedPrim` mints the prim and puts the row in
+        /// it, and names the prim as `task_id` when the case did not already.
+        /// </summary>
+        public bool InPrim;
+
+        /// <summary>
+        /// Who owns the prim an object-arm case seeds. The agent's own, which
+        /// `PermissionsModule.CanEditObjectInventory` (1390-1403) reads through
+        /// `GetObjectPermissions`, admits; a stranger's is the case that refuses.
+        /// </summary>
+        public UUID PrimOwner = Agent;
         public string OfferMethod = "POST";
         public string OfferFrom = "127.0.0.1";
         public string UploadMethod = "POST";
@@ -2581,6 +3226,12 @@ static class Program
     static JsonObject SaveCase(SaveRig rig, SaveSettings s)
     {
         rig.Seed(s);
+        // The row as it was seeded, read before the offer runs. The object arm
+        // saves into a prim's task inventory and never touches the agent's, so
+        // the recording carries that row in the same nine keys `Describe` gives
+        // for an agent's item: a replay seeds what the save found from the
+        // recording and not from a figure it chose itself.
+        TaskInventoryItem primRow = s.InPrim ? rig.ReadPrimRow(s) : null;
         Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
         if (!paths.TryGetValue(s.Cap, out string capPath))
             throw new InvalidOperationException(s.Name + ": " + s.Cap + " is not registered");
@@ -2615,7 +3266,25 @@ static class Program
             ["script_engine_choice"] = rig.ScriptEngineChoice,
             ["asset_store"] = s.AssetStore,
             ["request"] = s.Raw ?? Encoding.UTF8.GetString(request),
-            ["item"] = rig.Item is null ? null : rig.Describe(rig.Item),
+            ["item"] = primRow is not null
+                ? rig.DescribePrimRow(primRow)
+                : rig.Item is null
+                    ? null
+                    : rig.Describe(rig.Item),
+            // Q896's arm, so a replay knows to read the row out of a prim and
+            // not out of the agent's inventory.
+            ["in_prim"] = s.InPrim,
+            ["prim_id"] = s.InPrim && s.TaskId != UUID.Zero ? s.TaskId.ToString() : null,
+            // Who holds that prim, and `null` where the scene holds no such prim
+            // at all. `CanEditObjectInventory` (1390-1403) asks
+            // `GetObjectPermissions(userID, sog, true)` of the **prim** and reads
+            // nothing off the row, so a replay cannot tell an owner's prim from a
+            // stranger's by anything the row carries: `an-object-a-stranger-owns`
+            // is recorded on the rig whose prim a stranger owns and the row's own
+            // owner is the saving agent in every case.
+            ["prim_owner"] = s.InPrim && s.TaskId != UUID.Zero && s.TaskId == rig.PrimId
+                ? s.PrimOwner.ToString()
+                : null,
             ["offer_method"] = s.OfferMethod,
             ["offer_from"] = s.OfferFrom,
             ["upload_method"] = s.UploadMethod,
@@ -2748,14 +3417,22 @@ static class Program
         // `another-agents-item` the agent lookup finds nothing, which is the
         // pin's own reason for answering `item not found`, and this is the only
         // way to record that the stranger's item was left alone.
-        InventoryItemBase after = rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
-        bool saved = after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
+        // The object arm's row is read out of the prim and not out of the
+        // service, because 856 writes it there and the service never saw it.
+        InventoryItemBase after = s.InPrim
+            ? null
+            : rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
+        TaskInventoryItem row = s.InPrim ? rig.ReadPrimRow(s) : null;
+        bool saved = s.InPrim
+            ? row != null && row.AssetID != UUID.Zero && row.AssetID != rig.OldAssetId
+            : after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
         if (uploadReply is not null)
         {
+            UUID repointed = s.InPrim ? row?.AssetID ?? UUID.Zero : after?.AssetID ?? UUID.Zero;
             string complete = uploadReply.RawBuffer == null
                 ? null
                 : Encoding.UTF8.GetString(uploadReply.RawBuffer)
-                    .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
+                    .Replace((saved ? repointed : rig.OldAssetId).ToString(),
                         saved ? NewAsset : OldAsset);
             if (complete != null
                 && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
@@ -2765,7 +3442,19 @@ static class Program
             result["upload_body"] = complete;
         }
         result["item_after"] = after is null ? null : rig.Describe(after);
-        result["stored"] = saved ? SaveRig.Stored(rig.Scene, after.AssetID) : null;
+        result["object_after"] = s.InPrim ? rig.DescribePrim(s, row) : null;
+        // The object arm reaches 852-854 through the scene's own `AssetService`
+        // and not through the inventory module, so its stored asset is recorded
+        // the same way and off the id 856 wrote into the row. The row alone says
+        // what was repointed and not what was stored under the new id, and 856
+        // writes the id and nothing else, so without this every object case that
+        // stores anything would leave the store itself unrecorded. The document
+        // tells itself apart from the seeded one beside it, which is named
+        // `the notecard` and not the `the notecard <n>` the row was rewritten
+        // to, and holds the seed's thirteen bytes and not the body uploaded.
+        result["stored"] = saved
+            ? SaveRig.Stored(rig.Scene, s.InPrim ? row.AssetID : after.AssetID)
+            : null;
         result["alerts"] = rig.AlertFacts();
     }
 
@@ -2803,6 +3492,8 @@ static class Program
         public InventoryItemBase Item;
         public UUID OldAssetId;
         public UUID Folder;
+        /// <summary>The one prim the rig's object-arm cases save into, minted on the first.</summary>
+        public UUID PrimId;
         public bool Seated;
         public bool Bypass;
         public long Base;
@@ -2927,6 +3618,8 @@ static class Program
         /// </summary>
         public UUID Seed(SaveSettings s)
         {
+            if (s.InPrim)
+                return SeedPrim(s);
             if (s.ItemId == UUID.Zero || s.ItemId == MissingItem)
             {
                 Item = null;
@@ -2965,6 +3658,138 @@ static class Program
         }
 
         /// <summary>
+        /// The object arm's seed (Q896): a prim of the rig's own, in the rig's
+        /// scene, with the case's row in its task inventory and nowhere else.
+        /// `Scene.GetSceneObjectPart` (Scene.cs 5894) finds the prim through
+        /// `SceneGraph.m_scenePartsByID`, which `AddNewSceneObject` fills
+        /// (SceneGraph.cs 444-509), and `Scene.CapsUpdateItemAsset`'s object
+        /// branch reads the row with `group.GetInventoryItem(part.LocalId,
+        /// itemID)` (Scene.Inventory.cs 904), so both have to be in the scene
+        /// before the offer runs. The asset behind the row is stored for real,
+        /// because 852 reads `item.Name` and `item.Description` off the row and
+        /// 853 stores a document under the name and description it found there.
+        /// </summary>
+        UUID SeedPrim(SaveSettings s)
+        {
+            if (PrimId == UUID.Zero)
+            {
+                PrimId = ItemIdAt(0);
+                var root = new SceneObjectPart(
+                    s.PrimOwner, PrimitiveBaseShape.Default, new Vector3(128, 128, 25),
+                    Quaternion.Identity, Vector3.Zero)
+                {
+                    UUID = PrimId,
+                    Name = "the prim",
+                    Description = "what it holds",
+                };
+                var group = new SceneObjectGroup(root);
+                group.InvalidateDeepEffectivePerms();
+                Scene.AddNewSceneObject(group, false);
+            }
+            // The case names no prim of its own, so it names this rig's. A case
+            // that names one the scene does not hold keeps what it named, which
+            // is how `an-object-that-is-not-there` is built.
+            if (s.TaskId == UUID.Zero)
+                s.TaskId = PrimId;
+            if (s.ItemId == UUID.Zero || s.ItemId == MissingItem)
+            {
+                // The prim is in the scene and the row in it is not, which is the
+                // object arm's own `item not found`: `ItemAssetType` (145-155)
+                // answers `sbyte.MinValue` for a row the prim does not hold and
+                // 110 turns that one value into that text, where a row of another
+                // type keeps its own. The prim is built and named first, because
+                // a case that named no prim would take the agent arm at 82 and
+                // record the inventory service's answer instead.
+                Item = null;
+                return s.ItemId;
+            }
+            // A name of its own per case. `AddInventoryItem` runs the name through
+            // `FindAvailableInventoryName` (1011-1025, called at 1074) and
+            // rewrites the row with what it found, so two cases seeding the same
+            // prim under one name would record the second as "the notecard 2" and
+            // the figure would be the rig's and not the save's.
+            int nth = Serial;
+            s.ItemId = ItemIdAt(Serial++);
+            AssetBase asset = new(UUID.Random(), "the notecard", (sbyte)s.Asset, Agent.ToString())
+            {
+                Data = Encoding.UTF8.GetBytes("what it says")
+            };
+            Scene.AssetService.Store(asset);
+            // The agent's own inventory holds nothing: 324-334's read is the
+            // agent arm's and this arm never reaches it, so a case that left a
+            // row here would be recording a save of an item the save cannot see.
+            Item = null;
+            OldAssetId = asset.FullID;
+            SceneObjectPart part = Scene.GetSceneObjectPart(PrimId);
+            part.Inventory.AddInventoryItem(new TaskInventoryItem
+            {
+                ItemID = s.ItemId,
+                AssetID = asset.FullID,
+                Name = $"the notecard {nth}",
+                Description = "what it says",
+                InvType = (int)s.InvType,
+                Type = (int)s.Asset,
+                OwnerID = s.Owner,
+                CreatorID = s.Owner,
+                // The row's own bits, not `TaskInventoryItem`'s default of
+                // 2147483647: `CanEditNotecard`'s prim branch (1513-1515) asks
+                // Modify and Copy of the row and not of the prim, so a case that
+                // names neither is refused here and only here — the offer's three
+                // gates (84-114) never read the row's bits, and the refusal is
+                // therefore an upload's and not an offer's.
+                CurrentPermissions = s.Permissions,
+                // `ScriptRunning` is left alone and so records `true` on a
+                // notecard, because `TaskInventoryItem`'s own constructor sets it
+                // (`TaskInventoryItem.cs` 172-176) whatever the item's type, and
+                // the property's remark (141-145) says it cannot be relied on at
+                // other times. The object arm's save assigns `item.AssetID` on
+                // the row and no other field of it (Scene.Inventory.cs 852-856),
+                // so what the record carries after it is what the constructor put
+                // there before it. 856 is `UpdateInventoryItem` and not an
+                // assignment, so it also steps `m_inventorySerial` and fires
+                // `Changed.INVENTORY` (SceneObjectPartInventory.cs 1439-1441);
+                // neither of those is a field of the row this comment is about.
+            }, false);
+            return s.ItemId;
+        }
+
+        /// <summary>
+        /// The row the prim's inventory holds after the save, read the way
+        /// `Scene.CapsUpdateItemAsset`'s object branch reads it (Scene.Inventory.cs
+        /// 904) and writes it back (856).
+        /// </summary>
+        public TaskInventoryItem ReadPrimRow(SaveSettings s)
+        {
+            if (PrimId == UUID.Zero)
+                return null;
+            SceneObjectPart part = Scene.GetSceneObjectPart(PrimId);
+            return part is null ? null : part.ParentGroup.GetInventoryItem(part.LocalId, s.ItemId);
+        }
+
+        /// <summary>
+        /// What the prim's row looks like to the record. The asset id is a label
+        /// and never the id itself, for the reason `Describe` gives.
+        /// </summary>
+        public JsonObject DescribePrim(SaveSettings s, TaskInventoryItem row)
+        {
+            if (row is null)
+                return null;
+            return new JsonObject
+            {
+                ["asset_id"] = row.AssetID == OldAssetId
+                    ? OldAsset
+                    : row.AssetID == UUID.Zero ? "NO-ASSET" : NewAsset,
+                ["running"] = row.ScriptRunning,
+                ["flags"] = row.Flags,
+                ["name"] = row.Name,
+                ["description"] = row.Description,
+                ["inv_type"] = row.InvType,
+                ["type"] = row.Type,
+                ["experience_id"] = row.ExperienceID.ToString(),
+            };
+        }
+
+        /// <summary>
         /// A fixed id per case, so the recorded document is the same on every
         /// run and no two cases share an item. The base is the rig's, because
         /// the three rigs hold three inventories and the same id in two of them
@@ -2983,6 +3808,29 @@ static class Program
         /// never the id itself: both are random per run, and a random id in the
         /// document would make `verify` fail on the next run.
         /// </summary>
+        /// <summary>
+        /// The prim's own row in the nine keys <see cref="Describe"/> gives for an
+        /// agent's item, so that one replay reads both arms the same way. The
+        /// asset id is the label and not the id, for the reason that method gives,
+        /// and `asset_type` is the row's `Type` and not its `InvType`, because
+        /// `ItemAssetType` (145-155) reads `taskItem.Type` and the cap compares
+        /// its own asset type against that one value.
+        /// </summary>
+        public JsonObject DescribePrimRow(TaskInventoryItem item) => new()
+        {
+            ["id"] = item.ItemID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.Type,
+            ["owner"] = item.OwnerID.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["asset_id"] = item.AssetID == UUID.Zero || item.AssetID == OldAssetId
+                ? OldAsset
+                : NewAsset,
+            ["flags"] = item.Flags
+        };
+
         public JsonObject Describe(InventoryItemBase item) => new()
         {
             ["id"] = item.ID.ToString(),
