@@ -27,15 +27,28 @@ not interleaved**, because `Unpack` allocates `wears.Count + wears8Count` layers
 (978) and fills the second run at `i + wears.Count` (984–985): the order the pin's
 own `Pack` wrote them out and not the type index they came from.
 
-Three divergences are the module's own and are named in its code. `Unpack` starts
-from the constructor appearance and overwrites what the map holds, so a key the
-row lacks leaves `SetDefaultTexture`'s entry and `SetDefaultParams`' parameters
-behind; `Stored` answers what the row **held** instead — an empty vector and a
-zero — because this crate's look has no default to fall back to
-(`crate::bot::empty_appearance`, Q631) and inventing one would put a value in a
-row that never carried it. `AvatarLook` carries no serial, so `pack` writes the
-zero an appearance Ferroan built never set and `Stored::serial` reports what the
-row held. `bakedcache` and `bc8` are left out because the look carries no
+Three divergences were the module's own and are named in its code. Q899's
+second-pass review closed the first. `Unpack` starts from the constructor
+appearance and overwrites what the map holds (941–943), so a key the row lacks
+leaves `SetDefaultWearables`' fifteen slots, `SetDefaultTexture`'s entry,
+`SetDefaultParams`' parameters and the constructor's 1.9 height behind; `unpack`
+now answers those four for the absent keys and not an empty vector and a zero
+(FIX 6). The ground that justified the empty answer — this crate's look has no
+default to fall back to, `crate::bot::empty_appearance`, Q631 — holds for a look
+this crate *builds* and not for a row the pin *wrote*, and a valid short row that
+read back as a resident wearing nothing was the bug. The defaults are witnessed
+and not asserted here: `fixtures/outfit/outfits.txt`'s `default_layers` and
+`default_bakes` header figures and the `te8` and `visualparams` its recorded rows
+carry, and `fixtures/avatar/appearance.json`'s `constructor` read, are compared
+against them in `the_defaults_a_short_row_restores_are_the_bytes_the_pin_recorded`,
+and neither file was written by this module. The defaults are installed *after*
+the layer bound below and not before, because 978 replaces the constructor's
+fifteen wholesale rather than adding to them and charging them against
+`avatar.rows` would refuse a row the pin reads.
+
+Two divergences remain. `AvatarLook` carries no serial, so `pack` writes the zero
+an appearance Ferroan built never set and `Stored::serial` reports what the row
+held. `bakedcache` and `bc8` are left out because the look carries no
 `m_cacheitems` and the pin omits both when that is null (847–855).
 
 Two bounds the pin does not have, both under `avatar.rows`' 4,096 and reported

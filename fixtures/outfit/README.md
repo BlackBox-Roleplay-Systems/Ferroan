@@ -114,10 +114,18 @@ pin's document. The third is the vacuity guard for both: the change differs from
 the save in exactly layer 4 and exactly the point-4 record, and not in anything
 else. The fourth holds `change-back`'s row byte for byte against `save`'s.
 
-What no row here witnesses. Ferroan's `Outfit::default` is the empty pair and not
-the pin's six defaults — `crate::bot::empty_appearance` records that divergence
-(Q631) — so the filled layers 1, 2, 3 and 5 are the pin's and nothing in this
-crate produces them. `AvatarLook` carries no serial, so `pack` writes the zero an
-appearance Ferroan built never set. And nothing in production calls
-`crate::appearance_data` yet; the module's own doc says so, and the row this
-fixture witnesses is the shape the column will hold when something does.
+What no row here witnesses. The two binaries and the layer count are witnessed:
+`crate::appearance_data`'s `default_texture` and `default_wearables`, beside
+`ferroan_types::DEFAULT_VISUAL_PARAMS`, are compared against `default_bakes`,
+`default_layers` and every recorded row's own `te8` and `visualparams` in
+`the_defaults_a_short_row_restores_are_the_bytes_the_pin_recorded`, and a row read
+without those keys now restores the constructor appearance they name rather than
+an empty outfit (Q899 FIX 6). What no row witnesses is the reverse leg. Nothing
+here packs a *short* row, so no recorded document shows the pin's own `Unpack`
+reading one back and answering the defaults, and `fixtures/avatar/appearance.json`'s
+`constructor` read is the avatar service's view of the same appearance and not a
+`Unpack` of a column. A short row is owed to `generate` as a fourth case.
+`AvatarLook` carries no serial, so `pack` writes the zero an appearance Ferroan
+built never set. And nothing in production calls `crate::appearance_data` yet; the
+module's own doc says so, and the row this fixture witnesses is the shape the
+column will hold when something does.

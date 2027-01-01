@@ -84,12 +84,30 @@ use ferroan_llsd::{Llsd, LlsdError, Map, from_xml, to_xml_spaced};
 use uuid::Uuid;
 
 use crate::outfit::{AppearanceItem, AttachmentRecord, Outfit, WearableLayers};
+use ferroan_services::avatar::DEFAULT_ITEMS;
 
 /// `AvatarAppearance.MAXWEARABLE_PV7` (`AvatarAppearance.cs` 60 at Pin10
 /// `7dbaf74dd6`), the layer count `Pack` splits `wrbls8` off at once the
 /// outbound version takes the PV8 branch (809–822). The constant lives on
 /// `AvatarAppearance`, not on the `AvatarWearable` whose `Pack` it counts.
 const PV7_WEARABLES: usize = 16;
+
+/// `AvatarWearable.LEGACY_VERSION_MAX_WEARABLES` (`AvatarWearable.cs` 68 at
+/// Pin10 `7dbaf74dd6`), the length of the array `DefaultWearables` builds (226–
+/// 230) and so of the fifteen slots `SetDefaultWearables`
+/// (`AvatarAppearance.cs` 327–330) installs before `Unpack` reads a row (941).
+/// The pin's own comment there is the reason: "We use the legacy count here
+/// because this is just a fallback anyway".
+const DEFAULT_LAYER_SLOTS: usize = 15;
+
+/// `AvatarAppearance.cs` 189's `SetSize(new Vector3(0.45f, 0.6f, 1.9f))` in the
+/// parameterless constructor, and so the height a row without a `height` key
+/// leaves standing: `Unpack` 958–959 writes `SetSize` only inside its
+/// `TryGetValue`, and the constructor had already run. `SetSize` clamps each
+/// axis to 0.1..=32 (488–503) and 1.9 is inside that band, so the default needs
+/// no clamping of its own; a row's own height is not clamped here either, which
+/// `Stored::height` records.
+const DEFAULT_HEIGHT: f32 = 1.9;
 
 /// The `avatar.rows` bound (`docs/limits/avatar.rows.md`) as a count: 4,096, the
 /// number the avatar service puts on the `Wearable <type>:<index>` key it writes
@@ -150,15 +168,25 @@ pub struct Stored {
     /// because the pin's row has it and a row written elsewhere may carry it.
     pub serial: i32,
     /// `AvatarAppearance.AvatarHeight`, the Z of `AvatarSize`
-    /// (`AvatarAppearance.cs` 958–959, through `SetSize`).
+    /// (`AvatarAppearance.cs` 958–959, through `SetSize`). A row without the key
+    /// answers [`DEFAULT_HEIGHT`], the constructor's own 1.9 (189), and not the
+    /// zero `AsReal` on an undef gives. `SetSize`'s 0.1..=32 clamp (488–503) is
+    /// not applied to a row's own value here even though the pin applies it;
+    /// that divergence predates this field and is recorded beside it in
+    /// `crates/ferroan-scene/entries/appearance-data-q899.md`.
     pub height: f32,
-    /// `AvatarPreferencesHoverZ` (956–957).
+    /// `AvatarPreferencesHoverZ` (956–957). The auto-property starts at zero and
+    /// the absent key leaves it there, so this one is the zero `AsReal` gives.
     pub hover: f32,
     /// `AvatarAppearance.VisualParams`, the `visualparams` binary (1038–1044).
+    /// A row without the key answers [`ferroan_types::DEFAULT_VISUAL_PARAMS`],
+    /// which is `SetDefaultParams`' 218 bytes (352–355) and not the empty
+    /// vector: the pin's `else` at 1045 only logs.
     pub visual_params: Vec<u8>,
-    /// `TextureEntry.GetBakesBytes`, the `te8` binary (993–998). Empty where the
-    /// row carries no `te8`, which is what `Unpack`'s `SetDefaultTexture` (941)
-    /// starts from and the absent branch leaves alone.
+    /// `TextureEntry.GetBakesBytes`, the `te8` binary (993–998). A row without
+    /// the key answers [`default_texture`], `SetDefaultTexture`' entry (366–
+    /// 369) read the way `Pack` reads it, and not the empty vector: 990–995
+    /// leaves the constructor's entry standing.
     pub texture: Vec<u8>,
     /// The two halves the row carries beside those fields: `m_wearables` from
     /// `wearables` and `wrbls8` (963–991) and `m_attachments` from
@@ -251,12 +279,18 @@ fn pack_attachment(record: &AttachmentRecord) -> Llsd {
 ///
 /// `Unpack` starts from the constructor appearance and then overwrites what the
 /// map holds (940–959), so a key the row lacks leaves the default and a row with
-/// nothing in it answers the default appearance. [`Stored`] answers what the row
-/// held instead: an empty vector and a zero where the pin would leave
-/// `SetDefaultTexture`'s entry and `SetDefaultParams`' parameters, because this
-/// crate's look has no default of its own to fall back to
-/// ([`crate::bot::empty_appearance`], Q631, docs/found/Q631.md) and inventing one
-/// here would put a value in a row that never carried it.
+/// nothing in it answers the default appearance. [`Stored`] answers that default
+/// appearance and not the empty one this crate's look carries:
+/// [`default_wearables`] for the fifteen slots, [`default_texture`] and
+/// [`ferroan_types::DEFAULT_VISUAL_PARAMS`] for the two binaries,
+/// [`DEFAULT_HEIGHT`] for the height, and the zero the parameterless
+/// constructor's `m_serial` and `AvatarPreferencesHoverZ` already hold
+/// (Q899 FIX 6). Before this the read answered an empty vector and a zero where
+/// the pin would leave `SetDefaultTexture`'s entry and `SetDefaultParams`'
+/// parameters, on the ground that [`crate::bot::empty_appearance`] records the
+/// divergence (Q631, docs/found/Q631.md); that ground holds for a look this
+/// crate *builds* and not for a row the pin *wrote*, and a valid short row read
+/// back as a resident wearing nothing is the bug the FIX names.
 ///
 /// The wearable layers are `wearables` followed by `wrbls8`, concatenated and
 /// not interleaved: `Unpack` allocates `wears.Count + wears8Count` layers (978)
@@ -324,6 +358,18 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
             layers.push(layer);
         }
     }
+    // 978 replaces the constructor's `m_wearables` wholesale and only when the
+    // row carries a layer at all — `if (wears.Count + wears8Count > 0)` — so a
+    // row whose two arrays are both absent or both empty leaves
+    // `SetDefaultWearables`' fifteen standing (Q899 FIX 6). The defaults are
+    // installed *here* and not before the loop above: the bound there counts
+    // the rows the document asks for against `avatar.rows`, and the pin's own
+    // resize discards the constructor's fifteen rather than adding to them, so
+    // charging them against the bound would refuse a row the pin reads and move
+    // the free count a document's own length depends on.
+    if layers.is_empty() {
+        layers = default_wearables();
+    }
     let mut attachments = Vec::new();
     for element in array_of(map, "attachments")? {
         if attachments.len() as u64 >= MAX_ROWS {
@@ -340,10 +386,11 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
     }
     Ok(Stored {
         serial: number(cell(map, "serial"))?,
-        height: real(cell(map, "height"))?,
+        height: real_or(cell(map, "height"), DEFAULT_HEIGHT)?,
         hover: real(cell(map, "aphz"))?,
-        visual_params: bytes_of(cell(map, "visualparams"))?,
-        texture: bytes_of(cell(map, "te8"))?,
+        visual_params: bytes_of(cell(map, "visualparams"))?
+            .unwrap_or_else(|| ferroan_types::DEFAULT_VISUAL_PARAMS.to_vec()),
+        texture: bytes_of(cell(map, "te8"))?.unwrap_or_else(default_texture),
         outfit: Outfit {
             wearables: layers,
             attachments,
@@ -416,14 +463,54 @@ fn real(value: &Llsd) -> Result<f32, AppearanceDataError> {
 
 /// `tmpOSD.AsBinary()` (1041) for `visualparams` (1038–1044) and `te8`
 /// (993–998), which `Unpack` takes only under its `OSDBinary` or `OSDArray`
-/// test and logs past otherwise (1045). An absent key is the empty vector, which
-/// is what `SetDefaultTexture` (941) and `SetDefaultParams` (942) leave.
-fn bytes_of(value: &Llsd) -> Result<Vec<u8>, AppearanceDataError> {
+/// test and logs past otherwise (1045). `None` is the absent key, and the
+/// caller answers the constructor's value with it: 1038–1044 keeps
+/// `SetDefaultParams`' parameters and 990–995 keeps `SetDefaultTexture`'s
+/// entry, so neither binary falls back to the empty vector `AsBinary` on an
+/// undef would give (Q899 FIX 6).
+fn bytes_of(value: &Llsd) -> Result<Option<Vec<u8>>, AppearanceDataError> {
     match value {
-        Llsd::Undef => Ok(Vec::new()),
-        Llsd::Binary(bytes) => Ok(bytes.clone()),
+        Llsd::Undef => Ok(None),
+        Llsd::Binary(bytes) => Ok(Some(bytes.clone())),
         _ => Err(AppearanceDataError::Value),
     }
+}
+
+/// [`real`] with the constructor's own value standing in for an absent key.
+/// `Unpack` 958–959 writes `SetSize` only inside its `TryGetValue`, so a row
+/// without `height` keeps the 1.9 the parameterless constructor set (189);
+/// `aphz` has no such leg and keeps [`real`]'s zero for it.
+fn real_or(value: &Llsd, absent: f32) -> Result<f32, AppearanceDataError> {
+    match value {
+        Llsd::Undef => Ok(absent),
+        _ => real(value),
+    }
+}
+
+/// `SetDefaultWearables` (`AvatarAppearance.cs` 327–330) read the way `Unpack`
+/// 941 installs it: [`DEFAULT_LAYER_SLOTS`] slots holding the six
+/// [`DEFAULT_ITEMS`] in `AvatarWearable`'s own slot order and nothing in the
+/// rest (`AvatarWearable.cs` 226–264). `fixtures/avatar/appearance.json`'s
+/// `constructor` read is the pin's own capture of the same fifteen slots, and
+/// the test below compares against it rather than against this function.
+fn default_wearables() -> Vec<WearableLayers> {
+    let mut layers = vec![WearableLayers::default(); DEFAULT_LAYER_SLOTS];
+    for (slot, item) in layers.iter_mut().zip(DEFAULT_ITEMS) {
+        slot.add(item);
+    }
+    layers
+}
+
+/// `SetDefaultTexture` (`AvatarAppearance.cs` 366–369) read the way `Pack`
+/// reads it: `TextureEntry.GetBakesBytes` of an entry whose only face is
+/// `AppearanceManager.DEFAULT_AVATAR_TEXTURE`, which
+/// [`crate::set_appearance::DEFAULT_AVATAR_TEXTURE`] already is. 64 bytes, the
+/// figure `fixtures/outfit/outfits.txt` records as `default_bakes 64`, and the
+/// `te8` every row that fixture carries is byte for byte this — the recorded
+/// rows were packed from an appearance the oracle never re-baked, so the pin's
+/// own capture witnesses the value and not only this function does.
+fn default_texture() -> Vec<u8> {
+    ferroan_types::TextureEntry::new(crate::set_appearance::DEFAULT_AVATAR_TEXTURE).to_bakes_bytes()
 }
 
 #[cfg(test)]
@@ -534,8 +621,13 @@ mod tests {
     }
 
     /// A row the pin wrote for a presence with no texture takes `Pack`'s early
-    /// return (788–789): the three keys and nothing else, and a read of it
-    /// answers no texture rather than a refusal.
+    /// return (788–789): the three keys and nothing else. A read of it answers
+    /// the constructor appearance and not an empty one, because all three keys
+    /// that would carry a layer, a `te8` or a `visualparams` are absent and
+    /// `Unpack` 941–943 installed their defaults before it read anything (Q899
+    /// FIX 6). This is the row the FIX names: it is LLSD XML this module's own
+    /// encoder wrote and the pin's `SpawnBot` would read, and before the FIX it
+    /// restored a resident wearing nothing.
     #[test]
     fn a_row_with_no_texture_carries_the_three_keys_only() {
         let mut bare = look();
@@ -551,10 +643,173 @@ mod tests {
 
         let read = unpack(&pack(&bare)).expect("three keys are a row");
         assert_eq!(read.serial, 0);
-        assert_eq!(read.height, bare.height);
-        assert!(read.texture.is_empty());
-        assert!(read.outfit.wearables.is_empty());
+        assert_eq!(read.height, bare.height, "the row carries its own height");
+        assert_eq!(read.texture, default_texture(), "SetDefaultTexture stands");
+        assert_eq!(
+            read.visual_params,
+            ferroan_types::DEFAULT_VISUAL_PARAMS,
+            "SetDefaultParams stands"
+        );
+        assert_eq!(
+            read.outfit.wearables,
+            default_wearables(),
+            "SetDefaultWearables stands, so a short row does not restore an empty outfit"
+        );
         assert!(read.outfit.attachments.is_empty());
+    }
+
+    /// The other half of 978's rule: an array the row *does* carry replaces the
+    /// constructor's fifteen wholesale, and an array it carries but leaves empty
+    /// does not, because the pin's test is `wears.Count + wears8Count > 0` and
+    /// not "the key is there". A row whose `wearables` is an empty array and
+    /// whose `wrbls8` is absent therefore keeps the defaults, and a row carrying
+    /// one empty layer answers that one layer and not sixteen.
+    #[test]
+    fn a_row_carrying_layers_replaces_the_defaults_and_an_empty_one_does_not() {
+        let empty = "<llsd><map><key>wearables</key><array></array></map></llsd>";
+        let read = unpack(empty.as_bytes()).expect("an empty array is a row");
+        assert_eq!(
+            read.outfit.wearables,
+            default_wearables(),
+            "zero layers across the two keys, so the constructor's stand"
+        );
+
+        let one = "<llsd><map><key>wearables</key>\
+                   <array><array></array></array></map></llsd>";
+        let read = unpack(one.as_bytes()).expect("one empty layer is a row");
+        assert_eq!(read.outfit.wearables.len(), 1);
+        assert!(
+            read.outfit.wearables[0].items().is_empty(),
+            "and the one layer replaces the fifteen rather than joining them"
+        );
+
+        // `wrbls8` alone counts: 978 sums the two before it tests, and 984–985
+        // fills the second run at `i + wears.Count` with `wears.Count` zero.
+        let tail = "<llsd><map><key>wrbls8</key>\
+                    <array><array><map><key>item</key>\
+                    <uuid>66c41e39-38f9-f75a-024e-585989bfaba9</uuid>\
+                    <key>asset</key>\
+                    <uuid>66c41e39-38f9-f75a-024e-585989bfab73</uuid></map>\
+                    </array></array></map></llsd>";
+        let read = unpack(tail.as_bytes()).expect("a tail alone is a row");
+        assert_eq!(read.outfit.wearables.len(), 1);
+        assert_eq!(
+            read.outfit.wearables[0].items(),
+            &[DEFAULT_ITEMS[0]],
+            "at index zero, which is where `wears8[0]` lands when `wears.Count` is zero"
+        );
+    }
+
+    /// The three defaults the tests above compare against are the pin's own and
+    /// not this module's arithmetic: `fixtures/outfit/outfits.txt` records
+    /// `default_layers` and `default_bakes` off the bare constructor and
+    /// serializes a `Pack` of an appearance the oracle never re-baked, and
+    /// `fixtures/avatar/appearance.json`'s `constructor` read is the pin's own
+    /// capture of the fifteen slots. Neither file was written by this module.
+    #[test]
+    fn the_defaults_a_short_row_restores_are_the_bytes_the_pin_recorded() {
+        let fixture = include_str!("../../../fixtures/outfit/outfits.txt");
+        let header = |key: &str| -> Option<usize> {
+            fixture.lines().find_map(|line| {
+                let mut words = line.split_whitespace();
+                if words.next()? != key {
+                    return None;
+                }
+                words.next()?.parse().ok()
+            })
+        };
+        let default_layers = header("default_layers").expect("the fixture names its layers");
+        let default_bakes = header("default_bakes").expect("the fixture names its bakes");
+        assert_eq!(
+            default_wearables().len(),
+            default_layers,
+            "the fifteen slots `SetDefaultWearables` installs"
+        );
+        assert_eq!(
+            default_texture().len(),
+            default_bakes,
+            "and 64 is not zero, so the pin's early return is a branch the fixture never takes"
+        );
+
+        let mut rows = 0;
+        for line in fixture.lines() {
+            let Some(rest) = line.strip_prefix("xml ") else {
+                continue;
+            };
+            let read = unpack(rest.as_bytes()).expect("the row the C# server serialized");
+            rows += 1;
+            assert_eq!(
+                read.texture,
+                default_texture(),
+                "case {}: the pin's own `te8` is the default entry's bakes",
+                rows
+            );
+            assert_eq!(
+                read.visual_params,
+                ferroan_types::DEFAULT_VISUAL_PARAMS,
+                "case {}: the pin's own `visualparams` is `SetDefaultParams`' 218 bytes",
+                rows
+            );
+        }
+        assert!(rows >= 3, "the fixture carries three cases, found {rows}");
+
+        // The fifteen slots, against the capture rather than against
+        // `DEFAULT_ITEMS`: `ferroan-region`'s own read of the same file holds
+        // the same figures, and a second reader of it here is what makes the
+        // constants above witnessed rather than asserted.
+        let captured: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("the captured appearance reads");
+        assert_eq!(
+            captured["pin"].as_str(),
+            Some(ferroan_diag::TRANQUILLITY_PIN),
+            "the capture was taken against another revision of the reference"
+        );
+        let constructor = captured["reads"]
+            .as_array()
+            .expect("the fixture carries reads")
+            .iter()
+            .find(|read| read["name"].as_str() == Some("constructor"))
+            .expect("the fixture carries the constructor read");
+        assert_eq!(
+            constructor["appearance"]["serial"].as_i64(),
+            Some(0),
+            "and `m_serial` starts at zero, which is what `Stored::serial` \
+             answers for a row without the key"
+        );
+        // The capture writes an `f32` in the `R` format, which reads `1.9` where
+        // the same value widened to an `f64` reads 1.899999976158142 — the two
+        // precisions `fixtures/outfit/README.md` names — so the comparison is at
+        // `f32` and not at the capture's own digits.
+        assert_eq!(
+            constructor["appearance"]["height"]
+                .as_f64()
+                .map(|height| height as f32),
+            Some(DEFAULT_HEIGHT),
+            "the height the constructor's `SetSize` sets"
+        );
+        let slots = constructor["appearance"]["wearables"]
+            .as_array()
+            .expect("the constructor read carries its slots");
+        assert_eq!(slots.len(), default_wearables().len());
+        for (index, slot) in slots.iter().enumerate() {
+            let expected: Vec<AppearanceItem> = slot
+                .as_array()
+                .expect("a recorded slot is an array")
+                .iter()
+                .map(|pair| AppearanceItem {
+                    item: Uuid::parse_str(pair[0].as_str().expect("the item is a uuid"))
+                        .expect("the capture holds a uuid"),
+                    asset: Uuid::parse_str(pair[1].as_str().expect("the asset is a uuid"))
+                        .expect("the capture holds a uuid"),
+                })
+                .collect();
+            assert_eq!(
+                default_wearables()[index].items(),
+                expected.as_slice(),
+                "slot {index}, as the pin recorded it"
+            );
+        }
     }
 
     /// A row this module did not write: LLSD XML built by hand in the pin's key
@@ -588,7 +843,11 @@ mod tests {
         assert_eq!(read.height, 1.9);
         assert_eq!(read.hover, 0.5);
         assert_eq!(read.visual_params, vec![1, 2, 3]);
-        assert!(read.texture.is_empty(), "the row carries no `te8`");
+        assert_eq!(
+            read.texture,
+            default_texture(),
+            "the row carries no `te8`, so `SetDefaultTexture`' entry stands (990–995)"
+        );
         assert_eq!(read.outfit.wearables.len(), 1);
         assert_eq!(
             read.outfit.wearables[0].items(),
