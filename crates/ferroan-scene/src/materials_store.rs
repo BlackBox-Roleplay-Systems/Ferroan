@@ -727,22 +727,19 @@ impl MaterialsStore {
         self.refcounts.get(&id).copied().unwrap_or(0)
     }
 
-    /// Drop the GET cache. The pin never needs it, because it fills the
-    /// collection before the first request reaches it and so holds no cached
-    /// document that a change can stale (756-779). Ferroan does call it, at two
-    /// places in `crates/ferroan-region/src/materials.rs`: the continuation's
-    /// `resolve_pending` drops it when the pass stored anything, whether a fetch
-    /// resolved the id or a part's own attribute carried the material, and its
-    /// no-service leg `adopt_carried` carries its own call, because that leg
-    /// returns above the first one's. Naming the functions and not a line is
-    /// deliberate: the citation this replaces gave 659-660, which was exact at
-    /// `8f79de29fa` and stopped being so the moment this round's own edits moved
-    /// the site down the file. A citation to a line in a function many items edit
-    /// is true of one sha and of no other. This is Ferroan's own bookkeeping and
-    /// not a port of anything, and `docs/found/Q923.md` records it.
-    pub fn invalidate_get_cache(&mut self) {
-        self.cache_get = None;
-    }
+    // There is no `invalidate_get_cache` here, and its absence is the pin's. An
+    // earlier cut of this row dropped the document whenever a pass stored a
+    // material, on the argument that the pin "has no cache to stale" because it
+    // fills the collection before the first request reaches it. The pin does hold
+    // one: `CacheGet`, `CacheGetTime` and a thirty-second window at 746-748,
+    // rebuilt only at 756 and written only at 778, with no line in the module
+    // setting `CacheGet` back to null. So a material stored at 322 after a read is
+    // answered from the older document for the rest of that window there too, and
+    // the recording holds the shape — `inside_window_same` true beside a row that
+    // joined the store between the two reads. The only other `Expire` in the
+    // module is `m_cache.Expire` at 154, which is the asset service's cache and
+    // not this document's. A store that could drop its own document would answer
+    // a viewer differently from the pin at every read inside a window.
 }
 
 /// Whether one POST's id list is within [`MAX_REQUEST_IDS`], reporting
@@ -1778,9 +1775,11 @@ mod tests {
         let later = store.get_cap_reply(62.0);
         assert_ne!(later, fresh);
         assert!(later.len() > fresh.len());
-        // An invalidated cache answers the same document the window would have.
-        store.invalidate_get_cache();
-        assert_eq!(store.get_cap_reply(62.0), later);
+        // And nothing else in the module drops the document: the window that
+        // expires is the only way past it, which is what the review's second
+        // finding measured and what the region's two adoption paths used to
+        // contradict.
+        assert_eq!(store.get_cap_reply(70.0), later);
     }
 
     #[test]

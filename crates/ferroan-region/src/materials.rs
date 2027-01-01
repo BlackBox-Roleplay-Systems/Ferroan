@@ -560,30 +560,33 @@ impl MaterialsCaps {
         // once, because 311-312 skips an id the collection already holds and the
         // two references for it are one material read twice.
         //
-        // The count `adopt_embedded` answers is what the store took and not the
-        // length of this list, and a zero from it is not a defect: an id the
-        // collection already holds is 311-312's own answer. It is kept anyway
-        // because the store's thirty-second GET cache holds the document the last
-        // read computed, and a material adopted here is in the store and not in
-        // that document. The pin has no such cache to stale — it fills the
-        // collection before the first request reaches it — so this is Ferroan's
-        // own bookkeeping and `docs/found/Q923.md` records it. The figure is what
-        // tells the two apart: a list of references that adopted nothing leaves
-        // the cache where it is, and a viewer inside the window is not answered a
-        // document rebuilt for no reason.
+        // The count `adopt_embedded` answers is not kept, and the reason is the
+        // review's second finding. It used to drive a drop of the store's
+        // thirty-second GET cache, on the argument that a material adopted here is
+        // in the store and not in the document the last read cached. The pin does
+        // not do that. `RenderMaterialsGetCap` (750-782) rebuilds only when the
+        // cache is null or older than thirty seconds (756), `CacheGet` is written
+        // at 778 and at no other line in the module, and nothing in it invalidates
+        // the document when `m_Materials` changes at 322 or 430 — so a material
+        // stored after a read is answered from the older document for the rest of
+        // that window at the pin, and the recording says so: the `cache` group of
+        // `fixtures/materials-cap/cases.json` holds `inside_window_same` true
+        // beside a row that joined the store between the two reads. A zero from
+        // `adopt_embedded` was never a defect either — an id the collection
+        // already holds is 311-312's own answer — so the figure had no other
+        // reader left.
         let embedded: Vec<MaterialRef> = admitted
             .iter()
             .chain(walked.iter())
             .filter(|reference| reference.embedded.is_some())
             .cloned()
             .collect();
-        let mut embedded_stored = 0usize;
         if !embedded.is_empty() {
             let mut store = self
                 .store
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            embedded_stored = store.adopt_embedded(&embedded);
+            store.adopt_embedded(&embedded);
         }
         let mut carry = Carry {
             outstanding: &self.outstanding,
@@ -648,14 +651,6 @@ impl MaterialsCaps {
         }
 
         let started = (self.now)();
-        // An adoption changed the store as much as a fetch did, and the cache the
-        // end of this pass drops holds the document the last read computed. Naming
-        // only the fetch leg left a pass whose whole work was an adoption — which
-        // is the no-service leg and every part whose material came from its own
-        // attribute — storing a material and leaving a viewer inside the window
-        // answered the document built before the part was rezzed, the very reply
-        // the third finding is about.
-        let mut changed = embedded_stored > 0;
         let mut rest: Vec<(Uuid, u8)> = Vec::new();
         let mut resolved = 0usize;
         let mut given_up = 0usize;
@@ -681,7 +676,6 @@ impl MaterialsCaps {
             }
             if self.fetch_and_decode(assets, id).await {
                 resolved += 1;
-                changed = true;
                 continue;
             }
             // 396: a miss leaves the face alone. The id is carried for another
@@ -759,17 +753,17 @@ impl MaterialsCaps {
                 frame.note_material_cut(cursor);
             }
         }
-        if changed {
-            // The thirty-second cache at 756-779 holds the document the last GET
-            // computed and a material resolved now is not in it. The pin has no
-            // such cache to invalidate — it fills the collection before the first
-            // request reaches it — so this is Ferroan's own bookkeeping and
-            // `docs/found/Q923.md` records it.
-            match self.store.lock() {
-                Ok(mut store) => store.invalidate_get_cache(),
-                Err(poison) => poison.into_inner().invalidate_get_cache(),
-            }
-        }
+        // Nothing here drops the store's GET cache, and the absence is the pin's
+        // and not an oversight. `RenderMaterialsGetCap` (750-782) rebuilds only
+        // when the cache is null or older than thirty seconds (756) and writes
+        // `CacheGet` at 778 and nowhere else, so a material a pass stored above —
+        // by a fetch resolving an id at 430 or by an adoption at 322 — is in the
+        // collection and not in the document a viewer inside the window is
+        // answered. The recording holds that shape: `inside_window_same` is true
+        // beside a row that joined the store between the two reads, and
+        // `after_window_differs` is true past it. A viewer asking the same id by
+        // POST is answered at once either way, because 473-551 reads the
+        // collection and no cache, which is the half of the reply a rez changes.
         if resolved > 0 || given_up > 0 || deferred {
             tracing::debug!(
                 resolved,
@@ -795,32 +789,55 @@ impl MaterialsCaps {
     /// at the bound, reports and leaves the cut mark — the same shape the start
     /// discloses at [`fill_stored_objects`]'s own no-service return.
     ///
-    /// The walk does not run here either. It exists to go back for ids a bound cut
-    /// that the scene still names, and every id it would name in this configuration
-    /// is either already adopted by the start's fill or unresolvable; running it
-    /// would spend a decode of the whole scene per read to find that out.
+    /// **The queue's bound is why this leg walks too** (Q923's fifth finding). A
+    /// part admitted behind `materials.pending-admissions` — 256 distinct ids — is
+    /// refused with its material attached, and in a region with no service that
+    /// refusal is the only thing standing between an embedded material and the
+    /// store. The pin stores the face at 322 and never reaches 392's get for it,
+    /// so the material is in the collection whether or not a bound fired here, and
+    /// the review's probe put 256 parts naming bare ids ahead of one carrying the
+    /// recorded face and found the store still without it after ten reads: the
+    /// refusal set the mark and this leg returned above the mark.
+    ///
+    /// So it walks. The mark is what says a bound cut, and
+    /// [`ferroan_scene::TerrainFrame::next_material_ids`] answers `None` at once
+    /// when the mark is clear, before the scene is decoded, so the walk costs one
+    /// reading of the mark and
+    /// no decode on every read but the one after a cut. Of what it hands back only
+    /// the embedded references are taken: a bare one names an asset this region
+    /// cannot reach, and re-queueing it would put back an id the bound had already
+    /// refused and reported. The cost the mark cannot bound away is the one
+    /// `next_material_ids`'s own doc states and this leg inherits — a scene naming
+    /// [`MAX_TRACKED_MATERIAL_IDS`] or more distinct ids never clears it, and
+    /// every read walks. The service leg gates that walk on a queue and an
+    /// outstanding list both being empty; this leg cannot, because its queue holds
+    /// bare ids for the life of the region, and what keeps it off the common path
+    /// is the mark itself.
+    ///
+    /// Nothing here drops the store's GET cache. The pin's document goes stale by
+    /// expiry alone (756, 778), and the review's second finding is that an
+    /// adoption changing the bytes inside that window answers a viewer differently
+    /// from the pin, which no figure in a recording can be told about.
     fn adopt_carried(&self) {
         let Some(frame) = self.frame.as_ref() else {
             return;
         };
-        let carried = frame.take_carried_material_ids();
+        let mut carried = frame.take_carried_material_ids();
+        if let Some(walked) = frame.next_material_ids(MAX_TRACKED_MATERIAL_IDS) {
+            carried.extend(
+                walked
+                    .into_iter()
+                    .filter(|reference| reference.embedded.is_some()),
+            );
+        }
         if carried.is_empty() {
             return;
         }
-        // One hold for both steps, because the second is about the first's answer:
-        // the store's thirty-second GET cache holds the document the last read
-        // computed, and a material adopted here is in the store and not in it.
-        // This leg cannot borrow the pass's own invalidation, which sits below the
-        // service this region never had, so it carries its own — and only when the
-        // adoption stored something, so a queue holding bare ids alone, which 311's
-        // skip leaves alone, does not have a document rebuilt for nothing.
         let mut store = self
             .store
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if store.adopt_embedded(&carried) > 0 {
-            store.invalidate_get_cache();
-        }
+        store.adopt_embedded(&carried);
     }
 
     /// One fetch and one decode (Q923): `true` when the store's answer for the id
@@ -3397,8 +3414,8 @@ mod tests {
         );
     }
 
-    /// A frame holding one part admitted **after the start**, through the one door
-    /// this crate can reach.
+    /// A frame holding `parts`, each admitted **after the start** through the one
+    /// door this crate can reach, in the order the vector names them.
     ///
     /// `insert_runtime` and `commit_solo` are `pub(crate)` to `ferroan-scene`, so
     /// the admission has to come in as a document: `admin_load_xml` reads a `<scene>`
@@ -3408,31 +3425,40 @@ mod tests {
     /// a `<SceneObjectGroup>`, whose children the v1 reader cannot read as a group,
     /// and the load refuses that with `NullNode`; the wrapper below is the form
     /// `admin_save_xml` writes for the same format.
-    async fn frame_admitting_one_part(
-        part: ferroan_scene::ObjectPart,
+    ///
+    /// One load per part and not one load over a group of them, because the group
+    /// door is a different one — `commit_link` rather than `commit_solo` — and the
+    /// test below fills a queue whose bound is counted in admissions. The caller
+    /// gives the parts distinct local ids and uuids the way `frame_over` gives
+    /// them, because the parts land in the runtime layer, which is keyed by local
+    /// id and read back sorted by it.
+    async fn frame_admitting(
+        parts: Vec<ferroan_scene::ObjectPart>,
     ) -> Arc<ferroan_scene::TerrainFrame> {
         let frame = Arc::new(
             ferroan_scene::TerrainFrame::with_objects(None, Arc::new(Vec::new()), None)
                 .expect("an empty frame starts"),
         );
         frame.set_materials_tracking(true);
-        let group = ferroan_scene::ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        };
-        let document = format!(
-            "<scene>\n\n{}\n</scene>\n\n",
-            ferroan_scene::to_original_xml(&group)
-        )
-        .into_bytes();
-        frame
-            .admin_load_xml(document, ferroan_scene::SceneXmlFormat::Original)
-            .expect("the frame answers the load")
-            .wait()
-            .await
-            .expect("the load settles")
-            .expect("the document loads");
+        for part in parts {
+            let group = ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            };
+            let document = format!(
+                "<scene>\n\n{}\n</scene>\n\n",
+                ferroan_scene::to_original_xml(&group)
+            )
+            .into_bytes();
+            frame
+                .admin_load_xml(document, ferroan_scene::SceneXmlFormat::Original)
+                .expect("the frame answers the load")
+                .wait()
+                .await
+                .expect("the load settles")
+                .expect("the document loads");
+        }
         frame
     }
 
@@ -3473,7 +3499,7 @@ mod tests {
         );
         let mut part = part_naming(good);
         part.uuid = Uuid::from_u128(0x5730_0000_0000_0000_0000_0000_0000_0923);
-        let frame = frame_admitting_one_part(part).await;
+        let frame = frame_admitting(vec![part]).await;
         let store = Arc::new(Mutex::new(MaterialsStore::new()));
         let (assets, _release, _arrived, requests) =
             gated_asset_client(vec![(good, bytes)], false).await;
@@ -3570,7 +3596,7 @@ mod tests {
             // recorded would have drained the only source `resolve_pending` has
             // and the assertion below would fail on an empty queue whatever the
             // attribute held.
-            let frame = frame_admitting_one_part(part).await;
+            let frame = frame_admitting(vec![part]).await;
             let store = Arc::new(Mutex::new(MaterialsStore::new()));
             let caps = MaterialsCaps::with_source(
                 Arc::clone(&store),
@@ -3616,36 +3642,135 @@ mod tests {
         }
     }
 
-    /// Q923's self-review finding: an adoption stores a material, and the store's
-    /// thirty-second GET cache holds the document the last read computed.
+    /// Q923's fifth finding: the admission queue's bound cut a material this region
+    /// could have stored with no service at all, and the leg that goes back for cut
+    /// ids was the other one's.
     ///
-    /// `resolve_pending` dropped that cache only when a fetch resolved an id, and
-    /// `adopt_carried` — the leg a region with no asset service URI takes, and the
-    /// one the third finding added — never reached the drop at all. A material
-    /// adopted either way was therefore in the store and not in the document a
-    /// viewer inside the window was answered: the part was rezzed and the viewer
-    /// was told its material was absent, which is the reply the third finding is
-    /// about. `MaterialsStore::invalidate_get_cache`'s own doc claimed the
-    /// continuation dropped it whenever a resolved id changed the store, which this
-    /// path contradicted, and the doc now names both legs and neither a line.
+    /// The review's probe put 256 parts naming bare ids ahead of one carrying the
+    /// recorded face and read the store ten times, and the face never arrived. The
+    /// queue holds `materials.pending-admissions` — 256 distinct ids, the figure
+    /// `ferroan-scene`'s `MAX_PENDING_MATERIAL_IDS`, which is `pub(crate)` to that
+    /// crate and so cannot be named from here — so the 257th part's references were
+    /// refused, and a refusal is a bound cutting an id, leaving the mark with the
+    /// last id the queue took as its cursor. `adopt_carried` then took the embedded
+    /// references out of that queue, found none — the queue holds bare ids, which
+    /// 392 alone can resolve — and returned above the mark. The material the pin
+    /// stores at 322, twenty lines before 392's get, was in neither the store nor
+    /// any read after it.
     ///
-    /// **No pin figure witnesses this and there cannot be one.** The pin holds no
-    /// GET cache: it fills the collection before the first request reaches it
-    /// (756-779), so at the pin there is no cached absence to go stale and nothing
-    /// to match. `docs/found/Q923.md` records the invalidation as Ferroan's own
-    /// bookkeeping. What the test does take from the recording is the material — the
-    /// `one-plain-element` row of `fixtures/materials-cap/cases.json`, the row the
-    /// oracle drove the pin's own `GetLegacyStoredMaterialsInPart` with, read
-    /// through [`recorded_legacy_element`] — and the window is the pin's own
+    /// So the no-service leg walks too, and takes back only what comes embedded: a
+    /// bare one names an asset this region cannot reach, and putting it back would
+    /// re-queue an id the bound had already refused and reported. One read is the
+    /// figure the design gives and the figure this measures — the mark is set, the
+    /// walk's limit is [`MAX_TRACKED_MATERIAL_IDS`] against a scene naming 258
+    /// references, so the circle ends without reaching it and the mark clears.
+    ///
+    /// The service leg is not measured here and reaches the same id by its own
+    /// walk, later: it empties the queue whole rather than only of the embedded
+    /// references, so the 256 bare ids are fetched and missed first, carried to
+    /// [`MAX_TRACKED_MATERIAL_ATTEMPTS`] and given up on, and the walk runs once
+    /// both the queue and the outstanding list are empty.
+    /// `the_walk_finds_the_material_the_start_cut` witnesses that path against a
+    /// service, and `ferroan-scene`'s
+    /// `the_id_the_queue_refused_is_the_first_one_the_walk_hands_back` witnesses
+    /// the refusal and the cursor it leaves.
+    #[tokio::test]
+    async fn a_full_admission_queue_still_recovers_an_embedded_material_with_no_service() {
+        let _turn = startup_bound_turn().await;
+        let Some((legacy, face)) = recorded_legacy_element() else {
+            unreachable!("the recording holds no `one-plain-element` legacy row to read");
+        };
+        let texture = Uuid::from_bytes([0x9b; 16]);
+        // 256 parts naming bare ids and no more: one fewer and the recorded face is
+        // admitted rather than refused, and the test would then witness the leg the
+        // tests above already witness.
+        let mut parts: Vec<ferroan_scene::ObjectPart> = (0..256u32)
+            .map(|n| {
+                let (id, _) = material_at(u128::from(n));
+                let mut part = part_naming(id);
+                part.uuid = Uuid::from_u128(u128::from(n + 1) + 0x5730_0000_0000_0000);
+                part.local_id = n + 1;
+                part
+            })
+            .collect();
+        let mut carried = part_with_legacy_attribute(legacy, texture, face.clone());
+        carried.uuid = Uuid::from_u128(0x5730_0000_0000_0000_0000_0000_0000_0925);
+        carried.local_id = 257;
+        parts.push(carried);
+        let frame = frame_admitting(parts).await;
+
+        // The refusal's own mark, and its cursor is the last id the queue took
+        // rather than the one it turned away: this is the assertion that the queue
+        // reached its bound at all, because a scene that collapsed onto shared local
+        // ids would admit fewer and leave no mark.
+        assert_eq!(
+            frame.materials_cut(),
+            Some(material_at(255).0),
+            "the 257th part's admission left no mark, or a mark that is not the last \
+             id the queue took, so the queue never reached its bound"
+        );
+
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let caps = MaterialsCaps::with_source(
+            Arc::clone(&store),
+            Some(Arc::clone(&frame)),
+            None,
+            Vec::new(),
+            still_clock(),
+        );
+        let mut reads = 0usize;
+        while reads < 10 && store.lock().unwrap().get(legacy).is_none() {
+            caps.resolve_pending().await;
+            reads += 1;
+        }
+        assert!(
+            store.lock().unwrap().get(legacy).is_some(),
+            "the material a part's own attribute carries is still not in the store \
+             after {reads} reads with no service at all, so the queue's bound cost it \
+             and no later read went back for it"
+        );
+        assert_eq!(
+            reads, 1,
+            "the material took {reads} reads rather than the one the mark gives, so \
+             something other than the cut's own walk resolved it"
+        );
+    }
+
+    /// Q923's second finding: the pin's GET document goes stale by expiry alone,
+    /// and an adoption does not drop it.
+    ///
+    /// An earlier cut of this row dropped that document whenever a pass stored a
+    /// material, on a reading of the pin that turned out to be false — that it "has
+    /// no GET cache to stale" because it fills the collection before the first
+    /// request reaches it. The pin does hold one: `CacheGet`, `CacheGetTime` and a
+    /// thirty-second window (746-748), rebuilt only when it is null or older (756),
+    /// written at 778 and set back to null nowhere in the module. So a material
+    /// stored at 322 after a read is answered from the older document there for the
+    /// rest of that window, and the recording holds the shape — `inside_window_same`
+    /// true beside a row that joined the store between the two reads,
+    /// `after_window_differs` true past it. Ferroan's drop answered a viewer
+    /// differently from the pin at every read inside a window, so the drop is gone
+    /// and what stands in its place is the two halves of the pin's own reply: the
+    /// POST cap reads the collection and no cache (473-551), so the material a rez
+    /// changes is there at once, and the GET document is the cached one until the
+    /// window ends.
+    ///
+    /// **No figure in a recording witnesses the drop, and that is the finding.** The
+    /// pin's behaviour is a nothing — no line invalidates — and a nothing leaves no
+    /// row to compare against. What this test does take from the recording is the
+    /// material, the `one-plain-element` row of `fixtures/materials-cap/cases.json`
+    /// read through [`recorded_legacy_element`], and the window, the pin's own
     /// `GET_CACHE_SECONDS`, which the integration test
     /// `a_get_over_the_door_carries_a_material_and_honours_the_cache_window` in
     /// `crates/ferroan-region/tests/materials_cap.rs` already pins against a
-    /// recorded row.
+    /// recorded row's digests.
     ///
-    /// Both legs are measured, because they drop the cache at two different places
-    /// and the second is the one the third finding added.
+    /// Both legs are measured, because they reach the store by two doors — the
+    /// service leg's adoption of what the admissions carried, and `adopt_carried`,
+    /// the leg a region with no asset service URI takes — and a drop keyed on either
+    /// would have been invisible from the other.
     #[tokio::test]
-    async fn an_adoption_drops_the_get_cache_so_the_next_read_carries_the_material() {
+    async fn an_adoption_keeps_the_get_window_and_the_rebuild_past_it_carries_the_material() {
         let _turn = startup_bound_turn().await;
         let Some((legacy, face)) = recorded_legacy_element() else {
             unreachable!("the recording holds no `one-plain-element` legacy row to read");
@@ -3657,12 +3782,11 @@ mod tests {
         ] {
             let mut part = part_with_legacy_attribute(legacy, texture, face.clone());
             part.uuid = Uuid::from_u128(0x5730_0000_0000_0000_0000_0000_0000_0924);
-            let frame = frame_admitting_one_part(part).await;
+            let frame = frame_admitting(vec![part]).await;
             let store = Arc::new(Mutex::new(MaterialsStore::new()));
 
-            // The document the last read computed, over an empty store: this is
-            // what a viewer who reads again inside the window is answered unless
-            // the adoption drops it.
+            // The document the last read computed, over an empty store: the cached
+            // absence a viewer is answered for the rest of the window.
             let before = {
                 let mut held = store.lock().unwrap();
                 held.get_cap_reply(0.0)
@@ -3670,8 +3794,8 @@ mod tests {
             assert!(
                 store.lock().unwrap().is_empty(),
                 "{label}: the store already held a material when the first document \
-                 was built, so there is no cached absence for the adoption to \
-                 displace and this test witnesses nothing"
+                 was built, so there is no cached absence for this test to hold and \
+                 it witnesses nothing"
             );
 
             let caps = MaterialsCaps::with_source(
@@ -3683,38 +3807,62 @@ mod tests {
             );
             caps.resolve_pending().await;
 
-            assert!(
-                store.lock().unwrap().get(legacy).is_some(),
-                "{label}: the part admitted after the start lost the material its own \
-                 attribute carried, so there is nothing for a rebuilt document to \
-                 carry either"
+            // The half the pin answers at once. 473-551 reads the collection and no
+            // cache, so a viewer asking this id by POST is given the material the
+            // moment the part is admitted, in either leg.
+            let asked = store.lock().unwrap().reply_array(Some(&[legacy]));
+            let rows = asked.as_array().to_vec();
+            assert_eq!(
+                rows.len(),
+                1,
+                "{label}: a POST for the id answered {} rows, so the material the \
+                 part's own attribute carries never reached the store",
+                rows.len()
+            );
+            assert_eq!(
+                id_of(&rows[0]),
+                legacy,
+                "{label}: the POST answered another id"
             );
 
-            // Halfway into the pin's own window. A cache the adoption left standing
-            // is not stale yet and answers `before` byte for byte; a cache it
-            // dropped is rebuilt over a store that now holds the material.
-            let after = {
-                let mut held = store.lock().unwrap();
-                held.get_cap_reply(GET_CACHE_SECONDS / 2.0)
-            };
-            assert_ne!(
-                before, after,
-                "{label}: the material is in the store and the next read inside the \
-                 window is answered the document computed before the part was rezzed, \
-                 so the adoption stored a material and left the cache standing"
-            );
-
-            // The control: the rebuilt document is cached like any other, so what
-            // the adoption did was replace the cache and not disable it.
-            let again = {
+            // The half the pin answers from the document. Inside the window the
+            // cached absence stands, which is the divergence the review measured and
+            // the answer Ferroan now gives.
+            let inside = {
                 let mut held = store.lock().unwrap();
                 held.get_cap_reply(GET_CACHE_SECONDS / 2.0)
             };
             assert_eq!(
-                after, again,
-                "{label}: two reads inside the window were answered different \
-                 documents, so the adoption dropped the cache on every read rather \
-                 than rebuilding it once"
+                inside, before,
+                "{label}: a read inside the pin's own window was answered a document \
+                 rebuilt after the adoption, which the pin does not do — 756 rebuilds \
+                 only past the window and nothing in the module nulls the cache"
+            );
+
+            // Past the window the document is rebuilt over a store that now holds
+            // the material, so the absence ends on the pin's clock and not on a
+            // Ferroan one.
+            let past = {
+                let mut held = store.lock().unwrap();
+                held.get_cap_reply(GET_CACHE_SECONDS + 1.0)
+            };
+            assert_ne!(
+                past, before,
+                "{label}: the document past the window is the one built before the \
+                 part was rezzed, so the material the store holds is not in it"
+            );
+            let rows = rows_of(&past);
+            assert_eq!(
+                rows.len(),
+                1,
+                "{label}: the document past the window holds {} rows and the store \
+                 holds one material",
+                rows.len()
+            );
+            assert_eq!(
+                id_of(&rows[0]),
+                legacy,
+                "{label}: the document past the window carries another id"
             );
         }
     }
