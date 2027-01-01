@@ -28,7 +28,7 @@ is encoded in `crates/ferroan-client/src/entity_feed.rs` and routed on the
 which is where the pin writes it (`LLClientView.cs` 6044) and so a row no
 classifier had to record as a deviation.
 
-Its witnesses are `src/asset_xfer.rs`'s own twenty-one tests,
+Its witnesses are `src/asset_xfer.rs`'s own twenty-four tests,
 `tests/asset_upload_fixture.rs`, which replays
 `fixtures/xfer-upload/asset-upload.json` — eight cases recorded at the pin by
 `tools/xfer-upload-oracle`, field by field, datagram by datagram and state by
@@ -48,6 +48,42 @@ two age the same way) and
 fifteen times the pin's own `AvatarWearable.MAX_WEARABLES`). Each reports through
 `ferroan_diag` on the `scene` route.
 
+The byte ceiling has a second face, and the round of 1 January 2027 that applied
+the review's findings added it. A refusal drops the datagram's bytes and nothing
+stopped a smaller final datagram carrying the last-packet bit from completing the
+transfer anyway and handing back an asset short by exactly what was refused:
+6,001,024 bytes fed in ordinary 1,024-byte datagrams, the 5,860th refused, and
+5,999,996 completed. The transaction is poisoned instead. `refused` is set both on
+the datagram that crossed the ceiling and on [`MAX_UPLOAD_BYTES`]'s second door —
+`StartUpload`'s own `AssetData`, which 227-234 completes inside the request itself
+and so never reaches a datagram, and which bounding only the first would leave
+open — and from then on [`AssetXferUploader::refused`] answers true, every later
+datagram is answered `PacketReply::Refused` without being appended,
+[`request_update_item`] answers [`Held::Poisoned`] and writes nothing under an id
+whose bytes were never accepted, and [`send_complete_message`] answers `None` and
+leaves the state at `Uploading`. The pin has no counterpart to any of the four,
+because it grows the buffer without end and so cannot leave bytes out. The readout
+still fires once, on the crossing datagram and not on the ones after it:
+`ferroan_diag::refuse` logs every call and throttles only re-entrancy, so a viewer
+streaming past the ceiling would otherwise turn one refusal into one log line per
+datagram. Three tests hold it —
+`an_over_limit_inline_asset_is_refused_before_it_is_copied`, which checks the
+length before any copy so the refusal cannot be bought with a 6 MB allocation;
+`a_refused_chunk_makes_the_transaction_unable_to_complete`, which holds the
+sequence above and measures the unfixed code's answer against it; and
+[`a_held_update_writes_now_waits_completes_or_stores_nothing`]'s fourth case, which
+holds [`Held::Poisoned`].
+
+The same round restored the file's licence notice. `AssetXferUploader.cs` 2-25 is
+the OpenSimulator BSD-3-Clause notice, and `docs/PORTING.md`'s BSD-3-Clause row
+allows that licence for a ported file on the condition that the header keeps "the
+original copyright lines and the BSD notice"; the file named its sources and its
+revision, labelled Ferroan's changes with an MIT line and reproduced neither. The
+ported part stays under the BSD notice and only Ferroan's changes are MIT. [The
+attribution entry](../../../notice/q931-crates-ferroan-scene-src-asset-xfer.md)
+already said the file retained the notice; before the fix it was describing the
+rule and not the file.
+
 The wearable fork's two deviations from the pin were closed here and are no longer
 divergences. 598's `continue` jumps over the `textures--` at 627, so a line that
 passes as a default id, as the zero id or as the old asset's own leaves the count
@@ -64,7 +100,7 @@ the collection an old text contributes and not the cost of reading it.
 holds the first and `the_old_textures_are_matched_at_the_index_the_last_pair_held`
 the second.
 
-Two divergences are the item's and are recorded rather than closed. The first is
+Three divergences are the item's and are recorded rather than closed. The first is
 the salt. The pin salts
 the derived asset id with the viewer's **secure** session
 (`LLClientView.cs` 533 sets `m_secureSessionId` from
@@ -95,3 +131,24 @@ against it, taking the disagreement set from the block rather than writing it do
 twice. Closing the divergence means a parse that truncates, which would widen what
 every other reader of the helper accepts; a viewer does not send an over-length
 field, so the decision stands and the test says which spellings it rests on.
+
+The third is the whitespace split, and the review's own follow-up rather than a
+finding of the first round. 590 and 681 read a texture line with the
+parameterless `line.Split()`, and .NET's parameterless `Split()` **preserves empty
+fields**, while both of this module's reads go through `split_whitespace`, which
+does not. A leading space therefore shifts every field one place along, so 592's
+`new UUID(parts[1])` reads the index text and throws, and a run of separators
+between the two figures puts `""` in `parts[1]` itself, where `new UUID("")`
+throws; 630-633's per-line `catch` swallows either and skips the whole line without
+decrementing `textures`. The port reads the two real ones instead, which makes it
+the *more* permissive of the two rather than the stricter: a padded line costs it a
+permission lookup, a `textures--` and possibly the `return 0` at 619-620, none of
+which the pin reaches, and in `extract_textures_from_old_data` the same split costs
+the old asset one pair in `allowed` that the port keeps. A trailing space alone is
+harmless on both sides. Recorded rather than closed: the pin's face is read from
+590-594 and 681-685 and **not measured**, because the oracle's probe invokes
+`ValidateAssets` over the fixture's own texts and a padded case would mean
+regenerating a 77,715-byte, eight-case document the reviewer matched byte for byte.
+`a_padded_texture_line_is_read_where_the_pin_skips_it` holds the port's face over a
+leading space, a run of separators and the unpadded control, and says which figure
+each side answers.
