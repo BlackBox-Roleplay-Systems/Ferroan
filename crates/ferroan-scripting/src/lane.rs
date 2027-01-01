@@ -129,6 +129,7 @@
 //! dispatch, so it is a bound on what is retained at once.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::panic;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -302,24 +303,25 @@ pub enum LaneAnswer {
     /// An LSL key, as its text; pushed the way the engine's key values are, so
     /// the script's `query_id == gQuery` compares one representation.
     Key(Vec<u8>),
+    /// An LSL integer (Q451): the answer a deferred body whose pin signature
+    /// returns `int` produces — the pin's `Defer` carries the result through
+    /// its posted return and the continuation pushes it as the script's own
+    /// number. The wire carries the eight little-endian bytes, the width the
+    /// answer entry validates and the continuation decodes.
+    Int(i64),
 }
 
 impl LaneAnswer {
-    /// The wire kind byte the answer entry takes (`executor.cpp`
-    /// `LaneValueKind`).
-    pub(crate) fn kind(&self) -> u8 {
+    /// The kind byte and the bytes the answer entry takes (`executor.cpp`
+    /// `LaneValueKind` and `ferroan_executor_lane_answer`): an integer's wire
+    /// is its eight little-endian bytes, so the entry's width check and the
+    /// continuation's decode see one encoding.
+    pub(crate) fn wire(&self) -> (u8, Cow<'_, [u8]>) {
         match self {
-            LaneAnswer::Void => 0,
-            LaneAnswer::String(_) => 1,
-            LaneAnswer::Key(_) => 2,
-        }
-    }
-
-    /// The answer's bytes, empty for [`LaneAnswer::Void`].
-    pub(crate) fn bytes(&self) -> &[u8] {
-        match self {
-            LaneAnswer::Void => &[],
-            LaneAnswer::String(b) | LaneAnswer::Key(b) => b,
+            LaneAnswer::Void => (0, Cow::Borrowed(&[])),
+            LaneAnswer::String(b) => (1, Cow::Borrowed(b)),
+            LaneAnswer::Key(b) => (2, Cow::Borrowed(b)),
+            LaneAnswer::Int(v) => (3, Cow::Owned(v.to_le_bytes().to_vec())),
         }
     }
 }

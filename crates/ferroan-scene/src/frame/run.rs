@@ -1,4 +1,51 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (MPL-2.0):
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs.
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs,
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs,
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs
+//   Source/OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/AvatarFactory/AvatarFactoryModule.cs
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//   Source/OpenSim.Region.CoreModules/Scripting/HttpRequest/HttpRequestModule.cs
+//   plus 6 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The frame loop itself: the thread's `run`, the tick it drives, the
@@ -578,6 +625,23 @@ pub(super) fn run(
                     "ferroan-scene: the damage lane bodies did not reach the script thread: {error}"
                 );
             }
+            // Q451's three-argument transfer call (P4.G6.5): the frame's
+            // factory builds `llTransferOwnership`'s lane body per session
+            // over the same request channel, because it carries the host and
+            // the item the script runs on and the frame thread owns the scene
+            // state (D39). The pin's shim defers the three-argument form to
+            // the service lane (`SyscallShim.cs` 7547-7552); the one-argument
+            // form is no lane call and the scene-call bridge above answers
+            // it. Installed before the first request, as the above are. A
+            // thread that never gets one registers no body, and a script
+            // calling it faults with the lane's own message.
+            if let Err(error) = thread.set_transfer_lane_factory(
+                super::scene_derez_transfer_ownership::transfer_lane_factory(facts_tx.clone()),
+            ) {
+                log::error!(
+                    "ferroan-scene: the transfer-ownership lane body did not reach the script thread: {error}"
+                );
+            }
             // The `llRequestSimulatorData` service body (Q460): the first
             // production lane body, installed before the first request as
             // the gate and the bridge are. The body runs on a lane worker
@@ -645,6 +709,11 @@ pub(super) fn run(
         // Q841: the scripts of whatever left the scene on this pass end here,
         // on the frame that carried it, before the tick and behind no wait.
         drain_script_ends(&mut scene);
+        // Q451, straight behind it: a parked transfer whose TAKE delete could
+        // not post its ends — the command queue was full — answers on the
+        // frame the post is accepted, so the script cannot run the statement
+        // after its own deletion. Empty in a region no script parked one.
+        scene.publish_deferred_transfers();
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
@@ -710,6 +779,9 @@ pub(super) fn run(
         // attachment detach answered on this request ends its scripts on this
         // iteration, and the request below is answered after them.
         drain_script_ends(&mut scene);
+        // Q451, as above: the retry for a transfer the drain above could not
+        // finish, ahead of the requests this iteration answers.
+        scene.publish_deferred_transfers();
         // A sample goes to the worker even when the heartbeat is skipped.
         #[cfg(test)]
         let request = match request {
