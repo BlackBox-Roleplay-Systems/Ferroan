@@ -2681,7 +2681,15 @@ pub const BOT_LOCAL_TELEPORT_RECORD_BYTES: &str = "bot.local-teleport-record-byt
 /// bound and the figure that crossed it as the integers this helper takes, the way
 /// `scenario.rs`'s `HOP_STILL_LIMIT_MS` and its `Duration` do. A rule and not a
 /// capacity: the configured value is the bound and the observed value is the
-/// distance that leg's own block travelled from the figure the leg started from.
+/// distance the leg's **farthest** block travelled from the figure the leg started
+/// from, and the maximum is over every block the region read inside the window
+/// rather than over the first of either half of it. The difference is the review's
+/// fourth finding and not a rounding: the post-answer window stays open for
+/// `SETTLE_AFTER_ANSWER` after the object's line, a settling block can arrive at
+/// 17 ms and a moved one at 108 ms inside the same window, and a guard reading the
+/// first block of each half sees eleven millimetres of settling and returns
+/// success over a metre of travel. A maximum is never below either first, so the
+/// guard on it is at least as strong as the pair it replaces.
 ///
 /// What makes the leg worth judging is `ScenePresence.LocalTeleport` at Pin10
 /// (`ScenePresence.cs` 1909-2000), which returns at 1940 on a refusal before it
