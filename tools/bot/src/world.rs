@@ -287,7 +287,7 @@ pub fn deselect_objects(agent: Agent, local_ids: &[u32]) -> ObjectDeselect {
 /// under its lock and hands the tally to `LLClientView.SendLandObjectOwners`
 /// (6975-7007), which `OutPacket`s a `ParcelObjectOwnersReply` at 7006: one data
 /// block per owner, and an empty tally still a packet (7003). A client that may
-/// not edit the parcel is turned away at 1721 before either, and that is the one
+/// not edit the parcel is turned away at 1722 before either, and that is the one
 /// case where the request really does send nothing back.
 ///
 /// `ParcelData` carries the local id and nothing else; there is no return-id list
@@ -1065,11 +1065,12 @@ mod tests {
     /// parcel's local id, runs `TriggerParcelPrimCountUpdate` on it at 1725 and
     /// answers at 1726 with the parcel's owners, so the packet exists to make the
     /// recount happen and to fetch the tally, and the only field a builder can get
-    /// wrong is the one the recount is run for. The builder sets the agent as well,
-    /// and that is not a free field: the gate at 1721 reads `remote_client.AgentId`
-    /// and turns a client that may not edit the parcel away before either half
-    /// runs. The walk reads neither half -- the reply is not in the step's answer
-    /// list -- so the test holds the three fields and not the answer.
+    /// wrong is the one the recount is run for. The builder writes three fields --
+    /// `agent_data.agent_id`, `agent_data.session_id` and `parcel_data.local_id` --
+    /// and not a fourth, so the test holds those three and not the answer. The agent
+    /// is not a free field: the gate at 1722 reads `remote_client.AgentId` and turns
+    /// a client that may not edit the parcel away before either half runs. The walk
+    /// reads neither half -- the reply is not in the step's answer list.
     #[test]
     fn the_parcel_owners_request_names_the_parcel_and_the_agent() {
         let agent = Agent {
