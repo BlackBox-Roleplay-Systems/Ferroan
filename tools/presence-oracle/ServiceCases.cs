@@ -112,77 +112,37 @@ static class ServiceCases
                 // removing it (TB409). The held store below is that overlap, made
                 // one ordering instead of a race.
                 //
-                // These nine observations are asserted here and deliberately kept
-                // out of `steps`. That array is a match claim, not a transcript:
-                // `null_presence_http_matches_pin8` replays every step through
-                // Ferroan's own presence service and compares the status, the
-                // content type and all body bytes, and Ferroan's `logout_agent`
-                // forgets its cache under the same lock that deletes the row, so
-                // it answers null where the pin leaves the row. Recording TB482 in
-                // the fixture would fail the match on the pin's bug and would hide
-                // the one difference the row asks about. The transcript is in
-                // docs/tranquillity-bugs/ and these claims are what make it a
-                // check rather than a quotation: `service-generate` and
-                // `service-verify` both run this block, so a pin that stops
-                // leaving the row fails the oracle.
+                // The overlap is forced twice, once per lookup, because neither
+                // read can witness both caches on its own. `GetAgents` re-adds
+                // the session entry on a user-cache hit (212-213) and `GetAgent`
+                // re-adds the user entry (193-194), so whichever read runs first
+                // restores the other's entry and the second one's answer would
+                // say nothing about what the held report wrote: removing only
+                // the session entry before the first lookup leaves every claim
+                // below still passing. After the logout under the hold the store
+                // holds no row -- that is the delete at 113 -- so a read that
+                // answers with the region is reading a cache, and only the
+                // *first* read after the logout is reading the cache the held
+                // report restored. The user-cache run reads `getagents` first and
+                // witnesses `ByUserCache`; the session-cache run reads `getagent`
+                // first and witnesses `BySessionCache`. Between them each cache
+                // has exactly one witness that no earlier read repaired.
+                //
+                // These sixteen observations are asserted here and deliberately
+                // kept out of `steps`. That array is a match claim, not a
+                // transcript: `null_presence_http_matches_pin8` replays every
+                // step through Ferroan's own presence service and compares the
+                // status, the content type and all body bytes, and Ferroan's
+                // `logout_agent` forgets its cache under the same lock that
+                // deletes the row, so it answers null where the pin leaves the
+                // row. Recording TB482 in the fixture would fail the match on
+                // the pin's bug and would hide the one difference the row asks
+                // about. The transcript is in docs/tranquillity-bugs/ and these
+                // claims are what make it a check rather than a quotation:
+                // `service-generate` and `service-verify` both run this block, so
+                // a pin that stops leaving the row fails the oracle.
                 if (!postgres)
                 {
-                    var q974user = Id(22); var q974session = Id(23); var q974region = Id(24);
-                    string Reply(string method, string args)
-                    {
-                        var (_, _, bytes) = Send(Form(method, args));
-                        return Encoding.UTF8.GetString(bytes);
-                    }
-                    if (!service.LoginAgent(q974user, UUID.Parse(q974session), UUID.Parse(secure)))
-                        throw new InvalidOperationException("the Q974 session did not log in");
-                    var held = new HeldReportStore(service.Store);
-                    service.Store = held;
-                    held.Hold = true;
-                    byte[] report = null;
-                    var worker = new Thread(() =>
-                    {
-                        var (_, _, bytes) = Send(
-                            Form("report", $"SessionID={q974session}&RegionID={q974region}"));
-                        report = bytes;
-                    });
-                    worker.IsBackground = true;
-                    worker.Start();
-                    // Empty means the logout under the hold never ran, and the
-                    // first Claim below is what says so.
-                    string underTheHold = "";
-                    try
-                    {
-                        if (!held.Entered.Wait(TimeSpan.FromSeconds(20)))
-                            throw new InvalidOperationException("the held report never reached the store");
-                        underTheHold = Reply("logout", $"SessionID={q974session}");
-                    }
-                    finally
-                    {
-                        // The hold ends and the worker is joined whatever the two
-                        // statements above did. `Send` posts through the
-                        // `using var client` at 50, which is disposed as this
-                        // block unwinds, so a thread still parked in the hold
-                        // wakes into a disposed client and turns a bounded oracle
-                        // failure into an unhandled exception on a live thread.
-                        // `Release` is a set event, so releasing before the worker
-                        // reaches its wait does as much as after.
-                        held.Release.Set();
-                        worker.Join(TimeSpan.FromSeconds(20));
-                    }
-                    // Outside the `finally`, so a failure above propagates as
-                    // itself instead of being masked by a second exception. The
-                    // join has already accounted for the thread either way.
-                    if (worker.IsAlive)
-                        throw new InvalidOperationException("the held report never answered");
-                    // Read only after the join: the row is left by the held
-                    // report's own cache writes, which the release lets happen.
-                    string rowAfter = Reply("getagents", $"uuids[]={q974user}");
-                    string rowAfterRead = Reply("getagents", $"uuids[]={q974user}");
-                    string sessionAfter = Reply("getagent", $"SessionID={q974session}");
-                    string refused = Reply("logout", $"SessionID={q974session}");
-                    string afterRefusal = Reply("getagents", $"uuids[]={q974user}");
-                    string late = Reply("report", $"SessionID={q974session}&RegionID={q974region}");
-                    string afterLate = Reply("getagents", $"uuids[]={q974user}");
                     void Claim(string what, string observed, string expected)
                     {
                         if (observed.Contains(expected))
@@ -191,8 +151,8 @@ static class ServiceCases
                         // this reports a failure as an exception type and not as
                         // a message: without this line the log of a failed run
                         // says `InvalidOperationException` and nothing about
-                        // which of the nine claims stopped holding. The ids are
-                        // the fixture's own synthetic ones, already in Git.
+                        // which of the claims stopped holding. The ids are the
+                        // fixture's own synthetic ones, already in Git.
                         Console.Error.WriteLine(
                             $"TB482 did not reproduce: {what} answered <{observed}>, "
                             + $"which does not carry <{expected}>");
@@ -200,22 +160,145 @@ static class ServiceCases
                             $"TB482 did not reproduce: {what} answered <{observed}>, "
                             + $"which does not carry <{expected}>");
                     }
-                    Claim("the logout posted under the held report", underTheHold, "<result>Success</result>");
-                    Claim("the held report itself", Encoding.UTF8.GetString(report), "<result>Success</result>");
-                    Claim("the row after that logout", rowAfter,
-                        $"<UserID>{q974user}</UserID><RegionID>{q974region}</RegionID>");
-                    Claim("the row after a second read of the same user", rowAfterRead,
-                        $"<RegionID>{q974region}</RegionID>");
-                    Claim("the session after that logout", sessionAfter,
-                        $"<RegionID>{q974region}</RegionID>");
-                    Claim("the next logout for that session", refused, "<result>Failure</result>");
-                    Claim("the row after the refused logout", afterRefusal, "<result>null</result>");
-                    Claim("the report posted strictly after the logout", late, "<result>Failure</result>");
-                    Claim("the row after the late report", afterLate, "<result>null</result>");
-                    Console.WriteLine("presence: TB482's held-report order reproduced -- the logout underneath "
-                        + "answered Success, the row stayed readable from both caches with the region the held "
-                        + "report named, the next logout answered Failure and cleared it, and the control report "
-                        + "posted strictly after answered Failure and left nothing");
+
+                    // One POST answered as text, and deliberately not recorded:
+                    // `Post` appends to `steps`, and `steps` is the match claim
+                    // against `fixtures/presence/service.json` that these
+                    // observations must not join, for the reason given below.
+                    string Reply(string method, string args)
+                    {
+                        var (_, _, bytes) = Send(Form(method, args));
+                        return Encoding.UTF8.GetString(bytes);
+                    }
+
+                    // One forced interleaving for one run's three ids.
+                    // `sessionFirst` decides which lookup is the un-repaired
+                    // witness, and the claim labels name the run so a failure
+                    // says which of the two lost the row.
+                    void Interleaved(string label, string who, string session,
+                        string region, bool sessionFirst)
+                    {
+                        if (!service.LoginAgent(who, UUID.Parse(session), UUID.Parse(secure)))
+                            throw new InvalidOperationException($"the {label} session did not log in");
+                        var inner = service.Store;
+                        var held = new HeldReportStore(inner);
+                        service.Store = held;
+                        held.Hold = true;
+                        string report = null;
+                        Exception workerFailure = null;
+                        var worker = new Thread(() =>
+                        {
+                            // The client's timeout is ten seconds and the hold
+                            // allows twenty, so a logout delayed under the hold
+                            // can outlive the request this thread is parked in.
+                            // An exception that leaves a thread is unhandled and
+                            // aborts the process -- exit 134, with no claim
+                            // reported and no line saying which one stopped
+                            // holding -- so the worker carries its own failure
+                            // back and the calling thread throws it after the
+                            // join, where the ordinary handler can report it.
+                            try
+                            {
+                                report = Reply("report", $"SessionID={session}&RegionID={region}");
+                            }
+                            catch (Exception failure)
+                            {
+                                workerFailure = failure;
+                            }
+                        });
+                        worker.IsBackground = true;
+                        worker.Start();
+                        // Empty means the logout under the hold never ran, and
+                        // the first Claim below is what says so.
+                        string underTheHold = "";
+                        try
+                        {
+                            if (!held.Entered.Wait(TimeSpan.FromSeconds(20)))
+                                throw new InvalidOperationException(
+                                    $"the {label} held report never reached the store");
+                            underTheHold = Reply("logout", $"SessionID={session}");
+                        }
+                        finally
+                        {
+                            // The hold ends and the worker is joined whatever
+                            // the two statements above did, and the store goes
+                            // back before the next run can wrap a wrapper.
+                            // `Send` posts through the `using var client`, which
+                            // is disposed as this block unwinds, so a thread
+                            // still parked in the hold wakes into a disposed
+                            // client and turns a bounded oracle failure into an
+                            // unhandled exception on a live thread. `Release` is
+                            // a set event, so releasing before the worker reaches
+                            // its wait does as much as after.
+                            held.Release.Set();
+                            worker.Join(TimeSpan.FromSeconds(20));
+                            service.Store = inner;
+                        }
+                        // Outside the `finally`, so a failure above propagates as
+                        // itself instead of being masked by a second exception.
+                        // The join has already accounted for the thread either
+                        // way.
+                        if (worker.IsAlive)
+                            throw new InvalidOperationException(
+                                $"the {label} held report never answered");
+                        if (workerFailure is not null)
+                        {
+                            Console.Error.WriteLine(
+                                $"TB482 did not reproduce: the {label} held report failed "
+                                + $"on its own thread: {workerFailure.GetType().Name}: "
+                                + $"{workerFailure.Message}");
+                            throw new InvalidOperationException(
+                                $"the {label} held report failed on its own thread: "
+                                + $"{workerFailure.GetType().Name}: {workerFailure.Message}",
+                                workerFailure);
+                        }
+                        // Read only after the join: the row is left by the held
+                        // report's own cache writes, which the release lets
+                        // happen. Both reads answer from a cache, because the
+                        // store holds no row, and the first of them is the one
+                        // whose cache the held report wrote.
+                        string firstRead;
+                        string secondRead;
+                        if (sessionFirst)
+                        {
+                            firstRead = Reply("getagent", $"SessionID={session}");
+                            secondRead = Reply("getagents", $"uuids[]={who}");
+                        }
+                        else
+                        {
+                            firstRead = Reply("getagents", $"uuids[]={who}");
+                            secondRead = Reply("getagent", $"SessionID={session}");
+                        }
+                        string refused = Reply("logout", $"SessionID={session}");
+                        string afterRefusal = Reply("getagents", $"uuids[]={who}");
+                        string late = Reply("report", $"SessionID={session}&RegionID={region}");
+                        string afterLate = Reply("getagents", $"uuids[]={who}");
+                        Claim($"the {label} logout posted under the held report", underTheHold,
+                            "<result>Success</result>");
+                        Claim($"the {label} held report itself", report,
+                            "<result>Success</result>");
+                        Claim($"the {label} first read after that logout", firstRead,
+                            $"<UserID>{who}</UserID><RegionID>{region}</RegionID>");
+                        Claim($"the {label} second read after that logout", secondRead,
+                            $"<RegionID>{region}</RegionID>");
+                        Claim($"the {label} next logout for that session", refused,
+                            "<result>Failure</result>");
+                        Claim($"the {label} row after the refused logout", afterRefusal,
+                            "<result>null</result>");
+                        Claim($"the {label} report posted strictly after the logout", late,
+                            "<result>Failure</result>");
+                        Claim($"the {label} row after the late report", afterLate,
+                            "<result>null</result>");
+                    }
+
+                    Interleaved("user-cache-first run", Id(22), Id(23), Id(24), sessionFirst: false);
+                    Interleaved("session-cache-first run", Id(25), Id(26), Id(27), sessionFirst: true);
+                    Console.WriteLine("presence: TB482's held-report order reproduced twice -- the "
+                        + "logout underneath answered Success in both runs, the row stayed readable "
+                        + "with the region the held report named when the user-cache run read first "
+                        + "and when the session-cache run read first, the next logout answered "
+                        + "Failure and cleared it in both, and the control report posted strictly "
+                        + "after answered Failure and left nothing in both");
                 }
             }
             finally { server.Stop(); }
@@ -268,8 +351,8 @@ static class ServiceCases
     /// `LogoutAgent` running underneath reaches the store. `ReportAgent`
     /// swallows every exception and answers false (178-182), so the wait is
     /// bounded and simply proceeds when it expires rather than throwing: an
-    /// expired hold changes what the block observes, and the nine Claims it
-    /// makes are what fail. A decorator that threw instead would be swallowed at
+    /// expired hold changes what the block observes, and the eight Claims each
+    /// run makes are what fail. A decorator that threw instead would be swallowed at
     /// 178-182 and answer false, so the hold would look like a refusal.
     sealed class HeldReportStore : OpenSim.Data.IPresenceData
     {
