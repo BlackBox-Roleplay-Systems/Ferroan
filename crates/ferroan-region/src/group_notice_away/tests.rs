@@ -284,6 +284,11 @@ async fn a_queue_with_no_route_drops_every_message() {
 /// fifth taken because the flag was up before the loop turned again. The fifth is
 /// still in the queue when the wave ends and goes with it, because a route that has
 /// closed has nowhere to put any of them.
+///
+///
+/// The poll below waits for the four and not for the first of them, which is this
+/// file's rule at its head: `dropped() > 0` would have let the count of four be
+/// read while the other three hand-overs were still in flight.
 #[tokio::test]
 async fn a_route_that_has_closed_ends_the_wave_after_the_first_answer() {
     let route = dead_route().await;
@@ -296,7 +301,7 @@ async fn a_route_that_has_closed_ends_the_wave_after_the_first_answer() {
 
     settle(
         "the wave to take its four and stop on the closed route",
-        || away.waiting() == 1 && away.dropped() > 0,
+        || away.waiting() == 1 && away.dropped() == 4,
     )
     .await;
     assert_eq!(
