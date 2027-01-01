@@ -888,6 +888,21 @@ struct Rezzed {
 /// the circuit, so there is no answer to be missing.
 const NO_PLACE_DRAWN: &str = "the walk could not draw a place at least three placement tolerances from every prim the region has reported and from every place it had already drawn in this run";
 
+/// Why the move step sent nothing: the copy it would move is already in the root,
+/// which is the folder the move's own witness reads.
+///
+/// The copy sits in [`Built::folder`] from the moment its create answers, so a copy
+/// recorded there **is** the root makes the witness vacuous rather than wrong: the
+/// item is in the root before `MoveInventoryItem` went out, [`Built::moved`] is
+/// raised by a region that moved nothing at all, and the delete behind it proves
+/// nothing either. This is the review's own words for it -- "establish that the copy
+/// started outside the root before its presence there can prove a move" -- and
+/// [`first_hour_inventory::create_read`] is the other half of the same fact, refusing
+/// a reply that named the root at the copy step and leaving [`Built::copy`] empty.
+/// The two cover different failures: that one reads the region's answer, this reads
+/// the walk's own record of where the copy is.
+const COPY_IN_ROOT: &str = "the copy is already in the root, so the root showing it proves no move";
+
 /// Note every prim `packet` carries into [`Built::known`] and [`Built::places`],
 /// bounded, and mark the state exhausted if the bound refuses one.
 ///
@@ -1684,7 +1699,12 @@ async fn knock(
                 Ok(()) => {
                     // The item's id is on no packet but the region's own answer, so
                     // this wait *is* the step's wait and nothing runs behind it.
-                    let created = created_item(owner, built, agent.agent_id, NOTE_CALLBACK).await;
+                    let want = first_hour_inventory::Create {
+                        callback: NOTE_CALLBACK,
+                        folder,
+                        source: None,
+                    };
+                    let created = created_item(owner, built, agent.agent_id, &want).await;
                     built.notecard = created.item;
                     Knock::Heard(created.heard)
                 }
@@ -1705,7 +1725,12 @@ async fn knock(
             );
             match owner.send(&request, true).await {
                 Ok(()) => {
-                    let created = created_item(owner, built, agent.agent_id, SCRIPT_CALLBACK).await;
+                    let want = first_hour_inventory::Create {
+                        callback: SCRIPT_CALLBACK,
+                        folder,
+                        source: None,
+                    };
+                    let created = created_item(owner, built, agent.agent_id, &want).await;
                     built.script = created.item;
                     Knock::Heard(created.heard)
                 }
@@ -1748,7 +1773,16 @@ async fn knock(
                 first_hour_inventory::copy_item(agent, COPY_CALLBACK, old, folder, COPY_NAME);
             match owner.send(&request, true).await {
                 Ok(()) => {
-                    let created = created_item(owner, built, agent.agent_id, COPY_CALLBACK).await;
+                    // The source is the one field of the three no reply carries, and
+                    // it is the one the move and the delete steps behind this arm act
+                    // on: a region answering with the id it was handed would otherwise
+                    // have them move and delete the original script.
+                    let want = first_hour_inventory::Create {
+                        callback: COPY_CALLBACK,
+                        folder,
+                        source: Some(old),
+                    };
+                    let created = created_item(owner, built, agent.agent_id, &want).await;
                     built.copy = created.item;
                     Knock::Heard(created.heard)
                 }
@@ -1756,9 +1790,12 @@ async fn knock(
             }
         }
         "move-item" => {
-            let Some((item, _)) = built.copy.zip(built.folder) else {
+            let Some((item, folder)) = built.copy.zip(built.folder) else {
                 return Knock::Unready("the copy step left no item to move");
             };
+            if folder == context.root {
+                return Knock::Unready(COPY_IN_ROOT);
+            }
             // Moved out of the folder and into the root, and the witness reads the
             // root. The copy sits in `folder` from the moment it is made, so a
             // witness that looked for it there would pass on a region that never
@@ -2758,20 +2795,26 @@ async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Numb
 /// `7dbaf74dd6` is called on the requester's own client, and a copy of the
 /// walker's own item reaches the same call at 1625-1629.
 ///
-/// The predicate is [`first_hour_inventory::create_read`] and it carries `callback`
-/// as well as `who`, because the walk asks three creates in one run and each names
-/// its own number. A block carrying another number is traffic and not this step's
-/// wrong answer -- it is this walk's own earlier create arriving late, or the take
-/// at position 29 whose call passes zero -- and reading it as a wrong answer would
-/// put a FAIL on a region that answered correctly. What the callback does buy is
-/// the absence: a region that answers a create with no block carrying *this* number
-/// has not answered it, the wait runs out, and the row records a
-/// [`Verdict::Missing`] a gaps line can excuse.
+/// The predicate is [`first_hour_inventory::create_read`] and it carries
+/// [`first_hour_inventory::Create`] as well as `who`, because the walk asks three
+/// creates in one run and each names its own number. A block carrying another
+/// number is traffic and not this step's wrong answer -- it is this walk's own
+/// earlier create arriving late, or the take at position 29 whose call passes
+/// zero -- and reading it as a wrong answer would put a FAIL on a region that
+/// answered correctly. What the callback does buy is the absence: a region that
+/// answers a create with no block carrying *this* number has not answered it, the
+/// wait runs out, and the row records a [`Verdict::Missing`] a gaps line excuses.
+///
+/// The other two fields of `want` are the request's own and not the answer's: the
+/// folder the step asked to write into and, for `copy-item` alone, the item it
+/// asked to copy. Both are read off [`Built`] by the caller before the wait begins
+/// and neither is written back into it afterwards, so a reply that named another
+/// folder or handed the source back is a FAIL and not a correction.
 async fn created_item(
     session: &mut Session,
     built: &mut Built,
     who: Uuid,
-    callback: u32,
+    want: &first_hour_inventory::Create,
 ) -> Numbered {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     let mut heard = Heard::default();
@@ -2786,7 +2829,7 @@ async fn created_item(
             built.walker.note(&packet, built.walker.who);
             // After the read and never before it, for the reason [`slice`] gives.
             note_known(built, &packet);
-            match first_hour_inventory::create_read(&packet, who, callback) {
+            match first_hour_inventory::create_read(&packet, who, want) {
                 first_hour_inventory::CreateRead::Answer(created) => {
                     heard.answer = Some(name_of(&packet));
                     return Numbered {
@@ -7561,9 +7604,10 @@ mod tests {
         let mut draws = Draws::new(0x967);
         let context = knock_context();
         let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
-        let observed =
-            step_once(&harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws)
-                .await;
+        let observed = step_once(
+            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws,
+        )
+        .await;
         assert!(
             built.taken.is_none(),
             "a create carrying the copy's callback answered the take and the copy's id went to the rez step: {} / {}",
@@ -7744,8 +7788,7 @@ mod tests {
         let (mut chat, _observer) = loopback().await;
         let context = knock_context();
         let root = context.root;
-        let (url, server) =
-            serve_llsd_after(Duration::from_secs(16), root_reply(root, &[])).await;
+        let (url, server) = serve_llsd_after(Duration::from_secs(16), root_reply(root, &[])).await;
         owner.plant_caps(fetch_caps(url));
         let mut built = Built {
             copy: Some(THE_COPY),
@@ -7755,9 +7798,16 @@ mod tests {
         };
         let mut draws = Draws::new(0x967);
         let step = crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
-        let observed =
-            step_once(&harness(), &mut owner, &mut chat, step, &context, &mut built, &mut draws)
-                .await;
+        let observed = step_once(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await;
         server.abort();
         assert_eq!(
             observed.verdict,
@@ -7796,9 +7846,16 @@ mod tests {
         let context = knock_context();
         let step =
             crate::first_hour::Step::find("open-object-contents").expect("the walk knocks on it");
-        let observed =
-            step_once(&harness(), &mut owner, &mut chat, step, &context, &mut built, &mut draws)
-                .await;
+        let observed = step_once(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await;
         assert_eq!(
             observed.verdict,
             Verdict::Fail,
@@ -7837,9 +7894,16 @@ mod tests {
         let mut draws = Draws::new(0x967);
         let context = knock_context();
         let step = crate::first_hour::Step::find("select-land").expect("the walk knocks on it");
-        let observed =
-            step_once(&harness(), &mut owner, &mut chat, step, &context, &mut built, &mut draws)
-                .await;
+        let observed = step_once(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await;
         assert_eq!(
             observed.verdict,
             Verdict::Fail,

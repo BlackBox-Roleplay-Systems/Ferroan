@@ -278,6 +278,32 @@ pub(super) struct Created {
     pub item: Uuid,
 }
 
+/// What one of the three create steps asked for, and the facts its answer is read
+/// against.
+///
+/// Three fields and not a bare callback, because the reply carries the item's own
+/// facts and not the request's. `SendInventoryItemCreateUpdate` writes
+/// `AgentData.SimApproved` (`LLClientView.cs` 2877 at Pin10 `7dbaf74dd6`), the
+/// block's `ItemID = Item.ID` (2883) and its `FolderID = Item.Folder` (2889), and
+/// `Item.Folder` is where the item **ended up** and not where the request asked
+/// for it -- `AddInventoryItem` may have moved it first (`Scene.Inventory.cs`
+/// 616-664, the folder-for-type at 629 and the root at 639 both rewriting it
+/// before `AddItem` at 652). A reader that took the block's word for all three
+/// would advance the chain on an item the region stored nowhere the step asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Create {
+    /// The callback the step's request carried, and the number the answer's block
+    /// has to carry to be this step's answer at all.
+    pub callback: u32,
+    /// The folder the step's request named, and the folder the answer's block has
+    /// to name for the item to be where the chain looks for it.
+    pub folder: Uuid,
+    /// The item the step copies, for `copy-item` alone. A create that makes an
+    /// item out of nothing has none, and the one shape this field refuses is a
+    /// reply handing that item back as the copy.
+    pub source: Option<Uuid>,
+}
+
 /// What an arriving packet is to a create step's wait.
 ///
 /// The same three-way split `super::first_hour::Read` makes and
@@ -294,10 +320,10 @@ pub(super) enum CreateRead {
     Other,
 }
 
-/// Read one packet as the answer to a create asked by `who` with `callback`.
+/// Read one packet as the answer to a create asked by `who` for `want`.
 ///
-/// Five questions, in the order the packet can answer them, and the first is the
-/// message number rather than the last one: a zero-length body decodes to
+/// The order is the order the packet can answer them, and the message number is
+/// the first question rather than the last one: a zero-length body decodes to
 /// zero-valued fields rather than failing, which is why `first_hour_objects::take_read`
 /// opens the same way.
 ///
@@ -321,11 +347,38 @@ pub(super) enum CreateRead {
 /// `super::first_hour::Verdict::Missing` a gaps line can excuse -- the right
 /// language for a door the server never opened.
 ///
-/// The item id is the last question and the one the chain runs on: a create that
-/// stored nothing numbered nothing, and `CreateNewInventoryItem` never produces
-/// a nil id, having drawn `UUID.Random()` at `Scene.Inventory.cs` 1756 before
-/// the block was built from it.
-pub(super) fn create_read(packet: &IncomingPacket, who: Uuid, callback: u32) -> CreateRead {
+/// **Four further facts are read against the request and not taken on trust**,
+/// each of them a way for the chain to advance on an item nothing stored where the
+/// next step looks for it, and listed in the order the code asks them:
+///
+/// - `AgentData.SimApproved` is the store's own word that it took the item, and
+///   the pin writes `true` and nothing else -- `LLClientView.cs` 2877 at Pin10
+///   `7dbaf74dd6`, and that one line is the whole of the field's writes in the
+///   pin's `Source` tree -- so a 267 carrying false was written by a road that is
+///   not the pin's sender, whatever its block says.
+/// - `InventoryData.ItemID` is the id the chain runs on, and a create that stored
+///   nothing numbered nothing: `CreateNewInventoryItem` never produces a nil id,
+///   having drawn `UUID.Random()` at `Scene.Inventory.cs` 1756 before the block
+///   was built from it at 1775-1777.
+/// - `InventoryData.FolderID` is `Item.Folder` (`LLClientView.cs` 2889), which is
+///   where the item **ended up** and not where the request asked for it:
+///   `AddInventoryItem` may have moved it first (`Scene.Inventory.cs` 616-664, the
+///   folder-for-type at 629 and the root at 639 both rewriting `item.Folder`
+///   before `AddItem` at 652). A copy the region stored in the root is not a copy
+///   made in the folder the step named, and the move step behind it looks for the
+///   copy in the root, so the walk would fetch a witness for an item that was
+///   already there before `MoveInventoryItem` went out.
+/// - `want.source` is the fourth and the only one no reply carries: a copy answered
+///   with **its own source** is a region echoing back the id it was handed, which
+///   the pin cannot do having drawn a fresh id for the new item at 1756, and the
+///   move and the delete steps behind `copy-item` would then act on the original
+///   script rather than on the copy.
+///
+/// The reply's own folder is read against `want` and **not** written back into
+/// [`super::first_hour::Built`]: a step that recorded the folder the region named
+/// would be writing down a fact about a region that had just answered wrong, and
+/// the row is a FAIL either way.
+pub(super) fn create_read(packet: &IncomingPacket, who: Uuid, want: &Create) -> CreateRead {
     if packet.id != UpdateCreateInventoryItem::ID {
         return CreateRead::Other;
     }
@@ -341,6 +394,11 @@ pub(super) fn create_read(packet: &IncomingPacket, who: Uuid, callback: u32) -> 
             update.agent_data.agent_id, who
         ));
     }
+    let Create {
+        callback,
+        folder,
+        source,
+    } = *want;
     let Some(block) = update
         .inventory_data
         .iter()
@@ -350,9 +408,26 @@ pub(super) fn create_read(packet: &IncomingPacket, who: Uuid, callback: u32) -> 
         // paragraph above.
         return CreateRead::Other;
     };
+    if !update.agent_data.sim_approved {
+        return CreateRead::Wrong(format!(
+            "an inventory create the store had not approved, for callback {callback}"
+        ));
+    }
     if block.item_id.is_nil() {
         return CreateRead::Wrong(format!(
             "an inventory create for the walker that numbered no item for callback {callback}"
+        ));
+    }
+    if block.folder_id != folder {
+        return CreateRead::Wrong(format!(
+            "an inventory create for callback {callback} that stored {} in {} and not in the {} asked for",
+            block.item_id, block.folder_id, folder
+        ));
+    }
+    if source == Some(block.item_id) {
+        return CreateRead::Wrong(format!(
+            "an inventory create for callback {callback} that handed back the {} it was asked to copy",
+            block.item_id
         ));
     }
     CreateRead::Answer(Created {
@@ -924,25 +999,33 @@ mod tests {
         }
     }
 
-    /// The 267 the pin builds for a create, with the fields the predicate reads
-    /// filled in and the callback the request carried.
-    fn create(who: Uuid, item: Uuid, callback: u32) -> IncomingPacket {
-        let mut message = UpdateCreateInventoryItem::default();
-        message.agent_data.agent_id = who;
-        message
-            .inventory_data
-            .push(update_create_inventory_item::InventoryData {
-                item_id: item,
-                callback_id: callback,
-                ..Default::default()
-            });
-        packet_of(UpdateCreateInventoryItem::ID, &message)
+    /// What the create steps ask for: a callback, [`FOLDER`] as the folder they
+    /// name, and no source, which only the copy step has.
+    fn want(callback: u32) -> Create {
+        Create {
+            callback,
+            folder: FOLDER,
+            source: None,
+        }
     }
 
-    /// The same 267 with the two fields [`create`] leaves at their defaults and the
-    /// pin writes on **every** create: `AgentData.SimApproved` at
-    /// `LLClientView.cs` 2877 at Pin10 `7dbaf74dd6`, and the block's
-    /// `FolderID = Item.Folder` at 2889.
+    /// The 267 the pin builds for a create: the item it numbers, the folder it says
+    /// the item went into and the approval the pin writes on every create, with the
+    /// callback the request carried.
+    ///
+    /// All three fields are [`create_full`]'s and not extra ones. A block list
+    /// whose `FolderID` stayed nil and whose `SimApproved` stayed false is a reply
+    /// no road in the pin can write (`LLClientView.cs` 2877 and 2889 at Pin10
+    /// `7dbaf74dd6`), so a helper that planted one would let a predicate that read
+    /// neither field pass every test beside the two that vary them on purpose.
+    fn create(who: Uuid, item: Uuid, callback: u32) -> IncomingPacket {
+        create_full(who, item, callback, FOLDER, true)
+    }
+
+    /// The same 267 with the two fields [`create`] fills in taken as arguments
+    /// instead, because the pin writes both on **every** create it sends:
+    /// `AgentData.SimApproved` at `LLClientView.cs` 2877 at Pin10 `7dbaf74dd6`, and
+    /// the block's `FolderID = Item.Folder` at 2889.
     ///
     /// Both are the item's own facts rather than the request's, which is why a
     /// create step has to read them: 2889 carries the folder the item **ended in**,
@@ -971,14 +1054,21 @@ mod tests {
     }
 
     /// A 267 carrying two blocks, the first another question's.
+    ///
+    /// Both blocks carry [`FOLDER`] and both sit under one approval, so the
+    /// callback is the only field telling the two apart: a mutation of the `find`
+    /// in [`create_read`] cannot hide behind one block answering a different
+    /// question of the other three.
     fn two_blocks(who: Uuid, mine: u32, theirs: u32, item: Uuid) -> IncomingPacket {
         let mut message = UpdateCreateInventoryItem::default();
         message.agent_data.agent_id = who;
+        message.agent_data.sim_approved = true;
         message
             .inventory_data
             .push(update_create_inventory_item::InventoryData {
                 item_id: Uuid::from_u128(0xee),
                 callback_id: theirs,
+                folder_id: FOLDER,
                 ..Default::default()
             });
         message
@@ -986,6 +1076,7 @@ mod tests {
             .push(update_create_inventory_item::InventoryData {
                 item_id: item,
                 callback_id: mine,
+                folder_id: FOLDER,
                 ..Default::default()
             });
         packet_of(UpdateCreateInventoryItem::ID, &message)
@@ -1259,7 +1350,7 @@ mod tests {
             create_read(
                 &create(AGENT.agent_id, ITEM, CALLBACK),
                 AGENT.agent_id,
-                CALLBACK
+                &want(CALLBACK)
             ),
             CreateRead::Answer(Created { item: ITEM })
         );
@@ -1275,14 +1366,18 @@ mod tests {
     #[test]
     fn a_block_for_another_question_is_traffic_not_an_answer() {
         assert_eq!(
-            create_read(&create(AGENT.agent_id, ITEM, 0), AGENT.agent_id, CALLBACK),
+            create_read(
+                &create(AGENT.agent_id, ITEM, 0),
+                AGENT.agent_id,
+                &want(CALLBACK)
+            ),
             CreateRead::Other
         );
         assert_eq!(
             create_read(
                 &two_blocks(AGENT.agent_id, CALLBACK, 0, ITEM),
                 AGENT.agent_id,
-                CALLBACK
+                &want(CALLBACK)
             ),
             CreateRead::Answer(Created { item: ITEM })
         );
@@ -1296,7 +1391,7 @@ mod tests {
             create_read(
                 &body_packet(UpdateCreateInventoryItem::ID, Vec::new()),
                 AGENT.agent_id,
-                CALLBACK
+                &want(CALLBACK)
             ),
             CreateRead::Other
         );
@@ -1307,7 +1402,11 @@ mod tests {
     #[test]
     fn a_create_for_another_agent_is_wrong() {
         assert!(matches!(
-            create_read(&create(OTHER, ITEM, CALLBACK), AGENT.agent_id, CALLBACK),
+            create_read(
+                &create(OTHER, ITEM, CALLBACK),
+                AGENT.agent_id,
+                &want(CALLBACK)
+            ),
             CreateRead::Wrong(_)
         ));
     }
@@ -1317,7 +1416,7 @@ mod tests {
     #[test]
     fn a_create_that_numbers_no_item_is_wrong() {
         let packet = create(AGENT.agent_id, Uuid::nil(), CALLBACK);
-        match create_read(&packet, AGENT.agent_id, CALLBACK) {
+        match create_read(&packet, AGENT.agent_id, &want(CALLBACK)) {
             CreateRead::Wrong(note) => {
                 assert!(
                     note.contains(&CALLBACK.to_string()),
@@ -1336,7 +1435,7 @@ mod tests {
             create_read(
                 &packet_of(ObjectUpdate::ID, &update),
                 AGENT.agent_id,
-                CALLBACK
+                &want(CALLBACK)
             ),
             CreateRead::Other
         );
@@ -1364,7 +1463,7 @@ mod tests {
             create_read(
                 &create_full(AGENT.agent_id, ITEM, CALLBACK, FOLDER, false),
                 AGENT.agent_id,
-                CALLBACK
+                &want(CALLBACK)
             ),
             CreateRead::Wrong(_)
         ));
@@ -1374,7 +1473,7 @@ mod tests {
             create_read(
                 &create_full(AGENT.agent_id, ITEM, CALLBACK, FOLDER, true),
                 AGENT.agent_id,
-                CALLBACK
+                &want(CALLBACK)
             ),
             CreateRead::Answer(Created { item: ITEM })
         );
