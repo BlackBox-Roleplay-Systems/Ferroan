@@ -155,6 +155,17 @@ pub(super) async fn dispatch_circuits(
     // registers one aggregate for the region. `None` is a region with no frame,
     // which is the same `Option` this block's `terrain` reads.
     group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
+    // The route between regions (Q944), `GridSendRoute::build` from the message
+    // transfer module Q331's core decides with. It reaches exactly one handle here:
+    // `GroupNoticeAway::new` below, which is Q768's 530-531 `m_noticeSender` and
+    // hands each notice a member holds no root for out to the region's wire.
+    // `None` is a region whose `[Messaging]` section names no transfer module and
+    // which sets no `[Hypergrid]` transfer either, so no route was built — the
+    // away queue then holds the messages and its hand-overs answer the pin's null
+    // transfer module at `GroupNoticeSender.cs` 84-85. `serve` keeps the seat and
+    // closes the route in `stage_shutdown`; this clones the `Arc` out of it, so
+    // the queue's worker ends with the dispatch closure and not with the seat.
+    grid_send: Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
     // The estate fan-out queue (Q719): when the gate's send carries the
     // `doOtherEstates` facts, the frame's pending verdict joins it here and
     // the region's worker walks the owner's other estates. `None` is no
@@ -391,6 +402,22 @@ pub(super) async fn dispatch_circuits(
                 ferroan_region::private_message::PrivateMessage::new(Arc::clone(&frame), config.id),
             )
         });
+        // Q768 (row P5.28b): 530-531's `m_noticeSender`. Built here and not in
+        // `startup.rs` because this is the one place the two halves meet — the
+        // route is `ferroan_region`'s, the create path that hands it the away list
+        // is this binary's, and `circuit_dispatch.rs` holds both. The route arrives
+        // from `serve`'s seat the way the delivery handle above does; a region with
+        // no transfer module hands the queue `None` and the queue takes 84-85's
+        // null transfer module, which drops each message with a debug line and no
+        // readout, exactly as the pin's `Work` does when its factory answers null.
+        //
+        // The queue's worker is one task holding the queue and at most four
+        // hand-overs, and it lives as long as the last clone of the handle below,
+        // which is this closure: the pin's `Dispose` (104) completes the channel and
+        // lets the workers drain, and dropping the sending end here is the same
+        // answer with no seat to hold. `region.group-notice-away-queue` bounds the
+        // queue and `GroupNoticeSend`'s own doc says why the queue is a parameter.
+        let group_notice_away = ferroan_region::group_notice_away::GroupNoticeAway::new(grid_send);
         // Q942 (row P5.28a): the group notice create path, `GroupsModule`'s
         // `GroupNotice` arm (427-533). It is built here and not beside the module
         // above because it needs the frame twice — for the 436, 442, 482 and 491
@@ -405,6 +432,7 @@ pub(super) async fn dispatch_circuits(
             Arc::clone(&frame),
             walk_inventory.clone(),
             Arc::clone(delivery),
+            Arc::clone(&group_notice_away),
         );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.

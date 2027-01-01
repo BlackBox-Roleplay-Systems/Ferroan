@@ -3299,7 +3299,7 @@ mod tests {
                 drop(tx);
                 let _ = crate::circuit_dispatch::dispatch_circuits(
                     circuit, config, None, rx, stop_rx, started, hop, staff, writes_tx, caps, None,
-                    None, None, None, state,
+                    None, None, None, None, state,
                 )
                 .await;
             });

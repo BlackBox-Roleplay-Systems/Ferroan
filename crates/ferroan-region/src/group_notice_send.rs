@@ -34,9 +34,11 @@
 //     (`HandlerImprovedInstantMessage` 9126-9149)
 //   OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// Ferroan changes: 527-531's away queue is not ported, `m_noticeSender` being
-//   P5.28b (Q768) and dependent on P4.30, so a member who passes 518 and holds
-//   no root in this process is dropped and logged instead of queued;
+// Ferroan changes: 528's away list is a `Vec` this call holds and 530-531 hands
+//   it to `crate::group_notice_away::GroupNoticeAway` (Q768's row P5.28b) rather
+//   than to the pin's `m_noticeSender`, which the port in
+//   `crates/ferroan-region/src/group_notice_away.rs` carries and which takes the
+//   messages onward through the route Q944's grid send builds;
 //   `HoldNoticeAttachment` (685-719) is not ported either, Q771 owning the
 //   group's copy, and the notice carries the sender's item, which is what the
 //   pin's own `?? item` at 501 answers when the hold returns null and what
@@ -99,19 +101,31 @@
 //!
 //! [`GroupNoticeDelivery`]: ferroan_region::group_notice_delivery::GroupNoticeDelivery
 //!
+//! # The away queue (Q768, row P5.28b)
+//!
+//! 524's `GetActiveRootClient` answers null for a member who is in the group,
+//! takes notices and holds the power, but holds no root in this process: the
+//! member is in another region, or in none. 526 sends the message to the client
+//! the read answers, and 527-528 collects it into `away`, 514's list, otherwise,
+//! and 530-531 hands the whole list to `m_noticeSender` when the list holds
+//! anything. Q768 is that last part. This file collects into a list of its own and
+//! hands it to [`GroupNoticeAway`], which
+//! [`ferroan_region::group_notice_away`] ports — the queue, the hand-overs and the
+//! readouts are there, and the onward leg is the route Q944's grid send builds
+//! from the message transfer module Q331's core decides with.
+//!
+//! A member who passes 518 and holds no root here therefore reaches their viewer
+//! through the away queue and a member who holds one reaches it through
+//! [`GroupNoticeDelivery`], and the two paths report separately: `delivered`
+//! counts the second only, so a notice to a group of one region reads
+//! `delivered=1 away_count=0` and one to a group split across two reads
+//! `delivered=1 away_count=1`. `away_count` is this walk's own figure and the
+//! queue's `handed` is the route's, so the pair tells the reader whether the
+//! message left.
+//!
+//! [`GroupNoticeAway`]: ferroan_region::group_notice_away::GroupNoticeAway
+//!
 //! # What is not here
-//!
-//! The away queue. 528 collects the message of a member with no local root and
-//! 530-531 hands the list to `m_noticeSender`, whose own row is P5.28b (Q768) and
-//! which depends on P4.30's grid transfer; [`super::group_notices`] records the
-//! same shape for Q847's un-installed `OutgoingInstantMessage` branch, and
-//! [`ferroan_region::group_notice_delivery`] for 735's. So a member who passes
-//! 518 and holds no root in this process is dropped and logged, and nothing
-//! reaches them until that row lands. Every case the fixture records has a root
-//! for every member it filters in
-//! (`every_filter_passing_member_has_a_root_presence=1`), so no recorded case
-//! turns on the queue.
-//!
 //! `HoldNoticeAttachment` (685-719), the group's own copy of the attachment in a
 //! folder whose id is the group's. Q771 (P5.29) owns the copy and the two dialogs
 //! that accept or decline it, 33 and 34, which are the next arm after this one at
@@ -143,6 +157,7 @@ use super::group_notices::notice_im;
 use super::*;
 use ferroan_client::{DIALOG_GROUP_NOTICE, SceneResult, WriteHold, WriteHoldRelease};
 use ferroan_region::group_chat::{Delivery, member_avatar};
+use ferroan_region::group_notice_away::GroupNoticeAway;
 use ferroan_region::group_notice_delivery::{FrameRoots, GroupNoticeDelivery};
 use ferroan_region::inventory::{InvItem, InventoryClient};
 use ferroan_scene::ViewerAlert;
@@ -415,10 +430,10 @@ impl OnNewGroupNotice {
     }
 }
 
-/// The region's group notice create path (Q942, row P5.28a): the four handles the
-/// arm needs and nothing else. Built once at dispatch, beside
-/// [`ferroan_region::group_chat::GroupChat`], because the two read the same
-/// connector and post through the same frame.
+/// The region's group notice create path (Q942, row P5.28a, with Q768's row
+/// P5.28b): the five handles the arm needs and nothing else. Built once at
+/// dispatch, beside [`ferroan_region::group_chat::GroupChat`], because the two read
+/// the same connector and post through the same frame.
 #[derive(Clone)]
 pub(super) struct GroupNoticeSend {
     groups: GroupsClient,
@@ -429,6 +444,13 @@ pub(super) struct GroupNoticeSend {
     /// 485's `scene.InventoryService.GetItem`. `None` is a region with no
     /// `[InventoryService] InventoryServerURI`, which the module doc names.
     inventory: Option<InventoryClient>,
+    /// 530-531's `m_noticeSender` (Q768): the away queue the members who hold no
+    /// root here are collected into. Built beside this handle in
+    /// `circuit_dispatch.rs`, from the route `startup.rs` built, and never
+    /// `None` — a region whose `[Messaging]` names no transfer module builds no
+    /// route and gets a queue with no route in it, which is 84-85's null transfer
+    /// module and not an absent sender.
+    away: Arc<GroupNoticeAway>,
     /// 759's event, which 510 raises. Shared with every clone of this handle, so a
     /// subscriber attached to one is attached to all of them and hears every notice
     /// the region stores. Nothing in this port attaches one and the pin attaches
@@ -438,7 +460,8 @@ pub(super) struct GroupNoticeSend {
 
 impl GroupNoticeSend {
     /// The connector, the frame the alerts and the deliveries ride, the inventory
-    /// client the attachment read asks, and **the region's one delivery handle**.
+    /// client the attachment read asks, **the region's one delivery handle** and
+    /// **the away queue** 530-531 hands the members who hold no root here.
     ///
     /// The handle is a parameter and not built here, because Q942's second finding
     /// is that building it here made a second budget: `FrameDelivery::new` spends
@@ -448,11 +471,20 @@ impl GroupNoticeSend {
     /// region and not one per path. `circuit_dispatch.rs` builds one from the frame
     /// and clones it into group chat and into this, and a clone shares the budget's
     /// `Arc` where a construction does not.
+    ///
+    /// The away queue is a parameter for the same reason and a different one: it is
+    /// built from the route `startup.rs` holds, and this module is in the binary and
+    /// the route is in the library, so `circuit_dispatch.rs` is where the two meet.
+    /// `GroupNoticeAway::new(None)` is the shape a test takes, and it is also what
+    /// the dispatch passes for a region whose `[Messaging]` section names no message
+    /// transfer module — 84-85's null transfer module and not an absent sender, as
+    /// the pin's `Initialise` 90 builds one whatever the scene holds.
     pub(super) fn new(
         groups: GroupsClient,
         frame: Arc<TerrainFrame>,
         inventory: Option<InventoryClient>,
         delivery: Arc<dyn Delivery>,
+        away: Arc<GroupNoticeAway>,
     ) -> Self {
         let delivery =
             GroupNoticeDelivery::new(Arc::new(FrameRoots::new(Arc::clone(&frame))), delivery);
@@ -461,6 +493,7 @@ impl GroupNoticeSend {
             frame,
             delivery,
             inventory,
+            away,
             events: Arc::new(OnNewGroupNotice::default()),
         }
     }
@@ -668,7 +701,9 @@ impl GroupNoticeSend {
     }
 
     /// 515-531: the fan-out. The count is the messages the delivery accepted, which
-    /// is the fixture's `delivered` and not the number of members who passed 518.
+    /// is the fixture's `delivered` and not the number of members who passed 518:
+    /// the ones 524 answers no root for are collected into 514's list and handed to
+    /// [`GroupNoticeAway`] at 530-531, and `delivered` does not count them.
     async fn fan_out(&self, sender: Uuid, group: Uuid, notice_id: Uuid) -> usize {
         // 515: `m_groupData.GetGroupMembers(remoteAgentIDstr, GroupID)`. The
         // requesting agent is the sender's and not the zero id, which is the
@@ -698,6 +733,12 @@ impl GroupNoticeSend {
                 ROUTE_FANOUT,
             );
         }
+        // 514: `List<GridInstantMessage> away = new List<GridInstantMessage>();`,
+        // declared ahead of the walk because 528 collects into it from inside. The
+        // pin's list is unbounded and this one is bounded by the cut above it
+        // before the walk starts, so one notice's list always fits the queue it is
+        // handed to; `region.group-notice-away-queue` is the same figure.
+        let mut away = Vec::new();
         let mut delivered = 0usize;
         for member in asked.iter().take(MAX_NOTICE_FANOUT) {
             // 518: the member's own choice and the power its role gives. Both tests
@@ -744,11 +785,13 @@ impl GroupNoticeSend {
             message.to_agent_id = agent;
             // 524: `GetActiveRootClient(member.AgentID)`.
             if !self.delivery.is_root(agent).await {
-                // 528's `away.Add(msg)` and 530-531's `m_noticeSender.Send(away)`,
-                // which are P5.28b (Q768). The module doc names the drop.
-                tracing::debug!(
-                    "ferroan-region: the group notice {notice_id} for {agent} was dropped: no active root in this region, which the away queue at GroupsModule.cs 527-531 would have carried"
-                );
+                // 527-528's `else away.Add(msg)`: the member takes notices, holds
+                // the power, and is not a root in this process, so the message goes
+                // to 514's list and the walk goes on. Nothing is logged here and no
+                // figure is counted, because 528 is neither — the pin's own answer
+                // for this member is a message sitting in a list, and the queue
+                // 530-531 takes it to is where `handed` and `dropped` are counted.
+                away.push(message);
                 continue;
             }
             // 526: `local.SendInstantMessage(msg)`. The pin has no failure to log
@@ -765,6 +808,14 @@ impl GroupNoticeSend {
             } else {
                 delivered += 1;
             }
+        }
+        // 530-531: `if (away.Count > 0) m_noticeSender.Send(away);`. The guard is
+        // the pin's and stays, though `send` takes an iterator and would take an
+        // empty one for nothing; what it buys is that a fan-out where every member
+        // holds a root here never reaches the queue at all and never holds its
+        // worker, which is the whole of case 5 of the fixture.
+        if !away.is_empty() {
+            self.away.send(away);
         }
         delivered
     }
