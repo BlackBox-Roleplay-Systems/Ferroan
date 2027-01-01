@@ -225,10 +225,12 @@ impl Scene {
 
     /// `BotManager.UnsubscribeBotCollision` (`BotManager.cs` 864–870), from
     /// the remove door's own call at 564. The pin clears the two bridge fields
-    /// and leaves `CollisionEventHost` (103) standing, which matters only while
-    /// the record lives: 569–570 drops it two statements later, so the host
-    /// goes with it and nothing observes a record with a host and no bridge
-    /// after a remove.
+    /// and leaves `CollisionEventHost` (103) standing, so a remove leaves a
+    /// record with a host and no bridge — a state the session cannot read
+    /// afterwards, 569–570 dropping the record two statements later. `Scene::
+    /// remove_bot` hands that record back out of the drop instead, the
+    /// counterpart of the `BotData` reference the pin's oracle holds past the
+    /// removal, and the replay reads the `removed_` block off it.
     pub(super) fn unsubscribe_bot_collision(&mut self, bot: Uuid) {
         self.bots.unsubscribe_collision_bridge(bot);
     }

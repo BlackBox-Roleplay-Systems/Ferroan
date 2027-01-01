@@ -1521,10 +1521,15 @@ impl BotSession {
         self.bots.insert(record.bot_id, record);
     }
 
-    /// `BotManager.cs` 569–570: drop the record the remove took. Answers
-    /// whether the session held it.
-    pub(crate) fn drop_bot(&mut self, bot: Uuid) -> bool {
-        self.bots.remove(&bot).is_some()
+    /// `BotManager.cs` 569–570: drop the record the remove took, and answer the
+    /// entry it took. The pin's dictionary removal answers the entry and the
+    /// oracle reads the `removed_` block of `CollisionState` off the `BotData`
+    /// reference it holds past 570, so the value this hands back is the
+    /// counterpart of that reference: the session holds nothing to read once
+    /// the record goes. `None` is an id the remove's gate let through and the
+    /// session did not hold.
+    pub(crate) fn drop_bot(&mut self, bot: Uuid) -> Option<BotRecord> {
+        self.bots.remove(&bot)
     }
 
     /// `BotManager.cs` 1782–1791's registration, from the `bot*` door: the

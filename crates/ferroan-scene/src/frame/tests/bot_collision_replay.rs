@@ -16,7 +16,10 @@
 //! will subscribe through. Every state line below is read off those two and off
 //! the seat's [`Body::has_actor`](crate::motion::Body), which is the pin's
 //! `sp?.PhysicsActor != null` (855–857) read the way `scene_bot_collision.rs`
-//! reads it.
+//! reads it. One block is read off a record the session no longer holds:
+//! `RemoveBot` drops it at 569–570 two statements after the unsubscribe at 564,
+//! and the remove hands the record back the way the pin's oracle holds its
+//! `BotData` past the removal.
 //!
 //! The rig is the oracle's `CollisionScene()`: a fresh region, the poll stopped,
 //! a seated owner and one bot. One divergence is load-bearing and is the rig's
@@ -262,27 +265,24 @@ fn check_gate_flags(
     );
 }
 
-/// One `CollisionState(run, prefix, …)` block (`Program.cs`), read off the scene
-/// the doors were driven over. `host` is the group the scenario means the record
-/// to hold, so a `None` expectation asks for no host and `host_is_the_group`
-/// then reads the same true as `host_null` — the pin's `ReferenceEquals(stored,
-/// null)` and Ferroan's `== None` are one test.
+/// The six of a `CollisionState(run, prefix, …)` block's eight keys that
+/// [`crate::bot::BotRecord`] answers, read off `record` and not off the session.
+/// `host` is the group the block means the record to hold, so a `None`
+/// expectation asks for no host and `host_is_the_group` then reads the same true
+/// as `host_null` — the pin's `ReferenceEquals(stored, null)` and Ferroan's
+/// `== None` are one test.
 ///
-/// Six of the block's eight keys are compared. The two subscriber counts are on
+/// The two subscriber counts are the block's other two keys and are on
 /// [`skip_reason`]'s list: Ferroan's record carries one `bool` for the bridge and
 /// no subscriber list, so the pin's 0 and 1 are one state here.
-fn check_collision_state(
+fn check_state_block(
     rows: &HashMap<String, HashMap<String, String>>,
     scenario: &str,
     prefix: &str,
-    scene: &mut Scene,
-    bot: Uuid,
+    record: &crate::bot::BotRecord,
+    physical: bool,
     host: Option<Uuid>,
 ) {
-    let Some(record) = bot_state(scene, bot) else {
-        panic!("{scenario}: {prefix} the session holds no record to read");
-    };
-    let physical = has_actor(scene, bot);
     let stored = record.collision_event_host;
     let bridged = record.collision_bridge;
     for (key, ferroan) in [
@@ -305,6 +305,23 @@ fn check_collision_state(
             "{scenario}: {key}"
         );
     }
+}
+
+/// One block read off the record the session still holds, which is every scenario
+/// but the remove's.
+fn check_collision_state(
+    rows: &HashMap<String, HashMap<String, String>>,
+    scenario: &str,
+    prefix: &str,
+    scene: &mut Scene,
+    bot: Uuid,
+    host: Option<Uuid>,
+) {
+    let Some(record) = bot_state(scene, bot) else {
+        panic!("{scenario}: {prefix} the session holds no record to read");
+    };
+    let physical = has_actor(scene, bot);
+    check_state_block(rows, scenario, prefix, &record, physical, host);
 }
 
 /// The host the record holds, read through the state door.
@@ -341,13 +358,6 @@ fn skip_reason(key: &str) -> Option<&'static str> {
         "handler_instance_unchanged" => Some("the pin's delegate instance"),
         "bridge_actor_unchanged" => Some("the pin's actor reference"),
         "persistence_notified" => Some("the doubled region's persistence manager"),
-        // `RemoveBot` (558–574) drops the record at 569–570 two statements after
-        // the unsubscribe at 564, so the pin reads the `BotData` object it held
-        // past the drop and reads `CollisionEventHost` still set while the
-        // bridge is down. Ferroan's session holds nothing once the record goes,
-        // so there is no object to read; `Scene::remove_bot`'s own comment names
-        // the same asymmetry.
-        _ if key.starts_with("removed_") => Some("a record the session has dropped"),
         _ => None,
     }
 }
@@ -820,11 +830,16 @@ fn bot_collision_matches_the_bot_collision_oracle() {
     // ── 558–574: the remove join's unsubscribe at 564 ────────────────────────
 
     {
-        // The remove unsubscribes and leaves the host standing, which the drop at
-        // 569–570 makes unobservable: Ferroan's session holds no record to read
-        // afterwards, so the `removed_` block and the doubled region's
-        // persistence count are on [`skip_reason`]'s list. What the four gates
-        // and the two counts read is compared.
+        // The remove unsubscribes and leaves the host standing, so the block the
+        // fixture records under `removed_` describes a record the session no
+        // longer holds: `RemoveBot` drops it at 569–570 two statements after the
+        // unsubscribe at 564, and the pin's oracle reads its block off the
+        // `BotData` reference it holds past the removal. The counterpart is the
+        // record the remove hands back, so this drives `Scene::remove_bot` and
+        // not the frame door — the door answers the same truth reduced to a bool,
+        // and `the_frame_thread_runs_a_whole_bot_life` and the session replay
+        // both drive it. Of the block the doubled region's persistence count and
+        // the two subscriber counts are on [`skip_reason`]'s list.
         let scenario = "collision-remove-after-register";
         let (mut scene, owner, bot) = collision_scene();
         set_physical(&mut scene, bot, true);
@@ -834,9 +849,18 @@ fn bot_collision_matches_the_bot_collision_oracle() {
             "{scenario}: the owner's door is admitted"
         );
         check_collision_state(&rows, scenario, "registered_", &mut scene, bot, Some(host));
+        let removed = scene.remove_bot(bot, owner);
         assert!(
-            remove_bot(&mut scene, bot, owner),
+            removed.is_some(),
             "{scenario}: the owner's remove is admitted"
+        );
+        check_state_block(
+            &rows,
+            scenario,
+            "removed_",
+            &removed.expect("the record the drop took"),
+            has_actor(&scene, bot),
+            Some(host),
         );
         check_gate_flags(&rows, scenario, &mut scene, bot);
         assert_eq!(

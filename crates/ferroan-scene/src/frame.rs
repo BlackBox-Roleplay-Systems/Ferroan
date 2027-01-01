@@ -18210,8 +18210,10 @@ fn answer(
             let _ = reply.send(leaving);
         }
         Request::RemoveBot { bot, caller, reply } => {
-            // `BotManager.RemoveBot` (`BotManager.cs` 558–574) (Q631).
-            let answer = scene.remove_bot(bot, caller);
+            // `BotManager.RemoveBot` (`BotManager.cs` 558–574) (Q631): the door
+            // answers whether the remove ran, and the record the drop took is
+            // this arm's to read no more (Q639).
+            let answer = scene.remove_bot(bot, caller).is_some();
             let _ = reply.send(answer);
         }
         Request::RemoveBotOutfit {
@@ -23466,12 +23468,18 @@ impl Scene {
 
     /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
     /// door (Q631).
-    fn remove_bot(&mut self, bot: Uuid, caller: Uuid) -> bool {
+    ///
+    /// The answer is the record the drop at 569–570 took, which is the
+    /// counterpart of the `BotData` reference the pin's oracle holds past the
+    /// removal and reads the fixture's `removed_` block off. The dispatch arm
+    /// reduces it to the bool the door answers, and `None` is the pin's
+    /// `RemoveBot` returning at 561 with the gate refused.
+    fn remove_bot(&mut self, bot: Uuid, caller: Uuid) -> Option<crate::bot::BotRecord> {
         // `GetBotWithPermission` (276–282): an id the session does not hold
         // answers nothing, one the NPC module does not hold answers nothing,
         // and one the caller has no permission for answers nothing.
         let Some(record) = self.bots.record(bot).cloned() else {
-            return false;
+            return None;
         };
         // The membership step, `NPCModule.cs` 453–465: `CheckPermissions` reads
         // `m_avatars`, and an id it does not hold answers false at 462–465
@@ -23484,10 +23492,10 @@ impl Scene {
         // succeeds, so every record this frame holds has an NPC entry until
         // that door removes one.
         if !self.npcs.contains_key(&bot) {
-            return false;
+            return None;
         }
         if !crate::bot::permits(bot, record.owner, caller) {
-            return false;
+            return None;
         }
         // `StopAllMovement` (560, 329–343): the follow and navigation state
         // clear and the move in flight stops through the module's door
@@ -23495,19 +23503,21 @@ impl Scene {
         // and never moved has no move to stop and no velocity to zero, as the
         // pin's does not either.
         // `UnsubscribeBotCollision` (564, 864–870): the bridge comes off, as
-        // the pin's does, and `CollisionEventHost` (103) is left standing —
-        // which the drop at 569–570 makes unobservable. A bot no registration
-        // door reached has no bridge, so the call is the pin's no-op on it.
+        // the pin's does, and `CollisionEventHost` (103) is left standing, so
+        // the remove leaves a record with a host and no bridge. A bot no
+        // registration door reached has no bridge, so the call is the pin's
+        // no-op on it.
         // `DeleteNPC` (565–567), in the scene the record was created in — this
         // frame, the pin's `GetBotScene(data)`.
         self.stop_all_movement(bot);
         self.unsubscribe_bot_collision(bot);
         self.delete_npc(bot);
-        // 569–570: the record goes after the close, as the pin's does.
-        self.bots.drop_bot(bot);
+        // 569–570: the record goes after the close, as the pin's does, and the
+        // drop answers the entry it took, which is what this remove hands back.
+        let dropped = self.bots.drop_bot(bot);
         // 573: `m_persistence?.OnBotRemoved(botID)`. P5.45a builds the manager;
         // with none the pin's null-conditional runs and nothing happens.
-        true
+        dropped
     }
 
     /// The session's record for one bot (Q631), read by `IsBot` (576–580) and
