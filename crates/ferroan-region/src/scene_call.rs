@@ -766,6 +766,20 @@ pub(super) fn scene_call_with_address(
         SceneCall::CreateGroup { .. }
         | SceneCall::UpdateGroupInfo { .. }
         | SceneCall::SetGroupAcceptNotices { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q760's invite and the two dialogs that answer one take the same
+        // routing: `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260)
+        // returns at its `m_GroupsModule is null` test (12249) and sends nothing,
+        // and `GroupsModule.OnInstantMessage`'s invitation arm (358-421) reads
+        // every invite through `m_groupData`, which no region without the module
+        // has. The login-scene closure answers both from the groups bridge and
+        // the frame holds no group record of its own, so each arm answers with
+        // nothing if the call is reached directly — the same module-null shape,
+        // and for the dialogs the same result the pin's 363-367 reaches for an
+        // invite id no row names: no packet, no error, and the viewer's request
+        // simply goes unanswered.
+        SceneCall::InviteGroup { .. } | SceneCall::GroupInviteResponse { .. } => {
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
         // Q860's (261) generic messages take the same routing: the login-scene
         // closure answers them from the profiles bridge, which is where the pin's
         // `UserProfileModule` does it too, and the frame holds no profile record

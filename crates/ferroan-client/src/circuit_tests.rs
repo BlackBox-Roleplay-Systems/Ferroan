@@ -1373,10 +1373,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
             // The four groups-module requests (Q758), the two group notice
-            // requests (Q767) and the two group role reads (Q763). This scene
-            // records poses and holds no group row, so it answers the way the
-            // region's own bridge answers with the groups module off: no record,
-            // no reply.
+            // requests (Q767), the two group role reads (Q763) and the invite
+            // with its two dialogs (Q760). This scene records poses and holds no
+            // group row, so it answers the way the region's own bridge answers
+            // with the groups module off: no record, no reply.
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
             | SceneCall::GroupMembers(_)
@@ -1385,7 +1385,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_)
             | SceneCall::GroupNoticesList(_)
-            | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
+            | SceneCall::GroupNotice(_)
+            | SceneCall::InviteGroup { .. }
+            | SceneCall::GroupInviteResponse { .. } => Ok(SceneReply::Missing),
             // Q860's (261) generic messages are answered by the profiles module
             // and not by a scene, so this stub answers them the way the region's
             // own bridge answers with the connector unregistered. Q861's four
@@ -1763,6 +1765,112 @@ async fn agent_data_update_requests_past_the_bound_are_dropped() {
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert!(state.pending_task.is_empty());
+}
+
+/// The (349) past `client.group-invites` (Q760, row P5.26). The pin's handler
+/// walks the packet's block list with a `foreach` (`LLClientView.cs` 12253) that
+/// bounds nothing and runs `GroupsModule.InviteGroup` (1408-1456) once per entry,
+/// each of which is a group read, an invite store and an instant message, all of
+/// it inside the one job the handler is registered as at 8700 on an engine whose
+/// concurrency is 1, so an unbounded list is an unbounded fan-out from one
+/// datagram. Ferroan refuses the whole request with this readout rather than
+/// honouring a prefix of it, and the same packet one block shorter is posted
+/// whole with every block in its own order, so the readout is the cap and not a
+/// refusal of the packet.
+#[tokio::test(start_paused = true)]
+async fn invite_group_requests_past_the_bound_are_refused_whole() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    // The post is witnessed on the queue itself and not through a worker: no
+    // worker is armed here, `request_group` reads the scene's presence and then
+    // sends, and the job stays in the channel for this test to take. Arming the
+    // real worker would make the second half a race against a task under a
+    // paused clock, and the two halves' whole point is a count either side of
+    // one cap.
+    state.login_scene = Some(Arc::new(|_agent, _call| {
+        let result: crate::circuit::SceneResult = Ok(SceneReply::Applied);
+        result.into()
+    }));
+    let (jobs, mut queued) = mpsc::channel(MAX_GROUP_REQUESTS);
+    state.group_requests = Some(GroupRequests {
+        jobs,
+        inflight: Arc::new(AtomicUsize::new(0)),
+    });
+    let mut request = InviteGroupRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.group_data.group_id = Uuid::from_u128(0x0a);
+    request.invite_data = (0..=u128::try_from(MAX_GROUP_INVITES).expect("the cap fits a u128"))
+        .map(
+            |index| ferroan_protocol::msgs::invite_group_request::InviteData {
+                invitee_id: Uuid::from_u128(index + 1),
+                role_id: Uuid::nil(),
+            },
+        )
+        .collect();
+    let before = limit_hits(ferroan_diag::CLIENT_GROUP_INVITES, "refuse");
+    handle_packet(
+        &mut state,
+        &FakeIo::default(),
+        &expect,
+        &wire(&request, 2, &[]),
+    )
+    .await;
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_GROUP_INVITES, "refuse") - before,
+        1,
+        "the refused (349) left no readout"
+    );
+    assert!(
+        matches!(queued.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "the request past the cap posted a prefix of its own block list"
+    );
+    assert!(state.pending_task.is_empty());
+
+    request.invite_data.truncate(MAX_GROUP_INVITES);
+    handle_packet(
+        &mut state,
+        &FakeIo::default(),
+        &expect,
+        &wire(&request, 3, &[]),
+    )
+    .await;
+    let job = queued
+        .try_recv()
+        .expect("the (349) one block shorter than the refused packet posted nothing");
+    assert_eq!(
+        job.agent, expect.agent_id,
+        "the job rides the agent the pin's action captures rather than the worker"
+    );
+    let SceneCall::InviteGroup {
+        group: posted_group,
+        invitees,
+    } = job.call
+    else {
+        panic!("the (349) one block shorter posted something that is not an invite");
+    };
+    assert_eq!(
+        posted_group, request.group_data.group_id,
+        "the post carries the packet's own group and not one the circuit holds"
+    );
+    assert_eq!(
+        invitees
+            .iter()
+            .map(|invitee| invitee.agent)
+            .collect::<Vec<_>>(),
+        request
+            .invite_data
+            .iter()
+            .map(|block| block.invitee_id)
+            .collect::<Vec<_>>(),
+        "the post carries the packet's own block order, whole and not a prefix"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_GROUP_INVITES, "refuse") - before,
+        1,
+        "the (349) at the cap reported a second refusal"
+    );
 }
 
 /// A `login_scene` that records every post and answers applied. Both wear

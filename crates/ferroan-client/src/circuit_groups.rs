@@ -98,6 +98,19 @@ pub(super) fn agent_group_data_update_event(agent: Uuid, rows: &[SceneGroupMembe
 /// `Utils.StringToBytes(str, 255)`.
 const GROUP_NOTICE_TEXT_MAX: usize = 255;
 
+/// `InstantMessageDialog.GroupInvitationAccept`, the dialog
+/// `GroupsModule.OnInstantMessage` (358) accepts on, and
+/// `GroupInvitationDecline`, the dialog the same test declines on (Q760, row
+/// P5.26). Both measured by reflecting the pin's own `UtopiaSkye.OpenMetaverse`
+/// 1.2.9 assembly (`OpenMetaverse` 1.2.0.0), whose `InstantMessageDialog` is
+/// byte-based and also answers `GroupInvitation` 3 and `MessageBox` 1. The enum
+/// is not in the reference source, so the values are recorded in
+/// `fixtures/group-notices/group-notices.txt` and not assumed; the region's
+/// copies of all four live in `crates/ferroan-region/src/group_invites.rs`,
+/// which is the side that builds the messages.
+pub(super) const DIALOG_GROUP_INVITATION_ACCEPT: u8 = 35;
+pub(super) const DIALOG_GROUP_INVITATION_DECLINE: u8 = 36;
+
 /// [`GROUP_NOTICE_TEXT_MAX`] over one stored notice field, reported when the cut
 /// takes something (`client.group-notice-text-bytes`).
 ///
@@ -643,6 +656,90 @@ impl State {
                 list_in_profile: request.new_data.list_in_profile,
             },
             |_| None,
+        )
+    }
+
+    /// `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260) for one (349):
+    /// the group and one `(invitee, role)` pair per `InviteData` block, in the
+    /// packet's own order. The pin's `foreach` runs
+    /// `GroupsModule.InviteGroupRequest` (1403-1406) once per block and bounds
+    /// nothing, so past [`MAX_GROUP_INVITES`] the whole request is refused with a
+    /// readout and no invite is stored, rather than a prefix being honoured: a
+    /// viewer that invites more than the bound gets nothing it can mistake for a
+    /// complete answer, as with the (237) above. An empty block list posts
+    /// nothing, because the pin's `foreach` fires nothing for it.
+    ///
+    /// The answer is no packet. The handler is a `void` delegate over the `bool`
+    /// `InviteGroup` returns (1408, 1455) and discards it, and the one message
+    /// `InviteGroup` can build (1428-1451) leaves on the instant-message door, so
+    /// the region answers [`SceneReply::Applied`] and this closure produces
+    /// nothing for the serve loop.
+    pub(super) fn request_group_invite(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &InviteGroupRequest,
+    ) -> Result<(), CircuitError> {
+        let invitees: Vec<SceneGroupInvitee> = request
+            .invite_data
+            .iter()
+            .map(|block| SceneGroupInvitee {
+                agent: block.invitee_id,
+                role: block.role_id,
+            })
+            .collect();
+        if invitees.len() > MAX_GROUP_INVITES {
+            ferroan_diag::refuse(
+                ferroan_diag::CLIENT_GROUP_INVITES,
+                Kind::Hard,
+                MAX_GROUP_INVITES as u64,
+                invitees.len() as u64,
+                "groups",
+            );
+            return Ok(());
+        }
+        if invitees.is_empty() {
+            // The pin's `foreach` fires nothing for no blocks, and a post with no
+            // invitee would store no invite either.
+            return Ok(());
+        }
+        self.request_group(
+            expect,
+            SceneCall::InviteGroup {
+                group: request.group_data.group_id,
+                invitees,
+            },
+            |_| None,
+        )
+    }
+
+    /// One of the two group invitation dialogs on a (254) (Q760):
+    /// `GroupsModule.OnInstantMessage` (342) for one invite the stored row
+    /// still names. The invite id is `MessageBlock.ID` (9142), which the pin
+    /// reads as `im.imSessionID` at 361. The invitee is **not** carried, because
+    /// 375 compares `im.fromAgentID` — the packet's own `AgentData.AgentID`
+    /// (9136), which `valid_packet_ids` already matched against this circuit —
+    /// with the invitee the stored row names, so the region reads it off the row
+    /// and a sender cannot answer another agent's invite by writing an id in the
+    /// block.
+    ///
+    /// A decline answers [`SceneReply::Applied`] and sends nothing, as 415-421
+    /// does. An accept answers [`SceneReply::InviteResult`], whose two fields are
+    /// the pin's `if`/`else` at 378-411 and of which exactly one is set.
+    pub(super) fn request_group_invite_response(
+        &mut self,
+        expect: &CircuitExpect,
+        dialog: u8,
+        invite: Uuid,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::GroupInviteResponse { dialog, invite },
+            |result| match result {
+                Ok(SceneReply::InviteResult { update, alert }) => {
+                    Some(GroupRequest::Invite { update, alert })
+                }
+                _ => None,
+            },
         )
     }
 
