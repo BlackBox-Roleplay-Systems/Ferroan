@@ -75,8 +75,17 @@
 //! 800 ms below -3 m/s, a prejump lasts 450 ms, a jump 1050 ms, and a landing
 //! holds for 600, 1500 or 3000 ms by fall speed. The walking stand-in
 //! ([D38]) supplies contact: a step on the ground collides, a flying step
-//! collides only when it snaps to the ground. Its actor never hovers on a PID
-//! and its jump impulse does nothing (`BasicActor.AvatarJump` is empty).
+//! collides only when it snaps to the ground. Its actor never hovers on a PID.
+//!
+//! A jump is a fact the animator reports and not something it performs (Q981):
+//! the jumping block's two `m_scenePresence.Jump(9.4f)` calls — 449 when the
+//! press finishes the animation at once, 465 when the pre-jump delay ends —
+//! leave the animator as [`Animator::take_jump_press`], because
+//! `ScenePresence.Jump` (`ScenePresence.cs` 6293-6296) is
+//! `PhysicsActor?.AvatarJump(impulseZ)` and the actor that answers it is the
+//! presence's, which under a characters region is the Jolt character
+//! [`crate::frame::character`] owns. The third `Movement::Jump` the block
+//! returns (482-485) repeats the animation and is not a press.
 //!
 //! `UpdateMovementAnimations` (576) runs from `AddNewMovement`, from an
 //! `AgentUpdate` that only holds finish-anim, and every second region
@@ -136,6 +145,13 @@ pub const MOTION_ON_SURFACE: u8 = 6;
 const FALL_DELAY_MS: i64 = 800;
 const PREJUMP_DELAY_MS: i64 = 450;
 const JUMP_PERIOD_MS: i64 = 1050;
+/// `m_scenePresence.Jump(9.4f)` — the one impulse the jumping block's two
+/// press sites pass (`ScenePresenceAnimator.cs` 449 and 465 at Pin10).
+/// `AvatarJump` stores the latch and ignores it (`JoltCharacter.cs` 370-377),
+/// so the number rides to the frame and no further; it is carried rather than
+/// dropped because the pin carries it, and because the frame's law takes it as
+/// its argument.
+const JUMP_IMPULSE: f32 = 9.4;
 /// `RegionHeartbeatEnd` updates on every second heartbeat.
 const HEARTBEATS_PER_UPDATE: u32 = 2;
 
@@ -1173,6 +1189,11 @@ pub struct Animator {
     owner: Uuid,
     /// C# would have sent the animation pack since the last take.
     pack_due: bool,
+    /// The `Jump(9.4f)` the jumping block reported since the last take, with
+    /// the impulse it passed, and [`Self::take_jump_press`]'s. A fact the
+    /// animator reports and a later door collects, the way [`Self::pack_due`]
+    /// is; `determine` writes it and nothing reads it but the take.
+    jump_press: Option<f32>,
 }
 
 impl Animator {
@@ -1193,6 +1214,7 @@ impl Animator {
             bot_client: false,
             owner,
             pack_due: false,
+            jump_press: None,
         }
     }
 
@@ -1242,6 +1264,22 @@ impl Animator {
     /// Whether an animation pack is owed since the last call, and clears it.
     pub fn take_pack_due(&mut self) -> bool {
         std::mem::take(&mut self.pack_due)
+    }
+
+    /// The `Jump(9.4f)` reported since the last call, with its impulse, and
+    /// clears it (Q981). The jumping block's two press sites
+    /// (`ScenePresenceAnimator.cs` 449 and 465 at Pin10) are the only writers,
+    /// so the third `Movement::Jump` the block returns at 482-485 — a repeat of
+    /// the animation while `jumptime > JUMP_PERIOD`, not a press — reports
+    /// nothing, and a key held through the flight reports one press and no
+    /// more until the animator lands and starts the block again.
+    ///
+    /// The frame that collects it is the one that writes the press onto the
+    /// presence's character seat, because `ScenePresence.Jump` (`ScenePresence.cs`
+    /// 6293-6296) is `PhysicsActor?.AvatarJump(impulseZ)`: a presence with no
+    /// actor drops the press, as the pin's null-conditional does.
+    pub fn take_jump_press(&mut self) -> Option<f32> {
+        self.jump_press.take()
     }
 
     /// `HandleAgentAnimation`: `avnChangeAnim` for each block, then the pack
@@ -1563,9 +1601,14 @@ impl Animator {
                 self.tick_jump = now;
                 return (Movement::PreJump, false);
             }
-            // `Jump(9.4f)` is `BasicActor.AvatarJump`, which does nothing.
+            // `m_scenePresence.Jump(9.4f)` (449), after the state at 448 and
+            // in the pin's own order: the press finishes the animation at once,
+            // so the jump starts here and not 450 ms from now. `AvatarJump`
+            // stores the latch and ignores the impulse, so this is a report
+            // and the frame collects it.
             self.tick_jump = now - PREJUMP_DELAY_MS - 1;
             self.state = MOTION_JUMPING;
+            self.jump_press = Some(JUMP_IMPULSE);
             return (Movement::Jump, false);
         }
 
@@ -1575,6 +1618,9 @@ impl Animator {
             }
             self.jumping = true;
             self.state = MOTION_JUMPING;
+            // `m_scenePresence.Jump(9.4f)` (465): the pre-jump delay's end,
+            // the press every held key reaches.
+            self.jump_press = Some(JUMP_IMPULSE);
             return (Movement::Jump, false);
         }
 
@@ -2182,6 +2228,178 @@ mod tests {
         assert_eq!(animator.current(), Movement::Jump);
         animator.update(&ground(0, 1125));
         assert_eq!(animator.current(), Movement::Land);
+    }
+
+    /// The two `m_scenePresence.Jump(9.4f)` sites and the third `Movement::Jump`
+    /// that is not a press (Q981). The block reports and the frame collects
+    /// ([`Animator::take_jump_press`]), so what it owes the pin is one report per
+    /// takeoff: at the end of the pre-jump delay (465) and nowhere else. The
+    /// repeat at 482-485 returns the same movement while the jump is still in the
+    /// air and reports nothing, and that is what stops a key held through the
+    /// flight from hopping again before the animator lets it.
+    #[test]
+    fn the_prejump_delay_reports_one_press_and_the_repeat_reports_none() {
+        let mut animator = Animator::new(AGENT);
+        assert_eq!(
+            animator.take_jump_press(),
+            None,
+            "a new animator has pressed nothing"
+        );
+        animator.update(&ground(CONTROL_UP_POS, 0));
+        assert_eq!(animator.current(), Movement::PreJump);
+        assert_eq!(
+            animator.take_jump_press(),
+            None,
+            "the prejump is not a press"
+        );
+        animator.update(&ground(CONTROL_UP_POS, 449));
+        assert_eq!(animator.current(), Movement::PreJump);
+        assert_eq!(
+            animator.take_jump_press(),
+            None,
+            "449 ms is still inside the delay"
+        );
+
+        // The delay's end: the pin's second site (465), the one every held key
+        // reaches.
+        animator.update(&ground(CONTROL_UP_POS, 450));
+        assert_eq!(animator.current(), Movement::Jump);
+        assert_eq!(animator.take_jump_press(), Some(JUMP_IMPULSE));
+        // Taken, so the frame that collected it leaves nothing behind for the
+        // next post to launch a second time.
+        assert_eq!(
+            animator.take_jump_press(),
+            None,
+            "the take clears the report"
+        );
+
+        // Held through the flight. Neither site rewrites `m_animTickJump` (442
+        // and 447 are the only writers), so the jump clock runs from the prejump
+        // and not from the launch: the animation repeats once `JUMP_PERIOD` has
+        // passed since the prejump began, and the landing comes at 1.5 of them
+        // while the actor is still colliding.
+        for (now, want) in [
+            (451, Movement::Jump),
+            (1050, Movement::Jump),
+            (1051, Movement::Jump),
+            (1575, Movement::Jump),
+            (1576, Movement::Land),
+        ] {
+            animator.update(&ground(CONTROL_UP_POS, now));
+            assert_eq!(animator.current(), want, "at {now} ms");
+            assert_eq!(
+                animator.take_jump_press(),
+                None,
+                "a held key presses once, not again at {now} ms"
+            );
+        }
+    }
+
+    /// The pin's first site (449): `FINISH_ANIM` skips the prejump, so the press
+    /// leaves on the same call that set the state to jumping and not 450 ms from
+    /// now. The tick goes back 451 ms, so the delay's end never reports a second
+    /// one for the same takeoff.
+    #[test]
+    fn a_finish_anim_press_reports_at_once_and_not_again() {
+        let mut animator = Animator::new(AGENT);
+        animator.update(&ground(CONTROL_UP_POS | CONTROL_FINISH_ANIM, 0));
+        assert_eq!(animator.current(), Movement::Jump);
+        assert_eq!(animator.state(), MOTION_JUMPING);
+        assert_eq!(animator.take_jump_press(), Some(JUMP_IMPULSE));
+        assert_eq!(animator.take_jump_press(), None);
+
+        // Still held with `FINISH_ANIM` through the flight: the jumping branch
+        // answers and reports nothing.
+        for now in [450, 1124, 1125] {
+            animator.update(&ground(CONTROL_UP_POS | CONTROL_FINISH_ANIM, now));
+            assert_eq!(animator.take_jump_press(), None, "at {now} ms");
+        }
+    }
+
+    /// The three gates the pressing branch at 435 sits behind (Q981): a flying
+    /// actor answers in the flying region at 341-374, a seat answers before the
+    /// actor is even read at 277-283, and an actor off the ground answers in the
+    /// falling region at 389-427. None of them reaches the jumping block, so none
+    /// of them reports. Nudge up is the pin's own exclusion, written at 298-299:
+    /// `heldUp` tests `AGENT_CONTROL_UP_POS` alone, so a nudge does not open the
+    /// gate at 435 either.
+    #[test]
+    fn flying_seated_falling_and_nudge_up_report_no_press() {
+        // Flying with Up held: `HoverUp` at 354-357, and the flying branch takes
+        // `m_animTickJump` to 0 at 344 on the way.
+        let mut flying = Animator::new(AGENT);
+        for now in [0, 100, 450, 451, 1501, 2026] {
+            flying.update(&air(true, false, 0.0, CONTROL_UP_POS, now));
+            assert_eq!(flying.current(), Movement::HoverUp, "at {now} ms");
+            assert_eq!(flying.state(), MOTION_FLYING, "at {now} ms");
+            assert_eq!(
+                flying.take_jump_press(),
+                None,
+                "flying at {now} ms presses nothing"
+            );
+        }
+
+        // Seated on an object, and sitting on the ground. Both answer before the
+        // actor is read, so the flags cannot reach the jumping block.
+        for (sit_ground, sit_object, want) in [
+            (true, false, Movement::SitGround),
+            (false, true, Movement::Sit),
+        ] {
+            let mut animator = Animator::new(AGENT);
+            let mut inputs = ground(CONTROL_UP_POS, 0);
+            inputs.sit_ground = sit_ground;
+            inputs.sitting_on_object = sit_object;
+            for now in [0, 450, 1501] {
+                inputs.now_ms = now;
+                animator.update(&inputs);
+                assert_eq!(animator.current(), want, "seated at {now} ms");
+                assert_eq!(
+                    animator.take_jump_press(),
+                    None,
+                    "seated at {now} ms presses nothing"
+                );
+            }
+        }
+
+        // Off the ground and fast enough to fall: the fall clock starts on the
+        // first air sample, 800 ms is not yet a fall, and 801 ms is. Up held the
+        // whole way cannot open the gate at 435, because the region above it
+        // answers first while the actor is not colliding. The landing is the one
+        // sample back on the ground, where the falling branch below the jumping
+        // block takes over.
+        let mut falling = Animator::new(AGENT);
+        for (now, want) in [
+            (1000, Movement::Stand),
+            (1800, Movement::Stand),
+            (1801, Movement::FallDown),
+        ] {
+            falling.update(&air(false, false, -5.0, CONTROL_UP_POS, now));
+            assert_eq!(falling.current(), want, "at {now} ms");
+            assert_eq!(
+                falling.take_jump_press(),
+                None,
+                "off the ground at {now} ms presses nothing"
+            );
+        }
+        falling.update(&ground(0, 1802));
+        assert_eq!(falling.current(), Movement::Land);
+        assert_eq!(
+            falling.take_jump_press(),
+            None,
+            "landing out of a fall presses nothing"
+        );
+
+        // Nudge up alone: `heldUp` is false, so the gate at 435 does not open and
+        // the block below answers.
+        let mut nudge = Animator::new(AGENT);
+        for now in [0, 450, 1501] {
+            nudge.update(&ground(CONTROL_NUDGE_UP_POS, now));
+            assert_eq!(
+                nudge.take_jump_press(),
+                None,
+                "nudge up at {now} ms presses nothing"
+            );
+        }
     }
 
     /// `CopyFrom` seeds the highest number from the animator's own next

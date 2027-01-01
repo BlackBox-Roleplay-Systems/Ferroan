@@ -596,6 +596,19 @@ impl Body {
         self.animator.take_pack_due()
     }
 
+    /// The `Jump(9.4f)` the animator reported since the last call, with the
+    /// impulse it passed, and clears it (Q981). [`Animator::take_jump_press`]
+    /// under the presence's own name, for the same reason: the pin's
+    /// `ScenePresenceAnimator` calls out to the presence it belongs to
+    /// (`ScenePresence.Jump`, 6293-6296, which is `PhysicsActor?.AvatarJump`),
+    /// and here the animator has no way back to the presence, so the frame that
+    /// owns both collects the report. [`crate::frame::character::work_for`] is
+    /// the collector, and a press it finds on a presence with no character seat
+    /// is the pin's null `PhysicsActor` dropping one.
+    pub(crate) fn take_jump_press(&mut self) -> Option<f32> {
+        self.animator.take_jump_press()
+    }
+
     /// `HandleAgentAnimation`'s starts and stops. A child (away, or not yet
     /// arrived) changes nothing and owes no pack (`avnChangeAnim`).
     pub(crate) fn viewer_animations(&mut self, changes: &[(Uuid, bool)]) {
