@@ -179,6 +179,18 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     // `UpdatePrimFlags`, which passes `applyDynamics` false (4990–4992) and so
     // gives nothing.
     let mut repush_roots: Vec<u32> = Vec::new();
+    // Q932 review, the refused replacement: the roots the sync below removes and
+    // places again, each one a root the diff found neither kept in place nor new.
+    // A root is in here when the record named parts for it and the descriptor
+    // names different ones, which is the body-replacement path, and the roots are
+    // collected here because the answer to a refused batch names **roots** and
+    // the loop is the only place that knows which root a carried local belongs
+    // to. `placed_roots` is not the same list and does not cover it: it holds the
+    // roots the batch places something for, and a root every one of whose parts
+    // left the scene is in neither — its `place` is empty, so it is not among
+    // `placed_roots`, and its record goes with the parts. A root in here has an
+    // `old`, so the batch may take away a body the worker still holds.
+    let mut replaced_roots: Vec<u32> = Vec::new();
     for (root, reason) in marks {
         let mut prims = scene.objects.physics_prims(root);
         // Q932: the store builds the descriptor carrying `hassound`, the first
@@ -208,9 +220,14 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // masked events change (`SceneObjectGroup.cs` 3118-3125 over
         // `SceneObjectPart.cs` 5439), subtracting the handler before it adds it
         // and skipping nothing for standing at the value asked for, so a retry
-        // sends a part whether or not its gate moved. The set is empty on every
-        // pass but the ones after a refused read and the scan is over this
-        // root's parts alone, so the common frame costs one `is_empty`.
+        // sends a part whether or not its gate moved. A refused **placement**
+        // leaves the same mark for the same reason one door over: the batch that
+        // ran nothing took the old body's gate with it while the record claims
+        // the descriptor's, and the review's measurement is a rotation on that
+        // retry taking the body-replacement path instead of the gate's. The set
+        // is empty on every pass but the ones after a refused read or a refused
+        // placement, and the scan is over this root's parts alone, so the common
+        // frame costs one `is_empty`.
         let uncertain: Vec<(u32, bool)> = if scene.physics_gate_uncertain.is_empty() {
             Vec::new()
         } else {
@@ -353,16 +370,28 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 continue;
             }
             remove.extend(old.iter().map(|prim| prim.local));
-            // FIX 5: the root falls through to the remove-and-place below and
-            // the recreate hands the worker the descriptor's gate for every part
-            // it places, so nothing this root had left uncertain survives it.
-            // `old` and `prims` are not the same parts here — that is why the
-            // root fell through — so both lists go, which is also what keeps the
-            // set bounded by the record: a local leaves with the entry that
-            // names it.
-            for prim in old.iter().chain(&prims) {
-                scene.physics_gate_uncertain.remove(&prim.local);
-            }
+            // Q932 review, the refused replacement: this root's locals used to
+            // leave `Scene::physics_gate_uncertain` here, on the reasoning that
+            // the root falls through to the remove-and-place below and the
+            // recreate hands the worker the descriptor's gate for every part it
+            // places. The reasoning is sound about the place and not about the
+            // time. The recreate is a request, and a request the worker's queue
+            // is full for answers `Refusal::Full` before its first setter: the
+            // old body survives with the gate it was placed with while the record
+            // below already claims the descriptor's, the equality test at the top
+            // of this loop then finds the two the same and skips the root, and a
+            // prim the script resubscribed is silent for the life of the region
+            // however live the worker is. So the removal goes and the locals
+            // travel — carried in `remove` and `place` and decided on the sync's
+            // answer at the match below, which is the one place that knows whether
+            // the body was replaced, removed, or left where it was.
+            //
+            // The bound the old removal gave — a local leaves with the entry that
+            // names it, which is what kept the set from growing with dead locals —
+            // is what the match now gives it twice over: the locals the descriptor
+            // no longer names leave as "the part has left the scene" however the
+            // batch went, and the rest leave on the worker's own answer.
+            replaced_roots.push(root);
         }
         if !prims.is_empty() {
             scene.physics_placed.insert(root, prims.clone());
@@ -521,6 +550,22 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // placed set for the reason `vouched` gives: one entry per part the pass
         // sent, and those are parts of the roots `physics.scene-bodies` caps.
         let mut asked: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        // Of the same entries, the locals the worker answered **holds no body
+        // for**: the read answered `None` and the probe below answered `Missing`.
+        // A gate is a property of a body, so a local under it holds none has no
+        // gate to confirm and no write left to confirm — the body a later sync
+        // places takes the descriptor's gate as it places it (`carry_wants`,
+        // `JoltPrim.cs` 650–651's re-apply), which is the next time this set
+        // could have an answer to change. The retry mark has to tell them from
+        // the locals the worker did not answer for at all, and a root every asked
+        // local of which is vouched or absent has nothing left to retry. Marking
+        // it would spend a frame, a chunk, a read and a probe per frame for the
+        // life of the claim to send a post the worker answers `Missing` to every
+        // time. The claim is the Q199a residue a live worker's refusal leaves —
+        // the record names a part the worker holds no body for — and it stands
+        // until the part is placed again. Bounded by the placed set for the
+        // reason `asked` gives, and it adds no bound of its own.
+        let mut absent: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut refused = false;
         // Whether a refusal this pass took came from a worker whose thread is
         // gone. One chunk's answer settles it either way — a disconnected channel
@@ -616,16 +661,25 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                                     // uncertain set if an earlier pass left it
                                     // there, which is what keeps a phantom out of
                                     // the set for good rather than resending it
-                                    // for the life of the region.
+                                    // for the life of the region: the answer is
+                                    // the worker's and not the frame's, the scene
+                                    // having named the local neither as a part nor
+                                    // as a welded child. It is `absent` as well,
+                                    // which is the retry mark's half of the same
+                                    // fact: the local holds no body, so the root
+                                    // owes it no gate and a pass that marks the
+                                    // root would resend this post every frame for
+                                    // the life of the claim.
                                     Ok(_) => {
-                                        scene.physics_gate_uncertain.remove(local);
+                                        absent.insert(*local);
+                                        gate_became_confirmed(scene, std::iter::once(*local));
                                     }
                                     // The probe is refused, and that is the
                                     // read's own refusal one entry later: the
                                     // setter ran over this one too, the write may
                                     // have landed, and nothing says it did.
                                     Err(_) => {
-                                        scene.physics_gate_uncertain.insert(*local);
+                                        gate_became_unconfirmed(scene, std::iter::once(*local));
                                     }
                                 }
                             }
@@ -643,7 +697,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                             // fact taken. So every local of the batch stays
                             // uncertain until the worker confirms a write for it,
                             // and the retry mark below drives exactly that.
-                            scene.physics_gate_uncertain.extend(locals.iter().copied());
+                            gate_became_unconfirmed(scene, locals.iter().copied());
                         }
                     }
                 }
@@ -672,11 +726,17 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // confirmation the worker already gave. Guarded on the set being
         // non-empty because it is empty on every pass but the ones after a
         // refused read, and `vouched` holds the whole placed set on the ordinary
-        // one, which a `retain` would walk for nothing.
+        // one, which a walk over it would be for nothing. The intersection is
+        // collected because the set is `Scene`'s and `gate_became_confirmed` takes
+        // `Scene` by reference: the rule is the same one the four placements call
+        // it by, and not a `retain` that removes in place.
         if !scene.physics_gate_uncertain.is_empty() {
-            scene
+            let settled: Vec<u32> = scene
                 .physics_gate_uncertain
-                .retain(|local| !vouched.contains(local));
+                .intersection(&vouched)
+                .copied()
+                .collect();
+            gate_became_confirmed(scene, settled);
         }
         // A gate is recorded as applied where the worker answered for **that
         // part**, and keeps the gate the worker was placed with where it did
@@ -756,6 +816,17 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // part unanswered, and a root holding one is re-marked every frame its
         // other parts stay in a chunk the worker answers short.
         //
+        // And a part the worker answered **holds no body for** is left out as
+        // well, on `absent` and not on `vouched`: it was answered, and the answer
+        // is that there is nothing under it to carry a gate. The record still
+        // claims the gate the part was placed with and the descriptor still asks
+        // for the script's, so the diff re-derives the move every pass and sends
+        // it, the setter answers `Missing`, and the loop closes for as long as the
+        // claim stands — a frame, a chunk, a read and a probe per frame to resend
+        // a post whose answer cannot change. `absent` is what ends it, and the
+        // claim is corrected by the next sync that places the part, which takes
+        // the descriptor's gate with it.
+        //
         // A gone worker is the one exception, and it is the record's own rule
         // (`worker_is_gone`, which the placement sync's error arm reads for the
         // claim retraction): the thread's channel is disconnected, no capacity
@@ -766,9 +837,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 .iter()
                 .filter(|(root, _)| held.contains(root))
                 .filter(|(_, prims)| {
-                    prims
-                        .iter()
-                        .any(|prim| asked.contains(&prim.local) && !vouched.contains(&prim.local))
+                    prims.iter().any(|prim| {
+                        asked.contains(&prim.local)
+                            && !vouched.contains(&prim.local)
+                            && !absent.contains(&prim.local)
+                    })
                 })
                 .map(|(root, _)| *root)
                 .collect();
@@ -782,6 +855,41 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     }
     let wanted = place.len();
     let place_locals: Vec<u32> = place.iter().map(|prim| prim.local).collect();
+    // The batch's locals in the two halves the rule reads, taken before
+    // `sync_scene_prims` moves both lists. `departed` is what the record claimed
+    // the worker held and the descriptor no longer names — a part that left the
+    // scene, or a child that left its linkset. `surviving` is what both lists
+    // name: the parts being re-created, and the only locals of the batch a
+    // refusal can leave with a body the record claims at a gate the worker may
+    // not hold. A local in `place` and not in `remove` is neither, and needs no
+    // decision either way — the record claimed no body for it, so a batch that
+    // ran nothing leaves no body under it, and a batch that placed it handed the
+    // descriptor's gate to the body it placed.
+    //
+    // Both are computed only where a root fell through at all, which is the
+    // common case's absence: a pass whose roots every one matched the record or
+    // were new posts nothing here and both lists stay empty.
+    let mut departed = Vec::new();
+    let mut surviving = Vec::new();
+    if !remove.is_empty() {
+        let placing: std::collections::BTreeSet<u32> = place_locals.iter().copied().collect();
+        for local in &remove {
+            if placing.contains(local) {
+                surviving.push(*local);
+            } else {
+                departed.push(*local);
+            }
+        }
+    }
+    // The part has left the scene, on every answer and on every refusal alike.
+    // The record above was rewritten without these locals — `place` is what it is
+    // written from, and a root every one of whose parts left loses its entry — so
+    // nothing claims a gate for them, no descriptor asks for one again, and the
+    // worker holding the body an earlier sync placed under it is the worker
+    // holding a part the store no longer has. This is the rule's third exit and
+    // not an answer of the worker, and it is the exit that keeps the set bounded
+    // by the record when the batch the local travelled in was refused.
+    gate_became_confirmed(scene, departed.iter().copied());
     // Whether the worker answered the placement, which is what the re-push
     // below waits for: a body the sync placed starts with the worker's own
     // zero vector, and the stored pair has to be pushed into it. An `Err`
@@ -795,10 +903,28 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             // non-positive size, a cook that failed, the body table's cap —
             // and the record above claims them all. Correct it to the
             // worker's own answer for the batch (Q199a).
-            reconcile_placed(physics, scene, &placed_roots, &place_locals);
+            //
+            // Q932 review: the sync ran, so every local it was only asked to
+            // remove has no body under it and the read is the witness for the
+            // ones it placed. `reconcile_placed` answers whether its read did.
+            // A read that answered settles the batch, the `Some` locals at the
+            // gate the sync placed them with and the `None` ones as locals
+            // holding no body; a read the worker refused names nothing, so the
+            // locals it was to settle stay unconfirmed and their roots are
+            // marked, which is the retry the refusal owes.
+            if reconcile_placed(physics, scene, &placed_roots, &place_locals) {
+                gate_became_confirmed(scene, place_locals.iter().copied());
+            } else {
+                gate_became_unconfirmed(scene, place_locals.iter().copied());
+                gate_marked_for_retry(scene, &placed_roots);
+            }
             placed_ok = true;
         }
         Ok(_) => {
+            // Every removal ran and every prim the loop reached was placed, so
+            // every local of the batch holds a body at the gate the record claims
+            // for it — the departed ones holding no body at all.
+            gate_became_confirmed(scene, place_locals.iter().copied());
             placed_ok = true;
         }
         Err(error) => {
@@ -821,6 +947,25 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 for root in &placed_roots {
                     scene.physics_placed.remove(root);
                 }
+                // The worker is gone, so no answer can ever name any local of
+                // the batch. They leave with the claims, which is the rule's
+                // second exit and not a confirmation of anything: the bodies
+                // went with its thread, and the record above claimed gates for
+                // parts it holds none of.
+                gate_became_confirmed(scene, place_locals.iter().copied());
+            } else {
+                // A live worker refused the batch — the request queue's
+                // `Refusal::Full` among them — and nothing ran in it. The old
+                // bodies are where they were, at the gates they were placed
+                // with, while the record above claims the descriptor's for every
+                // part it places and the equality test at the top of the loop
+                // takes them for the same from the next frame on. So every local
+                // that may still have a body is unconfirmed, the ones that were
+                // not in the set before included, and their roots are marked so
+                // the next frame sends the gate the script wants — the gate it
+                // wants now, whether or not it equals the record.
+                gate_became_unconfirmed(scene, surviving.iter().copied());
+                gate_marked_for_retry(scene, &replaced_roots);
             }
         }
     }
@@ -956,6 +1101,105 @@ fn worker_is_gone(error: &ferroan_physics::NativeError) -> bool {
     )
 }
 
+/// A local's contact-event gate has **become unconfirmed**: the frame asked the
+/// worker for a gate and nothing has answered yet on whether the write landed,
+/// so [`Scene::physics_placed`]'s claim for that local may be a gate the worker
+/// does not hold.
+///
+/// This and [`gate_became_confirmed`] carry the one rule the unconfirmed gate
+/// runs on, and every path in [`sync_prim_bodies`] that changes a gate calls
+/// them instead of inserting into or removing from [`Scene::physics_gate_uncertain`]
+/// where its request is built:
+///
+/// **A local leaves the set only on an answer of the worker** — a chunk answered
+/// whole, a per-part probe answering `1`, a placement the sync placed, or a
+/// confirmation read answering `Some` or `None` for it — **or when the worker is
+/// gone**, whose thread cannot answer anything at all, **or when the part has
+/// left the scene**, whose body the sync removed and whose gate no descriptor
+/// asks for again. **Never when a request is merely built or submitted.** A
+/// request answers a count, and a count does not name the local the write landed
+/// on, so the four posts that carry a gate — the chunk, its confirmation read,
+/// the placement, and the re-cook that replaces a body — are each built on this
+/// thread before any of them is posted, and the frame's own claim for the local
+/// is written while they are. The locals a pass's fall-through carries therefore
+/// travel to the [`Physics::sync_scene_prims`] match and are decided on its
+/// answer, and not where the request is assembled.
+///
+/// Bounded as [`Scene::physics_gate_uncertain`] is, for the reason its own note
+/// gives and the one `docs/limits/physics.contact-batch.md` carries: every local
+/// here is a local of a root the record holds, and the record is what
+/// `physics.scene-bodies` caps on bodies. The refused replacement adds no bound
+/// of its own and no limit id goes with it — the locals it takes are ones the
+/// record already claimed for those roots, and the roots [`gate_marked_for_retry`]
+/// names are the store's own.
+fn gate_became_unconfirmed(scene: &mut Scene, locals: impl IntoIterator<Item = u32>) {
+    scene.physics_gate_uncertain.extend(locals);
+}
+
+/// The other half of the same rule: a local's gate **is confirmed**, the worker
+/// having answered for it, so what [`Scene::physics_placed`] claims for that
+/// local is what the worker holds and the next pass's diff can trust it to be
+/// the same. Four answers of the worker confirm a local, and this is called for
+/// all four; two more exits are not answers and are written after them.
+///
+/// * A chunk answered whole: every entry of it had a body, and the setter wrote
+///   the gate the pass asked for.
+/// * A per-part probe answering `1`, the same setter over one entry.
+/// * A placement the sync placed, or one a short answer's read answered `Some`
+///   for: `sync_prims` removes every local of the batch before it places any, and
+///   a body it places takes the placed descriptor's stored gate
+///   (`carry_wants`, `JoltPrim.cs` 650–651's re-apply), so the body that exists
+///   under that local holds the gate the record now claims for it.
+/// * A read answering `None` for a local the worker holds no body for at all.
+///   That is an answer of the worker and not a silence: with no body under the
+///   local there is no gate to be wrong about, and dropping the local is what
+///   ends the retry instead of leaving its root marked for a gate nobody can
+///   take. A read that was **refused** is not this — it names nothing, and the
+///   locals it was to settle stay unconfirmed until one does.
+///
+/// A gone worker confirms the batch's locals together with the claims it takes
+/// back: its thread is disconnected, no capacity comes back, and no answer can
+/// ever name any of them.
+///
+/// And a part the descriptor no longer names goes through this function on the
+/// rule's third exit and not on an answer at all. It has left the scene, the
+/// record is rewritten without it, nothing claims a gate for it and no descriptor
+/// asks for one again, so it leaves however the batch went — the sync removed the
+/// body under it, or is going to, or never had one. It is what keeps the set
+/// bounded by the record when the batch the local travelled in was refused.
+///
+/// One thing is not an answer and never calls this. A request being built or
+/// submitted is the frame's own act, and [`Physics::sync_scene_prims`]'s count
+/// is how many prims it placed without naming which — which is the whole of why
+/// the locals travel to the match and are not settled where the request is
+/// assembled.
+fn gate_became_confirmed(scene: &mut Scene, locals: impl IntoIterator<Item = u32>) {
+    for local in locals {
+        scene.physics_gate_uncertain.remove(&local);
+    }
+}
+
+/// The retry the refusal owes: the roots whose locals
+/// [`gate_became_unconfirmed`] just took are marked, so that the next pass looks
+/// at them. FIX 3's mark is the same drive for the gate batch's own refusals and
+/// for the reason it gives; this one is for the placement's, whose roots are not
+/// among `gate_deferred` — a root the sync removes and places again builds no
+/// gate group at all — and a root nobody marks is a root the frame never looks
+/// at again while the script's state stands still, the part kept at the gate the
+/// worker was placed with for the life of the region.
+///
+/// The mark set is the frame's own and every root in it is a root of the region,
+/// so no bound is added and no limit id goes with it, for the reason FIX 3's
+/// gives. The roots it names are the roots of the batch's locals: the ones the
+/// record claimed the worker held, for a refusal that ran nothing, and the ones
+/// the sync was to place, for a short answer whose read was refused.
+fn gate_marked_for_retry(scene: &mut Scene, roots: &[u32]) {
+    if roots.is_empty() {
+        return;
+    }
+    scene.objects.mark_subscription_refresh(roots);
+}
+
 /// The placement record corrected to the worker's own answer (Q199a): each
 /// root's entry keeps only the locals whose [`Physics::scene_prim_states`]
 /// read is `Some` — the body the worker holds, a lone part or a welded child
@@ -973,12 +1217,20 @@ fn worker_is_gone(error: &ferroan_physics::NativeError) -> bool {
 /// read this function makes is the one a stopped worker cannot answer, and a
 /// test drives that arm through the real handle rather than through a
 /// stand-in, which needs the function and not only its caller.
+///
+/// The answer is whether the **read** answered, and that is the caller's half of
+/// the unconfirmed gate's rule: this read is the only witness the short answer
+/// has on which of the batch the worker holds, so `true` settles every local of
+/// it — the `Some` ones at the gate the sync placed them with and the `None`
+/// ones as locals holding no body — and `false` leaves the batch's placed locals
+/// unconfirmed until a read does name them ([`gate_became_unconfirmed`],
+/// [`gate_became_confirmed`]).
 pub(super) fn reconcile_placed(
     physics: &Physics,
     scene: &mut Scene,
     placed_roots: &[u32],
     locals: &[u32],
-) {
+) -> bool {
     let held: std::collections::HashSet<u32> = match physics.scene_prim_states(locals) {
         Ok(states) => locals
             .iter()
@@ -996,7 +1248,7 @@ pub(super) fn reconcile_placed(
                     scene.physics_placed.remove(root);
                 }
             }
-            return;
+            return false;
         }
     };
     for root in placed_roots {
@@ -1011,6 +1263,7 @@ pub(super) fn reconcile_placed(
             scene.physics_placed.remove(root);
         }
     }
+    true
 }
 
 /// Bring the worker's prims up to date, then hand it the new camera rays.

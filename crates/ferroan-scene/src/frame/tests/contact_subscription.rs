@@ -235,6 +235,17 @@ const CS_STUCK_AT: [f32; 3] = [128.0, 128.0, 0.5];
 /// chunking rig's second anvil's so the two rigs read alike.
 const CS_UNHELD_AT: [f32; 3] = [129.0, 128.0, 0.5];
 
+/// The part the two refused-replacement cases below turn and leave, and its uuid.
+///
+/// A uuid of its own and not [`CS_STUCK_UUID`]'s, so the three rigs that carry a
+/// struck part read alike and no two of them share one: [`cs_item`] derives an
+/// item's uuid from a part's own, and a part that shares a uuid with another's
+/// shares the item too. Its place is [`CS_STUCK_AT`]'s in the first of the two,
+/// where the dropper falls straight down onto it exactly as the partial-application
+/// rig's falls onto the struck part, and the figure only has to be somewhere a part
+/// could stand in the second, where nothing falls.
+const CS_TURNED_UUID: u128 = 0x932_B019;
+
 /// The local the full-queue rig's fill sits on: one the region holds no part for,
 /// so `sit_part` answers `None` and every queued job is a query that reports a
 /// miss. The rig fills the worker's request queue and nothing else, and a fill
@@ -764,6 +775,118 @@ fn cs_gate(scene: &Scene, root: u32) -> bool {
         .find(|prim| prim.local == root)
         .unwrap_or_else(|| panic!("the placed record holds no part for the root {root}"))
         .wants_contact_events
+}
+
+// ── The refused replacement ──────────────────────────────────────────────────
+
+/// The turn the review turns the struck prim by: 180 degrees about the vertical
+/// axis, in the `[x, y, z, w]` convention whose identity is `[0, 0, 0, 1]`.
+///
+/// A turn and not a pose, and that is the whole of it. Every one of the four
+/// in-place tests in `sync_prim_bodies` compares every field of the record's part
+/// against the descriptor's but the one it allows, so a turned part matches none
+/// of them and the root takes the fall-through: its locals go into `remove` and
+/// its new descriptor into `place`, which is a body replacement and not a gate
+/// flip. The part is a one-metre cube, so the turn moves no geometry and the
+/// contact the delivery reads lands the same way under it either way.
+const CS_TURNED: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+
+/// One frame handoff run against a request queue at the bound, with the worker
+/// parked inside a heartbeat so that nothing is taken off it while the pass runs.
+///
+/// The deterministic form of the fill the refused-read rig below uses, and the
+/// form the refused-replacement cases need: that rig has to refuse the
+/// **confirmation read** and no other post, which is a race between the filler's
+/// next post and the frame's wake on the batch's answer, and it runs up to
+/// `CS_RIG_ATTEMPTS` times to win it. These need **every** post of the pass
+/// refused, and a queue at the bound with the worker parked answers that without a
+/// race: `Physics::with_scene` posts and blocks, a refused post answers on its own
+/// receiver at once and holds no record, so the pass runs to its end on this
+/// thread alone.
+///
+/// The rays are [`CS_SIT_LOCAL`]'s, for the reason the rig gives: a sit ray is a
+/// request-queue post that answers on its own receiver, and a local the scene holds
+/// no body for moves no body a delivery reads.
+///
+/// The queue is drained before the helper returns, so the pass after it is not
+/// refused for a reason none of the cases names, and the release sender outlives
+/// the drain because the worker is parked on the receive end and a sender dropped
+/// before it reads would leave it to the shutdown branch [`Physics::hold_worker`]'s
+/// own note describes.
+fn cs_refused_handoff(physics: &Physics, scene: &mut Scene, wait: Duration) -> usize {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    physics
+        .hold_worker(entered_tx, release_rx)
+        .expect("the parked heartbeat reaches the worker");
+    entered_rx
+        .recv_timeout(wait)
+        .expect("the worker is inside the held heartbeat");
+    let mut waiting = Vec::with_capacity(REQUEST_QUEUE);
+    for _ in 0..REQUEST_QUEUE {
+        waiting.push(physics.sit_ray_post(
+            CS_SIT_LOCAL,
+            CS_FALL_AT,
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+        ));
+    }
+    let queued = waiting.len();
+    let probe = physics.sit_ray_post(CS_SIT_LOCAL, CS_FALL_AT, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]);
+    assert!(
+        matches!(probe.try_recv(), Ok(Err(Refusal::Full))),
+        "the request queue took all {queued} posts and the one past them was not refused, so \
+         the pass below is answered and the case witnesses a refusal the worker never made"
+    );
+    hand_to_physics(physics, scene);
+    release_tx.send(()).expect("the hold opens");
+    let mut pending = queued;
+    let mut cursor = 0usize;
+    let drained = Instant::now() + wait;
+    while pending > 0 {
+        for receiver in &mut waiting[cursor..] {
+            if receiver.try_recv().is_ok() {
+                cursor += 1;
+                pending -= 1;
+            } else {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < drained,
+            "{pending} of the {queued} queued sit rays were never answered once the hold \
+             opened, so the worker is not serving the request queue again and the passes \
+             below would be refused for a reason the case does not name"
+        );
+        if pending > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    drop(release_tx);
+    queued
+}
+
+/// The mark the refused replacement owed, read where it can still be read and
+/// raised again.
+///
+/// `take_physics_dirty` spends what it returns, and the retry is driven by exactly
+/// that mark, so a case that reads it to witness the refusal raising it has to
+/// raise it again to have a retry to spend. The assertion is then the witness and
+/// the call the drive, and the two are the same mark.
+///
+/// In both cases below the mark read is the replacement's own and not FIX 3's as
+/// well: each turns a part whose root therefore takes the fall-through, and a root
+/// that falls through builds no gate group, so the chunks FIX 3's mark reads off
+/// `held` are none.
+fn cs_marked_for_retry(scene: &Scene, root: u32) {
+    let marked = scene.objects.take_physics_dirty();
+    assert!(
+        marked.iter().any(|(marked_root, _)| *marked_root == root),
+        "the refused body replacement raised no mark for the root, so nothing looks at it \
+         again while the bodies stand where they were and the record claims the \
+         descriptor's, and the diff's equality test skips the root from the next frame on"
+    );
+    scene.objects.mark_subscription_refresh(&[root]);
 }
 
 /// A static scripted part's gate is down while nothing holds a script and up on
@@ -3009,14 +3132,68 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
     // with, the descriptor is built to the same gate, and the equality test at the
     // top of `sync_prim_bodies` compares the two and finds them the same. What
     // carries the part is then not the diff but the uncertainty the refused read
-    // left, and this assertion is the readout of whether it did: the record has to
-    // come back to the gate the worker holds, which on the fixed tree is the gate
-    // the script asks for and on the unfixed one is the gate the worker was told
-    // to take and never confirmed.
+    // left, and the assertion after the turn below is the readout of whether it
+    // did: the record has to come back to the gate the worker holds, which on the
+    // fixed tree is the gate the script asks for and on the unfixed one is the
+    // gate the worker was told to take and never confirmed.
+    //
+    // The stage below is the review's own continuation of this one, and the turn
+    // is what stops the equality test from holding: the two descriptors differ in
+    // rotation as well as in gate, the root takes the fall-through, and the retry
+    // the uncertainty drives is a **body replacement** and not a gate flip.
     runtime.publish_subscription(
         SessionId::Item(struck_item),
         cs_bit(ObjectEvent::CollisionStart),
     );
+
+    // ── The struck part is turned, and the worker refuses its replacement ────
+    // Q932 review, the refused replacement, in the review's own account of how it
+    // was measured: "After it observed the refused read, I restored the handler,
+    // rotated the struck prim 180 degrees about its vertical axis, filled the live
+    // worker queue, and ran one handoff. The cache reported subscribed and the
+    // uncertainty mark was gone. I drained the queue and ran the regression's four
+    // ordinary handoffs. The falling prim landed on the struck prim, but the
+    // worker reported zero deliveries in 120 heartbeats."
+    //
+    // What the refusal leaves is the old body under the struck part at the gate the
+    // refused read's setter wrote onto it — `false`, the gate the word had dropped
+    // to — while the record above was already rewritten from the descriptor at the
+    // gate the script wants. A worker whose request queue is at the bound answers
+    // `Refusal::Full` to the replacement before its first setter, so the two stand
+    // apart and the equality test finds them the same from the next frame on
+    // however live the worker is.
+    //
+    // Both posts of the pass are refused here and not only the replacement's. The
+    // unheld part's gate moved in the rig's middle stage and its chunk travels in
+    // this pass with the replacement, so it is refused with it, nothing is vouched
+    // and the `retain` clears nothing: the struck part stays in the set through the
+    // refused replacement and not through the read that put it there, which is the
+    // reading the assertion below takes and the one the review's "the uncertainty
+    // mark was gone" contradicts.
+    assert!(
+        scene.objects.script_update_rotation(struck, CS_TURNED),
+        "the struck part did not take the turn, so the root matches one of the four \
+         in-place tests and the pass below is a gate flip and not a body replacement"
+    );
+    assert!(
+        scene.objects.mark_changed(struck),
+        "the turn raised no mark of its own — `script_update_rotation` writes the \
+         runtime part and stops — so the root is not in the pass the refusal needs"
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert!(
+        cs_gate(&scene, struck),
+        "the refused replacement did not leave the record claiming the gate the script \
+         wants, so the root has nothing to lose when the equality test skips it"
+    );
+    assert!(
+        scene.physics_gate_uncertain.contains(&struck),
+        "the refused body replacement took the struck part out of the uncertain set: the \
+         old body is where it was, at the gate the refused read's setter wrote, while the \
+         record claims the descriptor's, and nothing looks at the root again from the \
+         next frame on"
+    );
+
     // Four ordinary frame handoffs, as the review's own count.
     for _ in 0..4 {
         hand_to_physics(&physics, &mut scene);
@@ -3025,6 +3202,21 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
         cs_gate(&scene, struck),
         "the restored word did not reach the record on an ordinary handoff, so the \
          attempt below measures a rig that reported nothing at all"
+    );
+    // And the retry ends, on both doors the rig carries: the struck part confirmed
+    // by the setter answering `1` for it, and the unheld part by the read answering
+    // nothing for it and the probe answering that the scene holds it neither as a
+    // part nor as a welded child.
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the four handoffs left a local in the uncertain set, so its root is marked every \
+         frame for as long as it stands and the retry never ends: the set still holds {}",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .map(|local| local.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
     );
 
     // ── The dropper falls on the struck part, and the struck part is told ────
@@ -3086,4 +3278,436 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
         reported += deliveries.len();
         seen = deliveries.iter().any(|delivery| delivery.prim == struck);
     }
+}
+
+// ── The refused replacement, on its own ──────────────────────────────────────
+
+/// A refused body replacement with no unconfirmed local before it: the local joins
+/// the set on the refusal's own answer, its root is marked, and the falling prim is
+/// still reported.
+///
+/// Q932 review, the refused replacement, over a rig of its own and beside the
+/// refused-read rig above, which reaches the same desync through a door it has to
+/// win a race to open. That rig refuses a **confirmation read** and turns the part
+/// after; this one turns the part first and refuses the **replacement**, so the
+/// refused replacement is the first thing that goes wrong and
+/// `Scene::physics_gate_uncertain` is empty going in — which is the half of the
+/// rule this case is the witness for: an error of a live worker makes every local
+/// of the refused batch that may still have a body unconfirmed, *"also those that
+/// were not in the set before"*.
+///
+/// **What the refusal leaves.** The turn matches none of the four in-place tests in
+/// `sync_prim_bodies`, so the root takes the fall-through: the record is rewritten
+/// from the turned descriptor at the gate the script wants, and the batch goes out
+/// as a remove and a place. A worker whose request queue is at the bound answers
+/// `Refusal::Full` before its first setter, so the old body stays where it was at
+/// the gate the word had dropped it to — `false` — while the record claims `true`.
+/// The equality test at the top of the loop then compares the two descriptors,
+/// finds the same parts at the same gate, and skips the root from the next frame on
+/// however live the worker is.
+///
+/// **Why the record is not the witness.** It reads `true` on both trees: it is
+/// written from the descriptor before the batch is posted and the error arm keeps
+/// it, which is the review's own "The cache reported subscribed and the uncertainty
+/// mark was gone" — the review measuring the cache and finding it right. The desync
+/// is the record's claim **and** the worker's body, so both are asserted, and the
+/// delivery at the end is the only witness of the worker's half, no gate field being
+/// readable from it ([`SceneCounts`]'s note in the rig above).
+///
+/// **And the retry.** `surviving` carries the part out of the fall-through and into
+/// the match's error arm, which marks its root, and the root's next pass sends the
+/// gate the script wants now whether or not it equals the record. The setter answers
+/// `1` for a body the worker holds, so the part is vouched, confirmed and out of the
+/// set on the first of the four handoffs — and it ends through the gate batch and
+/// not through a replacement, which is why the turn is 180 degrees about the
+/// vertical axis: the body the worker holds is the unturned one and the record
+/// claims the turned descriptor, and a one-metre cube turned 180 degrees about its
+/// vertical axis occupies the same space either way ([`CS_TURNED`]).
+#[test]
+fn a_refused_body_replacement_keeps_the_local_when_nothing_was_unconfirmed_before_it() {
+    let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let turned_item = cs_item(CS_TURNED_UUID);
+    let mut scene = object_scene(
+        vec![
+            cs_weld(&[CS_DROPPED_UUID], CS_FALL_AT, true, &[None]),
+            cs_weld(&[CS_TURNED_UUID], CS_STUCK_AT, false, &[Some(turned_item)]),
+        ],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let local = |uuid: u128| {
+        scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(uuid))
+            .unwrap_or_else(|| panic!("the store holds no part for {uuid:#x}"))
+    };
+    let turned = local(CS_TURNED_UUID);
+    let dropper = local(CS_DROPPED_UUID);
+
+    // ── The turned part is placed, subscribed, and then unsubscribed ──────────
+    assert!(
+        scene.physics_placed.is_empty(),
+        "a hand-built scene arrives with its roots already marked for the sync, so this \
+         stage places the whole region and the case measures a body table it never meant \
+         to fill"
+    );
+    assert!(
+        scene
+            .objects
+            .set_text(turned, Some("Turned".to_owned()), None),
+        "the edit that marks the turned part for the sync"
+    );
+    sync_prim_bodies(&physics, &mut scene, false);
+    assert!(
+        physics
+            .scene_prim_state(turned)
+            .expect("the read")
+            .is_some(),
+        "the turned part is not in the worker's scene, so the refused replacement below \
+         has no old body to leave where it was and the case witnesses a claim on an empty \
+         table rather than a body the worker kept"
+    );
+    assert!(
+        !cs_gate(&scene, turned),
+        "a soundless part is subscribed by the store's `hassound` alone, whose first \
+         conjunct is `collision_sound_type >= 0`, so the stage below has no gate to take up"
+    );
+
+    // The word rises and the gate is answered whole: one entry, one chunk, the
+    // record and the worker both at the gate the script asked for.
+    runtime.mark(SessionId::Item(turned_item), 0);
+    runtime.publish_subscription(
+        SessionId::Item(turned_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        cs_gate(&scene, turned),
+        "the turned part's word did not reach the record on an ordinary pass, so the \
+         refusal below has nothing to leave the body standing at"
+    );
+
+    // The word comes back down and the gate is answered whole again, which is the
+    // state the refusal leaves the body in: the worker holds the body at `false`
+    // and the record stands with it. The route here is two ordinary passes and no
+    // refusal, and the assertion before the refused handoff is what shows it left
+    // the uncertain set empty.
+    runtime.publish_subscription(SessionId::Item(turned_item), 0);
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        !cs_gate(&scene, turned),
+        "the word came back down and the record still claims the gate the script asked \
+         for, so the refusal below leaves the two in agreement and the case witnesses no \
+         desync at all"
+    );
+
+    // ── The word comes back, the part is turned, and the queue is full ────────
+    // The review's own order: the handler restored, the prim rotated, the queue
+    // filled, one handoff. The turn is what makes the root take the fall-through
+    // instead of the gate-only branch, and the fill is what refuses the batch.
+    runtime.publish_subscription(
+        SessionId::Item(turned_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    assert!(
+        scene.objects.script_update_rotation(turned, CS_TURNED),
+        "the turned part did not take the turn, so the root matches one of the four \
+         in-place tests, builds a gate group and travels in the gate batch instead of \
+         the placement — a refusal the gate batch takes and the local leaving the set \
+         where the fall-through used to"
+    );
+    assert!(
+        scene.objects.mark_changed(turned),
+        "the turn raised no mark of its own — `script_update_rotation` writes the part \
+         and its stamp is the change window's, not the physics one — so the root is not \
+         in the pass the refusal needs"
+    );
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "a local was already in the uncertain set before the refusal, so the case cannot \
+         tell the refused replacement's own answer from an earlier pass's: the set holds {}",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .map(|local| local.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert!(
+        cs_gate(&scene, turned),
+        "the refused replacement did not leave the record claiming the gate the script \
+         wants, so the equality test below has nothing to skip the root against"
+    );
+    assert!(
+        scene.physics_gate_uncertain.contains(&turned),
+        "the refused body replacement ran nothing and left no local in the uncertain set, \
+         so the old body is where it was at the gate the word had dropped it to while the \
+         record claims the descriptor's, the equality test finds the two the same, and the \
+         part is silent for the life of the region however live the worker is"
+    );
+    cs_marked_for_retry(&scene, turned);
+
+    // Four ordinary frame handoffs, as the review's own count.
+    for _ in 0..4 {
+        hand_to_physics(&physics, &mut scene);
+    }
+    assert!(
+        cs_gate(&scene, turned),
+        "the retry did not reach the record on an ordinary handoff, so the attempt below \
+         measures a rig that reported nothing at all"
+    );
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the four handoffs left a local in the uncertain set, so its root is marked every \
+         frame for as long as it stands and the retry never ends: the set still holds {}",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .map(|local| local.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+
+    // ── The dropper falls on the turned part, and the turned part is told ─────
+    assert!(
+        scene
+            .objects
+            .set_text(dropper, Some("Dropper".to_owned()), None),
+        "the edit that marks the dropper for the sync"
+    );
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        physics
+            .scene_prim_state(dropper)
+            .expect("the read")
+            .is_some(),
+        "the dropper is not in the worker's scene, so the contact below never happens \
+         and the case would pass on a rig that reported nothing at all"
+    );
+
+    let turned_z = || {
+        physics
+            .scene_prim_state(turned)
+            .expect("the prim readout")
+            .map(|state| state.position[2])
+    };
+    let dropper_z = || {
+        physics
+            .scene_prim_state(dropper)
+            .expect("the prim readout")
+            .map(|state| state.position[2])
+    };
+    let mut deliveries = Vec::new();
+    let mut seen = false;
+    let mut reported = 0usize;
+    let deadline = Instant::now() + CS_WAIT;
+    let mut beats = 0u32;
+    while !seen {
+        assert!(
+            Instant::now() < deadline && beats < CS_CHUNK_BEATS,
+            "the turned part was told of nothing in {beats} heartbeats of \
+             {CS_CHUNK_STEP:.3} s and the worker reported {reported} deliveries in all, \
+             none of them against it, with the dropper at {} m and the turned part at {} \
+             m: the refused body replacement left the record claiming the gate the script \
+             wants and the worker's body at the gate the word had dropped it to, and the \
+             diff's equality test skipped the root against a record it had written itself",
+            dropper_z()
+                .map(|z| format!("{z:.4}"))
+                .unwrap_or_else(|| "gone".to_owned()),
+            turned_z()
+                .map(|z| format!("{z:.4}"))
+                .unwrap_or_else(|| "gone".to_owned()),
+        );
+        physics
+            .heartbeat(CS_CHUNK_STEP)
+            .expect("the worker takes the heartbeat");
+        beats += 1;
+        deliveries.clear();
+        physics.collision_deliveries(&mut deliveries);
+        reported += deliveries.len();
+        seen = deliveries.iter().any(|delivery| delivery.prim == turned);
+    }
+}
+
+/// A local the worker answers `Missing` for leaves the set on that answer, and its
+/// root stops being marked: the retry ends on an answer of the worker's and not on
+/// a confirmation, because a gate is a property of a body and there is no body
+/// under the local to carry one.
+///
+/// The design's step 3, "It must end", and the reason it needs a case of its own
+/// rather than an assertion inside the two above. FIX 5's probe arm already dropped
+/// such a local from the set — "a phantom out of the set for good rather than
+/// resending it for the life of the region" — and the retry mark read off `asked`
+/// and `vouched` alone, under which a local the worker answered `Missing` for is
+/// asked about and never vouched, so its root was marked **every frame** for the
+/// life of the claim: a frame, a chunk, a read and a probe per frame to resend a
+/// post whose answer cannot change, the setter answering `Missing` to it every
+/// time. `absent` is the third reading the mark has to tell — answered and holding
+/// nothing, against vouched and against not answered at all — and the claim is
+/// corrected by the next sync that places the part, which takes the descriptor's
+/// gate with it.
+///
+/// **The witness is the mark and not the set.** The set is the same either way on
+/// the pass below: the local leaves it on the probe's answer, with or without
+/// `absent`. What `absent` changes is whether the root is marked after that, and a
+/// root marked is a root the next frame looks at, re-derives the move for, and
+/// sends again. So the pass ends on `take_physics_dirty()` being empty, which is
+/// the same read the retry is driven by and the only read of the two that tells
+/// the difference — and it is empty on a tree that never asked the question either,
+/// which is why the last stage moves a script's word. The word is what puts the
+/// root in the pass at all: the record and the descriptor are otherwise the same,
+/// and the equality test skips the root however it was marked, so no chunk is sent
+/// and no probe answers. Without it the case would pass on a tree carrying neither
+/// `absent` nor the refused replacement, reading a mark nobody raised as a mark
+/// that stopped being raised.
+///
+/// **Two refusals and no race.** The set is entered through the placement's live
+/// error arm and not through a refused confirmation read, so the whole case is
+/// [`cs_refused_handoff`] and one answered handoff: the first refusal claims a
+/// part the worker never got — a root the record holds nothing for is in `place`
+/// alone, so `surviving` is empty and the refusal takes nothing — and the second,
+/// on the turned part, finds the local in both lists and the error arm takes it.
+/// The third pass is answered, the queue being empty after each helper drains, and
+/// its answer is the one the design names: the read answers nothing for the local
+/// and the probe answers that the scene holds it neither as a part nor as a welded
+/// child.
+#[test]
+fn a_local_the_worker_holds_no_body_for_leaves_the_set_and_its_root_stops_being_marked() {
+    let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+
+    // One part, and a script on it whose word stands at zero until the last stage.
+    // The word is there for one reason and it is the case's own: it is what puts the
+    // root in the pass below for a reason the uncertain set is not. Without it the
+    // record and the descriptor are the same, the equality test at the top of
+    // `sync_prim_bodies` skips the root however it was marked, no chunk is sent and
+    // no probe answers — and a case whose witness is a mark the pass did not raise
+    // reads as empty on a tree that never asked. The gate stands at the store's
+    // `hassound` half alone until the word rises, which is `false` for a soundless
+    // part.
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    let phantom_item = cs_item(CS_TURNED_UUID);
+    let mut scene = object_scene(
+        vec![cs_weld(
+            &[CS_TURNED_UUID],
+            CS_STUCK_AT,
+            false,
+            &[Some(phantom_item)],
+        )],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    let phantom = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(CS_TURNED_UUID))
+        .expect("the part admits");
+
+    // ── The first refusal claims a body the worker never got ──────────────────
+    assert!(
+        scene.physics_placed.is_empty(),
+        "a hand-built scene arrives with its roots already marked for the sync, so this \
+         stage places the whole region and the case measures a body table it never meant \
+         to fill"
+    );
+    assert!(
+        scene
+            .objects
+            .set_text(phantom, Some("Phantom".to_owned()), None),
+        "the edit that marks the part for the sync the full queue refuses"
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert!(
+        scene.physics_placed.contains_key(&phantom),
+        "the refused placement took the claim back, so the record names no part the worker \
+         holds none of and the turn below matches the record instead of taking the \
+         fall-through"
+    );
+    assert!(
+        physics
+            .scene_prim_state(phantom)
+            .expect("the read")
+            .is_none(),
+        "the worker holds a body for the part the refused placement claimed, so the probe \
+         below answers `1` for it and the case witnesses a confirmation and not an absence"
+    );
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the first refusal left a local in the uncertain set, which it cannot: a root the \
+         record holds nothing for is in `place` alone, so `surviving` and `departed` are \
+         both empty and the error arm has no local to take"
+    );
+
+    // ── The turn, and the refusal that takes the local ────────────────────────
+    assert!(
+        scene.objects.script_update_rotation(phantom, CS_TURNED),
+        "the part did not take the turn, so the root matches the record and builds no \
+         batch the refusal can take"
+    );
+    assert!(
+        scene.objects.mark_changed(phantom),
+        "the turn raised no mark of its own, so the root is not in the pass the refusal \
+         needs"
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert!(
+        scene.physics_gate_uncertain.contains(&phantom),
+        "the refused replacement left no local in the uncertain set, so the pass below \
+         finds the record and the descriptor the same, skips the root and never asks the \
+         worker the question this case is about"
+    );
+    cs_marked_for_retry(&scene, phantom);
+
+    // ── The word moves, and the pass that is answered ─────────────────────────
+    // The word rising is what puts the root in the pass for a reason the uncertain
+    // set is not, and the gate it moves to is the one the batch sends to a local the
+    // worker holds nothing for. The mark [`cs_marked_for_retry`] raised is there as
+    // well and the two drive the same root into the same pass.
+    runtime.publish_subscription(
+        SessionId::Item(phantom_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        physics
+            .scene_prim_state(phantom)
+            .expect("the read")
+            .is_none(),
+        "the pass placed a body for the local, so the chunk was answered whole and the \
+         local was vouched rather than absent: the case witnesses a confirmation and not \
+         an absence, and the mark below would be empty on a tree that never asked either"
+    );
+    assert!(
+        !scene.physics_gate_uncertain.contains(&phantom),
+        "the local the worker answered `Missing` for is still in the uncertain set, so \
+         the probe arm's answer confirmed nothing and the root is marked every frame the \
+         claim stands"
+    );
+    let marked = scene.objects.take_physics_dirty();
+    assert!(
+        marked.is_empty(),
+        "the answered pass raised {} mark(s) after the local left the set, and the retry \
+         mark reads off `asked` and `vouched` alone unless a local the worker answered \
+         `Missing` for is told from one it vouched for and one it did not answer at all: \
+         {:?}. A root marked is a root the next frame re-derives and resends, so the \
+         case sends the same post to the same local every frame for the life of the claim",
+        marked.len(),
+        marked
+            .iter()
+            .map(|(root, reason)| (*root, format!("{reason:?}")))
+            .collect::<Vec<_>>(),
+    );
 }

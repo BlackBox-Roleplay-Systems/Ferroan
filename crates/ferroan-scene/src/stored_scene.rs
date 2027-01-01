@@ -12883,23 +12883,31 @@ impl StoredScene {
     /// Marks every root in `roots` for the sync's next pass, under the reason
     /// that passes no `applyDynamics` (Q932).
     ///
-    /// Two callers, both the frame's contact-subscription leg, and both marking
-    /// the roots the worker holds. [`refresh_contact_subscriptions`]
-    /// (`frame/scene_contact_subscription.rs`) is the first: it marks them on the
-    /// pass a running script's subscription word moved. The pin's answer to that
-    /// is `SceneObjectGroup.aggregateScriptEvents` walking **every** part of the
-    /// group when the root's masked events change (`SceneObjectGroup.cs`
-    /// 3118-3125 at Pin10) and each part re-reading its own at
-    /// `SceneObjectPart.cs` 5499, so the walk is the pin's and not Ferroan's;
-    /// what narrows it is that Ferroan's descriptor build cooks nothing and the
-    /// sync's own diff answers which gates moved.
+    /// Three marks, every one of them the frame's contact-subscription leg and
+    /// every one of them marking the roots the worker holds.
+    /// [`refresh_contact_subscriptions`] (`frame/scene_contact_subscription.rs`)
+    /// is the first: it marks them on the pass a running script's subscription
+    /// word moved. The pin's answer to that is `SceneObjectGroup.aggregateScriptEvents`
+    /// walking **every** part of the group when the root's masked events change
+    /// (`SceneObjectGroup.cs` 3118-3125 at Pin10) and each part re-reading its
+    /// own at `SceneObjectPart.cs` 5499, so the walk is the pin's and not
+    /// Ferroan's; what narrows it is that Ferroan's descriptor build cooks
+    /// nothing and the sync's own diff answers which gates moved.
     /// [`sync_prim_bodies`] (`frame/run.rs`) is the second, and it marks the same
     /// roots for the same reason on the pass *after* a gate the worker did not
     /// answer: that pass holds the record back at the gate the worker holds, and
     /// holding it back is only half a retry, because the word that raised the
     /// refresh and the marks the sync took are both spent by then and nothing
     /// else would look at the root again while the script's state stands still
-    /// (Q932 review FIX 3).
+    /// (Q932 review FIX 3). The third is [`gate_marked_for_retry`]
+    /// (`frame/run.rs`, beside the sync it serves), and it marks the roots of the
+    /// parts a **refused body replacement** left with a body the record may still
+    /// claim at a gate the worker may not hold: replacing those bodies is a
+    /// request, a request the request queue is full for runs no setter, and the
+    /// old bodies stay where they were while the record already claims the
+    /// descriptor's, so the diff's equality test skips those roots from the next
+    /// frame on however live the worker is (Q932 review, the refused
+    /// replacement).
     ///
     /// A root already marked keeps the reason it was marked unless that reason
     /// is [`PhysicsDirty::ApplyPhysics`], which

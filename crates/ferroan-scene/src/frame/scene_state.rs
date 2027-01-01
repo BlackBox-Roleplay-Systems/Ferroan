@@ -1123,15 +1123,40 @@ pub(super) struct Scene {
     /// no skip for standing at the value asked for (5439) — so a retry has to
     /// send a part whose gate stands where the record says it does.
     ///
-    /// A local leaves the set in three places. It leaves when the worker confirms
-    /// the write (a chunk answered whole, or a per-part probe answering `1`), and
-    /// when its root is re-placed, because the recreate hands the worker the
-    /// descriptor's gate. It also leaves when a per-part probe answers nothing for
-    /// a local the scene holds neither as a part nor as a welded child: the setter
-    /// wrote nothing for it, so no write of it is left to confirm, and that arm is
-    /// what keeps a phantom out of the set for good rather than resent for the
-    /// life of the region. A refused probe is the one arm that puts a local back,
-    /// the write having run over it while nothing says it landed.
+    /// A local leaves the set only on an answer of the worker, or when the worker
+    /// is gone, or when the part has left the scene — **never** when a request is
+    /// merely built or submitted. `gate_became_unconfirmed` and
+    /// `gate_became_confirmed` (`frame/run.rs`) are the two doors every path goes
+    /// through, each carrying the rule in its own comment, and this is the field's
+    /// half of it.
+    ///
+    /// Three answers put a local in. The confirmation read the worker refused,
+    /// which is FIX 5 above and leaves every local of the batch in it, the read
+    /// being the only place that says which of the writes landed. A per-part
+    /// probe the worker refused, which leaves that one in, the setter having run
+    /// over it while nothing says it landed. And a body replacement the **live**
+    /// worker refused, which leaves in every local both of the sync's lists names
+    /// — the parts being re-created — because the recreate is a request and a
+    /// request the request queue is full for runs no setter: the old body
+    /// survives at the gate it was placed with while the record already claims
+    /// the descriptor's, and the equality test then skips the root from the next
+    /// frame on however live the worker is. That last is the review's own
+    /// measurement, taken by turning the struck prim 180 degrees on the retry,
+    /// which matches none of the four in-place tests and so takes the
+    /// body-replacement path instead of the gate's.
+    ///
+    /// Five answers take a local out. A chunk answered whole, or a per-part probe
+    /// answering `1`. A placement the sync placed, or a short `Ok` whose
+    /// correction read answered. A read answering nothing for a local the scene
+    /// holds neither as a part nor as a welded child: the setter wrote nothing for
+    /// it, so no write of it is left to confirm, and that arm is what keeps a
+    /// phantom out of the set for good rather than resent for the life of the
+    /// region. A part the descriptor no longer names, which has left the scene on
+    /// every answer and on every refusal alike — the record is rewritten without
+    /// it, so nothing claims a gate for it and no descriptor asks for one again.
+    /// And a gone worker, which takes the batch's locals out with the claims it
+    /// retracts, the bodies having gone with its thread.
+    ///
     /// Bounded by the placed set for the reason and under the id [`Self::physics_placed`]
     /// gives: every local in here is a local of a root the record holds, and the
     /// record is what `physics.scene-bodies` caps on bodies. It adds no bound of
