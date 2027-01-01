@@ -457,10 +457,10 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         let mut gone = false;
         for (batch, batch_roots) in chunks {
             let count = batch.len();
-            // The copy is for the short-answer arm below, which asks about the
-            // chunk's entries one at a time. The block runs only where a gate
-            // moved and a chunk is at most the bound, so this is not a per-frame
-            // cost.
+            // The copy is for the short-answer arm below, which has to ask about
+            // the chunk's own entries after the call has taken them. The block
+            // runs only where a gate moved and a chunk is at most the bound, so
+            // this is not a per-frame cost.
             let answer = physics.set_scene_prim_contact_events(batch.clone());
             match answer {
                 Ok(found) if found >= count => {
@@ -468,27 +468,56 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                     vouched.extend(batch.iter().map(|(local, _)| *local));
                 }
                 // An entry naming a local the scene holds neither as a part nor
-                // as a welded child is not counted, so a short answer means some
-                // part kept the gate it was placed with and some did not — the
-                // setter ran over every entry, so the ones that were applied are
-                // applied. Which is which a count does not name, so this asks:
-                // one entry at a time, an entry the worker holds answers found
-                // and its gate now stands at the value asked for, and an entry it
-                // does not hold answers none. The resend is idempotent, the
-                // setter counting an entry whose gate already stood at the value
-                // asked for as found, and it is at most the bound's worth of
-                // posts for a chunk the bound already took. An answer that is
-                // neither vouches nothing, as an `Err` below does.
+                // as a welded child is not counted, so a short answer means the
+                // setter ran over every entry and applied the ones the scene
+                // holds and not the ones it does not. Which is which a count does
+                // not name, so this asks — and it asks in one round trip:
+                // [`Physics::scene_prim_states`] answers a local the scene does
+                // not hold with `None`, which is the question
+                // `reconcile_placed` puts to the same call after a sync that
+                // placed fewer than it asked for, and a local it answers `Some`
+                // for is one the setter wrote, the setter's three answers being
+                // `Applied`, `Unchanged` and `Missing` and only the last a local
+                // it does not hold.
+                //
+                // A local the read answers `None` for is asked about once more on
+                // its own, because the two doors are not provably the same: the
+                // readout's welded-child branch takes the root's compound part,
+                // and a recreate leaves that `None` for a root toggled to
+                // non-physical while its `children` stay put, so a child of such
+                // a root is one the setter writes and the readout does not answer.
+                // The probe is the setter the chunk already ran and it is
+                // idempotent, the setter counting an entry whose gate already
+                // stood at the value asked for as found — and it is one per
+                // unheld local and not one per entry, so a chunk at the bound
+                // with one phantom in it costs one read and one probe rather than
+                // the bound's worth of probes.
+                //
+                // A read the worker refuses vouches nothing from the chunk, as an
+                // `Err` below does: the record keeps the gate the worker was
+                // placed with and the retry mark drives it again.
                 Ok(found) => {
                     applied += found;
                     held.extend(batch_roots);
                     refused = true;
-                    for (local, wants) in &batch {
-                        if physics
-                            .set_scene_prim_contact_events(vec![(*local, *wants)])
-                            .is_ok_and(|found| found == 1)
-                        {
-                            vouched.insert(*local);
+                    let locals: Vec<u32> = batch.iter().map(|(local, _)| *local).collect();
+                    match physics.scene_prim_states(&locals) {
+                        Ok(states) => {
+                            for ((local, wants), state) in batch.iter().zip(&states) {
+                                let held_here = state.is_some()
+                                    || physics
+                                        .set_scene_prim_contact_events(vec![(*local, *wants)])
+                                        .is_ok_and(|found| found == 1);
+                                if held_here {
+                                    vouched.insert(*local);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            log::error!(
+                                "ferroan-scene: physics contact subscriptions: which parts the \
+                                 worker holds: {error}"
+                            );
                         }
                     }
                 }
