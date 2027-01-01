@@ -1477,7 +1477,7 @@ mod tests {
         region.send_to(&bytes, peer).await.unwrap();
     }
 
-    /// Answer every teleport request until [`REGION_BUDGET`] runs out, counting
+    /// Answer every teleport request until [`region_budget`] runs out, counting
     /// them, and put `leftover` on the circuit with the first packet it reads.
     ///
     /// The region acks what it receives reliably, because a circuit that is never
@@ -1506,11 +1506,13 @@ mod tests {
             // order of its own to reason about. Unreliable, because a leftover is
             // traffic the region did not answer for and a circuit resends what it
             // considers owed.
-            if let Some(leftover) = &leftover {
-                if !leftover.sent.load(std::sync::atomic::Ordering::SeqCst) {
-                    leftover.sent.store(true, std::sync::atomic::Ordering::SeqCst);
-                    send_packet(&region, from, &mut seq, &leftover.packet, false).await;
-                }
+            if let Some(leftover) = &leftover
+                && !leftover.sent.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                leftover
+                    .sent
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                send_packet(&region, from, &mut seq, &leftover.packet, false).await;
             }
             if packet.reliable() {
                 let mut ack = PacketAck::default();
@@ -1626,8 +1628,13 @@ mod tests {
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let region = Region::start(owner_region, RegionAnswer::LandWhereAsked, seen.clone(), None)
-            .await;
+        let region = Region::start(
+            owner_region,
+            RegionAnswer::LandWhereAsked,
+            seen.clone(),
+            None,
+        )
+        .await;
         let mut built = Built::default();
         let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
             Knock::Heard(heard) => heard,
@@ -1713,11 +1720,18 @@ mod tests {
         let step = crate::first_hour::Step::find("teleport-map")
             .expect("the walk names a teleport-map step");
         let mut built = Built::default();
-        let heard =
-            match knock(&harness_with_neighbour(), &mut owner, &mut chat, step, &mut built).await {
-                Knock::Heard(heard) => heard,
-                _ => panic!("the map step ran no wait"),
-            };
+        let heard = match knock(
+            &harness_with_neighbour(),
+            &mut owner,
+            &mut chat,
+            step,
+            &mut built,
+        )
+        .await
+        {
+            Knock::Heard(heard) => heard,
+            _ => panic!("the map step ran no wait"),
+        };
         let (verdict, note) = super::super::resolve(&heard);
         assert!(
             !matches!(verdict, first_hour::Verdict::Pass),
