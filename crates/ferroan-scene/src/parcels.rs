@@ -69,7 +69,7 @@ pub use overlay::OverlayPacket;
 pub(crate) use owners::object_owners;
 pub use owners::{OwnerEntry, ParcelOwners, object_owner_reply};
 pub(crate) use properties::{
-    LivePrim, PosedRoot, TEXT_BYTES, forced_select_ids, prim_counts, select_over,
+    LivePrim, PosedRoot, TEXT_BYTES, forced_select_ids, format_single, prim_counts, select_over,
 };
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
