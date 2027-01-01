@@ -198,7 +198,7 @@ internal sealed class Recorder : IDisposable
     /// <para>
     /// The eight <c>llSetContentType</c> cases are the eight constants of
     /// <c>SlConst.cs</c> 48-55 and no more, because that call takes an integer and
-    /// its switch has no image arm (LSLSystemAPI.cs 15354-15380). HTML is recorded
+    /// its switch has no image arm (LSLSystemAPI.cs 15354-15374). HTML is recorded
     /// too and comes back <c>text/plain</c>: the pin serves text and html only to
     /// the object's own owner in the region, and the gate that checks it needs an
     /// owner present whose viewer sent the request (LSLSystemAPI.cs 15381-15390),
@@ -788,7 +788,7 @@ internal sealed class Recorder : IDisposable
     /// The pin builds part of every answer's headers from a single
     /// <c>Hashtable</c> — the eight <c>X-SecondLife-*</c> headers of the object
     /// and its region, the shard's <c>User-Agent</c>, and the TLS listener's
-    /// <c>Accept-CH</c> (UrlModule.cs 639-663) — and writes the block by
+    /// <c>Accept-CH</c> (UrlModule.cs 639-665) — and writes the block by
     /// enumerating it. A <c>Hashtable</c>'s enumeration order follows the bucket
     /// order, which follows <c>string.GetHashCode()</c>, and .NET seeds string
     /// hashing differently in every process: two recordings of the same pin on
@@ -842,7 +842,7 @@ internal sealed class Recorder : IDisposable
     /// <summary>
     /// Whether one header line came from the <c>Hashtable</c> the pin enumerates,
     /// and so whether its position in the answer is the pin's or the process's.
-    /// The names are the whole set UrlModule.cs 649-663 writes.
+    /// The names are the whole set UrlModule.cs 650-665 writes.
     /// </summary>
     private static bool FromHashtable(string headerLine)
     {
