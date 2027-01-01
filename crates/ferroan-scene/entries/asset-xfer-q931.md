@@ -20,10 +20,23 @@ that stores the assembled asset and the departure arm that ends an upload with
 its circuit — is not built, and the eight sites it needs are surveyed with their
 anchors in [docs/found/Q931.md](../../../docs/found/Q931.md) so the next lane
 does not re-walk them. On this branch a viewer saving an edited shirt still
-loses the edit, exactly as on `origin/main`. What the module has is the machine,
-the recording that witnesses it, and the outbound datagram: `AssetUploadComplete`
-is encoded in `crates/ferroan-client/src/entity_feed.rs` and routed on the
-`Asset` bucket by both of `crates/ferroan-client/src/circuit.rs`'s
+loses the edit, exactly as on `origin/main`. **Two rows carry the half that is
+missing**, split out of this one by the manager's ruling of 1 January 2027
+10:45. **Q984**, row P5.123, is the region's door for the upload: the (333) arm
+and its chunks, the frame module, the store worker, the (334) back and the
+departure arm, over the eight sites surveyed above. **Q985** is the
+transaction-bearing inventory create and update: the three operations the pin
+dispatches at `AssetXferUploader.cs` 257-267 — `CompleteCreateItem` (471),
+`CompleteItemUpdate` (417) and `CompleteTaskItemUpdate` (451), reached from
+`RequestCreateInventoryItem` (305) and `RequestUpdateInventoryItem` (341) and
+held until the upload is complete — and the completion's store, item write and
+transaction-bearing reply at 433-441. The ruling transfers the 1 January 06:09
+review's first two findings to those two rows and leaves its third and fourth,
+the refused chunk and the restored notice, here. Neither row is linked because
+neither one's entry file exists on this branch. What the module has is the
+machine, the recording that witnesses it, and the outbound datagram:
+`AssetUploadComplete` is encoded in `crates/ferroan-client/src/entity_feed.rs`
+and routed on the `Asset` bucket by both of `crates/ferroan-client/src/circuit.rs`'s
 `avatar_bucket` and `crates/ferroan-scene/src/avatars.rs`'s `PacketCategory::of`,
 which is where the pin writes it (`LLClientView.cs` 6044) and so a row no
 classifier had to record as a deviation.

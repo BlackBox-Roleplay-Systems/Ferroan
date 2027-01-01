@@ -14,6 +14,18 @@ the region holds no terrain upload and answers nothing when the id is not the
 one it holds (`XferUploadReply::Foreign`). So neither packet is followed and the
 transaction id is never named.
 
+**Two rows carry the missing half**, split out of this one by the manager's
+ruling of 1 January 2027 10:45: **Q984**, row P5.123, the region's door for the
+upload, and **Q985**, the transaction-bearing inventory create and update — the
+three operations the pin dispatches at `AssetXferUploader.cs` 257-267, reached
+from `RequestCreateInventoryItem` (305) and `RequestUpdateInventoryItem` (341),
+and the completion's store, item write and transaction-bearing reply at
+433-441. The ruling transfers the 1 January 06:09 review's first two findings to
+those two rows and leaves its third and fourth, the refused chunk and the
+restored notice, here, so neither absence named below is a finding against this
+branch. Neither row is linked because Q985 stacks on Q984's branch and neither
+exists on this one.
+
 What the branch does carry is witnessed, and witnessed against the pin and not
 against Ferroan's own reading of it. `fixtures/xfer-upload/asset-upload.json`
 records eight cases at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` through
@@ -46,6 +58,8 @@ passed, as [AGENTS.md](../../../../AGENTS.md) §7 requires:
   change to this item, are in [docs/found/Q931.md](../../../found/Q931.md).
 * **The eight sites the receiving half needs are surveyed and not built.** They
   are named with their anchors in the same file so the next lane starts from a
-  map and not from a re-walk. The brief's rule — a door counts only when it is
-  reached in the running region, and a door that only a unit test reaches is not
-  done — is why this branch hands in the machine and not a claimed part.
+  map and not from a re-walk, and the two rows that build them are Q984 for the
+  door and Q985 for the inventory save. The brief's rule — a door counts only
+  when it is reached in the running region, and a door that only a unit test
+  reaches is not done — is why this branch hands in the machine and not a
+  claimed part.
