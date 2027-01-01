@@ -29526,9 +29526,15 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
 /// Q771 (P5.29): dialogs 33 and 34, the viewer answering a notice it was sent, are
 /// the same handler's other two branches and ride the same switch. Each posts one
 /// [`SceneCall::GroupNoticeAttachment`], and this is the decode half of both doors:
-/// the region's tests in `ferroan-region` witness everything from
-/// `group_notice_attachment_post` onward and this witnesses the switch that produces
-/// that post.
+/// the region's tests in `ferroan-region` witness the arm from
+/// `GroupNoticeAttachment::on_instant_message` onward and this witnesses the switch
+/// that produces the post. What neither witnesses is the post itself —
+/// `group_notice_attachment_post`, its place from `region.group-notice-posts`, its
+/// marked parts answer and its bound's readout — which
+/// `group_notice_send::tests::the_attachment_post_spends_eight_places_and_reports_the_ninth`
+/// holds, and the dispatch arm in `circuit_dispatch.rs`, which
+/// `main.rs`'s `a_notice_attachment_a_viewer_accepts_is_given_in_the_named_folder`
+/// reaches over a real circuit.
 ///
 /// It has a helper of its own and not a second assertion in
 /// [`a_group_notice_dialog_posts_the_scene_call`], and the reason is worth recording
@@ -29546,6 +29552,18 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
 /// message, no name, no timestamp and no region id, and the packet below sets a
 /// session id and a region id that are neither the notice's nor the group's so that a
 /// post which took either would fail rather than pass.
+///
+/// **The agent assertion cannot tell the connection's id apart from a
+/// sender-supplied one, and no test at this door can.** A decoy in the block's
+/// `AgentData.AgentID` would be the right experiment and is not available:
+/// `valid_packet_ids` (`circuit.rs` 13285-13298) reads both ids out of the body and
+/// refuses the packet unless they are the circuit's, so a switch reading the block's
+/// field and one reading `expect.agent_id` are handed the same number and no packet
+/// reaches either. That rule is witnessed upstream, by
+/// `an_agent_animation_is_forwarded_block_by_block`, which asserts both directions of
+/// it — a matching pair passes and a mismatched one does not. What this test can
+/// honestly make is the weaker one: the post carries the recorded agent, and not the
+/// nil id and not the group the block addresses.
 #[tokio::test]
 async fn a_group_notice_accept_and_decline_post_the_scene_call() {
     let env = notice_pairs("", "env ");
@@ -29593,12 +29611,28 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
             packet.dialog, dialog,
             "case {name}: the dialog rides the post"
         );
+        let agent = value("agent").parse::<Uuid>().expect("the recorded agent");
+        assert_ne!(
+            agent,
+            Uuid::nil(),
+            "case {name}: a real agent, not the nil id"
+        );
+        assert_ne!(
+            agent,
+            value("to_group")
+                .parse::<Uuid>()
+                .expect("the recorded group"),
+            "case {name}: the agent and the group the block addresses are different"
+        );
         assert_eq!(
-            packet.from_agent,
-            value("agent").parse::<Uuid>().expect("the recorded agent"),
-            "case {name}: 354's `remoteClient.AgentId`, the id the circuit matched \
-             against this connection and which the block carries no field of its own \
-             to replace"
+            packet.from_agent, agent,
+            "case {name}: 354's `remoteClient.AgentId`. This does **not** separate the \
+             connection's id from a sender-supplied field — `valid_packet_ids` refuses \
+             a packet whose `AgentData` ids are not the circuit's, so a decoy would be \
+             dropped before the switch read it and the two would be handed the same \
+             number. The rule that does separate them is witnessed by \
+             `an_agent_animation_is_forwarded_block_by_block`; what this witnesses is \
+             that the switch took an id and took the recorded one."
         );
         assert_eq!(
             packet.notice,
