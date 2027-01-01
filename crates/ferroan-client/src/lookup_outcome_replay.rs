@@ -120,8 +120,7 @@ use uuid::Uuid;
 use super::{FakeIo, LANDMARK_ROUND, captured_config, handle_packet, peer, release_throttled};
 use crate::arrival::ArrivalConfig;
 use crate::circuit::{
-    CircuitExpect, LoginScene, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneReply,
-    State,
+    CircuitExpect, LoginScene, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneReply, State,
 };
 use crate::server_teleport::{
     HomeInfo, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
@@ -380,7 +379,11 @@ impl Case {
 
     /// Every packet the pin left behind, `sent` first and then `buffers`.
     fn expected(&self) -> Vec<Expected> {
-        self.sent.iter().chain(self.buffers.iter()).cloned().collect()
+        self.sent
+            .iter()
+            .chain(self.buffers.iter())
+            .cloned()
+            .collect()
     }
 
     /// Whether the pin's cross-region leg ran, which is the one row shape that
@@ -394,9 +397,7 @@ impl Case {
     /// Whether the circuit reached `teleport_scene`, which the recording
     /// witnesses by the local packet the landing produced.
     fn landed(&self) -> bool {
-        self.sent
-            .iter()
-            .any(|row| row.kind == Kind::Local)
+        self.sent.iter().any(|row| row.kind == Kind::Local)
     }
 
     /// The region identifier the pin's handler passes to `GetRegionByUUID`,
@@ -408,9 +409,11 @@ impl Case {
     fn asked_region(&self) -> Option<Uuid> {
         match self.door {
             Door::Map => self.region_id,
-            Door::Landmark if self.home() => {
-                self.answer.grid_user.found().map(|user| user.home_region_id)
-            }
+            Door::Landmark if self.home() => self
+                .answer
+                .grid_user
+                .found()
+                .map(|user| user.home_region_id),
             Door::Landmark => self
                 .answer
                 .body()
@@ -445,9 +448,7 @@ impl Case {
         match self.door {
             Door::Map => usize::from(!self.answer.region.threw()),
             Door::Landmark if self.home() => usize::from(
-                !self.in_transit()
-                    && !self.answer.grid_user.threw()
-                    && !self.answer.region.threw(),
+                !self.in_transit() && !self.answer.grid_user.threw() && !self.answer.region.threw(),
             ),
             Door::Landmark => {
                 if self.answer.asset.threw() {
@@ -457,11 +458,7 @@ impl Case {
                     .iter()
                     .any(|call| call.starts_with("IGridService.GetRegionByUUID"))
                 {
-                    if self.answer.region.threw() {
-                        1
-                    } else {
-                        2
-                    }
+                    if self.answer.region.threw() { 1 } else { 2 }
                 } else {
                     1
                 }
@@ -592,11 +589,13 @@ fn one_case(row: &Value, value: &Value) -> Case {
 /// The packet number of a door, as the recording spells it: the protocol's own
 /// message number, which [`MsgId`] carries and exposes no accessor for.
 fn door_packet(door: Door) -> u64 {
-    u64::from(low(match door {
-        Door::Landmark => TeleportLandmarkRequest::ID,
-        Door::Map => RegionHandleRequest::ID,
-    })
-    .expect("a door names a Low message"))
+    u64::from(
+        low(match door {
+            Door::Landmark => TeleportLandmarkRequest::ID,
+            Door::Map => RegionHandleRequest::ID,
+        })
+        .expect("a door names a Low message"),
+    )
 }
 
 /// The viewer pair the first door-65 row names.
@@ -625,7 +624,9 @@ fn setup_of(value: &Value) -> Setup {
         "the section's tile is its world location over 256"
     );
     assert_eq!(
-        section["mtu"].as_u64().expect("the recorded MTU is a number"),
+        section["mtu"]
+            .as_u64()
+            .expect("the recorded MTU is a number"),
         ferroan_protocol::packet::MTU as u64,
         "the section's MTU is the protocol's own"
     );
@@ -690,10 +691,8 @@ fn region_leg(value: &Value, throws: &Value) -> Leg<Row> {
     Leg::Found(Row {
         region_id: uuid_of(string(value, "regionId"), "regionId"),
         handle: handle_of(string(value, "regionHandleBits")),
-        world_x: u32::try_from(number(value, "regionLocX"))
-            .expect("a region location fits a u32"),
-        world_y: u32::try_from(number(value, "regionLocY"))
-            .expect("a region location fits a u32"),
+        world_x: u32::try_from(number(value, "regionLocX")).expect("a region location fits a u32"),
+        world_y: u32::try_from(number(value, "regionLocY")).expect("a region location fits a u32"),
         size_x: size(value, "regionSizeX"),
         size_y: size(value, "regionSizeY"),
     })
@@ -806,18 +805,12 @@ fn unhex(text: &str) -> Vec<u8> {
         "the recorded hex carries a half byte"
     );
     (0..text.len() / 2)
-        .map(|byte| {
-            u8::from_str_radix(&text[byte * 2..byte * 2 + 2], 16)
-                .expect("a hex byte pair")
-        })
+        .map(|byte| u8::from_str_radix(&text[byte * 2..byte * 2 + 2], 16).expect("a hex byte pair"))
         .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn string<'a>(value: &'a Value, field: &str) -> &'a str {
@@ -1054,10 +1047,7 @@ impl StubAssets {
         let entry = if second {
             format!(
                 "IAssetService.Get(\"{landmark_id}\", \"{uri}\", false)",
-                uri = self
-                    .uri
-                    .as_deref()
-                    .expect("the second leg carries a uri")
+                uri = self.uri.as_deref().expect("the second leg carries a uri")
             )
         } else {
             format!("IAssetService.Get(\"{landmark_id}\")")
@@ -1121,8 +1111,10 @@ struct StubGrid {
 
 impl StubGrid {
     fn asked(&self, region_id: Uuid) {
-        self.recorder
-            .note(format!("IGridService.GetRegionByUUID({}, {region_id})", self.scope));
+        self.recorder.note(format!(
+            "IGridService.GetRegionByUUID({}, {region_id})",
+            self.scope
+        ));
     }
 
     fn row(&self, asked: Uuid) -> Option<Row> {
@@ -1214,7 +1206,10 @@ impl HomeSource for StubHome {
                 "IGridService.GetRegionByUUID({}, {})",
                 self.scope, user.home_region_id
             ));
-            match self.region.answer(&self.threw, "GetRegionByUUID threw on the home leg") {
+            match self
+                .region
+                .answer(&self.threw, "GetRegionByUUID threw on the home leg")
+            {
                 Some(row) if row.region_id == user.home_region_id => HomeOutcome::Found(HomeInfo {
                     handle: row.handle,
                     position: user.position,
@@ -1272,7 +1267,9 @@ fn hop(
         running.fetch_add(1, Ordering::AcqRel);
         Box::pin(async move {
             if let Some((x, y)) = corner(request.region_handle, request.position) {
-                recorder.note(format!("IGridService.GetRegionByPosition({scope}, {x}, {y})"));
+                recorder.note(format!(
+                    "IGridService.GetRegionByPosition({scope}, {x}, {y})"
+                ));
             }
             // Both recorded cross-region rows reach the miss: the recording
             // carries this leg's arguments and not its answer, and the note
@@ -1372,12 +1369,12 @@ async fn idle(frames: usize) {
 
 /// The seat's next command. How many steps a read takes is not a fact the
 /// recording holds, so the queue is polled rather than counted, and the wait at
-/// the end is for the rows whose read never answers.
+/// the end is for the rows whose read never answers. Three ways to no command
+/// meet here and all three are the same `None`: the frame dropped the seat, the
+/// channel closed, or the read ran out of time.
 async fn seat_command(state: &mut State) -> Option<ServerTeleportCommand> {
     for _ in 0..SEAT_POLLS {
-        let Some(seat) = state.teleport_seat.as_mut() else {
-            return None;
-        };
+        let seat = state.teleport_seat.as_mut()?;
         match seat.rx.try_recv() {
             Ok(command) => return Some(command),
             Err(TryRecvError::Disconnected) => return None,
@@ -1386,10 +1383,9 @@ async fn seat_command(state: &mut State) -> Option<ServerTeleportCommand> {
         idle(1).await;
     }
     let seat = state.teleport_seat.as_mut()?;
-    match tokio::time::timeout(SEAT_WAIT, seat.rx.recv()).await {
-        Ok(command) => command,
-        Err(_) => None,
-    }
+    tokio::time::timeout(SEAT_WAIT, seat.rx.recv())
+        .await
+        .unwrap_or_default()
 }
 
 /// The frame's own `select` arm: receive on the seat's queue, serve, and back
@@ -1630,9 +1626,12 @@ fn compare(
         None => (-1, "Unknown"),
     };
     assert_eq!(
-        expected.category, category,
+        expected.category,
+        category,
         "{name}: the pin wrote {} on this {} and the circuit queued it on {}",
-        expected.category_name, held, expected.kind.name()
+        expected.category_name,
+        held,
+        expected.kind.name()
     );
     assert_eq!(
         expected.category_name, held,
@@ -1690,7 +1689,10 @@ fn fields(name: &str, case: &Case, expected: &Expected, bytes: &[u8]) {
                 floats(&expected.look_at_bits),
                 "{name}: the look at"
             );
-            assert_eq!(local.info.teleport_flags, expected.flags, "{name}: the flags");
+            assert_eq!(
+                local.info.teleport_flags, expected.flags,
+                "{name}: the flags"
+            );
             assert_eq!(
                 expected.flag_name.as_deref(),
                 flag_name(expected.flags).as_deref(),
@@ -1716,9 +1718,7 @@ fn fields(name: &str, case: &Case, expected: &Expected, bytes: &[u8]) {
             );
             assert_eq!(
                 failed.info.reason.as_slice(),
-                expected.reason_bytes
-                    .as_deref()
-                    .expect("a reason"),
+                expected.reason_bytes.as_deref().expect("a reason"),
                 "{name}: the reason bytes, the sentence and its terminator"
             );
             assert_eq!(
@@ -1729,9 +1729,7 @@ fn fields(name: &str, case: &Case, expected: &Expected, bytes: &[u8]) {
             assert!(failed.alert_info.is_empty(), "{name}: no alert block");
         }
         Kind::Reply => {
-            let reply = packet
-                .decode::<RegionIDAndHandleReply>()
-                .expect("a reply");
+            let reply = packet.decode::<RegionIDAndHandleReply>().expect("a reply");
             assert_eq!(
                 reply.reply_block.region_id,
                 expected.region_id.expect("a region"),
@@ -1767,7 +1765,10 @@ fn fields(name: &str, case: &Case, expected: &Expected, bytes: &[u8]) {
             assert_eq!(tile.agents, 0, "{name}: the agent count");
             assert!(tile.name.is_empty(), "{name}: the name is empty");
             assert_eq!(tile.map_image_id, Uuid::nil(), "{name}: the image id");
-            assert!(block.size.is_empty(), "{name}: the size block carries no count");
+            assert!(
+                block.size.is_empty(),
+                "{name}: the size block carries no count"
+            );
         }
     }
 }
@@ -1838,10 +1839,7 @@ async fn every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it() {
             drive
                 .datagrams
                 .iter()
-                .map(|bytes| format!(
-                    "{:?}",
-                    parse_packet(bytes).expect("a datagram parses").id
-                ))
+                .map(|bytes| format!("{:?}", parse_packet(bytes).expect("a datagram parses").id))
                 .collect::<Vec<_>>()
                 .join(", "),
             drive.pings,
@@ -1866,7 +1864,12 @@ async fn every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it() {
         assert_eq!(drive.calls, case.calls, "{}: the service calls", case.name);
 
         // The seat's traffic, and the reads it cost.
-        assert_eq!(drive.served, case.served(), "{}: the seat answered", case.name);
+        assert_eq!(
+            drive.served,
+            case.served(),
+            "{}: the seat answered",
+            case.name
+        );
         assert_eq!(
             drive.reads,
             (0, 0, 0, 0),
@@ -1962,11 +1965,18 @@ fn the_recording_holds_two_doors_and_four_services() {
     let setup = setup_of(&value);
     let cases = every_case(&value);
 
-    assert_eq!(setup.scope, Uuid::nil(), "the grid service is asked with the null scope");
+    assert_eq!(
+        setup.scope,
+        Uuid::nil(),
+        "the grid service is asked with the null scope"
+    );
     assert_eq!(setup.uri, "http://asset.example:9000/");
     assert_eq!(setup.circuit_code, 123);
     assert_eq!(setup.own_handle, handle_of("0003e8000003e800"));
-    assert_eq!(setup.region_id.to_string(), "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f");
+    assert_eq!(
+        setup.region_id.to_string(),
+        "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f"
+    );
     assert_eq!((setup.world_x, setup.world_y), (256000, 256000));
     assert_eq!((setup.size_x, setup.size_y), (256.0, 256.0));
 
@@ -1977,7 +1987,9 @@ fn the_recording_holds_two_doors_and_four_services() {
             Door::Landmark => TeleportLandmarkRequest::ID,
             Door::Map => RegionHandleRequest::ID,
         };
-        *doors.entry(low(packet).expect("a door names a Low message")).or_default() += 1;
+        *doors
+            .entry(low(packet).expect("a door names a Low message"))
+            .or_default() += 1;
     }
     assert_eq!(
         doors.values().copied().collect::<Vec<_>>(),
@@ -2007,7 +2019,10 @@ fn the_recording_holds_two_doors_and_four_services() {
         }
     }
     assert_eq!(pairs.len(), 2, "the door-65 rows carry two viewers");
-    assert_eq!(pairs[0], setup.viewer, "and the first is the one the section names");
+    assert_eq!(
+        pairs[0], setup.viewer,
+        "and the first is the one the section names"
+    );
     let absent = cases
         .iter()
         .filter(|case| case.presence == "absent")
