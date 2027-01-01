@@ -89,12 +89,33 @@ pub const LEGS: [&str; 2] = ["warm", "test"];
 /// `before` is read off the arrival report the region sent rather than off
 /// anything the script door did. The two regions settle a freshly arrived avatar
 /// at the same spawn point differently, and that difference is row P3.15k, which
-/// is open, so [`compare`] leaves this one field out of its verdict instead of
+/// is open, so [`compare`] leaves this field out of its verdict instead of
 /// reporting a finding this row does not own and staying red until that row lands.
 /// Nothing is hidden by it: `live compare` prints both sides' every leg, arrival
-/// leg included. Every later leg's `before` is the previous leg's own `after`,
-/// which the door did produce, and is judged like the rest.
+/// leg included.
+///
+/// The exclusion is not keyed on this index alone, and the index is not the rule.
+/// A later leg's `before` is the previous leg's own `after` **only when that leg
+/// sent a packet**; when it sent none the later leg was asked from wherever the
+/// avatar already stood, which is the arrival again, and [`compare`] leaves that
+/// figure out for the same reason and on the same authority. `from_arrival` is
+/// the test, and `script-teleport-refuse` -- where neither leg gets a packet --
+/// plus a `script-teleport-narrow` run whose warm leg is refused too both reach
+/// it.
 pub const ARRIVAL_LEG: usize = 0;
+
+/// Whether the leg at `index` was asked from the login arrival rather than from a
+/// figure the door produced: every leg before it sent no packet, so nothing moved
+/// the avatar between the arrival report and this ask.
+///
+/// [`ARRIVAL_LEG`] is always true, there being no leg before it. So is every leg
+/// after a leg that sent nothing, which is the shape a refusal records on both
+/// sides and the shape a narrowing records whenever its warm leg is refused too.
+/// Judging such a figure would report row P3.15k's spawn difference as a finding
+/// of this row.
+fn from_arrival(legs: &[Leg], index: usize) -> bool {
+    legs.iter().take(index).all(|leg| leg.after.is_none())
+}
 
 /// One leg of one server's recording: one ask, one answer, and the two positions
 /// and the packet the region made of it.
@@ -608,11 +629,13 @@ impl std::fmt::Display for Verdict {
 /// it has not ported that line, and a tolerance would have swallowed exactly the
 /// divergence this row exists to see.
 ///
-/// One field is left out of that exactness, and it is named: [`ARRIVAL_LEG`]'s
-/// `before`, which is the login arrival rather than anything the door did, and
-/// which belongs to row P3.15k. Every other field of every leg is compared, in
-/// both orders, and `the_arrival_is_left_out_and_everything_else_is_not` says so
-/// over a pair that parts in each of them.
+/// One kind of figure is left out of that exactness, and it is named: any leg's
+/// `before` that is the login arrival rather than anything the door did, which
+/// belongs to row P3.15k. That is [`ARRIVAL_LEG`]'s always, and a later leg's
+/// whenever every leg before it sent no packet (`from_arrival`), the shape a
+/// refusal records. Every other field of every leg is compared, in both orders,
+/// and `the_arrival_is_left_out_and_everything_else_is_not` says so over a pair
+/// that parts in each of them.
 pub fn compare(first: &Recording, second: &Recording) -> Verdict {
     if first.case != second.case {
         return Verdict::Uncomparable(format!(
@@ -647,9 +670,13 @@ pub fn compare(first: &Recording, second: &Recording) -> Verdict {
         let Some(two) = second.legs.get(index) else {
             continue;
         };
-        // The arrival leg's `before` is the one field left out, by [`ARRIVAL_LEG`],
-        // and the three below it for that leg are the figures the door produced.
-        if index != ARRIVAL_LEG && one.before != two.before {
+        // A leg's `before` is judged only when neither side's figure came off the
+        // door. When either side's is the arrival -- [`ARRIVAL_LEG`]'s always, and
+        // any later leg's whose predecessors all sent no packet -- the figure is
+        // row P3.15k's and not this row's, and the divergence that put the two
+        // origins apart is already reported in that leg's `packet` and `after`.
+        let arrival_figured = from_arrival(&first.legs, index) || from_arrival(&second.legs, index);
+        if !arrival_figured && one.before != two.before {
             differences.push(Difference {
                 leg: name,
                 field: "before",
@@ -895,6 +922,65 @@ mod tests {
                 name
             );
         }
+    }
+
+    /// A pair in which neither leg sent a packet -- the shape `script-teleport-refuse`
+    /// records, and the shape a narrowing records whenever its warm leg is refused
+    /// too -- leaves the test leg's `before` out as well, because it is the arrival
+    /// and not a figure the door produced. Keying the exclusion on the leg index
+    /// instead judged that figure and reported row P3.15k's spawn difference as a
+    /// finding of this row, on a pair whose two halves agree about the door.
+    #[test]
+    fn a_refusal_on_both_legs_leaves_the_test_legs_before_out_too() {
+        let refused = |side: &str| Recording {
+            case: "script-teleport-refuse".to_string(),
+            legs: vec![
+                leg("warm", None, Some(ANSWER_WARM)),
+                leg("test", None, Some(ANSWER_TEST)),
+            ],
+            ..recording(side, "script-teleport-refuse")
+        };
+        let csharp = refused("csharp");
+        assert_eq!(
+            kind(&compare(&refused("ferroan"), &csharp)),
+            "agree",
+            "two refusals of the same door agree"
+        );
+        assert_eq!(kind(&compare(&csharp, &refused("ferroan"))), "agree");
+
+        // The measured P3.15k difference between the two regions' spawn points,
+        // carried on both of the legs that were asked from it: left out, in either
+        // order, and the door's own fields still judged.
+        let mut spawned = refused("ferroan");
+        for index in 0..spawned.legs.len() {
+            spawned.legs[index].before = [128.0001, 128.0001, 26.059996];
+        }
+        let verdict = compare(&spawned, &csharp);
+        assert_eq!(
+            kind(&verdict),
+            "agree",
+            "the spawn figure is not this row's finding: {verdict:?}"
+        );
+
+        // The exclusion is not a waiver. One side's door moved the avatar on the
+        // warm leg and the other's did not: the two legs' `before` are then of
+        // different origins, the divergence is reported, and it is reported in
+        // `packet` and `after` -- the two fields that carry it -- and not as a
+        // spawn figure.
+        let mut moved = refused("ferroan");
+        moved.legs[0].after = Some([150.0, 128.0, 30.0]);
+        moved.legs[0].packet = true;
+        let Verdict::Differ(differences) = compare(&moved, &csharp) else {
+            panic!("a door that moved on one side and not the other must part");
+        };
+        assert_eq!(
+            differences
+                .iter()
+                .map(|one| (one.leg, one.field))
+                .collect::<Vec<_>>(),
+            vec![("warm", "after"), ("warm", "packet")],
+            "{differences:?}"
+        );
     }
 
     /// The variant a verdict is, for a comparison whose value carries figures.

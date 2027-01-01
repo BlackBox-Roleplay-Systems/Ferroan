@@ -114,11 +114,13 @@ fn run_compare(live: &Path, case: &str) -> Result<Report, String> {
     text.push('\n');
     text.push_str(&table(&ferroan));
     // Printed on an agreeing verdict too, so that `agree` is never read as `every
-    // field agrees`. One field is left out of the verdict and it is named here
-    // rather than left to be found in the comparison's source.
+    // field agrees`. The figures left out of the verdict are named here rather than
+    // left to be found in the comparison's source, and more than one is named
+    // because a refusal records the arrival on every leg it asked from.
     text.push_str(&format!(
-        "  the {} leg's before is the login arrival and not a figure the door produced, so the \
-         verdict does not turn on it and row P3.15k owns it; both sides recorded it above\n",
+        "  the {} leg's before is the login arrival and not a figure the door produced, and so \
+         is any later leg's before when the leg before it sent no packet; the verdict does not \
+         turn on those and row P3.15k owns them; both sides recorded them above\n",
         ferroan_bot::local_teleport::LEGS[ferroan_bot::local_teleport::ARRIVAL_LEG]
     ));
     Ok(Report { text, agreed })
@@ -509,12 +511,20 @@ mod tests {
                 .count();
             assert_eq!(asked, 2, "{name} is one line per side: {}", agreeing.text);
         }
-        // The one field the verdict leaves out is named on an agreeing verdict too,
-        // so that `agree` is never read as `every field agrees`.
+        // The figures the verdict leaves out are named on an agreeing verdict too,
+        // so that `agree` is never read as `every field agrees`, and the naming
+        // reaches a later leg asked from the arrival and not only the first.
         assert!(
             agreeing
                 .text
                 .contains("the warm leg's before is the login arrival"),
+            "{}",
+            agreeing.text
+        );
+        assert!(
+            agreeing
+                .text
+                .contains("any later leg's before when the leg before it sent no packet"),
             "{}",
             agreeing.text
         );
