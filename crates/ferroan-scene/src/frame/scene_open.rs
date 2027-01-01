@@ -460,25 +460,36 @@ impl TerrainFrame {
         // one value and not two answers to one question. The scene moves to the
         // frame thread below and D39 keeps it there, so the handle's copy is the
         // only way a test can read what this door decided.
-        let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
+        let selection = physics_selection::select(region_ini, &frame_physics.config);
+        let pose_owner = selection.owner;
         // Q909's fourth item: the per-step physics record, off unless the
         // region's own ini asks for it. The same door and the same `region_ini`
-        // gate as [`character::PoseOwner::resolve`] above, and for the same
+        // gate as [`physics_selection::select`] above, and for the same
         // reason: a rig that hands this door a config it built must not be able
         // to switch a region's readout on.
         let physics_step_log = character::step_log_from(region_ini, &frame_physics.config);
         // Q842c: the line is the decision's own name, so a region that logs it
         // is a region on Jolt characters and one on the stand-in logs nothing.
-        // The live harness reads it back as the Ferroan side of a
-        // `--physics jolt` run; `require_jolt_physics` beside it covers the C#
-        // region, whose module logs a line of its own.
-        if let Some(line) = pose_owner.startup_line() {
+        // Q924 left the bytes alone and narrowed when they are written: the line
+        // names the value `Jolt`, so a region that reached the characters on
+        // `ubODE` or `BulletSim` would log a claim about its own ini that is not
+        // what the ini says, and `select` hands the line out for `Jolt` alone.
+        // The live harness reads it back as the Ferroan side of a `--physics
+        // jolt` run; `require_jolt_physics` beside it covers the C# region,
+        // whose module logs a line of its own.
+        if let Some(line) = selection.line {
             tracing::info!("{line}");
         }
-        // Q830: the line the harness reads back. Here and not inside `resolve`,
-        // because `resolve` is also what every rig calls and a rig's frame must
+        // Q924: a value of the Ferroan-own key Ferroan will not guess at. The
+        // warning names the key and the one value it acts on, so a misspelling
+        // is loud at the start and not silent for a whole release.
+        if let Some(warning) = physics_selection::operator_warning(selection.operator) {
+            tracing::warn!("{warning}");
+        }
+        // Q830: the line the harness reads back. Here and not inside `select`,
+        // because `select` is also what every rig calls and a rig's frame must
         // not write a region's readout.
-        pose_owner.log_resolved(region_ini);
+        pose_owner.log_resolved(region_ini, selection.operator);
         // Q368's production dialog door: the seat registry the frame fills as
         // viewers attach and empties as they leave, and the door that writes
         // the family's four sends to the seated viewer's own feed. Every scene
@@ -598,6 +609,14 @@ impl TerrainFrame {
             off_region_send: None,
             experience_door: None,
             experience_batch: super::scene_estate_experiences::ExperienceBatch::default(),
+            experience_allowed: None,
+            // Q721's review FIX 1: the pin's `AddRegion` (70-71) returns before
+            // the parcel subscription at 75 when `[Experience] Enabled` is not
+            // the literal "true", so the frame starts unsubscribed and the
+            // region installs it through `set_experience_module`.
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
+            experience_denial_items: std::collections::HashSet::new(),
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),

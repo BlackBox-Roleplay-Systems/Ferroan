@@ -11294,6 +11294,12 @@ int ran_code(int event) {
     // `sensor` first because its ran code is the lower of the two.
     case Luau::LSLEvent::Sensor: return FERROAN_RAN_SENSOR;
     case Luau::LSLEvent::NoSensor: return FERROAN_RAN_NO_SENSOR;
+    // Q721: the denial the region posts to the scripts of the one item whose
+    // grant ended once an Experience grant may no longer stand
+    // (ExperienceModule.cs 710-716 at Pin10), through the same posted-event
+    // path as every other kind.
+    case Luau::LSLEvent::ExperiencePermissionsDenied:
+        return FERROAN_RAN_EXPERIENCE_DENIED;
     default: return 0;
     }
 }
@@ -12834,6 +12840,26 @@ struct HeadEvent {
     // carries no array. A scalar, so unlike the four pointer kinds it needs
     // no length and no presence test at the boundary.
     int32_t rtp_mask = 0;
+    // The `experience_permissions_denied` event's two arguments (Q721): the
+    // granter's key and the denial reason. The pin's `EndExperienceGrant`
+    // posts them as `new Object[] { agent.ToString(), reason }`
+    // (`ExperienceModule.cs` 712-715 at Pin10 `7dbaf74dd6`), the agent being
+    // the avatar whose grant ended and the reason 4 where it blocked the
+    // Experience or 17 where it entered a parcel that does not allow it (704),
+    // and the handler's own declaration is
+    // `experience_permissions_denied( key agent_id, integer reason )`
+    // (builtins.txt 1650 at SLua a02d459a, the pin's signature table the same
+    // two in the same order, SupportedEventList.cs 342-347's
+    // `{VarType.Key, VarType.Integer}`). The key crosses as the same 16 bytes
+    // the attach and object_rez heads ride — `Uuid::as_bytes()`, the order
+    // `parse_uuid_str` assembles, which is what the pin's `agent.ToString()`
+    // text parses back to — and the pusher pushes it the way the control
+    // head's agent rides. The event's detect array is the one the pin's
+    // three-argument `PostScriptEvent` overload builds with none, so the head
+    // carries no array. The entry refuses a head without the full 16 bytes, so
+    // the pusher reads them whole.
+    const uint8_t *xpd_agent = nullptr; // 16 bytes
+    int32_t xpd_reason = 0;
     // The target events' values (Q466): the boundary's FerroanTargetHead,
     // copied in when the kind is FERROAN_HEAD_TARGET_EVENT, which the entry
     // refuses without one. `has_target` says the copy is valid; the four
@@ -12954,6 +12980,26 @@ void push_control_args(lua_State *handler, void *ctx) {
     luaSL_pushuuidbytes(handler, head->ctrl_agent);
     luaSL_pushnativeinteger(handler, head->ctrl_held);
     luaSL_pushnativeinteger(handler, head->ctrl_change);
+}
+
+// The `experience_permissions_denied()` handler's two arguments (key granter,
+// integer reason — LSLBuiltins.h 94 and builtins.txt 1650 at the pinned slua:
+// `event experience_permissions_denied( key agent_id, integer reason )`),
+// pushed from the head the drive was handed (Q721). The pin's post builds the
+// same two (`ExperienceModule.cs` 712-715 at Pin10 `7dbaf74dd6`:
+// `new Object[] { agent.ToString(), reason }`), and the pin's own signature
+// table declares the handler in this order (SupportedEventList.cs 342-347's
+// `{VarType.Key, VarType.Integer}`). The granter crosses as the pin passes it,
+// the key's text, and the engine's string-to-key cast interns it — the
+// interned 16-byte push the control head's agent rides
+// (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247), the entry refusing a head whose
+// agent is not the full 16, so the push reads them whole — and the reason is
+// the engine's integer push. The event's detect array is the empty one the
+// pin's call builds, so nothing else crosses.
+void push_experience_denied_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->xpd_agent);
+    luaSL_pushnativeinteger(handler, head->xpd_reason);
 }
 
 // The `http_response()` handler's four arguments (key request id, integer
@@ -13864,6 +13910,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::lslEventBit(head.event);
                     kind_event = head.event;
                     break;
+                case FERROAN_HEAD_EXPERIENCE_DENIED:
+                    // The denial the frame posted to the scripts of the one
+                    // item whose grant ended once an Experience grant may no
+                    // longer stand (Q721): the mask bit is the engine's own
+                    // — `LSLEventBit::ExperiencePermissionsDenied`, the bit of
+                    // `LSLEvent::ExperiencePermissionsDenied` 38 in
+                    // `LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, which `lslEventBit`
+                    // holds for any index 1 to 64 — and the kind rides
+                    // `kind_event` for the reason the link message's case above
+                    // records. A state with no
+                    // `experience_permissions_denied` handler takes the drop
+                    // below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813); the pin posts
+                    // the event whatever the script declares, so a script that
+                    // never asked for an Experience is posted and drops it.
+                    bit = Luau::LSLEventBit::ExperiencePermissionsDenied;
+                    kind_event = Luau::LSLEvent::ExperiencePermissionsDenied;
+                    break;
                 default:
                     break;
                 }
@@ -14094,6 +14158,14 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // `TriggerOnAttach` (`AttachmentsModule.cs` 743 into
             // `PhloxEngine.cs` 1315-1323 at Pin10).
             result = script->callEventHandler(event, push_attach_args, &head);
+        } else if (event == Luau::LSLEvent::ExperiencePermissionsDenied) {
+            // The granter's key and the reason (Q721): the two arguments the
+            // head carries, posted by the frame to the scripts of the one item
+            // whose grant ended once an Experience grant may no longer stand,
+            // the pin's `EndExperienceGrant` reaching that item through every
+            // script module it holds (`ExperienceModule.cs` 710-716 at Pin10
+            // `7dbaf74dd6`).
+            result = script->callEventHandler(event, push_experience_denied_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -16690,6 +16762,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_oz_key,
                                                 const uint8_t *head_attach_key,
                                                 int32_t head_rtp_mask,
+                                                const uint8_t *head_xpd_agent,
+                                                int32_t head_xpd_reason,
                                                 const FerroanTargetHead *head_target,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
@@ -16807,6 +16881,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.oz_key = head_oz_key;
     head.attach_key = head_attach_key;
     head.rtp_mask = head_rtp_mask;
+    head.xpd_agent = head_xpd_agent;
+    head.xpd_reason = head_xpd_reason;
     // The target head's values (Q466) are copied in whole, the struct being
     // the boundary's own fixed size with no length and no pointer inside it:
     // the caller owns the struct it pointed at for the duration of this call
@@ -16826,7 +16902,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_HTTP_REQUEST && head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
-        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR) {
+        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR &&
+        head_kind != FERROAN_HEAD_EXPERIENCE_DENIED) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -16973,6 +17050,19 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // here before anything runs.
     if (head_kind == FERROAN_HEAD_ATTACH && head_attach_key == nullptr) {
         write_cstr(err, err_cap, "posted attach event is not valid");
+        return 1;
+    }
+    // An experience-permissions-denied head's granter is the fixed 16 bytes the
+    // pusher reads whole (Q721), as an attach head's key is: a null pointer is
+    // the only invalid shape, the length being the type and not a parameter.
+    // The reason needs no check — it is one of the pin's own two integers
+    // (ExperienceModule.cs 704 at Pin10) and the frame writes one of them, so
+    // there is no length and no range for a caller fault to hide in. The Rust
+    // side borrows the bytes out of the session's posted queue
+    // (`SessionPost::ExperiencePermissionsDenied`), so the null is a caller
+    // fault and is refused here before anything runs.
+    if (head_kind == FERROAN_HEAD_EXPERIENCE_DENIED && head_xpd_agent == nullptr) {
+        write_cstr(err, err_cap, "posted experience_permissions_denied event is not valid");
         return 1;
     }
     *lane_parked = 0;
