@@ -30467,7 +30467,11 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
 /// takes one into `giver` and 572 overwrites it before anything reads it — and no
 /// message, no name, no timestamp and no region id, and the packet below sets a
 /// session id and a region id that are neither the notice's nor the group's so that a
-/// post which took either would fail rather than pass.
+/// post which took either would fail rather than pass. The bucket is the one of the
+/// four the recorded cases cannot push past the cut — 15b's is exactly sixteen bytes
+/// and 15c carries none — so
+/// [`a_group_notice_binary_bucket_of_twenty_bytes_is_cut_and_of_fifteen_reads_no_folder`]
+/// takes 551's threshold from both sides.
 ///
 /// **The agent assertion cannot tell the connection's id apart from a
 /// sender-supplied one, and no test at this door can.** A decoy in the block's
@@ -30591,12 +30595,105 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
     }
 }
 
+/// 551-552's threshold from both sides, and the reason this is a test of its own and
+/// not a third assertion in the one above is a property of the two recorded cases
+/// rather than of the cut: 15b's bucket **is** the sixteen bytes the folder occupies
+/// and 15c carries no block at all, so
+/// [`a_group_notice_accept_and_decline_post_the_scene_call`] witnesses
+/// `first_sixteen` at exactly sixteen and at zero and at nothing between or above. A
+/// cut that read the wrong sixteen bytes, that refused a block longer than sixteen,
+/// or that took a fifteen-byte block as a folder would leave that test green.
+///
+/// The twenty-byte leg's answer is 15b's own recorded folder and not a second
+/// constant, so what it witnesses is that the cut stops at sixteen and not that it
+/// stops at some other sixteen; the short leg drops the last byte of those sixteen.
+/// 551 is `im.binaryBucket != null && im.binaryBucket.Length >= 16` over 548's
+/// `UUID.Zero`, and 589-612's decline arm reads no part of the block, so the accept
+/// dialog's two legs are the whole of it.
+#[tokio::test]
+async fn a_group_notice_binary_bucket_of_twenty_bytes_is_cut_and_of_fifteen_reads_no_folder() {
+    let pair = notice_pairs("15b", "in ");
+    let value = |key: &str| notice_value(&pair, key);
+    let dialog = value("dialog")
+        .parse::<u8>()
+        .expect("the case's own dialog parses");
+    let recorded = notice_bytes(value("bucket"));
+    assert_eq!(
+        recorded.len(),
+        value("bucket_length")
+            .parse::<usize>()
+            .expect("the recorded length"),
+        "15b records the bucket it names"
+    );
+    assert_eq!(
+        recorded.len(),
+        16,
+        "and it is exactly sixteen, which is the whole of why this leg exists"
+    );
+
+    let mut expected = [0u8; 16];
+    expected.copy_from_slice(&recorded);
+    let mut longer = recorded.clone();
+    longer.extend_from_slice(&[0x41, 0x42, 0x43, 0x44]);
+    assert_eq!(
+        attachment_post("15b", dialog, Some(longer)).await.bucket,
+        Some(expected),
+        "twenty bytes on the block and 551-552 still read the first sixteen"
+    );
+
+    assert_eq!(
+        attachment_post("15b", dialog, Some(recorded[..15].to_vec()))
+            .await
+            .bucket,
+        None,
+        "one byte under the threshold and 548's `UUID.Zero` stands"
+    );
+}
+
+/// The attachment post one dialog made over a block carrying `bucket` whole, which
+/// is [`notice_call_with_bucket`] with the post taken out of the answer.
+async fn attachment_post(
+    name: &str,
+    dialog: u8,
+    bucket: Option<Vec<u8>>,
+) -> crate::GroupNoticeAttachmentPacket {
+    match notice_call_with_bucket(name, dialog, bucket).await {
+        Some(SceneCall::GroupNoticeAttachment(packet)) => packet,
+        other => panic!("case {name}: the block posted {other:?}, not the attachment's"),
+    }
+}
+
 /// One dialog over the packet case `name` recorded, with **every** scene call the
 /// switch made out of it.
 ///
 /// [`notice_post`] is the same shape for dialog 32's post alone; see the test above
 /// for why a second variant needed a second helper rather than a second assertion.
 async fn notice_call(name: &str, dialog: u8) -> Option<SceneCall> {
+    notice_call_with_bucket(name, dialog, recorded_bucket(name)).await
+}
+
+/// The block's `binaryBucket` exactly as the case recorded it, which is the only
+/// bucket [`notice_call`] can put on the wire: 15b records sixteen bytes and 15c
+/// records none.
+fn recorded_bucket(name: &str) -> Option<Vec<u8>> {
+    notice_pairs(name, "in ")
+        .iter()
+        .find(|(key, _)| key == "bucket")
+        .map(|(_, text)| notice_bytes(text))
+}
+
+/// [`notice_call`] with the block's bucket supplied whole, and a second entry point
+/// rather than a further assertion in the test because the recorded cases leave
+/// nothing above the cut to cut: 15b's bucket **is** the sixteen bytes 551-552
+/// reads and 15c carries no block at all, so `first_sixteen`'s `bucket.len() < 16`
+/// guard is witnessed only at zero and only at exactly sixteen. `None` is 15c's
+/// empty block and `Some` is whatever length the leg asks for, which is what puts
+/// the threshold's two sides within reach of one door.
+async fn notice_call_with_bucket(
+    name: &str,
+    dialog: u8,
+    bucket: Option<Vec<u8>>,
+) -> Option<SceneCall> {
     let pair = notice_pairs(name, "in ");
     let value = |key: &str| notice_value(&pair, key);
     let expect = identity(value("agent").parse().expect("the recorded agent"));
@@ -30639,12 +30736,8 @@ async fn notice_call(name: &str, dialog: u8) -> Option<SceneCall> {
     packet.message_block.message = b"No message is read\0".to_vec();
     packet.message_block.from_group = true;
     packet.message_block.offline = 1;
-    if let Some(text) = pair
-        .iter()
-        .find(|(key, _)| key == "bucket")
-        .map(|(_, text)| text.as_str())
-    {
-        packet.message_block.binary_bucket = notice_bytes(text);
+    if let Some(bytes) = bucket {
+        packet.message_block.binary_bucket = bytes;
     }
 
     handle_packet(&mut state, &io, &expect, &wire(&packet, 7, &[])).await;
