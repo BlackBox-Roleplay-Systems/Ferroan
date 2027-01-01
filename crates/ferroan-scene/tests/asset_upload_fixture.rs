@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The asset-upload recording replayed (Q931, P5.120).
+//! The asset-upload recording replayed (Q931, P5.121).
 //!
 //! `fixtures/xfer-upload/asset-upload.json` is recorded from the pinned
 //! `AssetTransactionModule`, `AgentAssetTransactions` and `AssetXferUploader`
