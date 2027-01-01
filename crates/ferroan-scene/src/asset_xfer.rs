@@ -266,7 +266,10 @@ pub enum PacketReply {
     Confirm {
         /// The `ConfirmXferPacket` to send.
         confirm: ferroan_protocol::msgs::ConfirmXferPacket,
-        /// `SendCompleteMessage`'s payload, when the transfer is over.
+        /// `SendCompleteMessage`'s payload, when the transfer is over. Taking
+        /// it has already moved the uploader to [`UploadState::Complete`], as
+        /// 254 does before the choice at 260-273; the caller owes the choice
+        /// itself, the `Store` at 271 and the send at 276-287.
         taken: Option<UploadedAsset>,
     },
     /// 169 with the ceiling reached: the confirm still goes out, because the
@@ -614,11 +617,20 @@ impl AssetXferUploader {
             );
             return PacketReply::Refused { confirm, refusal };
         }
-        // 171-175: the last-packet bit is the viewer's, high bit and all.
-        PacketReply::Confirm {
-            confirm,
-            taken: (packet_id & LAST_PACKET != 0).then(|| self.complete_asset()),
-        }
+        // 171-175: the last-packet bit is the viewer's, high bit and all, and
+        // what it calls is `SendCompleteMessage` — which at 254 moves the state
+        // to `Complete` *before* the four-way choice at 260-273 and the send at
+        // 276-287. The state therefore moves here and not in the caller: a
+        // caller that only took the payload would leave `m_uploadState` at
+        // `Uploading`, and a `RequestUpdateInventoryItem` arriving after the
+        // transfer ended would then read 361's test as false and run 367-375's
+        // store-now branch instead of 361-364's completion.
+        // [Q931](../../../docs/found/Q931.md) records the recording that says
+        // so: `fixtures/xfer-upload/asset-upload.json` reads `Complete` in
+        // `state.uploader.upload_state` on every step whose reply is
+        // `completed`, with no step between the packet and the state.
+        let taken = (packet_id & LAST_PACKET != 0).then(|| self.send_complete_message());
+        PacketReply::Confirm { confirm, taken }
     }
 
     /// `SetOldData` (655-658), called by `AgentAssetsTransactions` 200-202 with
@@ -1049,6 +1061,7 @@ mod tests {
     const TRANSACTION: Uuid = uuid::uuid!("99999999-9999-9999-9999-999999999999");
     const TEXTURE: Uuid = uuid::uuid!("abcdefab-cdef-abcd-efab-cdefabcdefab");
     const OTHER: Uuid = uuid::uuid!("01234567-89ab-cdef-0123-456789abcdef");
+    const ITEM: Uuid = uuid::uuid!("0d1b2b3c-4d5e-6f70-8192-a3b4c5d6e7f8");
 
     /// One agent, one transaction, an upload begun with no inline bytes — the
     /// shape `StartUpload` 227-233 leaves when the viewer means to stream — and
@@ -1124,6 +1137,54 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// 254 runs inside `SendCompleteMessage` and **before** the four-way choice
+    /// at 260-273, so taking the asset hands the uploader over as `Complete` and
+    /// a `RequestUpdateInventoryItem` that arrives afterwards reads 361's test as
+    /// true and returns `CompleteItemUpdate` at 363 instead of running 367-375's
+    /// store-now branch. Both halves matter: the state is the pin's, and the
+    /// branch it decides is the difference between a wearable repointed when the
+    /// transfer ended and one repointed before a byte of it arrived.
+    /// [Q931](../../../docs/found/Q931.md) and
+    /// `fixtures/xfer-upload/asset-upload.json`'s `upload_state` read the same
+    /// fact from the recording.
+    #[test]
+    fn a_last_packet_moves_the_state_and_decides_the_next_update() {
+        let (mut uploads, _, xfer_id) = begun();
+        feed(&mut uploads, xfer_id, 0, &[0xde, 0xad, 0xbe, 0xef, 1]);
+        assert!(
+            matches!(
+                feed(&mut uploads, xfer_id, 1 | LAST_PACKET, &[2]),
+                PacketReply::Confirm {
+                    taken: Some(_),
+                    ..
+                }
+            ),
+            "171-175"
+        );
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().state(),
+            UploadState::Complete,
+            "254"
+        );
+        // 361-364: the transfer is over, so the caller does the whole of
+        // `CompleteItemUpdate` now and nothing is held.
+        let held = uploads
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .request_update_item(HeldItem {
+                id: ITEM,
+                name: "Shirt".to_owned(),
+                description: "an edited shirt".to_owned(),
+                asset_type: asset_types::CLOTHING,
+                asset_id: OTHER,
+            });
+        assert_eq!(held, Held::Complete);
+        assert!(
+            uploads.get(TRANSACTION).unwrap().held_item().is_some(),
+            "382-383 still holds it for the worker"
+        );
     }
 
     /// 148-166, and its missing inner `else`: with the buffer at zero bytes the
