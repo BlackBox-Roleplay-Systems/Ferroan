@@ -199,6 +199,18 @@ impl Session {
         &self.caps
     }
 
+    /// Plant the capability map a login would have fetched.
+    ///
+    /// Test-only and crate-private on purpose. The one road that fills this map in
+    /// a running bot is the seed fetch inside the arrival wait, so a test that
+    /// wants a single capability to post to would otherwise have to run a grid
+    /// login to get it. Nothing outside `cfg(test)` can call this, so no shipped
+    /// binary has a second way in.
+    #[cfg(test)]
+    pub(crate) fn plant_caps(&mut self, caps: HashMap<String, String>) {
+        self.caps = caps;
+    }
+
     pub fn region_id(&self) -> Option<Uuid> {
         self.region_id
     }
