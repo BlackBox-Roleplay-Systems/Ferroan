@@ -13013,6 +13013,823 @@
       }
     }
   ],
+  "categories": [
+    {
+      "input": {
+        "name": "a-category-the-viewer-creates",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 200,
+        "reason": "OK",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 247",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e2\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "bodyLength": 247,
+        "calls": [
+          "addFolder",
+          "getFolder:00000000-0000-4000-8000-0000000000e1"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "A New Category",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-of-type-zero",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 0,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 200,
+        "reason": "OK",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 247",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e2\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "bodyLength": 247,
+        "calls": [
+          "addFolder",
+          "getFolder:00000000-0000-4000-8000-0000000000e1"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "A New Category",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 0,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-name-over-the-cut-is-cut",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 200,
+        "reason": "OK",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 247",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e1\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003Ethe stored folder\u003C/string\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000e2\u003C/uuid\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E15\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "bodyLength": 247,
+        "calls": [
+          "addFolder",
+          "getFolder:00000000-0000-4000-8000-0000000000e1"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-the-add-is-refused",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": true,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [
+          "addFolder"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "A New Category",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-the-add-throws",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": true,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [
+          "addFolder"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "A New Category",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-the-read-back-is-missing",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": true,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [
+          "addFolder",
+          "getFolder:00000000-0000-4000-8000-0000000000e1"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "A New Category",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-the-read-back-throws",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": true,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [
+          "addFolder",
+          "getFolder:00000000-0000-4000-8000-0000000000e1"
+        ],
+        "threw": false,
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8000-0000000000e1",
+            "name": "A New Category",
+            "owner": "00000000-0000-4000-8000-0000000000e0",
+            "type": 6,
+            "parent": "00000000-0000-4000-8000-0000000000e2",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-no-presence",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": false,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 503,
+        "reason": "ServiceUnavailable",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Retry-After: 60",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-a-deleted-presence",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": true,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 503,
+        "reason": "ServiceUnavailable",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Retry-After: 60",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-no-inventory-service",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": true,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 500,
+        "reason": "InternalServerError",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-over-get",
+        "body": "",
+        "method": "GET",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 404,
+        "reason": "NotFound",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-body-that-is-not-llsd",
+        "body": "not llsd at all",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "not llsd at all",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-body-that-is-an-array",
+        "body": "\u003Cllsd\u003E\u003Carray\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/array\u003E\u003C/llsd\u003E",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Carray\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/array\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-a-zero-folder-id",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-0000-0000-000000000000",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-an-empty-name",
+        "body": "",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003E\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-no-type",
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    },
+    {
+      "input": {
+        "name": "a-category-with-a-non-integer-type",
+        "body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cstring\u003E6\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "method": "POST",
+        "agent": "00000000-0000-4000-8000-0000000000E0",
+        "folderId": "00000000-0000-4000-8000-0000000000E1",
+        "parentId": "00000000-0000-4000-8000-0000000000E2",
+        "label": "A New Category",
+        "type": 6,
+        "present": true,
+        "deleted": false,
+        "noInventoryService": false,
+        "rowMissing": false,
+        "writeRefused": false,
+        "writeThrows": false,
+        "readThrows": false,
+        "readName": "the stored folder",
+        "readType": 15,
+        "readParentId": "00000000-0000-4000-8000-0000000000E2"
+      },
+      "expected": {
+        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cstring\u003E6\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "path": "\u00ABpath\u00BB",
+        "pathIsDrawn": true,
+        "pathVersion": 4,
+        "version": "HTTP/1.1",
+        "status": 400,
+        "reason": "BadRequest",
+        "headers": [
+          "Date: \u00ABdate\u00BB",
+          "Content-Length: 0",
+          "Content-Type: text/html;charset=UTF-8",
+          "Connection: close",
+          "Server: OSWebServer"
+        ],
+        "body": "",
+        "bodyLength": 0,
+        "calls": [],
+        "threw": false,
+        "folders": []
+      }
+    }
+  ],
   "inventorySubscriptions": [
     "OnCopyInventoryItem",
     "OnCreateNewInventoryFolder",

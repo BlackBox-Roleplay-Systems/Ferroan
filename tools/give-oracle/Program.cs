@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -11,6 +12,7 @@ using System.Text.RegularExpressions;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.ClientStack.LindenCaps;
 using OpenSim.Region.CoreModules.Avatar.Inventory.Transfer;
 using OpenSim.Region.CoreModules.Framework.InventoryAccess;
@@ -19,7 +21,11 @@ using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Connectors;
 using OpenSim.Services.Interfaces;
+using Caps = OpenSim.Framework.Capabilities.Caps;
 using Mask = OpenSim.Framework.PermissionMask;
+// `System.Globalization` comes in with `CategorySend`'s strict integer parses, and it
+// carries a `RegionInfo` of its own, which is the scene's and not the culture's.
+using RegionInfo = OpenSim.Framework.RegionInfo;
 
 namespace Ferroan.GiveOracle;
 
@@ -895,6 +901,31 @@ static class Program
     const string CreateReplacedAssetId = "00000000-0000-4000-8000-0000000000D4";
     const string CreateEnvironmentAssetId = "00000000-0000-4000-8000-0000000000D5";
     const string CreateTransactionId = "00000000-0000-4000-8000-0000000000D6";
+
+    // Q948 review FIX 1's ids, in the next free run after the create block's
+    // `D0`-`D6`, and constants for the reason recorded at `CreateFolderId`.
+    // `CategoryCap` is the name the bunch registers at 293 and the one the replay
+    // reads out of the registry at `Caps.CapsHandlers`.
+    const string CategoryCap = "CreateInventoryCategory";
+    const string CategoryAgent = "00000000-0000-4000-8000-0000000000E0";
+    const string CategoryFolderId = "00000000-0000-4000-8000-0000000000E1";
+    const string CategoryParentId = "00000000-0000-4000-8000-0000000000E2";
+
+    /// <summary>
+    /// Q948 review FIX 1: the two documents 1225-1250 refuses for a reason its own
+    /// four terms cannot spell — a map with no <c>type</c> key at all, and one whose
+    /// <c>type</c> is a string and not an integer. Every other body in the block is
+    /// either <see cref="CategoryBody"/> or a document with a shape of its own, and
+    /// these two are the shapes left.
+    /// </summary>
+    const string CategoryBodyNoType =
+        "<llsd><map><key>folder_id</key><uuid>" + CategoryFolderId + "</uuid><key>parent_id</key>"
+        + "<uuid>" + CategoryParentId + "</uuid><key>name</key><string>A New Category</string></map></llsd>";
+
+    const string CategoryBodyStringType =
+        "<llsd><map><key>folder_id</key><uuid>" + CategoryFolderId + "</uuid><key>parent_id</key>"
+        + "<uuid>" + CategoryParentId + "</uuid><key>name</key><string>A New Category</string>"
+        + "<key>type</key><string>6</string></map></llsd>";
 
     /// <summary>
     /// The creation date a create case carries when it is not testing the decoder's
@@ -1806,6 +1837,11 @@ static class Program
         WebUtil.SetupHTTPClients(false, false, null, 16);
         var createRows = Creates.Select(input => new { input, expected = ObserveCreate(input) }).ToArray();
         var folderRows = Folders.Select(input => new { input, expected = ObserveFolder(input) }).ToArray();
+        // Q948 review FIX 1: the category capability, which is the one block here
+        // that hosts a `Caps` and a listener rather than invoking a scene method,
+        // and so the one that opens and closes a socket per case. It runs last for
+        // that reason and not for its position in the serialised object.
+        var categoryRows = Categories.Select(input => new { input, expected = ObserveCategory(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -1864,6 +1900,14 @@ static class Program
                     // order they were written, and `purged` says whether the purge's
                     // pool thread landed at all.
                     folders = folderRows,
+                    // Q948 review FIX 1: the category capability, one case per road
+                    // the pinned handler has. `posted` is the request's own bytes,
+                    // `path` the cap path the bunch registered it under and
+                    // `pathIsDrawn`/`pathVersion` what was drawn for it, `status`,
+                    // `reason`, `headers` and `body` what went back over the wire,
+                    // `calls` the two service reads in the order the handler made
+                    // them and `folders` the row it handed to the add.
+                    categories = categoryRows,
                     // Q854: the inventory events the pinned scene subscribes a
                     // client's, which is what tells the move packet's live
                     // handler from the flags packet's dead one.
@@ -1903,7 +1947,8 @@ static class Program
         Console.WriteLine(
             $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves + {removeRows.Length} removals"
             + $" + {updateRows.Length} updates + {copyRows.Length} copies + {linkRows.Length} links"
-            + $" + {createRows.Length} creates + {folderRows.Length} folders {args[0]} passed");
+            + $" + {createRows.Length} creates + {folderRows.Length} folders"
+            + $" + {categoryRows.Length} categories {args[0]} passed");
         return 0;
     }
 
@@ -3804,6 +3849,593 @@ static class Program
         parent = folder.ParentID.ToString(),
         version = (int)folder.Version,
     };
+
+    // -----------------------------------------------------------------------
+    // Q948 review FIX 1: the CreateInventoryCategory capability
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Q948 review FIX 1: the request document <see cref="CategoryBody"/> builds
+    /// from the four terms 1231-1250 reads, spelled as
+    /// <c>crates/ferroan-region/src/inventory_category_caps.rs</c>'s own
+    /// <c>body_str</c> spells it so the two agree where they overlap. The name is
+    /// not escaped, because no case in the block names a folder with an XML
+    /// special in it and a case that did would carry its document in
+    /// <see cref="CategoryCase.Body"/>.
+    /// </summary>
+    static string CategoryBody(string folder, string parent, string name, short type) =>
+        $"<llsd><map><key>folder_id</key><uuid>{folder}</uuid><key>parent_id</key>"
+        + $"<uuid>{parent}</uuid><key>name</key><string>{name}</string><key>type</key>"
+        + $"<integer>{type}</integer></map></llsd>";
+
+    /// <summary>
+    /// Q948 review FIX 1: one <c>CreateInventoryCategory</c> request, the one HTTP
+    /// door a viewer has for making an inventory folder
+    /// (<c>Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs</c>
+    /// 1190-1278).
+    ///
+    /// <paramref name="Body"/> is the request's own document and is posted verbatim;
+    /// empty, <see cref="CategoryBody"/> builds one from the four terms. The four
+    /// cases whose body is a shape the four terms cannot spell carry their own
+    /// document.
+    ///
+    /// <paramref name="Present"/> and <paramref name="Deleted"/> are 1203's two
+    /// halves and <paramref name="NoInventoryService"/> is 1197's. The rest are the
+    /// service's answers, and <paramref name="ReadName"/> /
+    /// <paramref name="ReadType"/> / <paramref name="ReadParentId"/> are what 1257's
+    /// double check reads back — the last two differing from the request's on
+    /// purpose, so a reply built over the row 1252 constructed rather than over the
+    /// row the service answered fails.
+    ///
+    /// There is no alert and no create update in this block, and the dialog module
+    /// is therefore not seeded: 1190 takes an <c>IOSHttpRequest</c> and an
+    /// <c>IOSHttpResponse</c> and no client, so the handler sends the viewer nothing
+    /// on any road. That is the one thing this capability and the folder block
+    /// share with the create block and not by accident — the create's reply is
+    /// 1777's and the folder block's alert is 1781's.
+    /// </summary>
+    record CategoryCase(
+        string Name,
+        string Body = "",
+        string Method = "POST",
+        string Agent = CategoryAgent,
+        string FolderId = CategoryFolderId,
+        string ParentId = CategoryParentId,
+        string Label = "A New Category",
+        short Type = (short)FolderType.Object,
+        bool Present = true,
+        bool Deleted = false,
+        bool NoInventoryService = false,
+        bool RowMissing = false,
+        bool WriteRefused = false,
+        bool WriteThrows = false,
+        bool ReadThrows = false,
+        string ReadName = "the stored folder",
+        short ReadType = (short)FolderType.Snapshot,
+        string ReadParentId = CategoryParentId);
+
+    static readonly CategoryCase[] Categories =
+    [
+        // 1252-1268: the plain road. The add is answered true, 1257's double check
+        // reads a row back whose name, type and parent all differ from the ones the
+        // body carried, and the reply is built over the row that was read.
+        new("a-category-the-viewer-creates"),
+        // 1252's `(short)folderType` over a zero. `FolderType` declares no member
+        // spelled zero — its lowest is `Texture = 0` — so a viewer sending 0 sends a
+        // defined type and the handler stores it without comment, and 1264's reply
+        // writes it under the builder family's zero spelling.
+        new("a-category-of-type-zero", Type: 0),
+        // 1245-1246's cut. Eighty units, cut to 63 before the service is asked, so
+        // the row 1253 hands over carries the cut and the reply carries what the
+        // read answered. ASCII and not astral on purpose: 63 units of an astral
+        // character split its pair, which the pin writes as U+FFFD through
+        // `Util.UTF8NBGetbytes` and Ferroan's cut does not, and that divergence is
+        // `docs/found/Q911.md`'s and the unit test in
+        // `inventory_category_caps.rs`, not a case this fixture can settle.
+        new("a-category-name-over-the-cut-is-cut", Label: new string('a', 80)),
+        // 1253-1255: the service refuses the add, 1254 breaks, and the request ends
+        // at the one 400 with no read behind it.
+        new("a-category-the-add-is-refused", WriteRefused: true),
+        // The same stopping point reached by a throw instead of a false.
+        // `AddFolder` (344-358) catches nothing, so the throw escapes 1253 into
+        // 1274's empty `catch` and the answer is the same 400 and not a 500 — which
+        // is the whole of what separates this case from the one above, and from a
+        // failure the cap layer would report instead of the handler.
+        new("a-category-the-add-throws", WriteThrows: true),
+        // 1257-1259: the add is answered and the double check reads nothing back,
+        // which 1258 breaks on. Two calls and the same 400.
+        new("a-category-the-read-back-is-missing", RowMissing: true),
+        // The same read reached by a throw, which 1274 swallows the same way. The
+        // real connector (630-648) catches everything and answers null, so this is
+        // the handler's `catch` and not the connector's; both land on the 400, and
+        // recording both is what says the 400 is the handler's and not the
+        // connector's.
+        new("a-category-the-read-back-throws", ReadThrows: true),
+        // 1203-1208: the scene holds no presence for the agent. The 503 carries
+        // `Retry-After: 60`, which is the header `CapAnswer` carries no field for
+        // and the one Q951 owns on the product side.
+        new("a-category-with-no-presence", Present: false),
+        // 1204's second half: a presence the scene holds and has marked deleted.
+        new("a-category-with-a-deleted-presence", Deleted: true),
+        // 1197-1201: a region that registered no inventory service, and the one case
+        // in the block that does not record the road it names. `Scene.InventoryService`
+        // (636-652) throws rather than answering null, 1197 sits before the first
+        // `try` (1213), and the throw lands in `SimpleStreamHandler.Handle`'s filterless
+        // `catch` at 98 -- the `try` at 91 wraps 93-96, and 94 is the call, because 294
+        // hands the method to the constructor at 48 that sets `m_processRequest`. That
+        // catch sets a 500, writes no log line and lets 103 run, so `Handle` returns
+        // normally into 711 with `RawBuffer` still null at 716's read: a zero-length 500.
+        // `BaseHttpServer.HandleRequest`'s `catch` at 870 sits behind it and is never
+        // reached, and 872's `LogError` is the one line the request would otherwise have
+        // left. So 1197-1201's 501 is unreachable through a `Scene`, Ferroan answers 501
+        // on that road because its inventory client is an `Option`, and the replay
+        // excepts the case. `ObserveCategory`'s doc carries the whole of it.
+        new("a-category-with-no-inventory-service", NoInventoryService: true),
+        // 1192-1196: the handler checks the verb itself and not the registration,
+        // which is why a GET over the registered path is a 404 of the handler's own.
+        // The record cannot say that and the pin does: `BaseHttpServer` reaches the
+        // simple-stream dispatch at 704-718 with no test of the method, and a response
+        // no handler has touched defaults to `HttpStatusCode.OK`
+        // (`OSHttpServer/HttpResponse.cs` 40, 57), so an unmatched path here answers a
+        // 200 with an empty body and a 404 at this path is 1192's. The listener's own
+        // 404s are the root path's (641) and the two LLSD/XMLRPC ones (1137, 1528),
+        // none of which this path reaches.
+        new("a-category-over-get", Method: "GET"),
+        // 1215-1218's two roads and 1225-1250's four. Every one is the same 400 and
+        // spends no request, which is what makes the group worth recording rather
+        // than reading off the handler.
+        new("a-category-body-that-is-not-llsd", Body: "not llsd at all"),
+        new("a-category-body-that-is-an-array", Body: "<llsd><array><integer>1</integer></array></llsd>"),
+        new("a-category-with-a-zero-folder-id", FolderId: NoUuid),
+        new("a-category-with-an-empty-name", Label: ""),
+        new("a-category-with-no-type", Body: CategoryBodyNoType),
+        new("a-category-with-a-non-integer-type", Body: CategoryBodyStringType),
+    ];
+
+    /// <summary>
+    /// Q948 review FIX 1: what the pinned
+    /// <c>BunchOfCaps.CreateInventoryCategory</c> (1190-1278) answers over a real
+    /// listener, a real <c>Caps</c> and a real presence, for one case.
+    ///
+    /// This is the one block in the oracle that hosts the bunch rather than
+    /// invoking a scene method, and the reason is 161: the constructor's
+    /// <c>RegisterHandlers()</c> registers every handler the bunch has, and
+    /// <see cref="CategoryCap"/> among them at 293-294, so the method is reached
+    /// over the wire through the pin's own dispatch and not by calling it. What the
+    /// rig pays for that is a <c>BaseHttpServer</c> on a probed port, a
+    /// <c>BunchOfCapsConfigOptions</c> — whose <c>ModelCost</c> stays null, because
+    /// 1190-1278 never reads it and no registration does either — and a scene graph
+    /// that answers <c>GetControllingClient</c>, which
+    /// <c>Scene(RegionInfo)</c> builds at 1246 and <see cref="FixtureScene"/>
+    /// therefore already has.
+    ///
+    /// The status, the headers and the body are the ones that went over the wire and
+    /// not the ones a fake response object collected, because the review asks for
+    /// the headers and the headers a viewer sees are the listener's. They are read off
+    /// a socket and not through an <c>HttpClient</c> for the reason
+    /// <see cref="CategorySend"/> records: an <c>HttpClient</c> re-renders the
+    /// content type as <c>text/html; charset=UTF-8</c> with a space the listener does
+    /// not write, and sorts the head alphabetically. The content type is the
+    /// listener's own default (<c>OSHttpServer/HttpResponse.cs</c> 10), which is what
+    /// Ferroan's <c>DEFAULT_MIME</c> carries, so the two agree and the comparison is
+    /// real. The head's other lines are <c>Date</c>, <c>Content-Length</c>,
+    /// <c>Connection: close</c> and <c>Server: OSWebServer</c> (316); the two 503s
+    /// carry <c>Retry-After: 60</c> from 1207 between the connection line and
+    /// <c>Server</c>, which is the one header 1207 writes and <c>CapAnswer</c> carries
+    /// no field for. <c>Date</c> is placeholdered because it is the listener's clock
+    /// and not a fact about the handler, and the cap path is placeholdered because
+    /// <c>GetNewCapPath()</c> (166-169) draws it.
+    ///
+    /// One case does not record the road its own comment names, and the record is the
+    /// witness. <c>a-category-with-no-inventory-service</c> is 1197's, the region that
+    /// registered no inventory service, and the handler answers a 501 there &mdash; but
+    /// <c>Scene.InventoryService</c> (<c>Scene.cs</c> 636-652) does not answer null, it
+    /// throws <c>"No IInventoryService available."</c>, and <c>m_InventoryService</c> is
+    /// assigned nowhere else on a <c>Scene</c> in the tree (only at 642, inside that
+    /// getter). The throw escapes 1197 &mdash; the first <c>try</c> is 1213's &mdash; and
+    /// is caught by <c>SimpleStreamHandler.Handle</c>'s own filterless <c>catch</c> at
+    /// 98: 294 hands <c>CreateInventoryCategory</c> to the constructor at 48, which sets
+    /// <c>m_processRequest</c>, so 93's test holds and 94 calls the handler inside the
+    /// <c>try</c> at 91. That catch sets a 500 and writes no log line at all, 103 counts
+    /// the request as handled, and <c>Handle</c> returns normally into 711, so
+    /// <c>BaseHttpServer.HandleRequest</c>'s <c>catch (Exception e)</c> at 870 &mdash; the
+    /// one that would have logged at 872 &mdash; is never reached. <c>RawBuffer</c> is
+    /// still null at 716's read, so the answer over the wire is a zero-length 500 and
+    /// 1197-1201's 501 is unreachable through a <c>Scene</c>. The head cannot tell the
+    /// two catches apart, both being a zero-length 500; which one answered is read off
+    /// <c>SimpleStreamHandler.cs</c> and not measured. Ferroan answers 501 on that road,
+    /// because its inventory client is an <c>Option</c> and <c>None</c> is a state a
+    /// region can really be in; the divergence is recorded and reported rather than fixed
+    /// on either side, and is filed as TB484.
+    /// </summary>
+    static object ObserveCategory(CategoryCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        var agent = UUID.Parse(c.Agent);
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddFolder" => CategoryAddFolder(rig, (InventoryFolderBase)a[0], c),
+            "GetFolder" => CategoryGetFolder(rig, (UUID)a[0], (UUID)a[1], c),
+            _ => Unexpected(rig, m),
+        });
+        // 1197's read, and the only road to the 501: a region that registered no
+        // inventory service answers null and the handler stops before the body.
+        if (!c.NoInventoryService)
+            scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        // The presence constructor's own read, `ScenePresence.cs` 1208, which throws
+        // a `NullReferenceException` on a scene with no user account service. The
+        // create block's fake (2939) is the same one answering null, so 1209's test
+        // fails and 1217 builds the presence with no account and a `GodController`
+        // whose `UserLevel` is 0.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        // 141's read, which the create block's `CreateAssets` answers too and this
+        // one answers nothing at all: `Scene.AssetService` (609-624) throws rather
+        // than returning null, so a block that hosts the bunch has to register an
+        // asset service even though `CreateInventoryCategory` never reads one. Every
+        // method fails the run through `Unexpected`.
+        scene.RegisterModuleInterface<IAssetService>(InputProxy.For<IAssetService>((m, a) => Unexpected(rig, m)));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        if (c.Present || c.Deleted)
+        {
+            AddPresence(scene, Client(rig, agent, "Fixture Category", "Fixture"));
+            if (c.Deleted)
+            {
+                // 1204's second half, and the only way to reach it without
+                // disposing the presence the graph still answers: `IsDeleted` has a
+                // public getter and a `protected internal` setter
+                // (`EntityBase.cs` 90), and the one assignment in the tree is
+                // `ScenePresence.Dispose`'s at 1282.
+                var presence = scene.GetScenePresence(agent);
+                if (presence is null)
+                    throw new InvalidOperationException("the scene graph answered no presence");
+                var deleted = presence.GetType().GetProperty("IsDeleted");
+                if (deleted is null)
+                    throw new InvalidOperationException("the presence has no IsDeleted");
+                deleted.GetSetMethod(true).Invoke(presence, [true]);
+            }
+        }
+
+        string posted = string.IsNullOrEmpty(c.Body)
+            ? CategoryBody(c.FolderId, c.ParentId, c.Label, c.Type)
+            : c.Body;
+
+        using var listener = CategoryListener.Start();
+        var caps = new Caps(
+            listener.Server, "127.0.0.1", (uint)listener.Port, "/CAPS/", agent, "Fixture");
+        var bunch = new BunchOfCaps(scene, agent, caps, new BunchOfCapsConfigOptions());
+
+        // The registration, witnessed through the registry the constructor filled
+        // and not through a path guessed at. The guard is not ceremony:
+        // `RegisterInventoryServiceHandlers` (241-300) wraps its whole body in a
+        // `catch` that logs, so a registration that threw would leave the cap
+        // unregistered and the listener answering a 404 of its own — the same status
+        // 1192-1196 gives a non-POST — and nothing below would tell the two apart.
+        if (!caps.CapsHandlers.ContainsCap(CategoryCap))
+            throw new InvalidOperationException(
+                $"the bunch registered {caps.CapsHandlers.Caps.Length} caps and not {CategoryCap}");
+        string path = caps.CapsHandlers.GetCapsLocalPaths()[CategoryCap];
+
+        Guid drawn = default;
+        bool pathIsDrawn = path.Length == 37
+            && path[0] == '/'
+            && Guid.TryParseExact(path[1..], "D", out drawn);
+
+        CategoryWire wire = CategorySend(listener.Port, path, c.Method, posted);
+        // The listener's own clock, written on every reply at
+        // `OSHttpServer/HttpResponse.cs` 254, and the only header in the set that
+        // is not a fact about the handler.
+        string[] headers = wire.Headers
+            .Select(line => line.StartsWith("Date:", StringComparison.Ordinal)
+                ? "Date: «date»"
+                : line)
+            .ToArray();
+
+        return new
+        {
+            // What went over the wire, recorded so the replay posts these bytes and
+            // not a document it rebuilds from the four terms.
+            posted,
+            path = pathIsDrawn ? "«path»" : path,
+            pathIsDrawn,
+            pathVersion = pathIsDrawn ? drawn.Version : 0,
+            // The status line, split on the two spaces it has.
+            version = wire.Version,
+            status = wire.Status,
+            reason = wire.Reason,
+            // The head's header lines, in the order and the spelling the listener
+            // wrote them: `Date`, `Content-Length`, `Content-Type`, then the
+            // connection line the status switch chose (268-289), then whatever
+            // `m_headers` carries that the switch does not skip -- `Retry-After: 60`
+            // on the two 503s -- and `Server: OSWebServer` last (316).
+            headers,
+            body = wire.Body,
+            bodyLength = wire.BodyLength,
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            folders = rig.FolderWrites.Select(DescribeFolderWrite).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: one reply as it came off the socket.
+    /// <see cref="Headers"/> holds the head's header lines exactly as the listener
+    /// wrote them -- <c>Name: value</c>, in the head's own order, neither sorted nor
+    /// re-rendered -- and <see cref="Version"/>, <see cref="Status"/> and
+    /// <see cref="Reason"/> are the status line split on the two spaces it has.
+    /// <see cref="BodyLength"/> is the body's length in bytes and not in characters.
+    /// </summary>
+    sealed record CategoryWire(
+        string Version,
+        int Status,
+        string Reason,
+        string[] Headers,
+        string Body,
+        int BodyLength);
+
+    /// <summary>
+    /// Q948 review FIX 1: one request over a loopback socket to the listener the
+    /// bunch registered on, and the reply split into its head and its body.
+    ///
+    /// A socket and not an <c>HttpClient</c>, for one reason and it is the whole of
+    /// the reason. <c>HttpResponse.GetHeaders</c> writes
+    /// <c>Content-Type: {m_contentType ?? DefaultContentType}</c>
+    /// (<c>OSHttpServer/HttpResponse.cs</c> 262) and the default is
+    /// <c>text/html;charset=UTF-8</c> (10), with no space after the semicolon;
+    /// <c>HttpClient</c> parses that into a <c>MediaTypeHeaderValue</c> whose
+    /// <c>ToString()</c> renders <c>text/html; charset=UTF-8</c>. One space, on the
+    /// one header <c>CapAnswer</c> does carry a field for and therefore the one Q951
+    /// compares against Ferroan's <c>DEFAULT_MIME</c> -- so a record taken through
+    /// <c>HttpClient</c> would report a divergence neither side has. The same parse
+    /// also re-sorts the head alphabetically, which loses the order the handler
+    /// writes it in, and drops the status line's version.
+    ///
+    /// The framing is what a viewer sends: the method, the path, HTTP/1.1, a
+    /// <c>Host</c>, and for a POST a <c>Content-Length</c> and the body. A GET
+    /// carries neither, which is what <c>HttpClient</c> sent for the same case, and
+    /// it is why the 404 the GET case records is the handler's and not the
+    /// listener's.
+    ///
+    /// <c>Connection: close</c> does two jobs. It keeps the
+    /// <c>Keep-Alive:timeout=…, max=…</c> pair out of the reply -- the status switch
+    /// (268-289) writes that pair only when the connection context says keep-alive,
+    /// and its <c>else</c> writes the <c>Connection: close</c> the record carries --
+    /// and it is the reason <see cref="ReadReply"/> has something to stop on.
+    /// <c>AddResponder</c> asks the same of the connector's own answers for the same
+    /// reason.
+    /// </summary>
+    static CategoryWire CategorySend(int port, string path, string method, string posted)
+    {
+        byte[] body = method.Equals("POST", StringComparison.Ordinal)
+            ? Encoding.UTF8.GetBytes(posted)
+            : Array.Empty<byte>();
+
+        StringBuilder request = new($"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        if (body.Length != 0)
+            request.Append($"Content-Length: {body.Length}\r\n");
+        request.Append("Connection: close\r\n\r\n");
+        byte[] head = Encoding.UTF8.GetBytes(request.ToString());
+
+        using var client = new TcpClient();
+        client.Connect(IPAddress.Loopback, port);
+        using NetworkStream stream = client.GetStream();
+        stream.Write(head);
+        if (body.Length != 0)
+            stream.Write(body);
+        stream.Flush();
+
+        byte[] raw = ReadReply(stream);
+        int split = HeadSplit(raw);
+        if (split < 0)
+            throw new InvalidOperationException("the listener sent no blank line after its head");
+
+        string[] lines = Encoding.UTF8.GetString(raw, 0, split).Split("\r\n", StringSplitOptions.None);
+        string[] statusLine = lines[0].Split(' ', 3);
+        if (statusLine.Length < 2 || !int.TryParse(statusLine[1], NumberStyles.None, CultureInfo.InvariantCulture, out int status))
+            throw new InvalidOperationException($"the status line is not a status line: {lines[0]}");
+
+        return new CategoryWire(
+            statusLine[0],
+            status,
+            statusLine.Length > 2 ? statusLine[2] : string.Empty,
+            lines[1..],
+            Encoding.UTF8.GetString(raw, split + 4, raw.Length - split - 4),
+            raw.Length - split - 4);
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: read one reply off <paramref name="stream"/> -- the head up
+    /// to the blank line, then exactly the <c>Content-Length</c> that head names.
+    ///
+    /// Stopping on the length and not on the end of the stream is deliberate: the
+    /// listener closes the socket after a <c>Connection: close</c> reply, but a read
+    /// that waited for that would hang on a listener that did not, and the length is
+    /// what the reply itself promises (<c>OSHttpServer/HttpResponse.cs</c> 258-260).
+    /// A head with no <c>Content-Length</c> at all -- none of the seventeen is missing
+    /// one -- answers the head and an empty body rather than hanging the run.
+    ///
+    /// The bound is 64 rounds of 8 KiB, which is 512 KiB against a largest recorded
+    /// body of 247 bytes. A reply that never arrives is a listener that never closes
+    /// and a length that never lands, and both would otherwise be an infinite loop.
+    /// </summary>
+    static byte[] ReadReply(NetworkStream stream)
+    {
+        using var read = new MemoryStream();
+        byte[] scratch = new byte[8192];
+        for (int round = 0; round < 64; round++)
+        {
+            int got = stream.Read(scratch, 0, scratch.Length);
+            if (got == 0)
+                break;
+            read.Write(scratch, 0, got);
+            byte[] soFar = read.ToArray();
+            int split = HeadSplit(soFar);
+            if (split < 0)
+                continue;
+            long promised = ContentLengthOf(Encoding.Latin1.GetString(soFar, 0, split));
+            if (soFar.Length >= split + 4 + promised)
+                return soFar;
+        }
+        return read.ToArray();
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: the byte index of the CRLF CRLF that ends an HTTP head, or
+    /// -1 while the head is still arriving.
+    /// </summary>
+    static int HeadSplit(byte[] raw)
+    {
+        for (int i = 0; i + 3 < raw.Length; i++)
+        {
+            if (raw[i] == (byte)'\r' && raw[i + 1] == (byte)'\n'
+                && raw[i + 2] == (byte)'\r' && raw[i + 3] == (byte)'\n')
+                return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: the <c>Content-Length</c> a head promises, zero when it
+    /// names none. The head is read as Latin-1 because every byte of it is ASCII
+    /// here and a Latin-1 decode cannot throw on one, which a UTF-8 decode of a
+    /// half-arrived multi-byte sequence would.
+    /// </summary>
+    static long ContentLengthOf(string head)
+    {
+        foreach (string line in head.Split("\r\n", StringSplitOptions.None))
+        {
+            if (!line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string value = line["Content-Length:".Length..].Trim();
+            if (long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long length))
+                return length;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: 1253's <c>AddFolder</c>. The row is recorded as it was
+    /// handed over, which is 1252's — built from the body's four terms and the caps'
+    /// agent id — and the call term goes in under <see cref="Rig.WriteGate"/>'s lock
+    /// for the reason <see cref="FolderWrite"/> records. A refusal answers false,
+    /// which 1254 breaks on, and a throw escapes into 1274's empty <c>catch</c>
+    /// because the connector behind it (344-358) catches nothing.
+    ///
+    /// The row is stored nowhere. <see cref="CategoryGetFolder"/> answers the row the
+    /// case names whatever the add did, which is what keeps the read-back different
+    /// from the request; a fake that kept what it was given would answer the row
+    /// 1252 built and a reply over it would pass.
+    /// </summary>
+    static bool CategoryAddFolder(Rig rig, InventoryFolderBase folder, CategoryCase c)
+    {
+        lock (rig.WriteGate)
+        {
+            rig.FolderWrites.Add(folder);
+            rig.Calls.Add("addFolder");
+        }
+        if (c.WriteThrows) throw new InvalidOperationException("the fixture's write failed");
+        return !c.WriteRefused;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: 1257's double check, over the six fields the connector
+    /// reads back (<c>XInventoryServicesConnector.cs</c> 630-648). The row answers
+    /// the case and not the add, its owner is the principal 1257 asked for — which is
+    /// the caps' agent and what 1252 wrote as the owner — and a missing row answers
+    /// null, which 1258 breaks on.
+    /// </summary>
+    static InventoryFolderBase CategoryGetFolder(
+        Rig rig, UUID principal, UUID id, CategoryCase c)
+    {
+        rig.Calls.Add($"getFolder:{id}");
+        if (c.RowMissing) return null;
+        if (c.ReadThrows) throw new InvalidOperationException("the fixture's read failed");
+        return new InventoryFolderBase(
+            id, c.ReadName, principal, c.ReadType, UUID.Parse(c.ReadParentId), 1);
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: a loopback port nothing is listening on, asked for by
+    /// binding a throwaway listener and reading the port back.
+    ///
+    /// The port has to be asked for and not handed over. <c>BaseHttpServer.Port</c>
+    /// (139) returns the port the constructor was given,
+    /// <c>OSHttpServer.OSHttpListener</c> exposes no accessor for the one it bound,
+    /// and <c>OSHttpListener.Create</c> (36) rejects a non-positive port outright —
+    /// so 0 is not a request for an ephemeral one and there is nothing to ask the
+    /// server afterwards.
+    /// </summary>
+    static int FreePort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        try
+        {
+            return ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        finally
+        {
+            probe.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: a started <c>BaseHttpServer</c> on loopback, and the port
+    /// it holds.
+    ///
+    /// The bind retries because the probe closes before the server opens, and a port
+    /// is free until it is not. <c>Start(false, false)</c> and not
+    /// <c>Start()</c>: the second argument is the poll pool, whose manager is a
+    /// static (56) that the first case would start and no case would stop, and the
+    /// bunch registers no poll handler, so the pool serves nothing here.
+    /// </summary>
+    sealed class CategoryListener : IDisposable
+    {
+        private CategoryListener(BaseHttpServer server, int port)
+        {
+            Server = server;
+            Port = port;
+        }
+
+        public BaseHttpServer Server { get; }
+
+        public int Port { get; }
+
+        public static CategoryListener Start()
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                int candidate = FreePort();
+                var server = new BaseHttpServer((uint)candidate)
+                {
+                    ListenIPAddress = IPAddress.Loopback,
+                };
+                try
+                {
+                    server.Start(false, false);
+                    return new CategoryListener(server, candidate);
+                }
+                catch (SocketException) when (attempt < 8)
+                {
+                    // Somebody took the port between the probe and the bind.
+                }
+            }
+        }
+
+        public void Dispose() => Server.Stop();
+    }
 
     /// <summary>
     /// Q912: <c>InventoryService.AddItem(item)</c> (616, 652). A row that is
