@@ -63,7 +63,15 @@ pub const FIELD_BYTE_CAP: usize = 4_096;
 /// Base64 text large enough for [`BUCKET_BYTE_CAP`] and no larger.
 pub const BUCKET_TEXT_CAP: usize = BUCKET_BYTE_CAP.div_ceil(3) * 4;
 
-const GRID_ATTEMPT_CAP: usize = 16;
+/// How many times one message may chase a recipient between regions before the
+/// undeliverable path runs. The pin's recursion (`SendGridInstantMessageViaXMLRPCAsync`
+/// 595 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is open-ended and
+/// ends when the recipient stops moving to a region it has not been tried in,
+/// so this is a Ferroan bound on a cycle the reference leaves open. Q944's
+/// transport reads the same figure rather than choosing one of its own: the two
+/// loops are the same loop, one over snapshots and one over the services, and a
+/// second number for the same question is a second answer.
+pub(crate) const GRID_ATTEMPT_CAP: usize = 16;
 
 /// Which outside field crossed a Ferroan cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
