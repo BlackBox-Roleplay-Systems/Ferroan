@@ -592,3 +592,77 @@ async fn the_purge_watcher_holds_no_strong_reference_across_its_sleep() {
     tokio::task::yield_now().await;
     assert!(weak.upgrade().is_none());
 }
+
+/// Q953 round 4, FIX 3: the deadline `Add` cannot reach, written and then walked to
+/// the fire that takes it. The other two stamp tests here reach an expired entry by
+/// waiting out `ARRIVAL_FOR`; this one writes the deadline directly, because the pin's
+/// probe has to as well.
+///
+/// Every number below is read off the pin:
+///
+/// - `AddUser` keeps a local arrival for `LOCALEXPIRE`, 3,600,000 ms
+///   (`UserManagementModule.cs` 49, 1099), and the answer reports it.
+/// - `Purge` removes a key only when its stamp is positive and strictly past
+///   (`expire > 0 && expire < now`, `ExpiringCacheOS.cs` 117-118), so a stamp equal
+///   to the clock is kept and one millisecond on is not.
+/// - The clamp at 184 raises any positive expiry to the cache's whole interval, so
+///   the smallest deadline `Add` can write is one interval out and no argument to it
+///   is behind the run. The control-table write is the only way in, and
+///   `m_expireControl` is written there without `m_purgeTimer` being touched.
+/// - `Values` (356-372, the copy at 365-366) tests no expiry, so the scan answers an
+///   expired entry until the fire.
+/// - The timer is armed by the first `Add` (`CheckTimer`, 65-68, its `??=` at 67) and
+///   the fire is one interval after it: 120,000 ms, the constructor argument
+///   `UserManagementModule.cs` 65 gives the name cache.
+#[tokio::test(start_paused = true)]
+async fn an_entry_stamped_behind_the_clock_is_listed_until_the_next_fire() {
+    let id = Uuid::from_u128(51);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    region.add_arrival(id, "Expired", "Swept");
+    let swept = || vec![(id, "Expired".to_string(), "Swept".to_string())];
+    assert_eq!(region.cached_users(), swept());
+
+    // An id the cache does not hold answers the outer `None` and writes nothing.
+    assert_eq!(region.expire(Uuid::from_u128(52), None), None);
+
+    // The answer's inner figure is the deadline the arrival wrote: an hour out.
+    let now = tokio::time::Instant::now();
+    assert_eq!(
+        region.expire(id, Some(now)),
+        Some(Some(now + Duration::from_millis(3_600_000))),
+        "the arrival's deadline, `LOCALEXPIRE` out (`UserManagementModule.cs` 49, 1099)"
+    );
+
+    // `Purge` wants `expire < now` (117-118), so the stamp written above is kept at
+    // equality and expired one millisecond on — and the scan answers it all the same,
+    // because `Values` tests no expiry. This is the interval the recording's
+    // `expired_stamps` booleans describe, positive and behind the run.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(region
+        .shared
+        .cache
+        .lock()
+        .unwrap()
+        .entries
+        .get(&id)
+        .and_then(|entry| entry.expires)
+        .is_some_and(|at| at < tokio::time::Instant::now()));
+    assert_eq!(region.cached_users(), swept());
+
+    // The write moved neither the entry nor the schedule: `m_expireControl` and not
+    // `m_purgeTimer`, so the fire is still the one the add armed.
+    assert_eq!(
+        region.shared.cache.lock().unwrap().purge_due,
+        Some(now + Duration::from_millis(120_000)),
+        "the control-table write moved the schedule"
+    );
+
+    // The fire takes it, and with the cache empty the timer is disarmed.
+    tokio::time::advance(Duration::from_millis(119_999)).await;
+    tokio::task::yield_now().await;
+    assert!(region.cached_users().is_empty());
+    assert!(
+        region.shared.cache.lock().unwrap().purge_due.is_none(),
+        "the timer is still armed on an empty cache"
+    );
+}
