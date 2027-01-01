@@ -258,11 +258,12 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     // file it wrote are read off one measurement and not off two.
     let heard = legs.iter().filter(|leg| leg.answer.is_some()).count();
     let sent = legs.iter().filter(|leg| leg.packet).count();
-    let note = if heard == legs.len() {
-        String::new()
-    } else {
-        format!("; {} leg(s) heard no answer", legs.len() - heard)
-    };
+    let legs_asked = legs.len();
+    let silent: Vec<&str> = legs
+        .iter()
+        .filter(|leg| leg.answer.is_none())
+        .map(|leg| leg.name)
+        .collect();
     let recording = Recording {
         case: name.to_string(),
         side: if harness.home_ferroan {
@@ -280,9 +281,26 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     std::fs::write(&path, recording.render())
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     logged_out?;
+    // A leg that heard no answer witnessed nothing, and the comparison is a
+    // function of the pair, so two sides that both missed the same answer would
+    // agree about an object that never spoke. A silent leg is therefore an error
+    // and not a note appended to a pass. The check sits below the write so the
+    // evidence outlives it, and below `logged_out?` so a leave that failed is
+    // reported as the first thing wrong with the run.
+    if !silent.is_empty() {
+        return Err(format!(
+            "{name}: {} of {} legs asked and heard no answer ({}), so the object's script never \
+             replied and nothing was witnessed about the door; the region recorded what it saw \
+             at {}",
+            silent.len(),
+            legs_asked,
+            silent.join(", "),
+            path.display()
+        ));
+    }
     Ok(format!(
-        "{name}: pass (two legs asked, {heard} answer lines heard, {sent} local-teleport packets \
-         sent, the recording is at {}){note}",
+        "{name}: pass ({legs_asked} legs asked, {heard} answer lines heard, {sent} \
+         local-teleport packets sent, the recording is at {})",
         path.display()
     ))
 }

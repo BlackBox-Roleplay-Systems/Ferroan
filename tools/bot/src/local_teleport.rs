@@ -790,6 +790,26 @@ mod tests {
         assert_eq!(one[0].second_side, "csharp");
     }
 
+    /// Two recordings whose legs both heard no answer agree, and that agreement
+    /// is the reason `run` in `scenario::script_local_teleport` turns a silent
+    /// leg into an error rather than a note appended to a pass. A region that
+    /// never ran the object's script and a region that ran it and refused it
+    /// both record no position after and no answer, and the verdict is a function
+    /// of the pair, so it would report `Agree` about two objects that never
+    /// spoke. The verdict cannot tell those two apart and is not asked to; the
+    /// driver is where the silence is refused, and this test says why.
+    #[test]
+    fn a_pair_of_silent_recordings_agrees_which_is_why_silence_is_refused_upstream() {
+        let silent = |side: &str| Recording {
+            legs: vec![leg("warm", None, None), leg("test", None, None)],
+            ..recording(side, "script-teleport-narrow")
+        };
+        let forward = compare(&silent("ferroan"), &silent("csharp"));
+        let backward = compare(&silent("csharp"), &silent("ferroan"));
+        assert_eq!(kind(&forward), "agree");
+        assert_eq!(kind(&backward), "agree");
+    }
+
     /// The variant a verdict is, for a comparison whose value carries figures.
     /// `Agree` carries nothing and so compares equal in either order; `Differ`
     /// and `Uncomparable` carry text that names the arguments, and the property
