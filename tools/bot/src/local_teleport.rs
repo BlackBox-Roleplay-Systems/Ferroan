@@ -851,13 +851,13 @@ mod tests {
     /// Where the region's own avatar block put it inside the refused warm leg's
     /// bound, measured off a live `script-teleport-refuse` run: X having drifted
     /// from the arrival figure while the avatar settled.
-    const WARM_OBSERVED: [f32; 3] = [128.000214, 128.000214, 26.049849];
+    const WARM_OBSERVED: [f32; 3] = [128.00021, 128.00021, 26.049849];
 
     /// The same avatar one metre further east on the refused test leg, moved
     /// without any packet saying so -- the review's private build, whose region
     /// recorded X changing from `128.00021` to `129.00021` while the recording it
     /// wrote was indistinguishable from one that moved nothing.
-    const MOVED_OBSERVED: [f32; 3] = [129.000214, 128.000107, 26.049849];
+    const MOVED_OBSERVED: [f32; 3] = [129.00021, 128.0001, 26.049849];
 
     /// One leg of a fixture recording, with the observed position left empty.
     ///
@@ -927,13 +927,13 @@ mod tests {
         // and a position the region's own blocks observed, and the trip has to
         // carry all three statements separately.
         let mut observed = refused.clone();
-        observed.legs[0].observed = Some([128.000214, 128.000214, 26.049849]);
+        observed.legs[0].observed = Some([128.00021, 128.00021, 26.049849]);
         let back = parse(observed.render().as_bytes()).expect("an observed refusal parses");
         assert_eq!(back, observed);
         assert_eq!(back.legs[0].after, None);
         assert_eq!(
             back.legs[0].observed,
-            Some([128.000214, 128.000214, 26.049849])
+            Some([128.00021, 128.00021, 26.049849])
         );
         assert!(
             !back.legs[0].packet,
@@ -1074,7 +1074,7 @@ mod tests {
                 Leg {
                     after: None,
                     packet: false,
-                    observed: Some([128.000214, 128.000214, 26.049849]),
+                    observed: Some([128.00021, 128.00021, 26.049849]),
                     ..arrived_leg.clone()
                 },
             ),
