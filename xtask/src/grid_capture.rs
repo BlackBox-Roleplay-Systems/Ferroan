@@ -1568,6 +1568,155 @@ pub(super) fn compare_logout_region(
     ))
 }
 
+/// How many of one run's presence writes a settle error lists (Q974,
+/// `probe.presence-call-log`). The rest are counted and named as a count.
+const PRESENCE_CALL_LOG_ENTRIES: usize = 32;
+
+/// The presence calls one run's proxies saw, in the order they arrived (Q974).
+///
+/// A settle that fails says GridUser and Presence were not both at rest when
+/// its window closed. That is the state and not the cause, and the cause is an
+/// order: the pinned service writes both of its static caches from a row it
+/// read (`PresenceService.cs` 167-168 for a `report`, 193-194 for a `getagent`,
+/// 212-213 and 227-228 for a `getagents`) and `LogoutAgent` deletes the row and
+/// removes both caches at 113-118, so a read or a report whose store access
+/// precedes that delete and whose cache writes follow its removes leaves the
+/// session reported after a logout that answered `Success`. Only the order
+/// tells that apart from a logout that never arrived, so the line lists the
+/// calls that change state with the time each arrived.
+///
+/// The capture is the one this run's presence calls went through:
+/// `proxy-presence.cap` under `--rust login` (Q36g2), and
+/// `proxy-robust-private.cap` for every other shape — the same file
+/// [`compare_logout_region`] reads the two `logoutregion` calls from, because a
+/// Ferroan run's `PresenceServerURI` resolves to the private proxy
+/// (`GridCommon.ini.example` 156 against `grid.rs` 354-360). An empty string
+/// means the run bound no presence capture and there is nothing to say.
+pub(super) fn presence_call_readout(directory: &Path) -> String {
+    let Some(path) = presence_capture(directory) else {
+        return String::new();
+    };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let records = match records(&path) {
+        Ok(records) => records,
+        Err(error) => return format!("the presence capture {name} could not be read: {error}"),
+    };
+    let mut base: Option<u64> = None;
+    let mut writes: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    let mut reads = 0usize;
+    let mut dropped = 0usize;
+    for record in &records {
+        if record.kind != Kind::HttpRequest {
+            continue;
+        }
+        let Ok(request) = Message::parse(&record.bytes) else {
+            continue;
+        };
+        if request.method != "POST" || request.path != "/presence" {
+            continue;
+        }
+        let Ok(text) = request.text() else {
+            continue;
+        };
+        let Ok(fields) = parse_query_string(&text) else {
+            continue;
+        };
+        total += 1;
+        // Relative to the first presence call the capture holds, read or write:
+        // the line names the order the calls arrived in, and a read that lands
+        // first is part of that order.
+        let at = *base.get_or_insert(record.time_ms);
+        let elapsed = record.time_ms.saturating_sub(at);
+        let method = call_field(&fields, "METHOD").unwrap_or_default();
+        if !PRESENCE_WRITES
+            .iter()
+            .any(|write| method.eq_ignore_ascii_case(write))
+        {
+            reads += 1;
+            continue;
+        }
+        if writes.len() == PRESENCE_CALL_LOG_ENTRIES {
+            dropped += 1;
+            continue;
+        }
+        writes.push(format!(
+            "+{elapsed}ms {}{}",
+            method,
+            call_identities(&fields),
+        ));
+    }
+    if total == 0 {
+        return format!("the presence capture {name} holds no presence call");
+    }
+    let mut readout = format!(
+        "presence calls the proxy saw in {name}: {} of {total} changed state — {}",
+        writes.len(),
+        writes.join("; ")
+    );
+    if dropped > 0 {
+        readout.push_str(&format!(
+            "; {dropped} more past the {PRESENCE_CALL_LOG_ENTRIES} listed"
+        ));
+    }
+    if reads > 0 {
+        readout.push_str(&format!("; {reads} read and left out"));
+    }
+    readout
+}
+
+/// The presence methods that write, and so the ones a leftover row can come
+/// from. A read is counted and not listed: the settle's own `getagents` poll
+/// runs every 100 milliseconds for the whole 40-second window and would fill
+/// the line before the region's two logouts appear.
+const PRESENCE_WRITES: &[&str] = &["report", "logout", "logoutregion", "login", "verify"];
+
+/// The presence capture this run bound in front of its presence endpoint, if
+/// any. `proxy-presence.cap` exists only under `--rust login` (Q36g2); every
+/// other shape posts to the private proxy, whose capture is
+/// `proxy-robust-private.cap`.
+fn presence_capture(directory: &Path) -> Option<std::path::PathBuf> {
+    ["proxy-presence.cap", "proxy-robust-private.cap"]
+        .iter()
+        .map(|name| directory.join(name))
+        .find(|path| path.is_file())
+}
+
+/// One field of a captured presence form, as text. `getagents` carries its ids
+/// as a repeated parameter, which the query parser holds as a list.
+fn call_field<'a>(fields: &'a FieldMap, key: &str) -> Option<&'a str> {
+    match fields.get(key) {
+        Some(Field::Str(value)) => Some(value.as_str()),
+        Some(Field::List(values)) => values.first().map(String::as_str),
+        _ => None,
+    }
+}
+
+/// The identities one presence call named, each as an 8-character prefix. A
+/// session id is a credential, so the settle error carries a prefix of it and
+/// no more, as `cleared_line` in `grid_probe.rs` does for a recovered row.
+fn call_identities(fields: &FieldMap) -> String {
+    let mut text = String::new();
+    for (key, name) in [
+        ("SessionID", "session"),
+        ("UserID", "user"),
+        ("uuids[]", "user"),
+        ("uuids", "user"),
+        ("RegionID", "region"),
+    ] {
+        if let Some(value) = call_field(fields, key) {
+            text.push_str(&format!(
+                " {name}={}",
+                value.chars().take(8).collect::<String>()
+            ));
+        }
+    }
+    text
+}
+
 fn service_exchanges_selected(directory: &Path, root_arrival: bool) -> Result<Value, String> {
     let output = service_exchanges_in(
         &directory.join("proxy-robust-private.cap"),
@@ -2472,6 +2621,153 @@ mod tests {
         assert!(paired(&records, 0).is_err());
         assert!(paired(&records, 1).is_err());
         assert!(paired(&records[1..3], 0).is_ok());
+    }
+
+    #[test]
+    fn the_settle_error_names_the_presence_calls_in_the_order_they_arrived() {
+        // Q974: the leftover row is an order, so the readout has to carry the
+        // times. A report at +0 and a logout at +412 is the order the pinned
+        // service clears; the same two the other way round, or a read landing
+        // across the logout, is what leaves the row.
+        let session = crate::live::CHAT_USER;
+        let region = crate::live::REGION_UUID;
+        let dir = ferroan_testkit::TempDir::new("presence-call-log");
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[
+                presence_request(
+                    1_000,
+                    &format!("METHOD=report&SessionID={session}&RegionID={region}"),
+                ),
+                presence_request(1_412, &format!("METHOD=logout&SessionID={session}")),
+                presence_request(1_500, &format!("METHOD=getagents&uuids[]={session}")),
+                presence_request(1_600, &format!("METHOD=getagents&uuids={session}")),
+                Record {
+                    kind: Kind::HttpRequest,
+                    time_ms: 1_700,
+                    bytes: b"POST /griduser HTTP/1.1\r\n\r\nMETHOD=getgriduserinfo".to_vec(),
+                },
+                Record {
+                    kind: Kind::UdpIn,
+                    time_ms: 1_800,
+                    bytes: vec![0; 8],
+                },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path());
+        assert!(
+            readout.contains(
+                "presence calls the proxy saw in proxy-robust-private.cap: 2 of 4 changed state"
+            ),
+            "{readout}"
+        );
+        assert!(readout.contains("+0ms report"), "{readout}");
+        assert!(
+            readout.contains(&format!("+412ms logout session={}", &session[..8])),
+            "{readout}"
+        );
+        assert!(readout.contains("2 read and left out"), "{readout}");
+        // The times are relative to the first call the capture holds, so the
+        // line does not carry a wall-clock instant nobody can compare.
+        assert!(!readout.contains("1000"), "{readout}");
+        // A session id is a credential: the line carries a prefix of it and
+        // never the whole id, on every field that names one.
+        assert!(!readout.contains(session), "{readout}");
+        assert!(!readout.contains(region), "{readout}");
+        assert!(
+            readout.contains(&format!("region={}", &region[..8])),
+            "{readout}"
+        );
+    }
+
+    #[test]
+    fn the_presence_capture_of_a_rust_login_run_is_the_one_read() {
+        // Q36g2: under `--rust login` the region posts to the listener behind
+        // `proxy-presence.cap` and the settle probes read the listener itself,
+        // so the private capture holds neither and would say the run made no
+        // presence call.
+        let session = crate::live::CHAT_USER;
+        let dir = ferroan_testkit::TempDir::new("presence-capture-choice");
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[presence_request(0, "METHOD=getagents&uuids[]=x")]).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("proxy-presence.cap"),
+            write_capture(&[
+                presence_request(0, "METHOD=getagents&uuids[]=x"),
+                presence_request(7, &format!("METHOD=logout&SessionID={session}")),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path());
+        assert!(readout.contains("in proxy-presence.cap"), "{readout}");
+        assert!(readout.contains("1 of 2 changed state"), "{readout}");
+        assert!(readout.contains("+7ms logout"), "{readout}");
+        assert!(readout.contains("1 read and left out"), "{readout}");
+        assert!(!readout.contains("getagents"), "{readout}");
+    }
+
+    #[test]
+    fn a_run_with_no_presence_capture_says_nothing() {
+        let dir = ferroan_testkit::TempDir::new("presence-capture-absent");
+        assert_eq!(presence_call_readout(dir.path()), "");
+    }
+
+    #[test]
+    fn the_presence_call_log_is_bounded_by_count_and_by_width() {
+        // `probe.presence-call-log`: the listed writes are a count, and every
+        // id in the line is an 8-character prefix, so the longest line this can
+        // produce is bounded whatever the capture holds.
+        let session = crate::live::CHAT_USER;
+        let dir = ferroan_testkit::TempDir::new("presence-call-log-bound");
+        let mut records: Vec<Record> = (0..40u64)
+            .map(|index| {
+                presence_request(
+                    index,
+                    &format!(
+                        "METHOD=logout&SessionID={session}&RegionID={}",
+                        crate::live::REGION_UUID
+                    ),
+                )
+            })
+            .collect();
+        // A read per write, so the count of reads is itself unbounded.
+        for index in 0..40u64 {
+            records.push(presence_request(
+                index,
+                &format!("METHOD=getagents&uuids[]={session}"),
+            ));
+        }
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&records).unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path());
+        assert!(readout.contains("32 of 80 changed state"), "{readout}");
+        assert!(readout.contains("8 more past the 32 listed"), "{readout}");
+        assert!(readout.contains("40 read and left out"), "{readout}");
+        assert!(!readout.contains(session), "{readout}");
+        // One entry per listed write and no more.
+        assert_eq!(readout.matches("+0ms logout").count(), 1, "{readout}");
+        assert!(readout.len() < 16 * 1024, "{} bytes", readout.len());
+    }
+
+    fn presence_request(time_ms: u64, form: &str) -> Record {
+        Record {
+            kind: Kind::HttpRequest,
+            time_ms,
+            bytes: format!(
+                "POST /presence HTTP/1.1\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            )
+            .into_bytes(),
+        }
     }
 
     #[test]

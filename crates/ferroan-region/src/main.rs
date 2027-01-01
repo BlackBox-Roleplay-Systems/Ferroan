@@ -14117,6 +14117,156 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Wait until the stub holds a form carrying both `METHOD=<method>` and
+    /// `SessionID=<session>`, or five seconds pass, and hand back every form the
+    /// stub saw in arrival order.
+    ///
+    /// The bound is a timeout and not a count of attempts, because the form this
+    /// waits for is posted by a task this test does not drive: the report comes
+    /// from the circuit's own select and the logout from `settle` behind it.
+    async fn wait_for_presence_form(
+        stub: &PresenceStub,
+        method: &str,
+        session: Uuid,
+    ) -> Vec<String> {
+        let term = format!("METHOD={method}");
+        let session_term = format!("SessionID={session}");
+        let seen = |body: &String| {
+            body.split('&').any(|part| part == term)
+                && body.split('&').any(|part| part == session_term)
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let bodies = stub.bodies();
+                if bodies.iter().any(|body| seen(body)) {
+                    return bodies;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the presence stub never saw a METHOD={method} form for this \
+                 session in five seconds; what it did see: {:#?}",
+                stub.bodies()
+            )
+        })
+    }
+
+    /// The position of the one form for this session carrying `METHOD=<method>`,
+    /// and the whole list beside it so a failure can say what arrived instead.
+    fn presence_form_position(bodies: &[String], method: &str, session: Uuid) -> Option<usize> {
+        let term = format!("METHOD={method}");
+        let session_term = format!("SessionID={session}");
+        bodies.iter().position(|body| {
+            body.split('&').any(|part| part == term)
+                && body.split('&').any(|part| part == session_term)
+        })
+    }
+
+    /// One session's presence calls leave the region one after another: the
+    /// arrival report is posted before that session's logout, never after it.
+    ///
+    /// The pin's own region does not hold that order, and the absence of the
+    /// order is what leaves a row behind. `PresenceDetector.OnMakeRootAgent`
+    /// (`Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Presence/
+    /// PresenceDetector.cs` 64-80) subscribes the close handler at 69 and then,
+    /// when `sp.m_gotCrossUpdate` is set at 71, posts the arrival report through
+    /// `Util.FireAndForget` (73-77; `Source/OpenSim.Framework/Util.cs` 3358-3377
+    /// queues the delegate instead of running it) onto the thread pool, while
+    /// `OnConnectionClose` (89-96) calls `LogoutAgent` at 94 **on the connection
+    /// thread**. A viewer that disconnects while its cross-update is still in
+    /// flight therefore puts one session's `report` and `logout` on two threads,
+    /// and no connector orders them — `PresenceServicesConnector.cs` is one
+    /// synchronous request per call and the three connectors only construct the
+    /// detector. The service's write side is not ordered against its delete
+    /// either, so a report whose row access precedes `LogoutAgent`'s delete
+    /// (113) and whose cache writes follow its removes (116-118) leaves both
+    /// static caches holding a row the store no longer has, after a logout that
+    /// answered `Success` (TB482;
+    /// `docs/tranquillity-bugs/tb482-a-report-or-a-read-landing-across-a-logout-leaves-the-row.md`).
+    ///
+    /// Ours are awaited one after another on the same per-agent task under
+    /// `agent.lock_lifecycle()`: `notify_root_arrival` (3186) and the settle's
+    /// `notify_logout` (3212), and the circuit's `biased` select lists
+    /// `report_ready` and `promotions` ahead of `serving`
+    /// (`circuit_dispatch.rs` 1766, 1813-1909, 1985), and the arm awaits the
+    /// report even when the serve ends under it (1841-1846), so every exit that
+    /// reaches `settle` (2042) has run or drained the report.
+    ///
+    /// This test is that claim's witness on the wire, and what it can and cannot
+    /// prove is stated here because the two differ. It **can** prove that the
+    /// region posts one session's arrival report before it posts that session's
+    /// logout, on a run where a viewer arrives and then asks to leave, and it was
+    /// driven red once on the line it guards: with `notify_root_arrival` commented
+    /// out of the `report_ready` arm it fails on the session's logout leaving at
+    /// index 1 with no report in front of it, listing the two forms the stub did
+    /// see. That is the reachable failure, and it is the other half of the same
+    /// story — a service never told of an arrival cannot be told of a departure in
+    /// order. It **cannot** be made red on the pin's own shape by any test: moving
+    /// `notify_root_arrival` onto a spawned task, the way `Util.FireAndForget`
+    /// does, turns the order into a race between two tasks, and a race is won or
+    /// lost per run rather than proved by one; the snapshot this test reads is
+    /// taken when the logout is posted, so a report that had not been posted by
+    /// then is simply absent and the first assertion is the one that fires. The
+    /// claim that ours is not a race is therefore the source claim above — one
+    /// task, one lock, the report awaited before the circuit can end — and this
+    /// test is the wire reading of it, not a gate on the region. The region has
+    /// nothing to serialise here, and a gate would leave the reads, which are the
+    /// other half of what resurrects a row, untouched.
+    #[tokio::test]
+    async fn one_sessions_arrival_report_leaves_before_its_logout() {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let stub = PresenceStub::start(PresenceFraming::Declared(presence_rows(&case))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_presence_service(Some(frame), stub.uri.clone(), String::new()).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The viewer asks to leave as soon as it has arrived, and the report is
+        // read out of the same snapshot the logout was found in. Waiting for the
+        // report *before* departing would hide the order this test is about: a
+        // region that reported late would then be seen only as a report that had
+        // not arrived yet, and the wait would have supplied the ordering itself.
+        // The snapshot is taken when the logout is posted, which on this region is
+        // always after the report — `settle` runs behind the circuit's loop, and
+        // the loop's `report_ready` arm awaits the report even when the serve ends
+        // under it (`circuit_dispatch.rs` 1839-1847).
+        //
+        // `LogoutRequest` is what ends the circuit. Dropping the socket instead
+        // leaves the serve running to its own deadline — the path
+        // `a_demoted_child_timeout_does_not_log_presence_out` waits on — and a test
+        // that dropped it would be waiting for a call nothing had asked for.
+        let mut leaving = LogoutRequest::default();
+        leaving.agent_data.agent_id = owner.agent_id;
+        leaving.agent_data.session_id = owner.session_id;
+        send(&socket, &leaving, 3).await;
+
+        let bodies = wait_for_presence_form(&stub, "logout", owner.session_id).await;
+        let left = presence_form_position(&bodies, "logout", owner.session_id)
+            .expect("the form the wait matched is not in the list it matched");
+        let report = presence_form_position(&bodies, "report", owner.session_id);
+        assert!(
+            report.is_some(),
+            "the session left the region at index {left} with no arrival report \
+             in front of it, so the service was never told of the arrival and \
+             nothing ordered the two calls: {bodies:?}"
+        );
+        let report = report.expect("the check above just found the report");
+        assert!(
+            report < left,
+            "the session's logout left the region at index {left} and its arrival \
+             report at {report}, so one session's two calls were posted out of \
+             order and a report landing across the logout leaves the row the pin's \
+             two static caches hold after the store lost it (TB482): {bodies:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// One region whose `[Modules]` section carries `Setup_PresenceModule =
     /// <selector>`, one admitted viewer, and the recording's `two-of-three`
     /// packet posted on that viewer's circuit: the agent queries the presence

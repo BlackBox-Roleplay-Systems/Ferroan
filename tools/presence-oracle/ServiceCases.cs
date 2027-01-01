@@ -42,21 +42,25 @@ static class ServiceCases
             var user = Id(1); var s1 = Id(2); var s2 = Id(3); var region = Id(4);
             var secure = Id(5); var other = "visitor & guest"; var s3 = Id(7); var zero = UUID.Zero.ToString();
             var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
-            var service = new PresenceService(config);
+            var service = new ProbeService(config);
             server.AddStreamHandler(new PresenceServerPostHandler(service, ServiceAuth.Create(config, "PresenceService")));
             server.Start(false, false);
             try
             {
                 using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
-                void Post(string label, string body, bool shard = false)
+                (int status, string contentType, byte[] reply) Send(string body, bool shard = false)
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/presence");
                     request.Content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
                     if (shard) request.Headers.Add("X-SecondLife-Shard", "fixture");
                     using var response = client.Send(request);
-                    byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-                    steps.Add(new { label, body, shard, status = (int)response.StatusCode,
-                        contentType = response.Content.Headers.ContentType?.ToString(), reply = Convert.ToHexStringLower(reply) });
+                    return ((int)response.StatusCode, response.Content.Headers.ContentType?.ToString(),
+                        response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+                }
+                void Post(string label, string body, bool shard = false)
+                {
+                    var (status, contentType, reply) = Send(body, shard);
+                    steps.Add(new { label, body, shard, status, contentType, reply = Convert.ToHexStringLower(reply) });
                 }
                 void Login(string id, string session)
                 {
@@ -94,6 +98,55 @@ static class ServiceCases
                 Post("logout", Form("logout", $"SessionID={s3}"));
                 Post("repeat logout", Form("logout", $"SessionID={s3}"));
                 Get("after logout", s3);
+
+                // Q974: the order the live grid's leftover row needs, forced.
+                // `ReportAgent` (PresenceService.cs 145-183) reads the row and
+                // then writes both static caches at 167-168; `LogoutAgent`
+                // (102-121) deletes the row at 113 and removes both caches at
+                // 116-118. A report whose read lands before that delete and
+                // whose writes land after those removes leaves
+                // `BySessionCache` and `ByUserCache` holding a row the store no
+                // longer has. `GetAgents` answers from `ByUserCache` at 210 and
+                // re-adds the entry at 212-213 with a fresh EXPIREMS, so every
+                // read keeps the row alive and the next `LogoutAgent` for the
+                // session answers Failure while removing it (TB409). The held
+                // store below is that overlap, made one ordering instead of a
+                // race; the last two steps are the same report strictly after
+                // the logout, which leaves nothing.
+                if (!postgres)
+                {
+                    var q974user = Id(22); var q974session = Id(23); var q974region = Id(24);
+                    Login(q974user, q974session);
+                    var held = new HeldReportStore(service.Store);
+                    service.Store = held;
+                    held.Hold = true;
+                    int status = 0; string contentType = null; byte[] reply = null;
+                    var worker = new Thread(() =>
+                    {
+                        (status, contentType, reply) = Send(
+                            Form("report", $"SessionID={q974session}&RegionID={q974region}"));
+                    });
+                    worker.IsBackground = true;
+                    worker.Start();
+                    if (!held.Entered.Wait(TimeSpan.FromSeconds(20)))
+                        throw new InvalidOperationException("the held report never reached the store");
+                    steps.Add(new { label = "Q974 report held in the store",
+                        session = q974session, region = q974region });
+                    Post("Q974 logout under the held report", Form("logout", $"SessionID={q974session}"));
+                    held.Release.Set();
+                    worker.Join(TimeSpan.FromSeconds(20));
+                    if (worker.IsAlive)
+                        throw new InvalidOperationException("the held report never answered");
+                    steps.Add(new { label = "Q974 held report answered",
+                        status, contentType, reply = Convert.ToHexStringLower(reply) });
+                    Many("Q974 row after the logout", q974user);
+                    Many("Q974 row after another read", q974user);
+                    Get("Q974 session after the logout", q974session);
+                    Post("Q974 logout of the leftover", Form("logout", $"SessionID={q974session}"));
+                    Many("Q974 after the refused logout", q974user);
+                    Post("Q974 late report", Form("report", $"SessionID={q974session}&RegionID={q974region}"));
+                    Many("Q974 after the late report", q974user);
+                }
             }
             finally { server.Stop(); }
             // Compare the local service result separately from the HTTP observations.
@@ -122,5 +175,58 @@ static class ServiceCases
                 drop.ExecuteNonQuery();
             }
         }
+    }
+
+    /// Q974: the pinned service's store, reached through
+    /// `PresenceServiceBase.m_Database` (`PresenceServiceBase.cs` 36), which a
+    /// derived class may replace. The service under test is untouched: this
+    /// only puts a decorator between it and the store it already loaded.
+    sealed class ProbeService : PresenceService
+    {
+        public ProbeService(IConfigSource config) : base(config) { }
+
+        public OpenSim.Data.IPresenceData Store
+        {
+            get => m_Database;
+            set => m_Database = value;
+        }
+    }
+
+    /// Q974: a store that holds one `ReportAgent` after the inner store has
+    /// answered and before `PresenceService.ReportAgent` writes either cache
+    /// (`PresenceService.cs` 165-169). It takes no lock while held, so the
+    /// `LogoutAgent` running underneath reaches the store. `ReportAgent`
+    /// swallows every exception and answers false (178-182), so the wait is
+    /// bounded and simply proceeds when it expires rather than throwing: an
+    /// expired hold changes the recorded rows, and the fixture compare is what
+    /// fails.
+    sealed class HeldReportStore : OpenSim.Data.IPresenceData
+    {
+        static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+        readonly OpenSim.Data.IPresenceData inner;
+
+        public HeldReportStore(OpenSim.Data.IPresenceData inner) => this.inner = inner;
+
+        public ManualResetEventSlim Entered { get; } = new(false);
+        public ManualResetEventSlim Release { get; } = new(false);
+        public bool Hold;
+
+        public bool ReportAgent(UUID sessionID, UUID regionID)
+        {
+            bool success = inner.ReportAgent(sessionID, regionID);
+            if (Hold && success)
+            {
+                Entered.Set();
+                Release.Wait(Bound);
+            }
+            return success;
+        }
+
+        public bool Store(OpenSim.Data.PresenceData data) => inner.Store(data);
+        public OpenSim.Data.PresenceData Get(UUID sessionID) => inner.Get(sessionID);
+        public void LogoutRegionAgents(UUID regionID) => inner.LogoutRegionAgents(regionID);
+        public OpenSim.Data.PresenceData[] Get(string field, string data) => inner.Get(field, data);
+        public bool Delete(string field, string val) => inner.Delete(field, val);
+        public bool VerifyAgent(UUID agentId, UUID secureSessionID) => inner.VerifyAgent(agentId, secureSessionID);
     }
 }

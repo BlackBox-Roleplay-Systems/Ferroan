@@ -692,6 +692,11 @@ pub struct SettleContext {
     pub ferroan_region: bool,
     /// The run's shared session ledger, fed by every bot login.
     pub ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
+    /// The run directory whose captures hold the presence calls (Q974), so a
+    /// settle that fails can say what the service was asked and when. `None`
+    /// for a test and for a caller with no run directory; the settle error then
+    /// carries the state it observed and nothing else.
+    pub directory: Option<std::path::PathBuf>,
 }
 
 /// [`settle_services`] for the settle that follows a run (Q808). At the
@@ -747,7 +752,7 @@ async fn settle_services_within(
             Err(error) => {
                 return Err(format!(
                     "{error}; {}",
-                    settle_error(grid_offline, presence_empty)
+                    settle_error(grid_offline, presence_empty, &presence_calls_seen(context))
                 ));
             }
         };
@@ -759,7 +764,7 @@ async fn settle_services_within(
                 Err(error) => {
                     return Err(format!(
                         "{error}; {}",
-                        settle_error(grid_offline, presence_empty)
+                        settle_error(grid_offline, presence_empty, &presence_calls_seen(context))
                     ));
                 }
             };
@@ -788,18 +793,19 @@ async fn at_settle_deadline(
     presence_empty: bool,
     context: Option<&SettleContext>,
 ) -> Result<(), String> {
+    let calls = presence_calls_seen(context);
     let Some(context) = context.filter(|_| grid_offline && !presence_empty) else {
-        return Err(settle_error(grid_offline, presence_empty));
+        return Err(settle_error(grid_offline, presence_empty, &calls));
     };
     match recover_lost_logout(presence_uri, user, context).await {
         Ok(Recovery::Cleared) => Ok(()),
         Ok(Recovery::Kept(reason)) => Err(format!(
             "{}; {reason}",
-            settle_error(grid_offline, presence_empty)
+            settle_error(grid_offline, presence_empty, &calls)
         )),
         Err(error) => Err(format!(
             "{error}; {}",
-            settle_error(grid_offline, presence_empty)
+            settle_error(grid_offline, presence_empty, &calls)
         )),
     }
 }
@@ -1160,10 +1166,30 @@ fn grid_user_is_offline(grid: &FieldMap) -> bool {
     }
 }
 
-fn settle_error(grid_offline: bool, presence_empty: bool) -> String {
-    format!(
+/// The settle failure, and beside it the presence calls the run's proxies saw
+/// (Q974). `calls` is [`presence_calls_seen`]'s readout, and is empty when the
+/// run bound no presence capture: the line then stays the state it observed and
+/// says nothing it cannot stand behind.
+fn settle_error(grid_offline: bool, presence_empty: bool, calls: &str) -> String {
+    let mut message = format!(
         "logout service state did not settle: GridUser offline={grid_offline}, Presence empty={presence_empty}"
-    )
+    );
+    if !calls.is_empty() {
+        message.push_str("; ");
+        message.push_str(calls);
+    }
+    message
+}
+
+/// The presence calls this run's proxies saw, read from its capture when the
+/// context names a run directory (Q974). An empty string means the run bound no
+/// presence capture; a capture that cannot be read says so in the line rather
+/// than failing the settle a second time.
+fn presence_calls_seen(context: Option<&SettleContext>) -> String {
+    match context.and_then(|context| context.directory.as_deref()) {
+        Some(directory) => super::login_capture::presence_call_readout(directory),
+        None => String::new(),
+    }
 }
 
 /// The report lines for the cleared rows taken from the ledger (Q808): one
@@ -1901,6 +1927,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let runner = tokio::spawn(async move {
             run_scenarios("all", &uri, &uri, &context, SERVICE_DEADLINE, |name| {
@@ -3592,6 +3619,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -3639,6 +3667,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: true,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let error = settle_services_within(
@@ -3679,6 +3708,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let error = settle_services_within(
@@ -3726,6 +3756,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -3793,6 +3824,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), behind);
         context.ledger.record(owner(), left);
@@ -3846,6 +3878,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let early = std::time::UNIX_EPOCH;
         context.ledger.record_at(owner(), older, early);
@@ -3907,6 +3940,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -3971,6 +4005,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         // Login order, so the newest-first walk meets the ghost before the row
         // behind it.
@@ -4061,6 +4096,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let early = std::time::UNIX_EPOCH;
         let late = early + Duration::from_secs(42);
@@ -4126,6 +4162,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let base = std::time::UNIX_EPOCH;
         for index in 0..total {
@@ -4216,6 +4253,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let base = std::time::UNIX_EPOCH;
         for (index, value) in sessions.iter().enumerate() {
@@ -4268,6 +4306,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
             .await
@@ -4290,6 +4329,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), other);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4323,6 +4363,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4355,6 +4396,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let first = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4418,6 +4460,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), older);
         context.ledger.record(owner(), newest);
@@ -4607,6 +4650,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: Arc::clone(&ledger),
+            directory: None,
         };
         let result = recover_lost_logout(&uri, &principal, &context)
             .await
@@ -4633,6 +4677,7 @@ mod tests {
         let refusal_context = SettleContext {
             ferroan_region: false,
             ledger: Arc::clone(&refusal_ledger),
+            directory: None,
         };
         let second_result = recover_lost_logout(&uri, &principal, &refusal_context)
             .await
@@ -4683,6 +4728,7 @@ mod tests {
         let context = SettleContext {
             ferroan_region: false,
             ledger: std::sync::Arc::clone(&ledger),
+            directory: None,
         };
         let output = run_scenarios(
             "login",

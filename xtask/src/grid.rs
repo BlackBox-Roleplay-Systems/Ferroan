@@ -3071,6 +3071,9 @@ fn run_bot(
     let settle = login_probe::SettleContext {
         ferroan_region: ferroan,
         ledger: std::sync::Arc::clone(&harness.login_sessions),
+        // Q974: the run directory holds the capture the presence calls went
+        // through, so a settle that fails names them beside the state it saw.
+        directory: Some(directory.to_path_buf()),
     };
     // Q482c: the Ferroan side's home leg is triggered through the region's
     // remote console; the C# side's probe module fires it on its own settle.
