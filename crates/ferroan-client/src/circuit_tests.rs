@@ -33147,15 +33147,28 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
 /// they cover decode, dispatch, the call, the answer and the packet, and the
 /// seam between them is the `SceneCall` both name.
 ///
-/// The datagrams are built here and not read from a fixture, because no oracle
-/// records these five packets yet — Q914's closing evidence is the part of the
-/// brief that row has not done, and `docs/found/Q914.md` names it; Q972 adds
-/// the same gap for its own two. What is witnessed is therefore the circuit's
-/// own read of a packet its own encoder wrote, which is the half that can be
-/// wrong without a fixture: the dialog comparison, the field the 297 and the
-/// 298 arms read, the `Offline != 0` normalisation, the extractor's three
-/// answers, the `Rights[0]` fields the 320 arm reads and the session
-/// `send_terminate_friend` stamps.
+/// The datagrams are built here and not read from a fixture, and the reason is
+/// not the same for the five. Q914's three are unrecorded — its closing
+/// evidence is the part of the brief that row has not done, and
+/// `docs/found/Q914.md` names it. Q972's two are recorded:
+/// `fixtures/friends-rights/observations.json` holds each of its sixteen
+/// cases' `in` block, the (300) and the (320) with their bytes beside the two
+/// fields the arms read off them, `ExBlock.OtherID` and `Rights[0]`. But that
+/// fixture is read by the two `*_matches_the_recording_case_for_case` tests in
+/// `crates/ferroan-region/tests/friendships.rs`, which drive the region from
+/// the `SceneCall` down and never reach `State::handle`. What this test adds
+/// is the other half of the seam: the whole walk through the real engine, the
+/// (300) and the (321) Ferroan's own circuit writes as the answer, and the 320
+/// whose `Rights` block counted zero, which no recorded case holds — all ten
+/// grants carry one block.
+///
+/// What is witnessed is therefore the circuit's own read of a packet its own
+/// encoder wrote, which is the half that can be wrong without a fixture: the
+/// dialog comparison, the field the 297 and the 298 arms read, the
+/// `Offline != 0` normalisation, the extractor's three answers, the `Rights[0]`
+/// fields the 320 arm reads and the session `send_terminate_friend` stamps, the
+/// last of them the one field the recording comparison cannot see, every
+/// `session-id` being nil in the region's rows for the circuit to stamp.
 fn friendship_call_description(call: &SceneCall) -> String {
     match call {
         SceneCall::FriendshipOffer(packet) => format!(

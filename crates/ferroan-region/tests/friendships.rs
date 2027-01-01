@@ -3695,7 +3695,7 @@ impl Recording {
 /// `crates/ferroan-client/src/circuit.rs` 7509 stamps it from the circuit's own
 /// session when the friend's feed is read, and a region test has no circuit to
 /// read from, which is what this file's own header at 34-37 says.
-/// `circuit_tests.rs:33422` witnesses the stamp on the client side.
+/// `circuit_tests.rs:33435` witnesses the stamp on the client side.
 ///
 /// `type`, `category`, `length` and `bytes` go with it. `sends[].type` is
 /// `0x10000` over the message template's own id — 65836 for a (300) whose
