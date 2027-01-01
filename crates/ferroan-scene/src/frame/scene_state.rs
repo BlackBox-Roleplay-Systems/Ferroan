@@ -1,4 +1,55 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Also cited, under its own notice (BSD-3-Clause (Halcyon)):
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs,
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs,
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs, and 1 more.
+// Also cited, under its own notice (MPL-2.0):
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs,
+//   Source/Phlox.ScriptEngine/WallclockZone.cs,
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs.
+// Also cited, under its own notice (Apache-2.0):
+//   Source/InWorldz.Phlox/Glue/SyscallShim.cs.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
+//   Source/OpenSim.Framework/GridInstantMessage.cs
+//   Source/OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
+//   Source/OpenSim.Region.Framework/Scenes/EventManager.cs
+//   Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
+//   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
+//   plus 38 more, each cited with its lines in the comments below.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The scene's own state: `Scene` and its fields, the queue slots
@@ -1463,6 +1514,45 @@ pub(super) struct Scene {
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _landmark_hold:
         Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
+    /// Q451: the parked three-argument transfers whose copy leg is on the
+    /// region's copy worker, keyed by the frame's identifier of the **call**
+    /// and not of its root — the key the worker's verdict carries. Two calls
+    /// on one root are two entries, each answered by its own verdict, as the
+    /// pin answers each call's own returned items (10642-10649). An entry
+    /// holds the lane's reply from the call until [`Scene::take_verdict`]
+    /// answers it, and stays past the verdict when the answer's own post met a
+    /// command queue that refused it.
+    ///
+    /// No limit id of its own is owed, and the argument stands here because the
+    /// field's shape does not show it. An entry is inserted only where the copy
+    /// job is **in** the worker's channel: [`Scene::ll_transfer_ownership`]
+    /// answers `TransferVerdict::Pending` on `enqueue_derez_copies`'s `Ok(())`
+    /// alone (642-657) and every refusal answers the call inside the call, so a
+    /// refused enqueue parks nothing. The worker then posts a verdict for every
+    /// job carrying an identifier **whether its copy ran or not** —
+    /// `ferroan-region`'s `take_drive.rs` 123-131 posts on both arms of
+    /// `copied` — and `take_verdict` removes the entry before it reads it, so an
+    /// entry leaves when its verdict arrives however late the call was answered:
+    /// a lane deadline that freed the script leaves its entry only until that
+    /// verdict is late, and not for the scene's life. The post fails where the
+    /// frame is stopped or its channel is gone, which is a region stop and the
+    /// scene goes with it. What is left is bounded twice over by ids that
+    /// already report: the calls whose verdict is outstanding are jobs the queue
+    /// admits
+    /// ([`region.take-jobs`](../../../../docs/limits/region.take-jobs.md)), and
+    /// a parked call is one per held session, a script parking in one lane call
+    /// at a time
+    /// ([`script.region-held`](../../../../docs/limits/script.region-held.md));
+    /// and the entries a refused answer post leaves are retried on the frame
+    /// loop every iteration by [`Scene::publish_deferred_transfers`].
+    pub(super) pending_transfers: HashMap<u64, PendingTransfer>,
+    /// The next identifier [`Scene::ll_transfer_ownership`] gives a parked
+    /// three-argument call (Q451). The frame thread is the only writer, and the
+    /// counter advances once per parked call: an identifier is a key between
+    /// two posts on one channel, never leaves the frame, and `u64` is past any
+    /// number of calls a region makes, so the arithmetic is unchecked and no
+    /// bound of its own is needed.
+    pub(super) next_transfer_call: u64,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -1718,6 +1808,36 @@ impl Drop for RezTicket {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Q451: a parked `llTransferOwnership` whose TAKE or COPY leg is on the
+/// region's copy worker. The pin's `CopyToInventory` (10642) is synchronous,
+/// so its body holds the items' answer before it decides anything; Ferroan's
+/// copy runs on another thread, and the frame holds the lane's reply until the
+/// worker reports the verdict. A TAKE then deletes the group and ends the
+/// caller's scripts (10650) before the reply goes out, so the session that
+/// made the call cannot run the statement after it.
+pub(super) struct PendingTransfer {
+    /// The group the call parked on, which a successful TAKE deletes when the
+    /// verdict lands. The map's key is the call's own identifier and not this,
+    /// so two calls on one root each carry their own.
+    pub(super) root: u32,
+    /// The script's own inventory item: the session the pin's two failure
+    /// shouts (10638, 10647) post to.
+    pub(super) item: Uuid,
+    /// Whether the leg is the TAKE, which deletes the group once the copy ran
+    /// and ends the caller's scripts with it. A COPY leaves the group in the
+    /// region under its own owner either way.
+    pub(super) take: bool,
+    /// Whether the verdict has already run the delete, so that what is left
+    /// holding the answer is the script thread's command queue and nothing
+    /// else. False while the copy worker's verdict is still out: the frame
+    /// loop's retry ([`Scene::publish_deferred_transfers`]) reads this to tell
+    /// a teardown it can finish from a call still parked on the region, and
+    /// publishing the second would answer the call before its copy ran.
+    pub(super) deleted: bool,
+    /// The lane's reply: the pin's answer code.
+    pub(super) reply: Sender<i32>,
 }
 
 /// One `region.take-jobs` slot. The frame reserves it before it snapshots any
