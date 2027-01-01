@@ -353,8 +353,10 @@ pub enum Refusal {
     /// 204-211: the uploader is not in `UploadState.New`, so a second
     /// `AssetUploadRequest` for the same transaction is refused and logged.
     AlreadyStarted,
-    /// The assembled bytes would pass [`MAX_UPLOAD_BYTES`]. Ferroan's own; the
-    /// pin grows the buffer without end (151-157).
+    /// The bytes would pass [`MAX_UPLOAD_BYTES`]: the assembled buffer would,
+    /// from a datagram (`HandleXferPacket` 151-157), or the request's own
+    /// `AssetData` would, from `StartUpload` 221 and never reaching a datagram.
+    /// Ferroan's own; the pin grows the buffer without end.
     TooLarge {
         /// The ceiling.
         max: usize,
@@ -772,10 +774,12 @@ pub struct AssetXferUploader {
     old_data: Option<Vec<u8>>,
     /// When the last datagram arrived, for [`IDLE_MS`]. Ferroan's own.
     last_activity_ms: i64,
-    /// Whether a datagram was refused at [`MAX_UPLOAD_BYTES`], which makes this
-    /// transaction unable to complete or be stored. Ferroan's own, and the
-    /// pin has no counterpart: the pin grows the buffer without end, so nothing
-    /// it does can leave bytes out. See [`AssetXferUploader::refused`].
+    /// Whether [`MAX_UPLOAD_BYTES`] refused this transaction — a datagram that
+    /// would have carried the assembled buffer past it, or a request whose own
+    /// `AssetData` was past it — which makes it unable to complete or be stored.
+    /// Ferroan's own, and the pin has no counterpart: the pin grows the buffer
+    /// without end, so nothing it does can leave bytes out. See
+    /// [`AssetXferUploader::refused`].
     refused: bool,
 }
 
@@ -813,6 +817,14 @@ impl AssetXferUploader {
     ///
     /// [`Refusal::AlreadyStarted`] when the uploader is not in
     /// [`UploadState::New`] (204-211), which is the pin's warning-and-return.
+    ///
+    /// [`Refusal::TooLarge`] when the request's own `AssetData` is past
+    /// [`MAX_UPLOAD_BYTES`], the ceiling's second door. Ferroan's own, and the
+    /// only refusal here that leaves the uploader in [`UploadState::New`] with
+    /// `full_id` still nil, because 213 and the assignments around it have not
+    /// run: the transaction is poisoned, and a later `UpdateInventoryItem` on it
+    /// answers [`Held::Poisoned`] rather than writing the item under an id whose
+    /// bytes were never accepted.
     pub fn start_upload(
         &mut self,
         full_id: Uuid,
@@ -829,7 +841,7 @@ impl AssetXferUploader {
         // [`MAX_UPLOAD_BYTES`] over the request's own `AssetData`, checked on the
         // length and **before any copy**, so the inline path cannot carry the
         // same over-limit asset the chunked path refuses. Ferroan's own: the pin
-        // assigns `m_asset.Data = data` at 216 with no ceiling, and its only
+        // assigns `m_asset.Data = data` at 221 with no ceiling, and its only
         // bound is the circuit's one-datagram cap, which bounds a packet and not
         // an upload. The transaction is poisoned by the refusal, as a datagram
         // that crosses the ceiling poisons it ([`Self::refused`]), so the item a
@@ -1030,16 +1042,21 @@ impl AssetXferUploader {
     ///
     /// Never. Every field it reads is one it owns.
     pub fn request_update_item(&mut self, item: HeldItem) -> Held {
-        // Ferroan's own, and ahead of the pin's 348: a transaction any of whose
-        // datagrams crossed the ceiling is ineligible for storage as well as for
-        // completion, and 368-375's store-now branch would write the item under
-        // `full_id` — an id whose bytes were never accepted, leaving the
-        // wearable pointing at an asset the grid does not hold. The check is
-        // first because the poison outranks the state it forbids: poisoning
-        // leaves the state at `Uploading`, so an ordering that read the state
-        // first would fall into 368-375 rather than into either branch the pin
-        // has. Nothing is assigned and nothing is held, so the uploader stays
-        // exactly as the refusal left it.
+        // Ferroan's own, and ahead of the pin's 348: a transaction the ceiling
+        // refused — a datagram that crossed it, or a request whose own
+        // `AssetData` did — is ineligible for storage as well as for completion,
+        // and what 368-383 would do with it differs by door. The datagram door
+        // ran 218, so `full_id` is not nil and 368-375's store-now branch would
+        // write the item under an id whose bytes were never accepted, leaving
+        // the wearable pointing at an asset the grid does not hold. The inline
+        // door is refused before 218 and leaves the state at `New`, so the same
+        // ordering reaches `store_now`'s nil test and holds the item under
+        // `Held::Held` for a transfer that cannot complete. The check is first
+        // on both because the poison outranks the state it forbids: neither
+        // `Uploading` nor `New` is `Complete`, so an ordering that read the
+        // state first would reach 368-383 either way and the poison would never
+        // be asked about. Nothing is assigned and nothing is held, so the
+        // uploader stays exactly as the refusal left it.
         if self.refused {
             return Held::Poisoned;
         }
@@ -1088,12 +1105,14 @@ impl AssetXferUploader {
     /// `SendCompleteMessage`'s asset payload (248-289), with the state moved to
     /// [`UploadState::Complete`] as 254 does.
     ///
-    /// `None` instead of the payload when a datagram was refused at
-    /// [`MAX_UPLOAD_BYTES`], and with the state left where it was: the bytes in
-    /// the buffer are short by whatever was refused, so an asset handed out here
-    /// would be an asset the viewer is told is whole and is not. This is the
-    /// second of the two doors that close on a poisoned transaction, the first
-    /// being [`Self::handle_xfer_packet`]'s short-circuit; a caller holding an
+    /// `None` instead of the payload when [`MAX_UPLOAD_BYTES`] refused the
+    /// transaction, and with the state left where the refusal left it:
+    /// `Uploading` when a datagram that crossed the ceiling was refused, `New`
+    /// when the request's own `AssetData` was. The bytes in the buffer are short
+    /// by whatever was refused, so an asset handed out here would be an asset the
+    /// viewer is told is whole and is not. This is the second of the two doors
+    /// that close on a poisoned transaction, the first being
+    /// [`Self::handle_xfer_packet`]'s short-circuit; a caller holding an
     /// `Uploaders` handle can call this directly, as the recording's replay does
     /// for an inline request, and the door has to close on that call too.
     pub fn send_complete_message(&mut self) -> Option<UploadedAsset> {
@@ -1142,18 +1161,23 @@ impl AssetXferUploader {
     pub fn state(&self) -> UploadState {
         self.state
     }
-    /// Ferroan's own, and the pin has no counterpart: whether a datagram was
-    /// refused at [`MAX_UPLOAD_BYTES`], which makes this transaction ineligible
-    /// for completion and for storage.
+    /// Ferroan's own, and the pin has no counterpart: whether
+    /// [`MAX_UPLOAD_BYTES`] refused this transaction — a datagram that would
+    /// have carried the assembled buffer past it, or a request whose own
+    /// `AssetData` was past it — which makes it ineligible for completion and
+    /// for storage.
     ///
     /// The flag outlives the refusal by design. The transaction is retired by
     /// [`Uploaders::retire_stale`] or by the agent's departure and not by the
     /// refusal, and a retry of the same transaction would have to land on the
-    /// same `full_id` the first attempt named — an id derived from the
-    /// transaction, not from the bytes — so the id the retry would write the
-    /// item under is the id the refused bytes were supposed to fill. A viewer
-    /// that means to try again opens a new transaction and gets a fresh
-    /// uploader.
+    /// same asset id — one derived from the transaction, not from the bytes — so
+    /// the id the retry writes the item under is the id the refused bytes were
+    /// supposed to fill. [`Self::full_id`] holds that id on the datagram door,
+    /// where the request was accepted and 218-223 ran; on the inline door the
+    /// ceiling is checked first, so `full_id` is still the zero uuid 123 leaves
+    /// and the retry names the id the refused request carried rather than one
+    /// this uploader holds. A viewer that means to try again opens a new
+    /// transaction and gets a fresh uploader.
     pub fn refused(&self) -> bool {
         self.refused
     }
@@ -1211,13 +1235,18 @@ pub enum Held {
     /// 361-364: the transfer is already over, so the caller does the whole of
     /// `CompleteItemUpdate` now.
     Complete,
-    /// A datagram was refused at [`MAX_UPLOAD_BYTES`], so the transaction is
-    /// ineligible for storage as well as for completion and the caller writes
-    /// nothing and holds nothing. Ferroan's own fourth face: the pin has no
-    /// ceiling and so cannot refuse a datagram, and its caller never has to ask.
-    /// The item the update named keeps whatever asset id it already had, which
-    /// is the id of the asset the item pointed at before the edit — a stale
-    /// wearable rather than one pointing at an asset the grid does not hold.
+    /// [`MAX_UPLOAD_BYTES`] refused the transaction — a datagram that would
+    /// have carried the assembled buffer past it, or a request whose own
+    /// `AssetData` was past it and that 227-234 would have completed inside the
+    /// request without ever reaching a datagram — so it is ineligible for
+    /// storage as well as for completion and the caller writes nothing and
+    /// holds nothing. Ferroan's own fourth face of `Held`, the pin's three
+    /// being the 368-375, 382-383 and 361-364 arms above: the pin has no
+    /// ceiling and so cannot refuse either door, and its caller never has to
+    /// ask. The item the update named keeps whatever asset id it already had,
+    /// which is the id of the asset the item pointed at before the edit — a
+    /// stale wearable rather than one pointing at an asset the grid does not
+    /// hold.
     Poisoned,
 }
 
@@ -1818,7 +1847,7 @@ mod tests {
     /// inside the packet without ever reaching `HandleXferPacket`, so a ceiling
     /// that only bounded the datagrams could be stepped over by sending the same
     /// over-limit asset inline and taking the completion at 233. Ferroan's own —
-    /// the pin assigns `m_asset.Data = data` at 216 with no ceiling at all — and
+    /// the pin assigns `m_asset.Data = data` at 221 with no ceiling at all — and
     /// the check runs on the length and **before any copy**, so the refusal
     /// cannot be bought with a 6 MB allocation.
     #[test]
@@ -1844,13 +1873,13 @@ mod tests {
         assert_eq!(
             uploader.state(),
             UploadState::New,
-            "215 never runs, so the uploader is still the one 204-211 accepted"
+            "213 never runs, so the uploader is still the one 204-211 accepted"
         );
         assert!(
             uploader.data().is_empty(),
-            "216 never ran, so nothing was stored"
+            "221 never ran, so nothing was stored"
         );
-        assert_eq!(uploader.full_id(), Uuid::nil(), "216 never ran");
+        assert_eq!(uploader.full_id(), Uuid::nil(), "218-223 never ran");
         assert!(!uploader.has_inline_data(), "227 sees an empty AssetData");
     }
 

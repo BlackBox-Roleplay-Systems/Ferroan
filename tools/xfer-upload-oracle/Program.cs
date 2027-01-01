@@ -659,10 +659,15 @@ public static class Program
         /// so the ask and the confirms are queued by the pin's code and read out
         /// below like the abort.
         ///
-        /// `fields` reads the values out of each packet before it is queued, or
+        /// `fields` reads the values out of each packet after it is queued, or
         /// is null to record the datagrams alone. Every packet the asset path
         /// sends is zero-coded, so the asset cases pass `FieldsOf` and read the
         /// fields off the pin's own `Packet` object rather than off the bytes.
+        /// The read sits below the send and not above it, and cannot differ
+        /// from one above it: `SendPacketData` (763-835) is handed the client,
+        /// the serialised bytes, the type and the category and never the
+        /// `Packet`, and the only write back into the caller's array is the
+        /// zerocode flag at 784 and 792, while `FieldsOf` reads typed fields.
         public JsonArray Drain(Func<Packet, JsonObject> fields)
         {
             // Two of the handler's three senders go through LLClientView's
