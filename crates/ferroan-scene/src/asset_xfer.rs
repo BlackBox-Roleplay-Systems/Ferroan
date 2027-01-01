@@ -70,7 +70,7 @@ use uuid::Uuid;
 
 use crate::xfer_upload::{LAST_PACKET, XferIdSource};
 
-/// The route the three bounds report on, as [`crate::xfer_upload`]'s two do at
+/// The route the four bounds report on, as [`crate::xfer_upload`]'s two do at
 /// its own `ROUTE`: the frame thread, which is where an upload lives and where
 /// the byte and open ceilings are reached.
 const ROUTE: &str = "scene";
@@ -132,14 +132,22 @@ pub const IDLE_MS: i64 = 2 * 60 * 1000;
 /// `Dictionary<int, UUID>`, and `m_oldData` is whatever the asset service
 /// answered for the item's current asset (`AgentAssetsTransactions.cs`
 /// 200-202), so how many pairs there are is the stored asset's size and not the
-/// upload's. [`validate_assets`] then consults that whole dictionary for every
-/// texture line of the *new* asset (596), which makes the wearable branch
-/// quadratic in the two texts together: the shortest line that yields a pair is
-/// 35 bytes — `0 `, a 32-character compact uuid and the newline — so a 6 MB
-/// text, the figure [`MAX_UPLOAD_BYTES`] puts on an upload and nothing bounds on
-/// an old asset's, yields 171,428 pairs, each scanned against every line.
-/// [`extract_textures_from_old_data`] parses the old text to the end as the pin
-/// does, retains the first this many pairs and reports the total it found.
+/// upload's. The shortest line that yields a pair is 35 bytes — `0 `, a
+/// 32-character compact uuid and the newline — so a 6 MB text, the figure
+/// [`MAX_UPLOAD_BYTES`] puts on an upload and nothing bounds on an old asset's,
+/// yields 171,428 of them, and the pin's collection is that large with no
+/// ceiling on it.
+///
+/// **This bound is on retention and not on time.** The pin consults that
+/// dictionary for every texture line of the *new* asset at 596, but with
+/// `ContainsKey` and `[id]`, which are O(1) on a `Dictionary<int, UUID>`, so its
+/// own wearable branch is linear in the two texts and its only defect here is
+/// the unbounded collection. The quadratic was Ferroan's: the port held the
+/// pairs as a slice and [`validate_assets`] scanned it per line, and the
+/// `HashMap` there removes that. What this bound buys is the size of the
+/// collection. [`extract_textures_from_old_data`] parses the old text to the end
+/// as the pin does, retains the first this many pairs and reports the total it
+/// found.
 ///
 /// 256 is fifteen times `AvatarWearable.MAX_WEARABLES`, the pin's own ceiling on
 /// the textures one wearable names (`Source/OpenSim.Framework/AvatarWearable.cs`
@@ -440,10 +448,11 @@ pub fn validate_assets(
     // at. The pin's `Dictionary<int, UUID>` holds one entry per index and
     // `result[id] = tx` (685) replaces whatever a repeated index already held,
     // so the *last* pair an old text read at an index is the one 596 compares
-    // against and an earlier one at that index is not. A scan of the pairs per
-    // line would answer "does any pair at this index match" instead, and would
-    // be quadratic in the two texts together (`MAX_OLD_TEXTURES`); the map makes
-    // each line O(1) whatever the cap is.
+    // against and an earlier one at that index is not. The pin's own lookup is
+    // O(1) on a `Dictionary`; a scan of the pairs per line is what this port did
+    // before the map, and it would answer "does any pair at this index match"
+    // instead as well as being quadratic in the two texts together. The map
+    // makes each line O(1) whatever the cap is.
     let allowed: HashMap<i32, Uuid> = old_textures.iter().copied().collect();
 
     for line in content.split('\n') {
@@ -2095,13 +2104,15 @@ mod tests {
     /// reports is the number the text really held and not the first line past it.
     ///
     /// The pin counts nothing. `ExtractTexturesFromOldData` (660-696) writes one
-    /// entry per well-formed line into a `Dictionary<int, UUID>` and
-    /// `ValidateAssets` consults the whole dictionary for every line of the new
-    /// text (596), which is quadratic in the two texts together: 35 bytes is the
-    /// shortest line that yields a pair — `0 `, a 32-character compact uuid and
-    /// the newline — so a 6 MB text, the figure [`MAX_UPLOAD_BYTES`] puts on an
-    /// upload and nothing bounds on an old asset's, yields 171,428 pairs, each
-    /// scanned against every line of the other.
+    /// entry per well-formed line into a `Dictionary<int, UUID>` whose size comes
+    /// from the stored asset and not from the upload: 35 bytes is the shortest
+    /// line that yields a pair — `0 `, a 32-character compact uuid and the
+    /// newline — so a 6 MB text, the figure [`MAX_UPLOAD_BYTES`] puts on an
+    /// upload and nothing bounds on an old asset's, yields 171,428 entries and
+    /// the pin's collection is that large with no ceiling on it. The bound is on
+    /// retention and not on time; the pin's own lookup at 596 is O(1) on a
+    /// `Dictionary`, and the per-line scan that made *this* port's check
+    /// quadratic is gone with the map.
     ///
     /// The boundary is measured at both ends, because the figure is fifteen times
     /// `AvatarWearable.MAX_WEARABLES` and not a measurement of anything: at the

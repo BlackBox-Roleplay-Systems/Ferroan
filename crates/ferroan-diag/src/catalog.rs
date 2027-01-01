@@ -4183,13 +4183,19 @@ pub const ASSET_XFER_IDLE_MS: &str = "asset-xfer.idle-ms";
 /// before the update, fetched at `AgentAssetsTransactions.cs` 200-202 — and
 /// writes one entry per well-formed line into a `Dictionary<int, UUID>` with no
 /// ceiling, so how many there are comes from the asset service and not from the
-/// upload. `ValidateAssets` then consults that whole collection for every
-/// texture line of the *new* asset (596), which is quadratic in the two texts
-/// together. The shortest line that yields a pair is 35 bytes — `0 `, a
+/// upload. The shortest line that yields a pair is 35 bytes — `0 `, a
 /// 32-character compact uuid and the newline — so a 6 MB text, the figure
 /// `asset-xfer.upload-bytes` puts on an upload and nothing at all bounds on an
-/// old asset's, yields 171,428 pairs, each scanned against every line. Ferroan
-/// retains the first 256 pairs and reports the total under this id.
+/// old asset's, yields 171,428 entries. **This is a bound on retention and not
+/// on time.** The pin consults that dictionary for every texture line of the
+/// *new* asset at 596, but with `ContainsKey` and `[id]`, which are O(1) on a
+/// `Dictionary<int, UUID>`: its own wearable branch is linear in the two texts
+/// and its only defect here is that nothing stops the collection growing. The
+/// quadratic was Ferroan's — the port held the pairs as a slice and scanned it
+/// per line — and the `HashMap` this bound ships with removes it, so what the
+/// bound itself buys is the size of the collection and not the cost of the
+/// lookup. Ferroan retains the first 256 pairs and reports the total under this
+/// id.
 ///
 /// The figure is the pin's own wearable model and not a measurement of it. One
 /// avatar wearable names one texture per worn item and

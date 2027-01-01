@@ -56,8 +56,11 @@ refuses. And 685's `result[id] = tx` replaces whatever a repeated index already
 held, so 596 compares the *last* pair an old text read at an index, where a scan of
 the pairs would answer "any pair at this index". `validate_assets` now builds the
 pin's dictionary as a `HashMap<i32, Uuid>` — last wins — which is also what makes
-each line O(1) rather than a scan of the whole collection, the quadratic
-`asset-xfer.old-textures` bounds. `a_line_that_passes_without_asking_does_not_spend_the_count`
+each line O(1) rather than a scan of the whole collection. The scan was Ferroan's
+own and not the pin's: `ContainsKey` and `[id]` at 596 are O(1) on a
+`Dictionary<int, UUID>`, so what `asset-xfer.old-textures` bounds is the size of
+the collection an old text contributes and not the cost of reading it.
+`a_line_that_passes_without_asking_does_not_spend_the_count`
 holds the first and `the_old_textures_are_matched_at_the_index_the_last_pair_held`
 the second.
 
