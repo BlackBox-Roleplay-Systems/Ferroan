@@ -37807,6 +37807,24 @@ mod tests {
         active: u32,
     }
 
+    /// One `rider` line of a channel that carries a second avatar
+    /// (Q946's review FIX 1): the rider's pose and velocity at the same moment
+    /// the actor's state line was taken, and the ground under it. The rider is
+    /// what stops the actor at the rise it would otherwise climb, so its own
+    /// trace is recorded and closed line by line and not merely present.
+    /// `ground` is `None` for every line of the recorded channel: a character
+    /// standing on another character has no ground *body* to name, and the
+    /// `supported` flag beside it is the whole of the pin's answer that the
+    /// rider is standing at all.
+    struct AvatarRider {
+        index: usize,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        ground: Option<u32>,
+        terrain: bool,
+        supported: bool,
+    }
+
     /// One avatar recording: the provenance, the terrain rows, the descriptor
     /// and settings block, the state lines and the sample lines.
     struct AvatarRecording {
@@ -37817,6 +37835,10 @@ mod tests {
         fields: std::collections::BTreeMap<String, String>,
         states: Vec<AvatarState>,
         samples: Vec<AvatarSample>,
+        /// The second avatar's own lines, one per frame where the channel
+        /// carries one and none at all elsewhere. Empty for every recording
+        /// this repository held before Q946's review FIX 1.
+        riders: Vec<AvatarRider>,
     }
 
     impl AvatarRecording {
@@ -37825,6 +37847,7 @@ mod tests {
             let mut rows = Vec::new();
             let mut states = Vec::new();
             let mut samples = Vec::new();
+            let mut riders = Vec::new();
             let mut slope = None;
             let mut frames = None;
             let mut terrain_sha256 = None;
@@ -37837,6 +37860,7 @@ mod tests {
                     Some("row") => rows.push(u32::from_str_radix(words[2], 16).expect("row bits")),
                     Some("state") => states.push(parse_avatar_state(&words)),
                     Some("sample") => samples.push(parse_avatar_sample(&words)),
+                    Some("rider") => riders.push(parse_avatar_rider(&words)),
                     _ => {
                         if let Some((key, rest)) = line.split_once(' ') {
                             fields.insert(key.to_string(), rest.to_string());
@@ -37866,6 +37890,19 @@ mod tests {
             for (position, state) in states.iter().enumerate() {
                 assert_eq!(state.index, position, "state line order");
             }
+            // A channel carries the rider's lines or none of them, and where it
+            // carries them there is one per frame, in the actor's own order. The
+            // all-or-nothing half is the point: a fixture that lost some of its
+            // rider lines would otherwise replay a rider that quietly stopped
+            // being compared.
+            assert!(
+                riders.is_empty() || riders.len() == frames,
+                "rider lines: {} for {frames} frames",
+                riders.len()
+            );
+            for (position, rider) in riders.iter().enumerate() {
+                assert_eq!(rider.index, position, "rider line order");
+            }
             Self {
                 slope: slope.expect("slope"),
                 frames,
@@ -37874,6 +37911,7 @@ mod tests {
                 fields,
                 states,
                 samples,
+                riders,
             }
         }
 
@@ -37969,6 +38007,47 @@ mod tests {
             velocity: [hex(4), hex(5), hex(6)],
             touching: words[8] == "1",
             active: words[10].parse().expect("sample active"),
+        }
+    }
+
+    /// One `rider` line, by the same key-and-value walk `parse_avatar_state`
+    /// uses. The shape is asserted rather than trusted: a line that lost a word
+    /// would otherwise read the next key's value as this one's.
+    fn parse_avatar_rider(words: &[&str]) -> AvatarRider {
+        const KEYS: [&str; 9] = [
+            "px", "py", "pz", "vx", "vy", "vz", "ground", "terrain", "supported",
+        ];
+        assert_eq!(words.len(), 2 + KEYS.len() * 2, "rider shape");
+        for (slot, key) in KEYS.iter().enumerate() {
+            assert_eq!(words[2 + slot * 2], *key, "rider shape at {slot}");
+        }
+        let mut values = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        let mut at = 2;
+        while at < words.len() {
+            let key = words[at];
+            values.entry(key).or_default().push(words[at + 1]);
+            at += 2;
+        }
+        let one = |key: &str| {
+            values
+                .get(key)
+                .and_then(|taken| taken.first().copied())
+                .unwrap_or_else(|| panic!("rider {key}"))
+        };
+        let hex = |key: &str| {
+            u32::from_str_radix(one(key), 16).unwrap_or_else(|e| panic!("rider {key}: {e}"))
+        };
+        AvatarRider {
+            index: words[1].parse().expect("rider index"),
+            position: [hex("px"), hex("py"), hex("pz")],
+            velocity: [hex("vx"), hex("vy"), hex("vz")],
+            ground: if one("ground") == "none" {
+                None
+            } else {
+                Some(one("ground").parse().expect("rider ground handle"))
+            },
+            terrain: one("terrain") == "1",
+            supported: one("supported") == "1",
         }
     }
 
@@ -38146,6 +38225,37 @@ mod tests {
         );
         near_floats(label, "sample position", got.position, want.position);
         near_floats(label, "sample velocity", got.linear_velocity, want.velocity);
+    }
+
+    /// One `rider` line against the port's own read of the second character.
+    /// The witness is not a ground body but the pair `supported` and the pose:
+    /// every line of the recorded channel holds `ground none`, because a
+    /// character standing on another character has no body to name, and a port
+    /// that let the two characters pass through one another would answer the
+    /// terrain's body instead with `supported` clear. The recorded rider falls
+    /// past an uncommanded walker onto that body and comes to rest on it, so the
+    /// two answers are told apart by the recording and not by inference.
+    fn compare_avatar_rider(
+        label: &str,
+        index: usize,
+        got: &SceneCharacterState,
+        want: &AvatarRider,
+    ) {
+        assert_eq!(
+            got.ground,
+            want.ground.unwrap_or(0),
+            "{label} rider {index} ground"
+        );
+        assert_eq!(
+            got.ground_is_terrain, want.terrain,
+            "{label} rider {index} terrain"
+        );
+        assert_eq!(
+            got.supported, want.supported,
+            "{label} rider {index} supported"
+        );
+        near_floats(label, "rider position", got.position, want.position);
+        near_floats(label, "rider velocity", got.linear_velocity, want.velocity);
     }
 
     /// The descriptor, the intent and the native settings the port rebuilds,
@@ -38684,6 +38794,38 @@ mod tests {
         LowStep,
     }
 
+    /// The user data the driver gives the actor's marker descriptor: the
+    /// harness's own `Run.ActorLocalId` (Harness.cs 492), which the recording's
+    /// `desc_user_data` line carries and what tells the actor's character apart
+    /// from the rider's on a channel that has one.
+    const ACTOR_USER_DATA: u32 = 1000;
+
+    /// One drain split into the actor's state and, where the channel carries a
+    /// second avatar, the rider's. The two are told apart by the user data the
+    /// recording names and not by their place in the drain, which is the port's
+    /// and not the pin's; `rider_data` is zero on a channel with one avatar.
+    fn drain_pair<'states>(
+        name: &str,
+        states: &'states [SceneCharacterState],
+        rider_data: u32,
+    ) -> (&'states SceneCharacterState, Option<&'states SceneCharacterState>) {
+        assert_eq!(
+            states.len(),
+            usize::from(rider_data != 0) + 1,
+            "{name} character count"
+        );
+        let pick = |data: u32| {
+            states
+                .iter()
+                .find(|state| state.user_data == data)
+                .unwrap_or_else(|| panic!("{name} drain holds no character with user data {data}"))
+        };
+        (
+            pick(ACTOR_USER_DATA),
+            (rider_data != 0).then(|| pick(rider_data)),
+        )
+    }
+
     /// Drives one recorded avatar channel through the real thread API and
     /// closes every line of the recording: the terrain, the descriptor and
     /// the settings the port rebuilds, every state line and every sample. The
@@ -38691,7 +38833,7 @@ mod tests {
     /// then its buoyancy, then the intent the record already holds — and an
     /// intent a scenario asks for mid-run is set before that heartbeat's step.
     fn run_avatar_channel(spec: AvatarSpec) -> AvatarReplay {
-        run_avatar_channel_with(spec, None, FixedScene::None)
+        run_avatar_channel_with(spec, None, FixedScene::None, None)
     }
 
     /// The driver with Q148's two additions: `platform_spawn`, the harness's
@@ -38701,10 +38843,18 @@ mod tests {
     /// Harness.cs 1154-1169) — on the same platform box the ledge builds; and
     /// `fixed`, the boxes a scenario's own Setup places east of the avatar before
     /// it arrives: Q148's three staircase treads or Q946's one course rise.
+    ///
+    /// `rider` is Q946's review FIX 1's third: how many stand half-heights above
+    /// the actor a second avatar stands, which the scenario's Setup adds after
+    /// the actor through the scene's own `AddAvatar` overload
+    /// (`AvatarOracle.NewLowStepRiderScenario`). `None` is a channel with one
+    /// avatar, and every recording this repository held before that review
+    /// carries one.
     fn run_avatar_channel_with(
         spec: AvatarSpec,
         platform_spawn: Option<(f32, f32)>,
         fixed: FixedScene,
+        rider: Option<f32>,
     ) -> AvatarReplay {
         let name = spec.name;
         let rec = AvatarRecording::parse(spec.fixture);
@@ -38813,7 +38963,7 @@ mod tests {
             size: crate::DEFAULT_AVATAR_SIZE,
             jump_speed: jolt.avatar_jump_speed,
             subscribed_ms: 100,
-            user_data: 1000,
+            user_data: ACTOR_USER_DATA,
         });
         let handle = physics.add_scene_character(desc).expect("character");
         // The attachment's buoyancy, after the create and before any step: the
@@ -38878,6 +39028,46 @@ mod tests {
             always_run: spec.always_run,
             factors,
         });
+        // Q946's review FIX 1: the second avatar, created after the actor and
+        // asked for the intent the actor is asked for, which is the order
+        // `AvatarOracle.NewLowStepRiderScenario` leaves them in and the reason the
+        // rider stays on the head. Created after the actor, so the actor's own
+        // handles are the ones `avatar-low-step` holds and the rider takes the
+        // next ones; its centre is the number of stand half-heights the caller
+        // named above the actor's at the same x and y, so the two capsules touch
+        // and neither starts in penetration. Its user data is the recording's own
+        // `rider_user_data` line, which is what tells the two characters apart in
+        // the drain below.
+        //
+        // The request is the actor's and not zero, and that is measured and not
+        // assumed: the first recording of this channel left the rider uncommanded
+        // and got a rider whose x never left its spawn while it fell 2.11 m past a
+        // walker that walked out from under it, landing on the terrain's body, and
+        // a walker that then climbed the rise exactly as `avatar-low-step` does.
+        // `docs/found/Q909.md` 53 is the carried case: C#'s second presence logged
+        // the walker's own velocity (1.9185, 0.0817, 0.0) on 44 to 45 of its steps
+        // under a `want` of zero.
+        let rider_data = match rider {
+            None => 0,
+            Some(halves) => {
+                let recorded = rec.field_u32("rider_user_data");
+                let rider_desc = crate::marker_descriptor(crate::MarkerRequest {
+                    position: [spawn[0], spawn[1], spawn[2] + halves * stand_half],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: jolt.avatar_jump_speed,
+                    subscribed_ms: 100,
+                    user_data: recorded,
+                });
+                let rider_handle = physics
+                    .add_scene_character(rider_desc)
+                    .expect("rider character");
+                physics
+                    .set_scene_character_movement(rider_handle, desired, false, false)
+                    .expect("rider movement");
+                recorded
+            }
+        };
         // Q146: the fly-off a channel records mid-run. The beat is the
         // recording's own (`walk_at` — the first input at or after 1 s in the
         // harness's timeline, Heartbeats still counting the beats run), and
@@ -38944,8 +39134,8 @@ mod tests {
         // untouched by it, because the clamp writes nothing back when the
         // position is already inside.
         let states = physics.scene_character_drain().expect("drain");
-        assert_eq!(states.len(), 1, "{name} character count");
-        let marker_handle = states[0].marker_handle;
+        let (actor, rider) = drain_pair(name, &states, rider_data);
+        let marker_handle = actor.marker_handle;
 
         // Every variant of a recording now has a recording of its own, the two
         // flight runs included: each compares its own descriptor block, so
@@ -38964,8 +39154,15 @@ mod tests {
 
         // State 0 is the state at creation, before the first heartbeat; state
         // k is the state after heartbeat k-1; sample k is the harness read
-        // after heartbeat k.
-        compare_avatar_state(name, 0, &states[0], &rec.states[0]);
+        // after heartbeat k. A rider's lines are taken inside the same capture
+        // as the state's, so rider k is state k's moment and not a beat apart
+        // from it.
+        compare_avatar_state(name, 0, actor, &rec.states[0]);
+        match (rider, rec.riders.first()) {
+            (Some(got), Some(want)) => compare_avatar_rider(name, 0, got, want),
+            (None, None) => {}
+            _ => panic!("{name} rider lines against the channel"),
+        }
         let mut positions = Vec::with_capacity(rec.frames);
         let mut velocities = Vec::with_capacity(rec.frames);
         // The scenario's own `Released` flag: a push it makes once is made once.
@@ -39100,13 +39297,16 @@ mod tests {
                 compare_avatar_extended_update(name, &rec, &physics, handle);
             }
             let states = physics.scene_character_drain().expect("drain");
-            assert_eq!(states.len(), 1, "{name} character count");
-            compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
+            let (actor, rider) = drain_pair(name, &states, rider_data);
+            compare_avatar_sample(name, beat, actor, &rec.samples[beat]);
             if beat + 1 < rec.frames {
-                compare_avatar_state(name, beat + 1, &states[0], &rec.states[beat + 1]);
+                compare_avatar_state(name, beat + 1, actor, &rec.states[beat + 1]);
+                if let (Some(got), Some(want)) = (rider, rec.riders.get(beat + 1)) {
+                    compare_avatar_rider(name, beat + 1, got, want);
+                }
             }
-            positions.push(states[0].position);
-            velocities.push(states[0].linear_velocity);
+            positions.push(actor.position);
+            velocities.push(actor.linear_velocity);
             // The harness multiplies rather than divides (`(k + 1) * r.Dt` with
             // `r.Dt = 1.0 / RateHz`), so the two differ in the last ulp.
             times.push((beat + 1) as f64 * (1.0 / HEARTBEAT_HZ));
@@ -39123,13 +39323,26 @@ mod tests {
         // position it reports. Aiming at the marker is also the shorter path
         // to what this check is for; on every channel that never reaches an
         // edge the two poses are equal and the ray is the same ray.
-        let final_state = physics.scene_character_drain().expect("drain")[0];
+        let final_states = physics.scene_character_drain().expect("drain");
+        let (final_state, rider) = drain_pair(name, &final_states, rider_data);
+        // The origin clears whatever stands on the actor's head. The 2 m the
+        // single-avatar channels use starts inside the rider's own capsule on a
+        // channel that has one — its underside is 1.04 m over the actor's marker
+        // at the tail of `avatar-low-step-rider` — and an avatar-filter ray from
+        // there hits the rider's marker first, which is the pin's answer and not
+        // a defect in this check. So the origin moves to the middle of the gap
+        // and the check stays the check: the largest height above the actor's
+        // marker from which nothing but the actor's marker is in the way.
+        let ceiling = match rider {
+            Some(standing) => (standing.position[2] - stand_half + final_state.marker[2]) * 0.5,
+            None => final_state.marker[2] + 2.0,
+        };
         let hit = physics
             .scene_ray(
                 [
                     final_state.marker[0],
                     final_state.marker[1],
-                    final_state.marker[2] + 2.0,
+                    ceiling,
                 ],
                 [0.0, 0.0, -1.0],
                 10.0,
@@ -43911,7 +44124,7 @@ mod tests {
     fn avatar_platform_matches_the_recording() {
         let spec = platform_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), FixedScene::None);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), FixedScene::None, None);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The stand sits at the platform top plus the stand half — the spawn's
         // own height — and never leaves it: from the first settled state to the
@@ -43967,7 +44180,7 @@ mod tests {
     fn avatar_platform_drop_matches_the_recording() {
         let spec = platform_drop_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), FixedScene::None);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), FixedScene::None, None);
         assert_eq!(replay.positions.len(), rec.states.len());
         // The arrival: 3 m above the seat, in the air with no ground.
         let top = course_height(60.0, rec.slope) + LEDGE_HEIGHT;
@@ -44161,7 +44374,7 @@ mod tests {
     fn avatar_stairs_matches_the_recording() {
         let spec = stairs_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, None, FixedScene::Stairs);
+        let replay = run_avatar_channel_with(spec, None, FixedScene::Stairs, None);
         assert_eq!(replay.positions.len(), rec.states.len());
         let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
         let ground_z = course_height(60.0, rec.slope);
@@ -44294,7 +44507,7 @@ mod tests {
     fn avatar_low_step_matches_the_recording() {
         let spec = low_step_spec();
         let rec = AvatarRecording::parse(spec.fixture);
-        let replay = run_avatar_channel_with(spec, None, FixedScene::LowStep);
+        let replay = run_avatar_channel_with(spec, None, FixedScene::LowStep, None);
         assert_eq!(replay.positions.len(), rec.states.len());
 
         let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
@@ -44437,6 +44650,246 @@ mod tests {
                 "state {index} changed the command mid-run"
             );
         }
+    }
+
+    /// Q946's review FIX 1: `AvatarOracle.NewLowStepRiderScenario`, the one box
+    /// of `low_step_spec` with a second avatar asked for the same walk request on
+    /// the walker's head. Twelve seconds and not the single box's six, so the
+    /// hold is in the recording and not only in its first seconds.
+    fn low_step_rider_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-low-step-rider",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-low-step-rider.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: None,
+        }
+    }
+
+    /// How many stand half-heights above the walker's centre the rider starts,
+    /// the number `AvatarOracle.RiderStandHalves` places it at.
+    const RIDER_STAND_HALVES: f32 = 2.0;
+
+    /// The hold the second avatar causes, on the pin's side and at the live
+    /// course's own geometry. With a rider asked for the same walk request on its
+    /// head the walker stops 0.2449 m short of the rise's near face and holds
+    /// there for 128 of the 132 states, never standing on the rise; the same box
+    /// with a clear head is climbed by `avatar_low_step_matches_the_recording`.
+    /// The pair is the claim the review asked for, and a bit compare cannot make
+    /// it: two recordings that share a box, a spawn and a command and differ in
+    /// nothing but the rider.
+    #[test]
+    fn avatar_low_step_rider_matches_the_recording() {
+        let spec = low_step_rider_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay =
+            run_avatar_channel_with(spec, None, FixedScene::LowStep, Some(RIDER_STAND_HALVES));
+        assert_eq!(replay.positions.len(), rec.states.len());
+        assert_eq!(rec.riders.len(), rec.frames);
+
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let ground_z = course_height(60.0, rec.slope);
+        let terrain_seat = ground_z + stand_half;
+        let rise_seat = ground_z + LOW_STEP_RISE + stand_half;
+        let radius =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_radius"), 16).expect("bits"));
+        let step_height =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_step_height"), 16).expect("bits"));
+
+        // The riser is still inside the descriptor's StepHeight, so the hold is
+        // not the step height refusing a rise it cannot take; and the capsule is
+        // still the derived one, the radius `CharacterDesc.Default`'s 0.30 is not.
+        assert!(
+            LOW_STEP_RISE < step_height,
+            "the riser {LOW_STEP_RISE} is over the step height {step_height}"
+        );
+        assert!(
+            (radius - 0.225).abs() < 1.0e-6,
+            "the capsule's radius is not the derived one: {radius}"
+        );
+
+        // The walker never stands on the rise. No state names a body that is not
+        // the terrain's, and no state is at the rise's seat: every one is at the
+        // terrain's own seat or at the centimetre of air the create leaves.
+        for (index, state) in rec.states.iter().enumerate() {
+            if let Some(ground) = state.ground {
+                assert!(
+                    state.terrain,
+                    "state {index} stands on body {ground}, which is not the terrain"
+                );
+            }
+            let z = f32::from_bits(state.position[2]);
+            assert!(
+                (z - rise_seat).abs() >= 1.0e-3,
+                "state {index} is at the rise's seat {z}"
+            );
+            assert!(
+                (z - terrain_seat).abs() < 1.0e-3 || (z - terrain_seat - 0.01).abs() < 1.0e-3,
+                "state {index} is at no seat the course has: {z}"
+            );
+        }
+
+        // The hold: one x from state 4 to the last, which is 128 of the 132, and
+        // supported, not sliding and on the ground hold through all of them. The
+        // four states before it are the 1.7551 m the walker covers to reach the
+        // face, so the hold is the rest of the run and not a pause inside it.
+        let last = rec.states.len() - 1;
+        let held_x = f32::from_bits(rec.states[last].position[0]);
+        let first_held = rec
+            .states
+            .iter()
+            .position(|state| f32::from_bits(state.position[0]) == held_x)
+            .expect("the tail is not at a value the run reached");
+        assert_eq!(first_held, 4, "the walker holds from another state");
+        assert_eq!(rec.frames - first_held, 128, "the hold is not the rest of the run");
+        for (index, state) in rec.states.iter().enumerate().skip(first_held) {
+            assert_eq!(
+                f32::from_bits(state.position[0]),
+                held_x,
+                "state {index} left the hold"
+            );
+            assert!(state.supported, "state {index} unsupported on the hold");
+            assert!(!state.sliding, "state {index} slides on the hold");
+            assert_eq!(state.gstate, "OnGround", "state {index} gstate on the hold");
+        }
+
+        // The hold is a stop at a face and not a pass through it: the centre is
+        // west of the near face by more than the capsule's own radius, and the
+        // margin over that radius sits inside the band a capsule stopped at a
+        // face occupies while the command keeps arriving — the band Q909's FIX 6
+        // read its three hold gaps in, 0.006 to 0.027 m over the real radius.
+        let gap = LOW_STEP_NEAR_FACE - held_x;
+        assert!(
+            gap > radius,
+            "the walker is not short of the face by more than its radius: {gap}"
+        );
+        assert!(
+            gap - radius < 0.027,
+            "the margin over the radius is outside the band: {gap} less {radius}"
+        );
+
+        // The rider stands on the other character and on nothing the backend can
+        // name a body for: `ground` is none on every one of the 132 lines and
+        // `supported` is set from the first state after the create. A port that
+        // let the two characters pass through one another answers the terrain's
+        // body here instead, with `supported` clear.
+        for (index, rider) in rec.riders.iter().enumerate() {
+            assert_eq!(rider.ground, None, "rider {index} names a ground body");
+            assert!(!rider.terrain, "rider {index} claims a terrain it is not on");
+            if index == 0 {
+                assert!(!rider.supported, "rider 0 is supported before the first step");
+            } else {
+                assert!(rider.supported, "rider {index} unsupported on the head");
+            }
+        }
+
+        // On the head, and not past it: from the first state the rider's centre is
+        // two stand half-heights above the walker's within 0.02 m, which is the
+        // penetration a supported character settles into and not a fall through.
+        let touch = RIDER_STAND_HALVES * stand_half;
+        for index in 1..rec.frames {
+            let above = f32::from_bits(rec.riders[index].position[2])
+                - f32::from_bits(rec.states[index].position[2]);
+            assert!(
+                above <= touch + 1.0e-3 && touch - above < 0.02,
+                "state {index} has the rider {above} above the walker against {touch} of touch"
+            );
+        }
+
+        // Behind the walker it is pressing on, by less than a capsule radius, and
+        // both held: the rider's x is one value from state 5 to the last, so the
+        // rider is asked for the walk request and cannot have it.
+        let rider_held_x = f32::from_bits(rec.riders[last].position[0]);
+        let first_rider_held = rec
+            .riders
+            .iter()
+            .position(|rider| f32::from_bits(rider.position[0]) == rider_held_x)
+            .expect("the rider's tail is not a value it reached");
+        assert_eq!(first_rider_held, 5, "the rider holds from another state");
+        for index in first_rider_held..=last {
+            assert_eq!(
+                f32::from_bits(rec.riders[index].position[0]),
+                rider_held_x,
+                "rider {index} left the hold"
+            );
+            let behind = f32::from_bits(rec.states[index].position[0]) - rider_held_x;
+            assert!(
+                behind > 0.0 && behind < radius,
+                "the rider is {behind} from the walker on state {index}"
+            );
+        }
+        // Blocked and not merely slow. The rider's x velocity peaks at 6.3943 and
+        // 6.3966 m/s on states 3 and 4, about twice the 3.2 the walk request gives
+        // once the factor is applied, as it settles onto the head, and is zero on
+        // every state from 6 to the last — 126 of them, asked for the walk request
+        // and getting nothing.
+        for index in 3..=4 {
+            let vx = f32::from_bits(rec.riders[index].velocity[0]);
+            assert!(
+                (vx - 6.3966).abs() < 1.0e-2,
+                "the rider's settling x on state {index} is not the peak: {vx}"
+            );
+        }
+        for index in 6..=last {
+            assert_eq!(rec.riders[index].velocity[0], 0, "rider {index} still moving");
+        }
+
+        // The pair, and its limit. The two recordings share the spawn and the
+        // first two states bit for bit — the same create frame and the same first
+        // stride on the same body — and diverge from state 2, which is the state
+        // after the rider's first supported one. The rider-free channel then
+        // climbs: it has states on a body that is not the terrain's at the rise's
+        // own seat, and it crosses the near face. This one has neither. What the
+        // pair does not carry is why the second avatar holds the step-up: the
+        // recording names the rider's support and the walker's refusal and no
+        // term between them, so the mechanism is the pin's source's and not the
+        // fixture's.
+        let alone = AvatarRecording::parse(low_step_spec().fixture);
+        for index in 0..2 {
+            assert_eq!(
+                alone.states[index].position,
+                rec.states[index].position,
+                "state {index} of the two channels is not the same walker"
+            );
+            assert_eq!(
+                alone.states[index].ground,
+                rec.states[index].ground,
+                "state {index} of the two channels is not on the same body"
+            );
+        }
+        assert_eq!(alone.frames, 66, "the rider-free channel is not the six-second run");
+        let climbed: Vec<usize> = alone
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| {
+                state.ground.is_some()
+                    && !state.terrain
+                    && (f32::from_bits(state.position[2]) - rise_seat).abs() < 1.0e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert!(
+            !climbed.is_empty(),
+            "the rider-free channel no longer climbs, so the pair proves nothing"
+        );
+        assert!(
+            f32::from_bits(alone.states[climbed[0]].position[0]) > LOW_STEP_NEAR_FACE,
+            "the rider-free channel meets the rise west of its face"
+        );
     }
 
     /// `AvatarSpeedTests.Within` (36-40): the 2 percent band the row's steady
