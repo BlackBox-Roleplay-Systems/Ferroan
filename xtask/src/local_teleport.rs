@@ -259,7 +259,7 @@ fn side_of_run(ferroan: bool) -> &'static str {
 ///
 /// A run reports and judges nothing: one column of a two-column comparison is not
 /// a comparison, and the verdict on the pair belongs to `live compare <case>`.
-/// What this says is the four fields per leg and nothing more.
+/// What this says is the five fields per leg and nothing more.
 ///
 /// Gated with its only caller, for the reason [`side_of_run`] gives.
 #[cfg(target_os = "linux")]

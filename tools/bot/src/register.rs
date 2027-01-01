@@ -243,15 +243,15 @@ pub enum Compare {
     /// `first-hour-table.txt` into the run directory.
     FirstHour,
     /// Q893. Each side records what its own region did to the one avatar a
-    /// script tried to move: the position before, the position after, whether a
-    /// `TeleportLocal` packet went out, and what the script said. A run judges
-    /// nothing on its own, because one column of a two-column comparison is not
-    /// a comparison: the two recordings meet in `live compare
-    /// script-teleport-narrow`, and that verdict is a function of the pair and
-    /// not of the order the pair is given in. `script-teleport-refuse` keeps its
-    /// recording and has no pair to meet it, the pinned region refusing that
-    /// login, so its `live compare` names the side that cannot exist and the
-    /// reason and offers no verdict.
+    /// script tried to move: the position before, the position after, the position
+    /// the region's own update blocks observed, whether a `TeleportLocal` packet
+    /// went out, and what the script said. A run judges nothing on its own,
+    /// because one column of a two-column comparison is not a comparison: the two
+    /// recordings meet in `live compare script-teleport-narrow`, and that verdict
+    /// is a function of the pair and not of the order the pair is given in.
+    /// `script-teleport-refuse` keeps its recording and has no pair to meet it,
+    /// the pinned region refusing that login, so its `live compare` names the side
+    /// that cannot exist and the reason and offers no verdict.
     LocalTeleport,
 }
 
