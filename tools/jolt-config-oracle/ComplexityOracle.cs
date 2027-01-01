@@ -51,6 +51,15 @@ static partial class RecordOracle
     const float CxWater = 20f;
     const float CxHeartbeat = 1f / 11f;
 
+    /// <summary>The middle of the 256 m map, 3 m over the flat terrain the
+    /// scene is built with: a framework case's linkset stands here when the
+    /// case needs it somewhere the region border does not reach. A linkset
+    /// left at the construction zero stands on the border at X=0, Y=0, and the
+    /// engine does not treat the border as it treats the interior (Q975,
+    /// `docs/found/Q975.md`). Nothing in the recording carries a position, so
+    /// this is a construction input and not a recorded figure.</summary>
+    static readonly Vector3 CxInterior = new Vector3(128f, 128f, 28f);
+
     const byte CxPrim = (byte)PhysShapeType.prim;
     const byte CxConvex = (byte)PhysShapeType.convex;
     const byte CxNone = (byte)PhysShapeType.none;
@@ -105,9 +114,39 @@ static partial class RecordOracle
         string first = CaptureComplexity();
         string second = CaptureComplexity();
         if (!string.Equals(first, second, StringComparison.Ordinal))
-            throw new InvalidOperationException("complexity recording differed between two reads");
+            throw new InvalidOperationException(CxDifference(first, second));
         return first;
     }
+
+    /// <summary>What the two reads disagreed about: the first line that differs,
+    /// its number, and both of its values. A run that fails says which figure
+    /// moved and to what, which a bare "differed between two reads" does not;
+    /// the text carries no path, so <c>RejectMachinePaths</c> has nothing here
+    /// to refuse.</summary>
+    static string CxDifference(string first, string second)
+    {
+        string[] a = first.Split('\n');
+        string[] b = second.Split('\n');
+        int common = Math.Min(a.Length, b.Length);
+        for (int i = 0; i < common; i++)
+        {
+            if (string.Equals(a[i], b[i], StringComparison.Ordinal))
+                continue;
+            return "complexity recording differed between two reads at line "
+                + (i + 1).ToString(CultureInfo.InvariantCulture) + " of "
+                + a.Length.ToString(CultureInfo.InvariantCulture) + " and "
+                + b.Length.ToString(CultureInfo.InvariantCulture) + ": first \"" + a[i]
+                + "\" second \"" + b[i] + "\"";
+        }
+        return "complexity recording differed between two reads in length: "
+            + a.Length.ToString(CultureInfo.InvariantCulture) + " lines and "
+            + b.Length.ToString(CultureInfo.InvariantCulture) + "; the first "
+            + common.ToString(CultureInfo.InvariantCulture) + " agree, then first \""
+            + CxLineAt(a, common) + "\" second \"" + CxLineAt(b, common) + "\"";
+    }
+
+    static string CxLineAt(string[] lines, int index) =>
+        index < lines.Length ? lines[index] : "<end of text>";
 
     static string CaptureComplexity()
     {
@@ -598,10 +637,15 @@ static partial class RecordOracle
         // `AngularVelocity` (SceneObjectPart.cs 1108-1120), on a root whose
         // actor is a real body and on a child of the same group, and records
         // what the part's copy and the actor hold after each write, then what
-        // an impulse and one step leave of both.
+        // an impulse and one step leave of both. The linkset stands in the
+        // region's interior and not at the construction zero: made physical
+        // exactly on the border at X=0, Y=0, its spin reads back as zero or as
+        // its own value depending on how many worker threads the pinned C# was
+        // given, which is the engine's own behaviour there and a figure this
+        // case is not about (Q975, `docs/found/Q975.md`). No other case moves.
         CxFrame(text, "root-spin", 0, 0x100, r =>
         {
-            r.Group(0x100, 2);
+            r.Group(0x100, 2, CxInterior);
             r.Add(0x100);
             r.Physics(0x100, -1, true);
             // The four products `PrimTargetOmega` stores on a physical root at
@@ -678,15 +722,22 @@ static partial class RecordOracle
             Scene.PhysicsScene = Jolt;
         }
 
-        public void Group(int tail, int parts)
+        /// <summary>`at` is where the whole linkset stands. The default is the
+        /// construction zero, which is the region's border at X=0, Y=0; only
+        /// the root-spin case asks for the interior (Q975).</summary>
+        public void Group(int tail, int parts, Vector3? at = null)
         {
             Text.Append("fgroup ").Append(Hex(tail)).Append(" parts ").Append(parts).Append('\n');
             // SceneHelpers.CreateSceneObject: the root at the tail uuid and
             // the children after it, each a plain box part at zero, then the
-            // shape every part is made with.
-            SceneObjectGroup sog = new SceneObjectGroup(NewPart(tail, 1));
+            // shape every part is made with. Every part is made at the same
+            // point, so the linkset's own offsets — zero here, as they are at
+            // the construction zero — are all `at` moves, and moving the
+            // linkset changes no part's size, shape or link order.
+            Vector3 where = at ?? Vector3.Zero;
+            SceneObjectGroup sog = new SceneObjectGroup(NewPart(tail, 1, where));
             for (int i = 2; i <= parts; i++)
-                sog.AddPart(NewPart(tail, i));
+                sog.AddPart(NewPart(tail, i, where));
             foreach (SceneObjectPart part in sog.Parts)
                 part.Shape = CxShape("box");
             if (sog.Parts[0] != sog.RootPart)
@@ -694,8 +745,8 @@ static partial class RecordOracle
             groups.Add(tail, sog);
         }
 
-        SceneObjectPart NewPart(int tail, int index) => new SceneObjectPart(
-            Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        SceneObjectPart NewPart(int tail, int index, Vector3 groupPosition) => new SceneObjectPart(
+            Owner, PrimitiveBaseShape.Default, groupPosition, Quaternion.Identity, Vector3.Zero)
             {
                 Name = $"p{Hex(tail)}Part{index}",
                 UUID = new UUID($"00000000-0000-0000-0000-{(tail + index - 1):X12}"),
