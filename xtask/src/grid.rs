@@ -3245,7 +3245,7 @@ fn run_bot(
         private_uri,
         griduser_uri,
         &settle,
-        login_probe::SERVICE_DEADLINE,
+        login_probe::SettleBound::Window(login_probe::SERVICE_DEADLINE),
         |selected| async move {
             let selected_row = ferroan_bot::register::get(selected);
             if selected_row.is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelTiming) {

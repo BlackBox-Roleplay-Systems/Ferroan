@@ -584,15 +584,16 @@ pub(super) fn vector(text: &str) -> Option<[f32; 3]> {
 /// cleared row stays in the ledger — the invocation's report drains it
 /// once beside the summary count ([`recovery_readout`]), so a counted
 /// recovery always has its naming line, from any bot run of the invocation.
-/// `settle_window` is one settle's overall budget; production passes
-/// [`SERVICE_DEADLINE`], and a test drives the same loop with a short window
-/// so the recovery path stays fast.
+/// `settle_bound` is one settle's budget; production passes a
+/// [`SettleBound::Window`] of [`SERVICE_DEADLINE`], and a test drives the same
+/// loop with a counted bound so the recovery path stays fast and its outcome
+/// does not depend on how much processor time the first probe got (Q940).
 pub async fn run_scenarios<'a, F, Fut>(
     scenario: &'a str,
     private_uri: &str,
     griduser_uri: &str,
     context: &SettleContext,
-    settle_window: Duration,
+    settle_bound: SettleBound,
     mut run: F,
 ) -> Result<String, String>
 where
@@ -615,7 +616,7 @@ where
                 private_uri,
                 griduser_uri,
                 crate::live::ESTATE_OWNER,
-                tokio::time::Instant::now() + settle_window,
+                settle_bound,
                 Some(context),
             )
             .await?;
@@ -624,7 +625,7 @@ where
                     private_uri,
                     griduser_uri,
                     crate::live::CHAT_USER,
-                    tokio::time::Instant::now() + settle_window,
+                    settle_bound,
                     Some(context),
                 )
                 .await?;
@@ -677,7 +678,7 @@ pub async fn settle_services(
         presence_uri,
         griduser_uri,
         user,
-        tokio::time::Instant::now() + SERVICE_DEADLINE,
+        SettleBound::Window(SERVICE_DEADLINE),
         None,
     )
     .await
@@ -711,38 +712,100 @@ pub async fn settle_services_after_run(
         presence_uri,
         griduser_uri,
         user,
-        tokio::time::Instant::now() + SERVICE_DEADLINE,
+        SettleBound::Window(SERVICE_DEADLINE),
         Some(context),
     )
     .await
 }
 
-/// The polling loop of [`settle_services`] under an explicit deadline. The
-/// bound-exhaustion test drives it with a short window; production callers
+/// What bounds one settle loop, and in what (Q940).
+///
+/// A run against real services bounds itself with a wall-clock window: the
+/// services it waits for are processes and the wait is theirs. A test that wants
+/// the loop to give up on a state it can already see bounds itself with a count
+/// of polls instead. Under a wall-clock window a loaded host can spend the whole
+/// window on the first post, and the loop then answers with the transport error
+/// rather than with the state it observed, so the test's outcome depends on how
+/// much processor time the host gave the probe instead of on what the loop
+/// found. A count does not: the probe gets the product's own deadline to answer
+/// in, and the loop stops after the counted polls whatever the clock did.
+#[derive(Clone, Copy)]
+pub(crate) enum SettleBound {
+    /// A wall-clock window of this length, opened when the loop starts.
+    Window(Duration),
+    /// This many observed polls of the GridUser and Presence pair.
+    Polls(u32),
+}
+
+/// One settle loop's bound, once it has opened.
+enum SettleLimit {
+    /// Give up at this instant.
+    At(tokio::time::Instant),
+    /// Give up after this many observed polls.
+    After(u32),
+}
+
+impl SettleBound {
+    /// Open the bound for one loop. A window is measured from the moment the
+    /// loop starts, so a caller that settles twice gets the whole window twice.
+    fn open(&self) -> SettleLimit {
+        match self {
+            Self::Window(window) => SettleLimit::At(tokio::time::Instant::now() + *window),
+            Self::Polls(count) => SettleLimit::After(*count),
+        }
+    }
+}
+
+impl SettleLimit {
+    /// Whether the bound is used up. `polls` counts the polls whose state the
+    /// loop has already observed.
+    fn used_up(&self, polls: u32) -> bool {
+        match self {
+            Self::At(deadline) => tokio::time::Instant::now() >= *deadline,
+            Self::After(count) => polls >= *count,
+        }
+    }
+
+    /// The instant one poll's probes give up at. A wall-clock bound is its own
+    /// settle deadline; a counted bound is not a window at all, so the probe
+    /// gets the product's, which is what keeps a slow service a retry rather
+    /// than a failure.
+    fn probe_until(&self) -> tokio::time::Instant {
+        match self {
+            Self::At(deadline) => *deadline,
+            Self::After(_) => tokio::time::Instant::now() + SERVICE_DEADLINE,
+        }
+    }
+}
+
+/// The polling loop of [`settle_services`] under an explicit [`SettleBound`].
+/// The bound-exhaustion tests drive it with a counted bound; production callers
 /// get [`SERVICE_DEADLINE`]. `context` is `Some` only for the settle that
 /// follows a run (Q808), which may clear one lost C# region logout at the
-/// deadline.
+/// bound.
 async fn settle_services_within(
     presence_uri: &str,
     griduser_uri: &str,
     user: &str,
-    deadline: tokio::time::Instant,
+    bound: SettleBound,
     context: Option<&SettleContext>,
 ) -> Result<(), String> {
     require_principal(user)?;
     // ActivityDetector can finish after LogoutReply; observe bounded eventual
     // service state rather than accepting the viewer acknowledgement as proof.
+    let limit = bound.open();
     let mut grid_offline = false;
     let mut presence_empty = false;
+    let mut polls = 0;
     loop {
-        if tokio::time::Instant::now() >= deadline {
+        if limit.used_up(polls) {
             return at_settle_deadline(presence_uri, user, grid_offline, presence_empty, context)
                 .await;
         }
+        let probe = limit.probe_until();
         let mut grid = fields("getgriduserinfo");
         grid.insert("UserID".into(), Field::Str(user.into()));
-        let grid = match post_before(deadline, &service_url(griduser_uri, "griduser"), &grid).await
-        {
+        let grid = match post_before(probe, &service_url(griduser_uri, "griduser"), &grid).await {
             Ok(value) => value,
             Err(error) => {
                 return Err(format!(
@@ -754,7 +817,7 @@ async fn settle_services_within(
         let mut presence = fields("getagents");
         presence.insert("uuids".into(), Field::List(vec![user.into()]));
         let presence =
-            match post_before(deadline, &service_url(presence_uri, "presence"), &presence).await {
+            match post_before(probe, &service_url(presence_uri, "presence"), &presence).await {
                 Ok(value) => value,
                 Err(error) => {
                     return Err(format!(
@@ -766,10 +829,11 @@ async fn settle_services_within(
         grid_offline = grid_user_is_offline(&grid);
         presence_empty =
             matches!(presence.get("result"), Some(Field::Str(value)) if value == "null");
+        polls += 1;
         if grid_offline && presence_empty {
             return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
+        if limit.used_up(polls) {
             return at_settle_deadline(presence_uri, user, grid_offline, presence_empty, context)
                 .await;
         }
@@ -1113,25 +1177,25 @@ pub async fn login_when_settled(
         principal,
         http,
         request,
-        tokio::time::Instant::now() + SERVICE_DEADLINE,
+        SettleBound::Window(SERVICE_DEADLINE),
     )
     .await
 }
 
-/// [`login_when_settled`] with an explicit settle deadline. The
-/// bound-exhaustion test drives it with a short window; production callers
-/// get [`SERVICE_DEADLINE`].
+/// [`login_when_settled`] with an explicit settle bound. The
+/// bound-exhaustion test drives it with a counted bound; production callers
+/// get a window of [`SERVICE_DEADLINE`].
 async fn login_when_settled_within(
     probe: &str,
     principal: &str,
     http: &reqwest::Client,
     request: &ferroan_bot::login::LoginRequest,
-    deadline: tokio::time::Instant,
+    bound: SettleBound,
 ) -> Result<ferroan_bot::login::LoginResponse, String> {
     // The settle before a login never recovers (Q808): a row left at this
     // point is from an earlier run or was not cleared, and both stay
     // failures the login must not pass.
-    settle_services_within(probe, probe, principal, deadline, None).await?;
+    settle_services_within(probe, probe, principal, bound, None).await?;
     ferroan_bot::login(http, request)
         .await
         .map_err(|error| error.to_string())
@@ -1903,17 +1967,24 @@ mod tests {
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
         };
         let runner = tokio::spawn(async move {
-            run_scenarios("all", &uri, &uri, &context, SERVICE_DEADLINE, |name| {
-                attempted.lock().unwrap().push(name.to_owned());
-                // Each successful scenario includes its strict LogoutReply.
-                // Stop at the next login attempt: no virtual world is needed
-                // to prove the production scenario scheduler's ordering.
-                std::future::ready(if name == "login" {
-                    Ok("login: pass\nlive: run passed".into())
-                } else {
-                    Err("stopped at next login attempt".into())
-                })
-            })
+            run_scenarios(
+                "all",
+                &uri,
+                &uri,
+                &context,
+                SettleBound::Window(SERVICE_DEADLINE),
+                |name| {
+                    attempted.lock().unwrap().push(name.to_owned());
+                    // Each successful scenario includes its strict LogoutReply.
+                    // Stop at the next login attempt: no virtual world is needed
+                    // to prove the production scenario scheduler's ordering.
+                    std::future::ready(if name == "login" {
+                        Ok("login: pass\nlive: run passed".into())
+                    } else {
+                        Err("stopped at next login attempt".into())
+                    })
+                },
+            )
             .await
         });
         tokio::time::timeout(Duration::from_secs(3), held)
@@ -2211,8 +2282,9 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        // The production window is `SERVICE_DEADLINE`; the test drives the
-        // same loop with a short one so the exhaustion path stays fast.
+        // The production bound is a window of `SERVICE_DEADLINE`; the test
+        // drives the same loop with one poll, so the exhaustion path is the
+        // state the loop observed and not however fast the host was (Q940).
         let error = login_when_settled_within(
             &uri,
             owner,
@@ -2223,7 +2295,7 @@ mod tests {
                 password: "unused".into(),
                 start: "last".into(),
             },
-            tokio::time::Instant::now() + Duration::from_millis(500),
+            SettleBound::Polls(1),
         )
         .await
         .unwrap_err();
@@ -3645,7 +3717,10 @@ mod tests {
             &uri,
             &uri,
             crate::live::ESTATE_OWNER,
-            tokio::time::Instant::now() + Duration::from_millis(500),
+            // One poll, then the state the loop observed: a loaded host cannot
+            // spend the bound on the first post and answer with the transport
+            // error instead (Q940).
+            SettleBound::Polls(1),
             Some(&context),
         )
         .await
@@ -3685,7 +3760,8 @@ mod tests {
             &uri,
             &uri,
             crate::live::ESTATE_OWNER,
-            tokio::time::Instant::now() + Duration::from_millis(500),
+            // One poll, then the state the loop observed, as above.
+            SettleBound::Polls(1),
             Some(&context),
         )
         .await
@@ -4689,7 +4765,9 @@ mod tests {
             &uri,
             &uri,
             &context,
-            Duration::from_millis(500),
+            // One poll reaches the bound with the row still there, so the
+            // recovery runs whatever the host's speed (Q940).
+            SettleBound::Polls(1),
             |_name| std::future::ready(Ok("login: pass".to_string())),
         )
         .await
