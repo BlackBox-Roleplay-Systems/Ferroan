@@ -1785,6 +1785,28 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         },
         &grid.passwords,
     )?;
+    // Q937 FIX 3: the second shirt the first hour's `change-clothes` step
+    // wears. Both accounts exist and no region has started, so the account
+    // service's own default shirt is in the walker's Clothing folder already
+    // and the seeded item is the second one in it; the walker has not logged in,
+    // so nothing has read the folder yet. Only a first-hour run seeds it,
+    // because only that walk wears it, and the two ids go to the bot with the
+    // harness's other values.
+    let seeded_shirt = if scenario == "first-hour" {
+        require_started_mut(&mut grid.robust, "Robust")?;
+        seed_second_shirt(
+            asset_uri.as_deref(),
+            inventory_uri.as_deref(),
+            robust_private,
+            live::ESTATE_OWNER,
+        )
+        .inspect_err(|reason| {
+            eprintln!("live: the second-shirt seed failed: {reason}");
+        })
+        .map(Some)?
+    } else {
+        None
+    };
     let publish = live::publish_dir();
     live::copy_example(&publish, "GridCommon.ini")?;
     // Q153b: build or reuse the deterministic library and overlay it over the
@@ -2118,6 +2140,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         stored_appearance.as_deref(),
         console,
         spec.scripted.as_deref(),
+        seeded_shirt,
     ).and_then(|mut report| {
         if row.login_probe {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
@@ -2141,7 +2164,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 // online file alone: its proxy carries no private capture to cut,
                 // which is why the C# arm's `snapshot_first_login` is not used.
                 login_capture::snapshot_online_leg(&root, "first")?;
-                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console, spec.scripted.as_deref())?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console, spec.scripted.as_deref(), seeded_shirt)?;
                 login_capture::snapshot_online_leg(&root, "second")?;
                 report.http.extend(second.http);
                 // Q833: the second leg's own arrival line is what witnesses that
@@ -2170,7 +2193,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                         .map_err(|_| "estate owner id is not a uuid".to_string())?;
                     avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
                 }
-                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console, spec.scripted.as_deref())?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console, spec.scripted.as_deref(), seeded_shirt)?;
                 report.http.extend(second.http);
                 login_capture::snapshot_second_login(&root)?;
                 report.lines.push_str("\nsecond login: pass");
@@ -3041,6 +3064,10 @@ fn run_bot(
     // The scripted-object set `--scripted` named (Q895, row P4.20d3c), whose
     // scripts' fixed lines the bot waits for before the scenario runs.
     scripted: Option<&str>,
+    // The second shirt the grid seeded for a first-hour walk (Q937 FIX 3): the
+    // inventory item's id and the asset id stored on it, both chosen by this
+    // run. `None` on every other scenario, which seeds nothing.
+    seeded_shirt: Option<ferroan_bot::scenario::SeededShirt>,
 ) -> Result<BotReport, String> {
     let (private_uri, griduser_uri, directory, ferroan, leg, physics) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
@@ -3053,6 +3080,11 @@ fn run_bot(
         chat,
         region_log,
     )?;
+    // Q937 FIX 3: the seeded shirt's two ids, which the first hour's
+    // `change-clothes` step wears in place of the item its own texture upload
+    // made. The scenario the seed ran for is the scenario the bot reads it in,
+    // so a run that seeded one and a run that seeded none cannot disagree.
+    harness.shirt = seeded_shirt;
     // Q895: the set's witness entries — line, the object that owes it, and where
     // that object stands — which the witness below waits for before any scenario
     // runs, so an object whose script never started is reported as a failure of
@@ -3672,9 +3704,39 @@ fn rust_service_port(uri: &str) -> Result<u16, String> {
         .map_err(|_| "the service URL has no port".to_string())
 }
 
+/// The content type a provisioning form carries, and the one
+/// `XInventoryServicesConnector`'s `MakePostDicRequest` posts with.
 #[cfg(target_os = "linux")]
-fn post_form(address: SocketAddr, path: &str, body: &str) -> Result<String, String> {
-    use std::io::{Read, Write};
+const FORM_CONTENT: &str = "application/x-www-form-urlencoded";
+
+/// The content type an `AssetBase` document carries. Neither server reads it:
+/// `AssetServerPostHandler.cs` 74 deserializes the raw stream with an
+/// `XmlSerializer`, and Ferroan's `/assets` route checks no header, so the
+/// value is the one `fsasset_live.rs`'s own asset post already sends.
+#[cfg(target_os = "linux")]
+const XML_CONTENT: &str = "text/xml";
+
+/// One provisioning post and the body of its reply, as bytes.
+///
+/// The reply is read through `hg_pair::read_capped` under
+/// `live.provision-reply-bytes` rather than to the end of the stream: the
+/// service on the other end is a server this harness started, but it is still
+/// the only code between `read_to_end` and an allocation nobody bounded, and
+/// a provisioning answer is a single document that either parses or does not.
+/// The body is returned as bytes and not as text because the asset post's
+/// request carries base64 of a binary document and the caller compares the
+/// reply against `ferroan_services::asset::encode_string`'s own bytes.
+///
+/// Q937 generalized this from `post_form`, which kept the same three posts and
+/// the same text answer; the split is on the return type alone.
+#[cfg(target_os = "linux")]
+fn post_bytes(
+    address: SocketAddr,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    use std::io::Write;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))
         .map_err(|error| format!("could not connect to {address}: {error}"))?;
     // OutboundUrlFilter sets NoDelay before connect. This socket exists only
@@ -3690,26 +3752,467 @@ fn post_form(address: SocketAddr, path: &str, body: &str) -> Result<String, Stri
         .map_err(|error| format!("could not set the write timeout: {error}"))?;
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {address}\r\n\
-         Content-Type: application/x-www-form-urlencoded\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("could not write {path}: {error}"))?;
-    let mut bytes = Vec::new();
     stream
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("could not read {path}: {error}"))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let Some((headers, response)) = text.split_once("\r\n\r\n") else {
+        .write_all(body)
+        .map_err(|error| format!("could not write {path}: {error}"))?;
+    let raw = hg_pair::read_capped(
+        &mut stream,
+        PROVISION_REPLY_BYTES,
+        ferroan_diag::LIVE_PROVISION_REPLY_BYTES,
+        &format!("{path} reply"),
+    )?;
+    let Some(split) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
         return Err(format!("{path} returned no HTTP body"));
     };
+    let headers = String::from_utf8_lossy(&raw[..split]);
     let status = headers.lines().next().unwrap_or("");
     if !status.starts_with("HTTP/1.1 200") && !status.starts_with("HTTP/1.0 200") {
         return Err(format!("{path} returned {status}"));
     }
-    Ok(response.to_string())
+    Ok(raw[split + 4..].to_vec())
+}
+
+#[cfg(target_os = "linux")]
+fn post_form(address: SocketAddr, path: &str, body: &str) -> Result<String, String> {
+    let reply = post_bytes(address, path, FORM_CONTENT, body.as_bytes())?;
+    Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// The bound one provisioning reply read is charged against
+/// (`docs/limits/live.provision-reply-bytes.md`): the same 1 MiB the hypergrid
+/// probe reply carries, read through the same capped reader.
+#[cfg(target_os = "linux")]
+const PROVISION_REPLY_BYTES: u64 = 1024 * 1024;
+
+/// `ServerUtils.BuildQueryString` for a flat dictionary (`ServerUtils.cs`
+/// 355-413): every key and every value through `UrlEncode`, joined with `&`,
+/// and a value that is empty written as the bare term — the one place the pin
+/// drops the `=` — because both readers turn a bare term back into `string.
+/// Empty` (`ServerUtils.ParseQueryString` 293-353 and
+/// `ferroan_http::parse_query`). `ferroan_http::url_encode` is the pin's
+/// `HttpUtility.UrlEncode`, so a description carrying a space or an `&` goes
+/// out the way the connector's own post would send it.
+#[cfg(target_os = "linux")]
+fn form(fields: &[(&str, &str)]) -> String {
+    fields
+        .iter()
+        .map(|(key, value)| {
+            let key = ferroan_http::url_encode(key);
+            if value.is_empty() {
+                key
+            } else {
+                format!("{key}={}", ferroan_http::url_encode(value))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// The text of one element's content, `None` when the element is absent. Used
+/// on the two replies a provisioning post answers: `<string>` for the asset
+/// service's id and the six fields of a `<folder>`.
+#[cfg(target_os = "linux")]
+fn xml_text_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let start = text.find(&open)? + open.len();
+    let close = format!("</{name}>");
+    let end = text[start..].find(&close)? + start;
+    Some(&text[start..end])
+}
+
+/// The content of one element with attributes, `None` when it is absent. The
+/// in-connector's `BuildXmlResponse` writes a nested dictionary as the element
+/// of its key with a `type="List"` attribute (`ServerUtils.cs`), so a folder
+/// reply is `<folder type="List">…</folder>` and not `<folder>…</folder>`.
+#[cfg(target_os = "linux")]
+fn xml_element_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}");
+    let start = text.find(&open)? + open.len();
+    let after = text[start..].find('>')? + start + 1;
+    let close = format!("</{name}>");
+    let end = text[after..].find(&close)? + after;
+    Some(&text[after..end])
+}
+
+/// The first `limit` characters of a reply, for an error message. A
+/// provisioning answer is bounded at [`PROVISION_REPLY_BYTES`], which is a
+/// fine bound on an allocation and a poor one on a line of a run log.
+#[cfg(target_os = "linux")]
+fn clip(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+// Q937 FIX 3: the second shirt. The first hour's `change-clothes` step used to
+// wear an item the walk had itself uploaded as a texture, which proves only
+// that the region copies whatever asset id the item carries
+// (`AvatarFactoryModule.cs` 966-970) and not that it copies the *wearable*
+// one. The fix seeds a real clothing item before the walker logs in and the
+// step wears that instead.
+
+/// The pin's clothing document the seeded asset is built from: the file
+/// `ClothingAssetSet.xml`'s `Shirt` section names, and the document
+/// `DefaultAssetLoader` stores as asset
+/// `00000000-38f9-1111-024e-222222111110` — the asset the new avatar already
+/// wears (`UserAccountService.cs` 931). Read out of the reference checkout at
+/// run time and not committed, so the fixture is generated at the pin the row
+/// uses and no duplicate of a pin file has to be kept in step with it.
+#[cfg(target_os = "linux")]
+const SHIRT_DOCUMENT_PATH: &str =
+    "Source/OpenSim.Services.InventoryService/AppData/assets/ClothingAssetSet/newshirt.dat";
+
+/// The bound one read of that file is charged against
+/// (`docs/limits/live.shirt-document-bytes.md`).
+#[cfg(target_os = "linux")]
+const SHIRT_DOCUMENT_BYTES: u64 = 64 * 1024;
+
+/// The line the document opens with, and the reason the read is checked rather
+/// than trusted: `LLWearable version 22` is what the region decodes, and a
+/// clone whose first line is anything else would be posted and stored as an
+/// asset nothing can wear.
+#[cfg(target_os = "linux")]
+const SHIRT_DOCUMENT_HEADER: &str = "LLWearable version 22";
+
+/// The name the seeded document, its asset and its inventory item all carry.
+/// The pin's file names itself `New Shirt` on its second line; the brief's
+/// "another name line" is that line, and changing it is what makes the seeded
+/// asset's bytes differ from the one the avatar already wears.
+#[cfg(target_os = "linux")]
+const SHIRT_NAME: &str = "Q937 Second Shirt";
+
+/// The parameters block header the seeded document's one changed value sits
+/// under. `781` is the pin's first parameter (the tummy thickness); the seeded
+/// document gives it `.5` where the file gives `.78`, which is the brief's
+/// "one other parameter value".
+#[cfg(target_os = "linux")]
+const SHIRT_PARAMETERS: &str = "parameters ";
+
+/// The key of that one parameter.
+#[cfg(target_os = "linux")]
+const SHIRT_PARAMETER: &str = "781";
+
+/// The value the seeded document gives it, where the pin's file gives `.78`.
+#[cfg(target_os = "linux")]
+const SHIRT_PARAMETER_VALUE: &str = ".5";
+
+/// The seeded asset's `Description`. Nothing this step does reads it; the pin's
+/// own `cross` belongs to the fsasset rows this module's other posts write.
+#[cfg(target_os = "linux")]
+const SHIRT_ASSET_DESCRIPTION: &str = "seeded by the first-hour walk";
+
+/// `AssetType.Clothing`. The asset service stores it and answers with the id;
+/// nothing here reads it back, and the item's own `AssetType` is what the
+/// region's copy of the pair is checked against on the bot side.
+#[cfg(target_os = "linux")]
+const SHIRT_ASSET_TYPE: i8 = 5;
+
+/// The seeded asset's `Flags`. `AssetService.Store` writes the document as it
+/// is and the step never fetches the asset back, so the flag is the zero the
+/// pin's own document carries in its `permissions` line and not a named
+/// `AssetFlags` value.
+#[cfg(target_os = "linux")]
+const SHIRT_ASSET_FLAGS: &str = "0";
+
+/// `FolderType.Clothing`, asked for by `GETFOLDERFORTYPE` and not guessed.
+/// Both servers create it with this type and the pin's name:
+/// `EnsureSystemFolder(principalID, rootFolder.ID, sysFolders,
+/// FolderType.Clothing, "Clothing")` at `XInventoryService.cs` 177 on the C#
+/// side, and the `(5, "Clothing")` entry of `SYSTEM_FOLDERS` in
+/// `crates/ferroan-services/src/inventory/service.rs` on the Rust one.
+#[cfg(target_os = "linux")]
+const FOLDER_CLOTHING: i32 = 5;
+
+/// The name both servers give that folder, checked against the reply so a
+/// wrong guess cannot file a wearable somewhere the avatar's shirt slot is
+/// never looked for.
+#[cfg(target_os = "linux")]
+const FOLDER_CLOTHING_NAME: &str = "Clothing";
+
+/// `InventoryType.Wearable`, the inventory type a wearable item carries.
+#[cfg(target_os = "linux")]
+const SHIRT_INV_TYPE: i32 = 18;
+
+/// `WearableType.Shirt` (4), the `Flags` the pin puts on the new avatar's shirt
+/// (`UserAccountService.cs` 942) and the slot the bot's wearer check reads.
+#[cfg(target_os = "linux")]
+const SHIRT_WORN_FLAGS: u32 = 4;
+
+/// `PermissionMask.All` (`Util.cs` 54-92: `0x8e000`, and the comment there
+/// records that `All` does not contain `Export`). The pin's default shirt sets
+/// all five permission fields to it (`UserAccountService.cs` 937-941).
+#[cfg(target_os = "linux")]
+const PERMISSION_ALL: u32 = 0x0008_e000;
+
+/// The seeded item's `CreationDate`, in the seconds `int.Parse` reads it as.
+/// The pin's `InventoryItemBase` initialises `m_creationDate` to
+/// `(int)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds`
+/// (`InventoryItemBase.cs` 390) and `CreateDefaultAppearanceEntries` never
+/// assigns it, so the pin's own shirt carries the second it was built. Unix
+/// seconds fit an i32 until 2038, which is what the field's own width already
+/// promises.
+#[cfg(target_os = "linux")]
+fn shirt_creation_date() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs().to_string())
+        .unwrap_or_else(|_| "0".to_string())
+}
+
+/// The `ADDITEM` body for the seeded shirt: the pin's 23 terms in
+/// `XInventoryServicesConnector.AddItem`'s order (412-445), with the values
+/// `UserAccountService.CreateDefaultAppearanceEntries`'s own shirt carries
+/// (930-943) — the five permissions at `PermissionMask.All`, `Flags` at
+/// `WearableType.Shirt`, `CreatorId` the owner, no group. The item's `Name`,
+/// `Description` and `CreatorData` are the three the pin's shirt leaves at
+/// their defaults: the description and the creator data ride as bare terms
+/// because `AddItem` writes `??= string.Empty` for them, and a bare term is
+/// what both readers turn back into the empty string.
+#[cfg(target_os = "linux")]
+fn seeded_shirt_form(owner: &str, folder: &str, item: &str, asset: &str) -> String {
+    let nil = uuid::Uuid::nil().to_string();
+    let all = PERMISSION_ALL.to_string();
+    let created = shirt_creation_date();
+    form(&[
+        ("METHOD", "ADDITEM"),
+        ("AssetID", asset),
+        ("AssetType", &SHIRT_ASSET_TYPE.to_string()),
+        ("Name", SHIRT_NAME),
+        ("Owner", owner),
+        ("ID", item),
+        ("InvType", &SHIRT_INV_TYPE.to_string()),
+        ("Folder", folder),
+        ("CreatorId", owner),
+        ("CreatorData", ""),
+        ("Description", ""),
+        ("NextPermissions", &all),
+        ("CurrentPermissions", &all),
+        ("BasePermissions", &all),
+        ("EveryOnePermissions", &all),
+        ("GroupPermissions", &all),
+        ("GroupID", &nil),
+        ("GroupOwned", "False"),
+        ("SalePrice", "0"),
+        ("SaleType", "0"),
+        ("Flags", &SHIRT_WORN_FLAGS.to_string()),
+        ("CreationDate", &created),
+        ("ExperienceID", &nil),
+    ])
+}
+
+/// The pin's `newshirt.dat` read at run time and changed in two lines: the
+/// name line and one parameter value. Both changes are load-bearing and the
+/// function refuses the file rather than posting something it did not read.
+#[cfg(target_os = "linux")]
+fn second_shirt_bytes() -> Result<Vec<u8>, String> {
+    let path = live::source_dir().join(SHIRT_DOCUMENT_PATH);
+    let file = fs::File::open(&path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let source = hg_pair::read_capped(
+        file,
+        SHIRT_DOCUMENT_BYTES,
+        ferroan_diag::LIVE_SHIRT_DOCUMENT_BYTES,
+        "the pin's newshirt.dat",
+    )?;
+    let document = second_shirt_document(&source)?;
+    println!(
+        "live: second shirt document from {}, {} bytes",
+        path.display(),
+        document.len()
+    );
+    Ok(document)
+}
+
+/// The two-line change itself, split on CRLF so the file's line endings and its
+/// final terminator survive the round trip. A document that does not open with
+/// the pin's header, that declares no parameters, or whose first parameter is
+/// not the one being changed is refused by name: the posted bytes are the only
+/// copy of it, and an asset the region cannot decode is a failure the run would
+/// only find at the end of the walk.
+#[cfg(target_os = "linux")]
+fn second_shirt_document(source: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(source)
+        .map_err(|_| "the pin's newshirt.dat is not utf-8".to_string())?;
+    let mut lines: Vec<String> = text.split("\r\n").map(str::to_owned).collect();
+    if lines.first().map(String::as_str) != Some(SHIRT_DOCUMENT_HEADER) {
+        return Err(format!(
+            "the pin's newshirt.dat does not open with `{SHIRT_DOCUMENT_HEADER}` but with `{}`",
+            lines.first().map(String::as_str).unwrap_or("nothing")
+        ));
+    }
+    if lines.len() < 2 {
+        return Err("the pin's newshirt.dat carries no name line".to_string());
+    }
+    lines[1] = SHIRT_NAME.to_owned();
+    let Some(index) = lines
+        .iter()
+        .position(|line| line.starts_with(SHIRT_PARAMETERS))
+    else {
+        return Err(format!(
+            "the pin's newshirt.dat declares no `{}` block",
+            SHIRT_PARAMETERS.trim_end()
+        ));
+    };
+    let count: usize = lines[index][SHIRT_PARAMETERS.len()..]
+        .trim()
+        .parse()
+        .map_err(|_| {
+            format!(
+                "the parameters count `{}` of the pin's newshirt.dat does not parse",
+                lines[index]
+            )
+        })?;
+    let first = index + 1;
+    // `saturating_add`, because the count comes out of a file: a `parameters` line
+    // naming `usize::MAX` parses, and `first + count` would then overflow a bound
+    // that is supposed to be refusing it. The overflow-checks profile would turn
+    // that into a panic in the middle of a live run's provisioning.
+    let block_end = first.saturating_add(count);
+    if count == 0 || block_end > lines.len() {
+        return Err(format!(
+            "the parameters block of the pin's newshirt.dat names {count} parameters and the document carries {} lines after it",
+            lines.len().saturating_sub(first)
+        ));
+    }
+    let (key, _) = lines[first].split_once(' ').ok_or_else(|| {
+        format!(
+            "the first parameter line `{}` of the pin's newshirt.dat carries no value",
+            lines[first]
+        )
+    })?;
+    if key != SHIRT_PARAMETER {
+        return Err(format!(
+            "the pin's first parameter is `{key}` and not `{SHIRT_PARAMETER}`, so the seeded document would change the wrong value"
+        ));
+    }
+    lines[first] = format!("{key} {SHIRT_PARAMETER_VALUE}");
+    Ok(lines.join("\r\n").into_bytes())
+}
+
+/// The walker's Clothing folder, asked of the inventory service and not
+/// guessed: `GETFOLDERFORTYPE&PRINCIPAL=<walker>&TYPE=5` answers
+/// `EncodeFolder`'s six fields, and the reply is checked for the type and the
+/// name it was asked about before its `ID` is read.
+#[cfg(target_os = "linux")]
+fn clothing_folder(
+    inventory_uri: Option<&str>,
+    private_port: u16,
+    owner: &str,
+) -> Result<uuid::Uuid, String> {
+    let address = rust_service_address(inventory_uri, private_port)?;
+    let reply = post_form(
+        address,
+        "/xinventory",
+        &form(&[
+            ("METHOD", "GETFOLDERFORTYPE"),
+            ("PRINCIPAL", owner),
+            ("TYPE", &FOLDER_CLOTHING.to_string()),
+        ]),
+    )?;
+    let element = xml_element_of(&reply, "folder").ok_or_else(|| {
+        format!(
+            "the folder reply carries no <folder> element: {}",
+            clip(&reply, 240)
+        )
+    })?;
+    let kind = xml_text_of(element, "Type")
+        .ok_or_else(|| format!("the folder reply carries no Type: {element}"))?;
+    if kind != FOLDER_CLOTHING.to_string() {
+        return Err(format!(
+            "the folder reply is type {kind} and not type {FOLDER_CLOTHING}: {element}"
+        ));
+    }
+    let name = xml_text_of(element, "Name")
+        .ok_or_else(|| format!("the folder reply carries no Name: {element}"))?;
+    if name != FOLDER_CLOTHING_NAME {
+        return Err(format!(
+            "the folder reply is named `{name}` and not `{FOLDER_CLOTHING_NAME}`: {element}"
+        ));
+    }
+    let id = xml_text_of(element, "ID")
+        .ok_or_else(|| format!("the folder reply carries no ID: {element}"))?;
+    uuid::Uuid::parse_str(id)
+        .map_err(|error| format!("the folder reply's ID `{id}` is not uuid text: {error}"))
+}
+
+/// Seed the second shirt the first hour's `change-clothes` step wears: the
+/// asset first and the item on it second, each under an id this run chose, each
+/// checked against the service's own answer, and a failure returned as the
+/// run's error rather than left for the walk to find.
+///
+/// The asset is `POST /assets` of the pin's document with its name line and one
+/// parameter value changed, and the answer is the `<string>` naming the id
+/// (`AssetServerPostHandler.cs` 82-86, `AssetService.Store` 170-186) — checked
+/// by reading that element and not by comparing whole documents, because the
+/// two servers write the declaration with writers of their own. The item is
+/// `METHOD=ADDITEM` under the id, in the folder the service was asked for,
+/// carrying that asset, and the answer is `BoolResult(true)`'s `<RESULT>True`.
+///
+/// Both posts take `rust_service_address`, so the pair lands in whichever store
+/// the run's own ini names: Robust's private port where `AssetServiceConnector`
+/// and `XInventoryInConnector` answer, or the Rust service where a `--rust`
+/// flag moved it. Both run before any region starts and before the walker logs
+/// in, so the account's own default shirt is already in the Clothing folder and
+/// the seeded item is the second one in it.
+#[cfg(target_os = "linux")]
+fn seed_second_shirt(
+    asset_uri: Option<&str>,
+    inventory_uri: Option<&str>,
+    private_port: u16,
+    owner: &str,
+) -> Result<ferroan_bot::scenario::SeededShirt, String> {
+    let asset = uuid::Uuid::new_v4();
+    let item = uuid::Uuid::new_v4();
+    let asset_text = asset.to_string();
+    let item_text = item.to_string();
+    let document = second_shirt_bytes()?;
+    let posted = crate::fsasset_live::asset_xml(
+        &asset_text,
+        SHIRT_NAME,
+        SHIRT_ASSET_DESCRIPTION,
+        SHIRT_ASSET_TYPE,
+        SHIRT_ASSET_FLAGS,
+        &document,
+    );
+    let stored = post_bytes(
+        rust_service_address(asset_uri, private_port)?,
+        "/assets",
+        XML_CONTENT,
+        &posted,
+    )?;
+    let stored_text = String::from_utf8_lossy(&stored);
+    match xml_text_of(&stored_text, "string") {
+        Some(text) if text == asset_text => {}
+        returned => {
+            return Err(format!(
+                "the asset service did not name the asset it stored: the answer carries `{}` and not `{asset_text}`",
+                returned.map_or_else(|| clip(&stored_text, 240), str::to_owned)
+            ));
+        }
+    }
+    let folder = clothing_folder(inventory_uri, private_port, owner)?;
+    let folder_text = folder.to_string();
+    let added = post_form(
+        rust_service_address(inventory_uri, private_port)?,
+        "/xinventory",
+        &seeded_shirt_form(owner, &folder_text, &item_text, &asset_text),
+    )?;
+    if !added.contains("<RESULT>True</RESULT>") {
+        return Err(format!(
+            "the inventory service did not add the second shirt's item {item_text} to the Clothing folder {folder_text}: it answered `{}`",
+            clip(&added, 240)
+        ));
+    }
+    println!(
+        "live: seeded the second shirt, asset {asset_text} and item {item_text} in folder {folder_text}"
+    );
+    Ok(ferroan_bot::scenario::SeededShirt { item, asset })
 }
 
 fn in_process_user_account(log: &str) -> bool {
@@ -7423,5 +7926,442 @@ mod tests {
         );
         assert_eq!(login_circuits(walk, true), 1);
         assert_eq!(login_circuits(walk, false), 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // the second shirt the grid seeds (Q937 FIX 3)
+    // -----------------------------------------------------------------------
+
+    /// A `newshirt.dat`-shaped document: a header, a body of lines, and CRLF
+    /// terminators throughout, which is the shape the pin's file carries and the
+    /// shape `second_shirt_document` splits on.
+    fn shirt_test_document(header: &str, body: &[&str]) -> Vec<u8> {
+        let mut lines = vec![header.to_owned()];
+        lines.extend(body.iter().map(|line| (*line).to_owned()));
+        lines.join("\r\n").into_bytes()
+    }
+
+    /// The pin's `parameters` block with its first parameter, the shape both the
+    /// good document and the refusals below are built from.
+    const SHIRT_TEST_BODY: [&str; 4] = ["New Shirt", "", "parameters 1", "781 .78"];
+
+    /// The `ADDITEM` body carries the connector's terms in its order, and the values
+    /// the pin's own default shirt carries.
+    ///
+    /// The key list is transcribed from `XInventoryServicesConnector.AddItem` at
+    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` 412-445 -- the literal keys
+    /// of the dictionary it builds, in the order it writes them -- and the values from
+    /// `UserAccountService.CreateDefaultAppearanceEntries`'s shirt (930-943) together
+    /// with `InventoryItemBase`'s own defaults for the six fields the pin never
+    /// assigns. Neither half is decoration. `XInventoryInConnector.BuildItem` reads
+    /// the body's keys by name and refuses a required one it cannot find, so a name
+    /// that drifts is a seed that fails on both servers at once, and the order is what
+    /// `AddItem` writes, which is what a reader comparing two servers' logs reads.
+    ///
+    /// Every figure below is written out and not read off the constant the form reads,
+    /// for the reason the bot's `the_mesh_offer_carries_one_instance_naming_one_mesh`
+    /// gives: the form builds the body *from* those constants, so an assertion that
+    /// names the same one on both sides is an identity.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_seeded_shirt_form_carries_the_connector_s_terms_in_its_order() {
+        let owner = "77c41e39-38f9-f75a-0000-585989bf0001";
+        let folder = "00000000-0000-0000-0000-000000000f05";
+        let item = "51540000-0000-4000-8000-000000000001";
+        let asset = "00000000-38f9-1111-024e-222222111110";
+        let posted = seeded_shirt_form(owner, folder, item, asset);
+        let terms: Vec<&str> = posted.split('&').collect();
+        // A term with no `=` is the whole term, which is the shape `BuildQueryString`
+        // gives an empty value. A nested `fn` and not a closure, because a closure's
+        // elided output lifetime is a free one of its own and not the input's, and the
+        // two ends of this are the same reference.
+        fn key_of(term: &str) -> &str {
+            match term.split_once('=') {
+                Some((key, _)) => key,
+                None => term,
+            }
+        }
+        assert_eq!(
+            terms.iter().map(|term| key_of(term)).collect::<Vec<_>>(),
+            [
+                "METHOD",
+                "AssetID",
+                "AssetType",
+                "Name",
+                "Owner",
+                "ID",
+                "InvType",
+                "Folder",
+                "CreatorId",
+                "CreatorData",
+                "Description",
+                "NextPermissions",
+                "CurrentPermissions",
+                "BasePermissions",
+                "EveryOnePermissions",
+                "GroupPermissions",
+                "GroupID",
+                "GroupOwned",
+                "SalePrice",
+                "SaleType",
+                "Flags",
+                "CreationDate",
+                "ExperienceID",
+            ],
+            "the body carries {} terms and not the connector's 23 in its order",
+            terms.len()
+        );
+
+        let value = |key: &str| {
+            terms
+                .iter()
+                .copied()
+                .find_map(|term| match term.split_once('=') {
+                    // A bare term is an empty value, which is the one shape
+                    // `BuildQueryString` writes without the `=`.
+                    None if term == key => Some(""),
+                    Some((name, value)) if name == key => Some(value),
+                    _ => None,
+                })
+        };
+
+        // The four ids and the two names, which are the whole of what the seed chose.
+        // A uuid and a digit are both inside `ferroan_http::url_encode`'s safe set, so
+        // they go out as themselves; the item's name does not, and the encoded form is
+        // the claim -- `BuildQueryString` runs every value through `UrlEncode` and the
+        // in-connector decodes it back.
+        assert_eq!(value("AssetID"), Some(asset));
+        assert_eq!(value("Owner"), Some(owner));
+        assert_eq!(value("ID"), Some(item));
+        assert_eq!(value("Folder"), Some(folder));
+        assert_eq!(
+            value("CreatorId"),
+            Some(owner),
+            "the creator is not the owner"
+        );
+        let encoded = ferroan_http::url_encode(SHIRT_NAME);
+        assert_eq!(
+            value("Name"),
+            Some(encoded.as_str()),
+            "the name went out unencoded, or encoded by something other than `UrlEncode`"
+        );
+        assert!(
+            SHIRT_NAME.contains(' '),
+            "the seed's name carries no space, so the encoding above proves nothing"
+        );
+
+        // The two empty values, which `BuildQueryString` writes as bare terms and both
+        // readers turn back into `string.Empty`. `AddItem` writes `??= string.Empty`
+        // for each of them (412-414), so this is what the connector posts for a shirt
+        // with neither. The term is asserted present as well as empty, because a bare
+        // term and a missing key read alike on the far side and only one of them is a
+        // shirt the connector was told about.
+        assert_eq!(value("CreatorData"), Some(""));
+        assert_eq!(value("Description"), Some(""));
+        for bare in ["CreatorData", "Description"] {
+            assert!(
+                terms.iter().any(|term| key_of(term) == bare),
+                "{bare} is not in the body at all, so the empty read above is a missing \
+                 key and not a bare term"
+            );
+        }
+
+        // The pin's numbers, each beside the enum member it names.
+        assert_eq!(value("METHOD"), Some("ADDITEM"));
+        assert_eq!(value("AssetType"), Some("5"), "AssetType.Clothing");
+        assert_eq!(value("InvType"), Some("18"), "InventoryType.Wearable");
+        assert_eq!(value("Flags"), Some("4"), "WearableType.Shirt");
+        assert_eq!(SHIRT_ASSET_TYPE, 5);
+        assert_eq!(SHIRT_INV_TYPE, 18);
+        assert_eq!(SHIRT_WORN_FLAGS, 4);
+        // `PermissionMask.All`, `Util.cs` 54-92: `0x8e000`, and the comment there
+        // records that `All` does not contain `Export`. Five fields, at 937-941.
+        for key in [
+            "NextPermissions",
+            "CurrentPermissions",
+            "BasePermissions",
+            "EveryOnePermissions",
+            "GroupPermissions",
+        ] {
+            assert_eq!(value(key), Some("581632"), "{key} is not 0x8e000");
+        }
+        assert_eq!(PERMISSION_ALL, 0x0008_e000);
+
+        // The six fields the pin never assigns, at `InventoryItemBase`'s defaults.
+        let nil = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(value("GroupID"), Some(nil), "a new item has no group");
+        assert_eq!(
+            value("ExperienceID"),
+            Some(nil),
+            "a new item has no experience"
+        );
+        assert_eq!(value("GroupOwned"), Some("False"));
+        assert_eq!(value("SalePrice"), Some("0"));
+        assert_eq!(value("SaleType"), Some("0"));
+        // `CreationDate` is the second the form was built, which is what
+        // `m_creationDate`'s own initialiser produces (`InventoryItemBase.cs` 390).
+        let created: i64 = value("CreationDate")
+            .unwrap_or_else(|| panic!("the body carries no CreationDate"))
+            .parse()
+            .unwrap_or_else(|error| panic!("the CreationDate does not parse: {error}"));
+        assert!(
+            created > 1_700_000_000 && created < 4_102_444_800,
+            "the CreationDate is {created}, which is outside the seconds an i32 carries \
+             and outside any year this grid can be run in"
+        );
+    }
+
+    /// The pin's `newshirt.dat` changed in exactly two lines and nothing else, and it
+    /// is the file the pin's own clothing index names.
+    ///
+    /// Read out of the reference checkout under `FERROAN_REF` and not typed here, for
+    /// the reason `the_published_example_carries_one_grid_server_uri_under_the_grid_service_section`
+    /// gives: a document written into the test would witness the test's own input, and
+    /// the run would stay green with the pin never read. With no checkout the test
+    /// names the skip and runs nothing; the refusal test below needs no checkout and
+    /// witnesses the ten refusals either way, and the run itself reads the file through
+    /// the same function from `live::source_dir()`, the staged copy of this same pin.
+    ///
+    /// Two lines and not one, because the seed changes the asset's name and one of its
+    /// parameter values. The name is the reason the second shirt is a second shirt: the
+    /// pin ships exactly one, `ClothingAssetSet.xml`'s `Shirt` section, and an asset
+    /// posted under the same name as the account's own is not distinguishable from it in
+    /// a viewer. The parameter is the reason the posted bytes differ from the pin's in a
+    /// value the wearable document carries and not only in a label -- `781` is the
+    /// first of the ten the file declares, and `.78` is its default.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_second_shirt_document_changes_two_lines_of_the_pin_s_file() {
+        let reference = match std::env::var_os("FERROAN_REF").filter(|value| !value.is_empty()) {
+            Some(reference) => PathBuf::from(reference),
+            None => {
+                eprintln!(
+                    "skipped the second-shirt document witness (no reference checkout; FERROAN_REF unset): the two-line claim and the index claim are unwitnessed on this host"
+                );
+                return;
+            }
+        };
+        let path = reference
+            .join("OpenSim-Tranquillity")
+            .join(SHIRT_DOCUMENT_PATH);
+        let source = fs::read(&path)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+        // The bound the run reads the file under, and the file is inside it by better
+        // than a factor of a hundred.
+        assert!(
+            (source.len() as u64) <= SHIRT_DOCUMENT_BYTES,
+            "the pin's file is {} bytes and the read is capped at {}",
+            source.len(),
+            SHIRT_DOCUMENT_BYTES
+        );
+
+        let posted = second_shirt_document(&source).expect("the pin's newshirt.dat documents");
+        let before: Vec<&str> = std::str::from_utf8(&source)
+            .expect("the pin's file is utf-8")
+            .split("\r\n")
+            .collect();
+        let after: Vec<&str> = std::str::from_utf8(&posted)
+            .expect("the posted document is utf-8")
+            .split("\r\n")
+            .collect();
+        assert_eq!(
+            before[0], SHIRT_DOCUMENT_HEADER,
+            "the header the function requires is not the pin's first line"
+        );
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "the rewrite changed the line count, {} to {}",
+            before.len(),
+            after.len()
+        );
+        assert_eq!(
+            posted.ends_with(b"\r\n"),
+            source.ends_with(b"\r\n"),
+            "the rewrite lost or added the file's final terminator"
+        );
+
+        let changed: Vec<(usize, &str, &str)> = before
+            .iter()
+            .zip(&after)
+            .enumerate()
+            .filter(|(_, (old, new))| *old != *new)
+            .map(|(index, (old, new))| (index, *old, *new))
+            .collect();
+        assert_eq!(
+            changed.len(),
+            2,
+            "the rewrite changed {} line(s), and the seed claims two: {changed:?}",
+            changed.len()
+        );
+
+        // The name line, which is the document's second.
+        assert_eq!(
+            changed[0].0, 1,
+            "the name line is line {}, not the second",
+            changed[0].0
+        );
+        assert_eq!(
+            changed[0].1, "New Shirt",
+            "the pin's second line is not the shirt's name"
+        );
+        assert_eq!(
+            changed[0].2, SHIRT_NAME,
+            "the name line is not the seed's name"
+        );
+
+        // And the parameter line, which is the first after the block's count and the
+        // one whose value the seed changes.
+        let count_at = before
+            .iter()
+            .position(|line| line.starts_with(SHIRT_PARAMETERS))
+            .expect("the pin's file declares no parameters block");
+        assert_eq!(
+            changed[1].0,
+            count_at + 1,
+            "the rewritten line is {} and not the {} the block's count points at",
+            changed[1].0,
+            count_at + 1
+        );
+        let (line, rewritten) = (changed[1].1, changed[1].2);
+        assert_eq!(
+            line.split_once(' ').map(|(key, _)| key),
+            Some(SHIRT_PARAMETER),
+            "line {} is `{line}`, whose first word is not {SHIRT_PARAMETER}",
+            changed[1].0
+        );
+        assert_eq!(
+            rewritten,
+            format!("{SHIRT_PARAMETER} {SHIRT_PARAMETER_VALUE}"),
+            "the rewritten line is `{rewritten}`, which is not the one value the seed \
+             changes"
+        );
+        assert_ne!(
+            line, rewritten,
+            "the parameter was rewritten to what it already was"
+        );
+
+        // The file is the one the pin's own index names for the shirt, and the asset id
+        // this file's `SHIRT_DOCUMENT_PATH` doc claims is the one the index stores.
+        let index = fs::read_to_string(
+            path.parent()
+                .expect("the shirt's directory")
+                .join("ClothingAssetSet.xml"),
+        )
+        .unwrap_or_else(|error| panic!("could not read ClothingAssetSet.xml: {error}"));
+        let shirt = xml_element_of(&index, "Section")
+            .expect("the pin's clothing index carries no first section");
+        assert!(
+            shirt.contains("newshirt.dat")
+                && shirt.contains("00000000-38f9-1111-024e-222222111110"),
+            "the index's first section is not the shirt's, so SHIRT_DOCUMENT_PATH does not \
+             name the file the pin loads as that asset: {shirt}"
+        );
+    }
+
+    /// A document that is not the pin's shirt is refused by name, on every way it can
+    /// fail to be one.
+    ///
+    /// The refusal is the point of reading the file at run time rather than committing a
+    /// copy. The posted bytes are the only copy of the document, so a `newshirt.dat`
+    /// that had moved, been renamed or gained a block would be posted as something and
+    /// the failure would surface at the end of a live walk as an asset the region could
+    /// not decode -- or, worse, as a shirt the region stored and never resolved, which
+    /// is the one fault the second probe exists to catch and the one it would then
+    /// report as the region's. Each refusal names the file and the reason.
+    ///
+    /// The count of a block is bounded by the document's own line count rather than
+    /// trusted, and the sum is saturating: a `parameters` line naming
+    /// `18446744073709551615` parses, and the sum of it and the block's offset would
+    /// otherwise overflow a bound that exists to refuse it. That case is asserted as an
+    /// error and not as one of the two messages below, because a 32-bit target takes
+    /// the parse-failure branch for the same input.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_second_shirt_document_refuses_what_is_not_the_pin_s_shirt() {
+        let document = |body: &[&str]| shirt_test_document(SHIRT_DOCUMENT_HEADER, body);
+        let reason = |bytes: &[u8]| second_shirt_document(bytes).expect_err("refused");
+
+        // Not utf-8, so there is no line to split on.
+        assert!(
+            reason(b"LLWearable version 22\r\n\xff\xfe\r\nparameters 1\r\n781 .78\r\n")
+                .contains("not utf-8")
+        );
+
+        // The wrong header. One version up, which is what a pin move would do.
+        assert!(
+            reason(&shirt_test_document(
+                "LLWearable version 21",
+                &SHIRT_TEST_BODY
+            ))
+            .contains(SHIRT_DOCUMENT_HEADER)
+        );
+
+        // No name line at all, so there is no second line to change.
+        assert!(reason(&shirt_test_document(SHIRT_DOCUMENT_HEADER, &[])).contains("no name line"));
+
+        // No `parameters` block, so there is no first parameter to change.
+        assert!(reason(&document(&["New Shirt", "", "textures 1"])).contains("declares no"));
+
+        // A count of zero, which has no first parameter.
+        assert!(
+            reason(&document(&["New Shirt", "", "parameters 0", "781 .78"]))
+                .contains("names 0 parameters")
+        );
+
+        // A count past the end of the document.
+        assert!(
+            reason(&document(&["New Shirt", "", "parameters 10", "781 .78"]))
+                .contains("names 10 parameters")
+        );
+
+        // A count that parses and is still larger than the sum can carry.
+        assert!(
+            second_shirt_document(&document(&[
+                "New Shirt",
+                "",
+                "parameters 18446744073709551615",
+                "781 .78",
+            ]))
+            .is_err()
+        );
+
+        // A count that does not parse.
+        assert!(
+            reason(&document(&["New Shirt", "", "parameters ten", "781 .78"]))
+                .contains("does not parse")
+        );
+
+        // The first parameter is another one, so the rewrite would change a value the
+        // seed never meant to.
+        assert!(
+            reason(&document(&["New Shirt", "", "parameters 1", "782 .78"]))
+                .contains(SHIRT_PARAMETER)
+        );
+
+        // The first parameter carries no value.
+        assert!(
+            reason(&document(&["New Shirt", "", "parameters 1", "781"]))
+                .contains("carries no value")
+        );
+
+        // And the good one, so the ten refusals above are not the only shape the
+        // function accepts: the input with the name line and one parameter value
+        // changed, and every other line byte-identical.
+        let expected = [
+            SHIRT_DOCUMENT_HEADER,
+            SHIRT_NAME,
+            "",
+            "parameters 1",
+            &format!("{SHIRT_PARAMETER} {SHIRT_PARAMETER_VALUE}"),
+        ]
+        .join("\r\n");
+        let posted =
+            second_shirt_document(&document(&SHIRT_TEST_BODY)).expect("the pin's shape documents");
+        assert_eq!(
+            std::str::from_utf8(&posted).expect("the posted document is utf-8"),
+            expected.as_str(),
+            "the good document is not the input with two lines changed"
+        );
     }
 }
