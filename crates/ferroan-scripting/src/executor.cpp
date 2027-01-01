@@ -21000,14 +21000,19 @@ constexpr size_t kLaneWireProbeMaxComponents = 4;
 
 /*
  * The test-only wire probe for the lane's two fixed-width argument kinds
- * (Q450f). No function registered on the lane takes a vector or a rotation
- * until the two rez calls are bound, so no LSL script can drive
- * `ferroan_lane_call`'s compound arm and there is no recording to capture
- * its bytes from. This entry calls the encoder that arm calls, with the kind
- * constants that arm passes, so a test can hold the bytes the packer emits
- * against the wire the scheduler parses — including a renumbering of
- * `LaneArgKind` on this side, which the arm's own kind bytes would carry and
- * the parser would then refuse.
+ * (Q450f). The two calls that carry them are bound — `llRezObject` and
+ * `llRezAtRoot`, the two `svvri` markers of
+ * `crates/ferroan-scripting/src/bindings/rez_object.cpp` — and a running
+ * script drives the compound arm end to end through the region frame's own
+ * replay, so the arm no longer waits on a probe to be reachable. What the
+ * replay cannot hold is the encoder's output: it never sees the lane's bytes,
+ * and a renumbering of `LaneArgKind` on this side would travel through the
+ * packer, the wire and the parser alike and leave every call working. This
+ * entry calls the encoder that arm calls, with the kind constants that arm
+ * passes, so a test can hold those bytes against the wire the scheduler parses
+ * — written out as hex rather than produced by Rust's own `to_le_bytes`, so
+ * what is compared is the shim's output and not one Ferroan encoder against
+ * another.
  *
  * What it does **not** witness is the two readers and the two counts the arm
  * passes to it. Those come from `luaL_checkvector` and

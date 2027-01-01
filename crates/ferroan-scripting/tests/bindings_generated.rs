@@ -1467,14 +1467,17 @@ fn lane_args(spelling: &str) -> Vec<SceneArg> {
 
 #[test]
 fn the_shipped_lane_markers_match_the_signatures_they_name() {
-    // The three shipped markers read off the disk and held against the
+    // The five shipped markers read off the disk and held against the
     // signatures the pin declares. Nothing generated reads a lane marker's
     // `args` — a lane call has no dispatch arm to check a count in — so a marker
     // whose `args` did not match the signature it names would ship as a lie and
     // fail nowhere; this is the check that catches one. The signatures are the
     // engine's `builtins.txt` 75 and 502 and the pin's `Defaults.cs`
-    // 4617-4622, quoted in each binding file's own comment.
-    let expected: [(i64, &str, &str, &str, LaneMark, SceneResult); 3] = [
+    // 4617-4622 for the three email markers, and the pin's `LSLSystemAPI.cs`
+    // 6403-6407 with the shim order at `SyscallShim.cs` 2198-2204 and 3869-3875
+    // for the two rez markers of Q450f, quoted in each binding file's own
+    // comment.
+    let expected: [(i64, &str, &str, &str, LaneMark, SceneResult); 5] = [
         // `void llEmail( string address, string subject, string msg )`
         (
             37000,
@@ -1501,6 +1504,28 @@ fn the_shipped_lane_markers_match_the_signatures_they_name() {
             "TargetedEmail",
             "isss",
             LaneMark::Service,
+            SceneResult::Void,
+        ),
+        // `public void llRezObject(string inventory, Vector3 pos, Vector3 vel,
+        //  Quaternion rot, int param)` (Q450f).
+        (
+            45000,
+            "REZ_OBJECT",
+            "RezObject",
+            "svvri",
+            LaneMark::Async,
+            SceneResult::Void,
+        ),
+        // `public void llRezAtRoot(string inventory, Vector3 pos, Vector3 vel,
+        //  Quaternion rot, int param)` — the same five parameters, and the wire
+        //  order both shims pop last-argument-first gives (`SyscallShim.cs`
+        //  2198-2204, 3869-3875), which is why the two spellings are alike.
+        (
+            45001,
+            "REZ_AT_ROOT",
+            "RezAtRoot",
+            "svvri",
+            LaneMark::Async,
             SceneResult::Void,
         ),
     ];
