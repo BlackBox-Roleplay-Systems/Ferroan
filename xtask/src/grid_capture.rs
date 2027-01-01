@@ -1706,12 +1706,23 @@ pub(super) fn presence_call_readout(directory: &Path, settling: Option<&str>) ->
         // silence. "Holds no presence call" has to mean exactly that, so a
         // capture holding calls whose body is not text or whose form does not
         // parse says so instead of reporting a quiet run.
+        //
+        // It also ends the run listed before it, for the reason the bound does:
+        // a poll, a presence POST the line could not read and the same poll
+        // again are two calls and not one consecutive pair, and folding the
+        // second into the first would print a span across a call the line does
+        // not name. The two branches below are the ones a call *known* to be a
+        // presence POST reaches -- its method and path matched above -- and not
+        // the `Message::parse` one before them, where a record that is not a
+        // parseable HTTP message is not known to be a presence call at all.
         let Ok(text) = request.text() else {
             unreadable += 1;
+            contiguous = false;
             continue;
         };
         let Ok(fields) = parse_query_string(&text) else {
             unreadable += 1;
+            contiguous = false;
             continue;
         };
         total += 1;
@@ -3302,6 +3313,50 @@ mod tests {
         );
         assert!(!readout.contains(settling), "{readout}");
         assert!(readout.len() < 16 * 1024, "{} bytes", readout.len());
+    }
+
+    #[test]
+    fn an_unreadable_presence_call_between_two_identical_polls_ends_the_run() {
+        // The NIT. A poll, a presence POST the line could not read, then the
+        // same poll again: the two polls post the same form, so without the run
+        // ending at the parse failure they fold into one entry spanning
+        // `+0ms..+2ms` with a count of two, and that span straddles a call the
+        // line does not name -- the fault the dropped call at the bound already
+        // had, and the same rule for it. The whole line rather than a fragment,
+        // for the reason the ninth test gives: the position of the two entries
+        // is half of what the NIT changes.
+        let dir = ferroan_testkit::TempDir::new("presence-call-unreadable-between");
+        let poll = "METHOD=getagents&uuids[]=aaaaaaaa-0000-4000-8000-000000000001";
+        let mut form = String::from(poll);
+        // Distinct keys, for the reason the parse tests give: a repeated key is
+        // not counted, so one term repeated would parse and this would test
+        // nothing.
+        for index in 0..ferroan_http::MAX_FIELDS {
+            form.push_str(&format!("&p{index}="));
+        }
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[
+                presence_request(0, poll),
+                presence_request(1, &form),
+                presence_request(2, poll),
+                presence_request(
+                    3,
+                    "METHOD=logout&SessionID=deadbeef-0000-4000-8000-000000000000",
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path(), None);
+        assert_eq!(
+            readout,
+            "presence calls the proxy saw in proxy-robust-private.cap, in the \
+             order they arrived: 1 of 3 changed state — +0ms getagents \
+             user=aaaaaaaa; +2ms getagents user=aaaaaaaa; +3ms logout \
+             session=deadbeef; 1 could not be parsed",
+            "the unreadable call ended the run, so the two polls are two entries"
+        );
     }
 
     #[test]
