@@ -10180,7 +10180,7 @@ mod tests {
     }
 
     /// One case's own lines, `in` and `out` together, beside the `env` block above
-    /// every case. The two blocks' keys do not collide in cases 13b and 13c, and the
+    /// every case. The two blocks' keys do not collide in cases 15b and 15c, and the
     /// env keys read here — the two dialogs, the two powers and the two permission
     /// bits — are the ones [`case_4_answers`] reads for case 4.
     fn case_record(name: &str) -> std::collections::BTreeMap<String, String> {
@@ -10249,25 +10249,25 @@ mod tests {
     /// local groups connector the config opened and the inventory service the config
     /// named, `GiveInventoryItem` adds the copy to the folder the bucket named, and
     /// 586's create-update arrives on **that viewer's** circuit. Then dialog 34 rides
-    /// the same road and 636's move is recorded with the item's owner as its
+    /// the same road and 639's move is recorded with the item's owner as its
     /// principal.
     ///
-    /// Every value is case 13b's and 13c's own, read out of
+    /// Every value is case 15b's and 15c's own, read out of
     /// [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
     /// at run time and not transcribed: the two dialogs, the notice, the folder the
     /// bucket names, the trash folder, the item and its owner. Three figures are not
     /// reproduced and are named at the assertion that would otherwise read as a pass:
-    /// the copy's id, which `Scene.Inventory.cs` 1252 mints with `UUID.Random()`;
+    /// the copy's id, which `Scene.Inventory.cs` 1254 mints with `UUID.Random()`;
     /// the five permission masks, which are P5.32's arithmetic over an item row this
-    /// stub builds and not the oracle's; and 643's recipient, which the pin sends to
+    /// stub builds and not the oracle's; and 647's recipient, which the pin sends to
     /// `remoteClient` and Ferroan's frame resolves off the row to the item's owner —
     /// the divergence `docs/found/Q771.md` records, witnessed here rather than only
     /// asserted about.
     #[tokio::test]
     async fn a_notice_attachment_a_viewer_accepts_is_given_in_the_named_folder() {
         let rig = rig_values();
-        let accepted_case = case_record("13b");
-        let declined_case = case_record("13c");
+        let accepted_case = case_record("15b");
+        let declined_case = case_record("15c");
         let answers = case_4_answers();
         let uuid = |text: &str| Uuid::parse_str(text).expect("a recorded identifier");
         let group = uuid(&rig["group"]);
@@ -10277,10 +10277,10 @@ mod tests {
         let trash = uuid(&rig["trash_folder"]);
         let accepted = accepted_case["dialog"]
             .parse::<u8>()
-            .expect("case 13b's dialog parses");
+            .expect("case 15b's dialog parses");
         let declined = declined_case["dialog"]
             .parse::<u8>()
-            .expect("case 13c's dialog parses");
+            .expect("case 15c's dialog parses");
         assert_eq!(
             (accepted, declined),
             (
@@ -10293,7 +10293,7 @@ mod tests {
             ),
             "the two cases and the env block name one pair of dialogs"
         );
-        // 552-554's sixteen bytes, in the order the fixture's own
+        // 551-552's sixteen bytes, in the order the fixture's own
         // `env uuid_bytes_zero_is_the_textual_order` measures the pin reading back.
         let text = accepted_case["bucket"].as_str();
         assert_eq!(
@@ -10344,14 +10344,14 @@ mod tests {
         .await;
         assert!(
             harness.groups.registered(),
-            "the local connector did not open, so 559's and 603's reads would answer \
+            "the local connector did not open, so 560's and 604's reads would answer \
              nothing and both arms would take their log-and-return"
         );
 
         let (sender_seat, sender_socket) = seated_viewer(&harness).await;
         let (member, member_socket) = seated_notice_seat(&harness, NOTICE_MEMBER_A).await;
         assert_ne!(sender_seat.agent_id, member.agent_id);
-        // 568-570's giver and 621's subject, as this region holds them. The fixture
+        // 570-572's giver and 624's subject, as this region holds them. The fixture
         // records the oracle rig's own sender and the rig's item, and the two ids that
         // are agents are the harness's: the group, the item, the notice, the folder and
         // the trash are the recording's and are compared literally below, and the owner
@@ -10359,10 +10359,10 @@ mod tests {
         // should have gone.
         let owner = sender_seat.agent_id;
 
-        // The three seats' rows over the committed seed, plus the notice 559 and 603
+        // The three seats' rows over the committed seed, plus the notice 560 and 604
         // read. The notice is seeded and not sent, because the send is Q942's door
         // and case 4's end-to-end test already crosses it; what this test needs is a
-        // row carrying case 13b's own `in` line.
+        // row carrying case 15b's own `in` line.
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -10497,7 +10497,7 @@ mod tests {
             ferroan_protocol::msgs::UpdateCreateInventoryItem::ID,
         )
         .await;
-        assert_eq!(update.agent_data.agent_id, member.agent_id, "2875's");
+        assert_eq!(update.agent_data.agent_id, member.agent_id, "2876's");
         assert!(update.agent_data.sim_approved, "2876's");
         assert_eq!(update.agent_data.transaction_id, Uuid::nil(), "2862's");
         assert_eq!(update.inventory_data.len(), 1, "2879 allocates one block");
@@ -10505,10 +10505,10 @@ mod tests {
         assert_eq!(
             row.folder_id, named_folder,
             "2891's `FolderID`: the copy landed in the folder the bucket named, which \
-             is the row's closing condition and the whole of what 549-556 decides"
+             is the row's closing condition and the whole of what 548-558 decides"
         );
-        assert_eq!(row.owner_id, member.agent_id, "1253's `Owner = recipient`");
-        assert_ne!(row.item_id, item, "1252 mints the copy's id");
+        assert_eq!(row.owner_id, member.agent_id, "1256's `Owner = recipient`");
+        assert_ne!(row.item_id, item, "1259 mints the copy's id");
         assert_ne!(row.item_id, Uuid::nil());
         assert_eq!(
             row.name,
@@ -10537,12 +10537,12 @@ mod tests {
         assert_eq!(
             methods,
             vec!["GETITEM".to_owned(), "ADDITEM".to_owned()],
-            "1216's read and 1428's add, and nothing between them"
+            "1217's read and 1431's add, and nothing between them"
         );
         assert_eq!(
             Harness::form_value(&bodies[0], "PRINCIPAL"),
             owner.to_string(),
-            "568-570's giver, which is the notice's owner and not `im.toAgentID`"
+            "570-572's giver, which is the notice's owner and not `im.toAgentID`"
         );
         assert_eq!(Harness::form_value(&bodies[0], "ID"), item.to_string());
         assert_eq!(
@@ -10581,8 +10581,8 @@ mod tests {
         assert_eq!(moved_row.owner_id, owner, "2896's");
         assert_eq!(
             moved.agent_data.agent_id, owner,
-            "2875's `AgentData.AgentID`, the frame having resolved the owner and not \
-             the client 643 named"
+            "2876's `AgentData.AgentID`, the frame having resolved the owner and not \
+             the client 647 named"
         );
         assert_ne!(
             moved.agent_data.agent_id, member.agent_id,
@@ -10605,22 +10605,22 @@ mod tests {
                 "GETFOLDERFORTYPE".to_owned(),
                 "MOVEITEMS".to_owned(),
             ],
-            "13c's three, after 13b's two"
+            "15c's three, after 15b's two"
         );
         assert_eq!(
             Harness::form_value(&bodies[2], "PRINCIPAL"),
             member.agent_id.to_string(),
-            "621's principal is the requester and not the owner"
+            "624's principal is the requester and not the owner"
         );
         assert_eq!(
             Harness::form_value(&bodies[3], "TYPE"),
             answers["folder_type_trash"],
-            "624's `FolderType.Trash`, which the env line measures as 14"
+            "628's `FolderType.Trash`, which the env line measures as 14"
         );
         assert_eq!(
             Harness::form_value(&bodies[4], "PRINCIPAL"),
             owner.to_string(),
-            "636's `MoveItems(itemCopy.Owner, …)`, the item's owner"
+            "639's `MoveItems(itemCopy.Owner, …)`, the item's owner"
         );
         assert_eq!(
             Harness::form_value(&bodies[4], "IDLIST[]"),
@@ -10630,9 +10630,9 @@ mod tests {
         assert_eq!(
             Harness::form_value(&bodies[4], "DESTLIST[]"),
             trash.to_string(),
-            "635's `itemCopy.Folder = trash.ID`"
+            "638's `itemCopy.Folder = trash.ID`"
         );
-        // 643's reply is above, read before these bodies, and it carries the one
+        // 647's reply is above, read before these bodies, and it carries the one
         // divergence this row leaves. The pin sends it to `remoteClient`, the
         // decliner; Ferroan's frame resolves the recipient off the row, to the item's
         // owner when that agent is present and to nobody when it is not. The owner
@@ -10642,7 +10642,7 @@ mod tests {
         // `docs/found/Q771.md` records it and the module header names it, and the
         // ordinary grid agrees with the pin because an item a decliner holds was given
         // to them and a given item is re-owned by its recipient
-        // (`Scene.Inventory.cs` 1253).
+        // (`Scene.Inventory.cs` 1256).
         harness.finish().await.unwrap();
         drop(harness);
         scratch.assert_removed();

@@ -156,16 +156,16 @@ fn rig_foreign() -> Uuid {
     Uuid::parse_str(&rig_value("foreign")).expect("the recorded foreign id parses")
 }
 
-/// `rig recipient_folder` (Q771): the folder an accept's bucket names, which 549-556
-/// decodes and 575 hands `GiveInventoryItem` as the copy's folder. Case 13b's
+/// `rig recipient_folder` (Q771): the folder an accept's bucket names, which 548-558
+/// decodes and 577 hands `GiveInventoryItem` as the copy's folder. Case 15b's
 /// `in bucket` is this id's canonical text read as bytes, and
 /// `env uuid_bytes_zero_is_the_textual_order` measures the pin reading them back.
 fn rig_recipient_folder() -> Uuid {
     Uuid::parse_str(&rig_value("recipient_folder")).expect("the recorded recipient folder parses")
 }
 
-/// `rig trash_folder` (Q771): what 624's `GetFolderForType` answers and 636 moves
-/// the attachment into. Case 13c's `out move_item_folder` and
+/// `rig trash_folder` (Q771): what 628's `GetFolderForType` answers and 639 moves
+/// the attachment into. Case 15c's `out move_item_folder` and
 /// `out trash_answered` are both this id.
 fn rig_trash_folder() -> Uuid {
     Uuid::parse_str(&rig_value("trash_folder")).expect("the recorded trash folder parses")
@@ -200,14 +200,14 @@ fn role(unit: u128) -> Uuid {
 }
 
 /// `GroupPowers.SendNotices` alone, which cases 1c, 1d, 3, 4 and 6 give the sender
-/// (`Membership(Group, (ulong)GroupPowers.SendNotices)`, oracle 561, 572, 762, 773
-/// and 872) and which case 5's `MemberC` carries with `MemberVisible`.
+/// (`Membership(Group, (ulong)GroupPowers.SendNotices)`, oracle 672, 683, 977, 988
+/// and 1087) and which case 5's `MemberC` carries with `MemberVisible`.
 fn role_send() -> Uuid {
     role(1)
 }
 
 /// `GroupPowers.ReceiveNotices` alone, which cases 4 and 6 give `MemberA`
-/// (oracle 774 and 873).
+/// (oracle 989 and 1088).
 fn role_receive() -> Uuid {
     role(2)
 }
@@ -519,7 +519,7 @@ fn env_value(key: &str) -> u64 {
 /// One value of the fixture's `env` block as a signed number.
 ///
 /// [`env_value`] reads the block's unsigned figures and `folder_type_none` is not
-/// one of them: the assembly's `FolderType.None` is -1, which 689 casts to a short
+/// one of them: the assembly's `FolderType.None` is -1, which 691 casts to a short
 /// and the service stores, so the test reads it signed rather than transcribing the
 /// digit. `folder_type_trash` is 14 and goes through [`env_value`].
 fn env_signed(key: &str) -> i64 {
@@ -616,11 +616,11 @@ enum Answer {
     /// `u8` is `AssetType.Unknown`.
     Item { permissions: u32, asset_type: i32 },
     /// The service answers the rig's item **and takes the copy 501's hold builds**,
-    /// which is case 13a and not case 6. The three calls after `GetItem` are the
+    /// which is case 15a and not case 6. The three calls after `GetItem` are the
     /// same in both and the difference is the last one's answer: `AddItem` true, so
     /// the hold answers the copy, 501's `?? item` is not reached and the notice
     /// stores the group's own. The copy's id is `UUID.Random()` at 694 and so is
-    /// not pinnable, which is why 13a records it as a relation.
+    /// not pinnable, which is why 15a records it as a relation.
     Held { permissions: u32, asset_type: i32 },
 }
 
@@ -654,10 +654,10 @@ fn reply_for(method: &str, body: &str, item: Answer, add_item: Option<bool>) -> 
     match (method, item) {
         ("GETFOLDER", _) => result_reply(false),
         ("ADDFOLDER", _) => result_reply(true),
-        // 685-719's last line, and the one answer that separates case 13a from
+        // 685-719's last line, and the one answer that separates case 15a from
         // case 6.
         ("ADDITEM", _) => result_reply(add_item.unwrap_or(matches!(item, Answer::Held { .. }))),
-        // 624's lookup, which the decline reads and the accept never reaches: the
+        // 628's lookup, which the decline reads and the accept never reaches: the
         // owner is the principal the form named, as the C# rig's own answer is
         // (`Program.cs` builds it with the requester as owner).
         ("GETFOLDERFORTYPE", _) => folder_row(
@@ -666,7 +666,7 @@ fn reply_for(method: &str, body: &str, item: Answer, add_item: Option<bool>) -> 
             &form_field(body, "PRINCIPAL"),
             env_value("folder_type_trash") as i32,
         ),
-        // 636's move, whose answer the pin discards and this port logs.
+        // 639's move, whose answer the pin discards and this port logs.
         ("MOVEITEMS", _) => result_reply(true),
         _ => result_reply(false),
     }
@@ -687,13 +687,13 @@ fn folder_row(id: Uuid, name: &str, owner: &str, type_code: i32) -> String {
 
 /// The listener 485 asks, and 501's hold asks after it. `attachment_save.rs`'s mock
 /// is the shape and the verbs differ, because this one answers the four methods
-/// `GroupsModule.cs` 485 and 688-709 ask between them.
+/// `GroupsModule.cs` 485 and 690-712 ask between them.
 struct Inventory {
     calls: Mutex<Vec<(String, String)>>,
     item: Answer,
     /// What `ADDITEM` answers when a case needs one answer for one phase and
     /// another for the next. `None` follows [`Answer`], which is every case but
-    /// 13b's: that one stores its notice with a hold that must fail and then gives,
+    /// 15b's: that one stores its notice with a hold that must fail and then gives,
     /// which needs the add to succeed, and the oracle's rig answers one value for a
     /// whole case only because it seeds the notice instead of storing it.
     add_item: Mutex<Option<bool>>,
@@ -712,8 +712,8 @@ impl Inventory {
 
     /// Every form whose `METHOD` is `method`, verbatim and in arrival order.
     ///
-    /// Q771's three witnesses are bodies and not verbs: the folder 689 asked the
-    /// service to build, the copy 575's give wrote and the item 636 moved are each
+    /// Q771's three witnesses are bodies and not verbs: the folder 691 asked the
+    /// service to build, the copy 577's give wrote and the item 639 moved are each
     /// a field of the form the pin sent, and the fixture's own `hold_folder_name`,
     /// `copy_folder` and `move_item_folder` are read off those same three.
     fn bodies(&self, method: &str) -> Vec<String> {
@@ -1045,7 +1045,7 @@ impl Region {
     fn attachments(&self) -> crate::group_notice_attachment::GroupNoticeAttachment {
         // The two figures are the pin's own defaults and not this rig's choice:
         // `Scene.Permissions.cs` 222-248 answers true for both when no handler is
-        // subscribed, the oracle's rig subscribes none, and 13b's recorded masks are
+        // subscribed, the oracle's rig subscribes none, and 15b's recorded masks are
         // therefore the ones those two trues produce. `circuit_dispatch.rs` reads
         // them off the region's config and `startup.rs` hands the give worker the
         // same pair, so a region that configures otherwise moves production and
@@ -1059,8 +1059,8 @@ impl Region {
         )
     }
 
-    /// Flip what the listener answers for `ADDITEM`, the door 13b's two phases
-    /// need. `true` is 1216's add landing and the folder standing where the viewer
+    /// Flip what the listener answers for `ADDITEM`, the door 15b's two phases
+    /// need. `true` is 616's add landing and the folder standing where the viewer
     /// asked for it; `false` is case 6's, where the hold answers null and 501's
     /// `?? item` carries the sender's item.
     fn answer_add_item(&self, answer: bool) {
@@ -4093,8 +4093,8 @@ async fn the_notice_path_spends_from_the_handle_it_was_given() {
 //Q771's three cases, replayed over this file's rig, and the reason they are here
 //and not in a module of their own.
 //
-//The rig is the region's and not Q942's: 13a is case 6's other branch of the one
-//501, and 13b and 13c are two dialogs the same `OnInstantMessage` handler answers
+//The rig is the region's and not Q942's: 15a is case 6's other branch of the one
+//501, and 15b and 15c are two dialogs the same `OnInstantMessage` handler answers
 //at 535 and 589, over the same seeded store, the same frame and the same
 //inventory listener. A module of its own would rebuild all three and witness
 //nothing the rig above does not already.
@@ -4102,12 +4102,12 @@ async fn the_notice_path_spends_from_the_handle_it_was_given() {
 //Three things the fixture records are **not** reproduced and are named at the
 //assertion that would otherwise read as a pass. The connector's own call list,
 //`connector_calls` and `get_group_notice_requests`, is the oracle rig's record
-//and Ferroan's [`GroupsClient`] keeps no such list, so what 559 and 603 read is
+//and Ferroan's [`GroupsClient`] keeps no such list, so what 560 and 604 read is
 //witnessed by the row the dialogs act on and not by a call. `add_creator_user_calls`
-//is 1240's `uman?.AddCreatorUser`, which Ferroan's give worker does not make:
+//is 1242's `uman?.AddCreatorUser`, which Ferroan's give worker does not make:
 //`give_drive` writes no user-management row and the region holds no
 //`IUserManagement` to ask. And the three ids the pin mints — 453's notice id,
-//694's held copy and 1252's give copy — are relations here for the reason the
+//694's held copy and 1254's give copy — are relations here for the reason the
 //fixture header gives for 453's.
 
 /// One dialog packet, as [`Region::dialog`] runs it.
@@ -4125,12 +4125,12 @@ fn dialog_packet(
     }
 }
 
-/// The sixteen bytes 552-554 reads, taken out of a case's recorded `in bucket`.
+/// The sixteen bytes 551-552 reads, taken out of a case's recorded `in bucket`.
 ///
 /// The fixture's own `env uuid_bytes_zero_is_the_textual_order=1` measures the pin
 /// reading these same bytes back with `new UUID(bytes, 0)`, and this is the other
 /// half of that witness: Ferroan's `Uuid::from_bytes` reading them to the folder
-/// case 13b's `out copy_folder` names.
+/// case 15b's `out copy_folder` names.
 fn sixteen(case: &Recorded) -> [u8; 16] {
     let bytes = case.bytes("bucket");
     assert_eq!(
@@ -4141,7 +4141,7 @@ fn sixteen(case: &Recorded) -> [u8; 16] {
     assert_eq!(
         bytes.len(),
         16,
-        "553's `Length >= 16` and nothing longer is read"
+        "551's `Length >= 16` and nothing longer is read"
     );
     let mut out = [0u8; 16];
     out.copy_from_slice(&bytes);
@@ -4177,13 +4177,13 @@ fn dialog_feed(feed: &ViewerFeed) -> DialogFeed {
     out
 }
 
-/// The notice a send stored, which is the row 559 and 603 read.
+/// The notice a send stored, which is the row 560 and 604 read.
 ///
-/// Cases 13b and 13c answer a notice and not a create, and the notice they answer
+/// Cases 15b and 15c answer a notice and not a create, and the notice they answer
 /// is one this rig stored: a send whose hold **failed**, which is case 6's branch
 /// and the shape both cases' `in` lines name (`attachment_owner_id` the sender and
 /// `attachment_item_id` the rig's item). Driving the dialogs off a real row rather
-/// than off seeded SQL keeps 559's and 603's read on the path the connector takes,
+/// than off seeded SQL keeps 560's and 604's read on the path the connector takes,
 /// and leaves the notice id the one 453 minted — a relation here, as everywhere
 /// else in this fixture.
 async fn stored_attachment_notice(region: &Region) -> Uuid {
@@ -4204,20 +4204,20 @@ async fn stored_attachment_notice(region: &Region) -> Uuid {
     row.notice_id()
 }
 
-/// 13a: the hold takes the copy, so the notice carries the group's own and not the
+/// 15a: the hold takes the copy, so the notice carries the group's own and not the
 /// sender's item — case 6's other branch of 501, and the row's "a failed copy
 /// leaves the notice pointing at the sender's item" read from the other side.
 ///
 /// Every literal here is one the fixture records and the two rigs agree on: the
 /// folder's six fields, the group as the copy's owner and folder, and the stored
-/// row's type and name. The twelve fields 698-707 copies off the sender's item are
+/// row's type and name. The twelve fields 697-709 copies off the sender's item are
 /// held as the relations the fixture records, because this rig's item row and the
 /// oracle's carry different values for fields neither the pin nor the row reads —
 /// `CreatorId` above all, the oracle's empty and this one the sender's text — and
-/// 13a's own lines are relations for exactly those.
+/// 15a's own lines are relations for exactly those.
 #[tokio::test]
-async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
-    let case = recorded("13a");
+async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
+    let case = recorded("15a");
     let sender = rig_sender();
     let group = rig_group();
     let region = Region::open(
@@ -4246,7 +4246,7 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         delivered: delivered_count,
     } = outcome
     else {
-        panic!("case 13a stored a notice, got {outcome:?}");
+        panic!("case 15a stored a notice, got {outcome:?}");
     };
     assert_eq!(
         delivered_count as u32,
@@ -4262,15 +4262,15 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     );
 
     let book = region.inventory.as_ref().expect("the listener is there");
-    // 688's read, principal and folder both the group's.
+    // 690's read, principal and folder both the group's.
     let read = book.bodies("GETFOLDER");
-    assert_eq!(read.len(), 1, "688 asked once");
+    assert_eq!(read.len(), 1, "690 asked once");
     assert_eq!(form_value(&read[0], "PRINCIPAL"), group.to_string());
     assert_eq!(form_value(&read[0], "ID"), group.to_string());
 
-    // 689's build, field for field.
+    // 691's build, field for field.
     let folders = book.bodies("ADDFOLDER");
-    assert_eq!(folders.len(), 1, "689 asked once, 688 having answered null");
+    assert_eq!(folders.len(), 1, "691 asked once, 690 having answered null");
     let folder = &folders[0];
     assert_eq!(
         form_value(folder, "ID"),
@@ -4287,25 +4287,25 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     assert_eq!(
         form_value(folder, "Owner"),
         group.to_string(),
-        "689's owner"
+        "691's owner"
     );
     assert_eq!(
         form_value(folder, "Type"),
         env_signed("folder_type_none").to_string(),
-        "689's `(short)FolderType.None`, which the env line measures as -1 and \
+        "691's `(short)FolderType.None`, which the env line measures as -1 and \
          not as the enum's zero"
     );
     assert_eq!(
         form_value(folder, "ParentID"),
         Uuid::nil().to_string(),
-        "689's fifth argument"
+        "691's fifth argument"
     );
-    assert_eq!(form_value(folder, "Version"), "1", "689's sixth argument");
+    assert_eq!(form_value(folder, "Version"), "1", "691's sixth argument");
 
-    // 694-708's copy: the group's id and owner, the nil group, and the twelve the
+    // 694-711's copy: the group's id and owner, the nil group, and the twelve the
     // sender's item gave.
     let added = book.bodies("ADDITEM");
-    assert_eq!(added.len(), 1, "709 asked once");
+    assert_eq!(added.len(), 1, "712 asked once");
     let held = &added[0];
     let held_id = form_value(held, "ID");
     assert_ne!(
@@ -4318,22 +4318,22 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     assert_eq!(
         form_value(held, "Folder"),
         group.to_string(),
-        "695's folder"
+        "696's folder"
     );
     assert_eq!(
         form_value(held, "Name"),
         rig_value("item_name"),
-        "701's `Name = item.Name`"
+        "700's `Name = item.Name`"
     );
     assert_eq!(
         form_value(held, "AssetType"),
         rig_asset_type().to_string(),
-        "699's `AssetType`"
+        "698's `AssetType`"
     );
     assert_eq!(
         form_value(held, "CurrentPermissions"),
         case.value("item_current_permissions"),
-        "705's `CurrentPermissions`, the sender's own"
+        "706's `CurrentPermissions`, the sender's own"
     );
     for (key, column) in [
         ("AssetID", "asset_id_is_the_sender_item_asset"),
@@ -4373,25 +4373,25 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         );
         assert!(
             !form_value(held, key).is_empty() || key == "CreatorData" || key == "Description",
-            "709's `{key}` was sent empty"
+            "712's `{key}` was sent empty"
         );
     }
     assert_eq!(
         form_value(held, "GroupID"),
         Uuid::nil().to_string(),
-        "694-708 sets no group, so the copy belongs to no group"
+        "694-711 sets no group, so the copy belongs to no group"
     );
     assert_eq!(
         form_value(held, "GroupOwned"),
         "False",
         "and is not group-owned"
     );
-    assert_eq!(form_value(held, "SalePrice"), "0", "709 carries no sale");
+    assert_eq!(form_value(held, "SalePrice"), "0", "712 carries no sale");
     assert_eq!(form_value(held, "SaleType"), "0");
     assert_ne!(
         form_value(held, "CreationDate"),
         "0",
-        "707's `Util.UnixTimeSinceEpoch()`, which the fixture records as a relation \
+        "710's `Util.UnixTimeSinceEpoch()`, which the fixture records as a relation \
          and not as a number"
     );
     assert!(case.flag("held_creation_date_is_unix_seconds_now"));
@@ -4436,22 +4436,22 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     region.finish().await;
 }
 
-/// 13b: the accept gives the copy to the recipient in the folder the bucket names,
+/// 15b: the accept gives the copy to the recipient in the folder the bucket names,
 /// which is the row's "the copy landing in the recipient's named folder".
 ///
 /// The five permission masks and the asset id are **not** compared against the
-/// fixture's literals and the reason is the rig and not the port: 575's give is
+/// fixture's literals and the reason is the rig and not the port: 577's give is
 /// P5.32's, its arithmetic over `CurrentPermissions` and friends is
 /// `tools/give-oracle`'s 52 cases, and the input item this rig answers carries
 /// values Q942's cases read where the oracle's `ItemWithPermissions` leaves them at
-/// the assembly's defaults. What this test holds is Q771's own half — that 568-570
-/// took the giver from the notice and not from `im.toAgentID`, that 575 was given
-/// the attachment's id, that the copy landed in the folder 552-554 decoded and in
+/// the assembly's defaults. What this test holds is Q771's own half — that 570-572
+/// took the giver from the notice and not from `im.toAgentID`, that 577 was given
+/// the attachment's id, that the copy landed in the folder 551-552 decoded and in
 /// the recipient's inventory, and that 586's create-update went to that recipient
 /// describing that copy.
 #[tokio::test]
-async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
-    let case = recorded("13b");
+async fn case_15b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
+    let case = recorded("15b");
     let sender = rig_sender();
     let recipient = member_a();
     let region = Region::open(
@@ -4463,7 +4463,7 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
         None,
         Some(Answer::Item {
             // 488's test: the item is the sender's and carries both bits, which is
-            // what 575's give needs at 1243-1249 and 1432-1439.
+            // what 577's give needs at 1244-1251 and 1433-1440.
             permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
             asset_type: rig_asset_type(),
         }),
@@ -4472,7 +4472,7 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     let feed = region.seat(recipient).await;
     let _sender_feed = region.seat(sender).await;
 
-    // The notice 559 reads, stored by a send whose hold failed — case 6's branch,
+    // The notice 560 reads, stored by a send whose hold failed — case 6's branch,
     // and the shape both cases' `in` lines name.
     let stored = region
         .send(
@@ -4482,19 +4482,19 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
         .await;
     assert!(
         matches!(stored, Outcome::Stored { .. }),
-        "the notice 559 reads is a stored one, got {stored:?}"
+        "the notice 560 reads is a stored one, got {stored:?}"
     );
     let notice = stored_attachment_notice(&region).await;
     // The fan-out's message is drained here, so what the dialog's own read finds is
     // the dialog's and not the send's.
     drop(dialog_feed(&feed));
     // The send's calls are in the same book and the dialog's are what follows them:
-    // 485 read the item, 501's hold asked three more, and 13b's own begin here.
+    // 485 read the item, 501's hold asked three more, and 15b's own begin here.
     // Every assertion below reads a slice from these counts.
     let book = region.inventory.as_ref().expect("the listener is there");
     let send_reads = book.bodies("GETITEM").len();
     let send_adds = book.bodies("ADDITEM").len();
-    // 1216's add must land for the folder to stand: `Answer::Item` answers false,
+    // 616's add must land for the folder to stand: `Answer::Item` answers false,
     // which is the hold's road and would send AddInventoryItem to 628-650's
     // fallback. The oracle answers true for the whole case because it seeds the
     // notice; this one stored it and so flips the answer between the two phases.
@@ -4514,13 +4514,13 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
         )
         .await;
     let crate::group_notice_attachment::Outcome::Given { item, folder } = outcome else {
-        panic!("case 13b gave a copy, got {outcome:?}");
+        panic!("case 15b gave a copy, got {outcome:?}");
     };
     assert!(
         case.flag("notice_found"),
-        "559 answered a notice, which is the one this rig stored"
+        "560 answered a notice, which is the one this rig stored"
     );
-    assert_eq!(folder, rig_recipient_folder(), "552-554's decode");
+    assert_eq!(folder, rig_recipient_folder(), "551-552's decode");
     assert_eq!(
         folder,
         case.id("named_folder"),
@@ -4529,22 +4529,22 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     assert_ne!(
         item,
         rig_item(),
-        "1252 mints the copy's id, so it is not the sender's"
+        "1259 mints the copy's id, so it is not the sender's"
     );
     assert_ne!(item, Uuid::nil());
 
-    // The two calls 575's give makes, and the giver it read for.
+    // The two calls 577's give makes, and the giver it read for.
     assert_eq!(
         &region.calls()[before..],
         case.calls("inventory_calls"),
-        "1216's read and AddInventoryItem's add, and nothing between them"
+        "1217's read and AddInventoryItem's add, and nothing between them"
     );
     let reads = &book.bodies("GETITEM")[send_reads..];
-    assert_eq!(reads.len(), 1, "1216 asked once");
+    assert_eq!(reads.len(), 1, "1217 asked once");
     assert_eq!(
         form_value(&reads[0], "PRINCIPAL"),
         sender.to_string(),
-        "568-570's giver, parsed out of the notice's AttachmentOwnerID"
+        "570-572's giver, parsed out of the notice's AttachmentOwnerID"
     );
     assert!(case.flag("giver_is_the_attachment_owner"));
     assert_eq!(
@@ -4554,7 +4554,7 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     );
     assert_eq!(form_value(&reads[0], "ID"), rig_item().to_string());
 
-    // The copy 1252-1262 built and 1428 added.
+    // The copy 1254-1268 built and 1431 added.
     let added = &book.bodies("ADDITEM")[send_adds..];
     assert_eq!(added.len(), 1, "AddInventoryItem added once");
     let copy = &added[0];
@@ -4566,12 +4566,12 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     assert_eq!(
         form_value(copy, "Owner"),
         recipient.to_string(),
-        "1253's `Owner = recipient`"
+        "1256's `Owner = recipient`"
     );
     assert_eq!(
         form_value(copy, "Folder"),
         rig_recipient_folder().to_string(),
-        "1252's `Folder = recipientFolderId`, and 1398-1421's resolution skipped \
+        "1265's `Folder = recipientFolderId`, and 1398-1421's resolution skipped \
          because it is not nil"
     );
     assert_eq!(form_value(copy, "Name"), rig_value("item_name"), "1258's");
@@ -4595,7 +4595,7 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     let seen = dialog_feed(&feed);
     assert!(
         seen.alerts.is_empty(),
-        "578's null road was not taken, got {:?}",
+        "580's null road was not taken, got {:?}",
         seen.alerts
     );
     assert_eq!(case.value("alert_count"), "0");
@@ -4622,22 +4622,22 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     region.finish().await;
 }
 
-/// 13c: the decline moves the attachment into the recipient's trash, which is the
+/// 15c: the decline moves the attachment into the recipient's trash, which is the
 /// row's "decline trashing an item with the attachment's id".
 ///
-/// The item the decline reads is the **requester's** and not the owner's, and 621's
+/// The item the decline reads is the **requester's** and not the owner's, and 624's
 /// principal is the witness: a decline asks for the attachment in the decliner's own
-/// inventory, which is why 632's second test compares the requester against the
-/// owner's text and why 636's move is given the item's owner and not the requester.
+/// inventory, which is why 635's second test compares the requester against the
+/// owner's text and why 639's move is given the item's owner and not the requester.
 /// Both are recorded and both are held here.
 ///
-/// 638-641's null test is unreachable and this says so rather than covering it: 621
-/// answered a null or 622-623 returned, and nothing between there and 638 assigns
-/// the variable, so the alert at 639 has no road and 643 is where every decline that
+/// 641-645's null test is unreachable and this says so rather than covering it: 624
+/// answered a null or 625-626 returned, and nothing between there and 641 assigns
+/// the variable, so the alert at 643 has no road and 647 is where every decline that
 /// got this far ends.
 #[tokio::test]
-async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
-    let case = recorded("13c");
+async fn case_15c_a_decline_moves_the_attachment_to_the_recipients_trash() {
+    let case = recorded("15c");
     let sender = rig_sender();
     let recipient = member_a();
     let region = Region::open(
@@ -4664,17 +4664,17 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
         .await;
     assert!(
         matches!(stored, Outcome::Stored { .. }),
-        "the notice 603 reads is a stored one, got {stored:?}"
+        "the notice 604 reads is a stored one, got {stored:?}"
     );
     let notice = stored_attachment_notice(&region).await;
     drop(dialog_feed(&feed));
-    // 621's read is the second `GETITEM` in this book: 485 made the first when the
+    // 624's read is the second `GETITEM` in this book: 485 made the first when the
     // notice was stored.
     let book = region.inventory.as_ref().expect("the listener is there");
     let before = region.calls().len();
     let send_reads = book.bodies("GETITEM").len();
 
-    // 589-648 reads no part of the block, so the dialog is driven with none: 549's
+    // 589-648 reads no part of the block, so the dialog is driven with none: 548's
     // folder is the accept's and this arm never decodes one.
     let outcome = region
         .dialog(
@@ -4688,27 +4688,27 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
         )
         .await;
     let crate::group_notice_attachment::Outcome::Moved { item, folder } = outcome else {
-        panic!("case 13c moved the attachment, got {outcome:?}");
+        panic!("case 15c moved the attachment, got {outcome:?}");
     };
     assert_eq!(item, rig_item(), "614's `AttachmentItemID`");
-    assert_eq!(folder, rig_trash_folder(), "624's folder");
+    assert_eq!(folder, rig_trash_folder(), "628's folder");
     assert_eq!(folder, case.id("trash_folder"));
-    assert!(case.flag("notice_found"), "603 answered a notice");
+    assert!(case.flag("notice_found"), "604 answered a notice");
 
     // The three calls, in the order the arm makes them.
     assert_eq!(
         &region.calls()[before..],
         case.calls("inventory_calls"),
-        "621's read, 624's lookup and 636's move"
+        "624's read, 628's lookup and 639's move"
     );
 
-    // 621's principal is the requester and not the owner.
+    // 624's principal is the requester and not the owner.
     let reads = &book.bodies("GETITEM")[send_reads..];
-    assert_eq!(reads.len(), 1, "621 asked once");
+    assert_eq!(reads.len(), 1, "624 asked once");
     assert_eq!(
         form_value(&reads[0], "PRINCIPAL"),
         recipient.to_string(),
-        "621's `GetItem(remoteAgentID, attachmentUUID)`"
+        "624's `GetItem(remoteAgentID, attachmentUUID)`"
     );
     assert_eq!(
         form_value(&reads[0], "PRINCIPAL"),
@@ -4718,31 +4718,31 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     assert!(case.flag("decline_read_principal_is_not_the_owner"));
     assert_eq!(form_value(&reads[0], "ID"), rig_item().to_string());
 
-    // 624's lookup, at the type the env line measures.
+    // 628's lookup, at the type the env line measures.
     let types = book.bodies("GETFOLDERFORTYPE");
-    assert_eq!(types.len(), 1, "624 asked once");
+    assert_eq!(types.len(), 1, "628 asked once");
     assert_eq!(
         form_value(&types[0], "TYPE"),
         env_value("folder_type_trash").to_string(),
-        "624's `FolderType.Trash`"
+        "628's `FolderType.Trash`"
     );
     assert_eq!(form_value(&types[0], "TYPE"), case.value("trash_read_type"));
     assert!(case.flag("trash_read_type_is_trash"));
     assert_eq!(
         form_value(&types[0], "PRINCIPAL"),
         recipient.to_string(),
-        "624's first argument"
+        "628's first argument"
     );
 
-    // 635-636: the folder is set before the move, and the principal is the item's
+    // 638-639: the folder is set before the move, and the principal is the item's
     // owner and not the requester.
     let moves = book.bodies("MOVEITEMS");
-    assert_eq!(moves.len(), 1, "636 moved once");
+    assert_eq!(moves.len(), 1, "639 moved once");
     let moved = &moves[0];
     assert_eq!(
         form_value(moved, "PRINCIPAL"),
         sender.to_string(),
-        "636's `MoveItems(itemCopy.Owner, ...)`"
+        "639's `MoveItems(itemCopy.Owner, ...)`"
     );
     assert_eq!(form_value(moved, "PRINCIPAL"), case.value("move_principal"));
     assert!(case.flag("move_principal_is_the_item_owner"));
@@ -4754,16 +4754,16 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     assert_eq!(
         form_value(moved, "DESTLIST[]"),
         rig_trash_folder().to_string(),
-        "635's `itemCopy.Folder = trash.ID`"
+        "638's `itemCopy.Folder = trash.ID`"
     );
     assert_eq!(
         form_value(moved, "DESTLIST[]"),
         case.value("move_item_folder")
     );
     assert!(case.flag("move_item_folder_is_trash"));
-    assert_eq!(case.value("move_items"), "1", "636's one-item list");
+    assert_eq!(case.value("move_items"), "1", "639's one-item list");
 
-    // 643's create-update, and the one place this port and the pin part company.
+    // 647's create-update, and the one place this port and the pin part company.
     // The pin sends it to `remoteClient`, the decliner. Ferroan's
     // `InventoryCreateUpdate` resolves the recipient off the row and not off the
     // client that asked — `crates/ferroan-scene/src/frame.rs` 25003-25017, the rule
@@ -4777,15 +4777,15 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     // and `wire_0_cu_row0_*` below is the same packet read on the owner's feed. In
     // an ordinary grid the two agree, because an item a decliner holds was given to
     // them and a given item is re-owned by its recipient
-    // (`Scene.Inventory.cs` 1253), so the owner *is* `remoteClient`.
+    // (`Scene.Inventory.cs` 1256), so the owner *is* `remoteClient`.
     let seen = dialog_feed(&sender_feed);
     assert!(
         seen.alerts.is_empty(),
-        "639's alert has no road, got {:?}",
+        "643's alert has no road, got {:?}",
         seen.alerts
     );
     assert_eq!(case.value("alert_after_move"), "0");
-    assert_eq!(seen.create_updates.len(), 1, "643 posted one");
+    assert_eq!(seen.create_updates.len(), 1, "647 posted one");
     let row = &seen.create_updates[0].inventory_data[0];
     assert_eq!(row.item_id, rig_item(), "the attachment's id");
     assert_eq!(row.folder_id, rig_trash_folder(), "2891's `FolderID`");
@@ -4800,9 +4800,9 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     );
     assert_eq!(
         seen.create_updates[0].agent_data.agent_id, sender,
-        "2875's `AgentData.AgentID`, the frame having resolved the owner and not the          client 643 named"
+        "2876's `AgentData.AgentID`, the frame having resolved the owner and not the client 647 named"
     );
-    assert_eq!(row.callback_id, 0, "643's second argument");
+    assert_eq!(row.callback_id, 0, "647's second argument");
     assert!(case.flag("create_update_item_is_the_moved_item"));
     // The decliner's own feed holds nothing the decline posted to it, which is the
     // divergence witnessed rather than assumed.
@@ -4820,13 +4820,13 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
 /// flight across **all three** dialogs, and the ninth reports the bound and starts
 /// no task whichever dialog it carries.
 ///
-/// This is the post itself, which `case_13b_…` and `case_13c_…` do not reach. Those
+/// This is the post itself, which `case_15b_…` and `case_15c_…` do not reach. Those
 /// drive `GroupNoticeAttachment::on_instant_message` directly, the way
 /// [`Region::send`] drives the create path's, and neither takes a place, reports a
 /// bound or answers the parts shape `circuit_dispatch.rs`'s worker drives. The
 /// semaphore, the `drop_bound` readout under Q942's route name, the hold marked with
 /// the post and the driver's one part are all this test's, and the reason they are
-/// one test and not four is that the arm's own behaviour is 13b's and 13c's: a post
+/// one test and not four is that the arm's own behaviour is 15b's and 15c's: a post
 /// answers `Applied` whether the arm found a notice, gave a copy or moved an item,
 /// so what the post carries and what the arm does are two different witnesses and
 /// this takes the first.
@@ -4887,7 +4887,7 @@ async fn the_attachment_post_spends_eight_places_and_reports_the_ninth() {
     );
     assert!(
         alerts(&feed).is_empty(),
-        "and neither sent the viewer anything: 578's alert is the give's, and a post \
+        "and neither sent the viewer anything: 580's alert is the give's, and a post \
          with no place ran no give"
     );
     assert!(

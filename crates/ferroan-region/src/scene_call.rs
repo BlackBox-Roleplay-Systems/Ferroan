@@ -799,7 +799,7 @@ pub(super) fn scene_call_with_address(
             // (`GroupsModule.cs` 535-587 and 589-648) are read by the groups
             // module over the groups connector and carry no reply of their own;
             // the two things they do send the viewer — the create-update at 586
-            // or 643 and the refusal alert at 582 — travel this client's feed
+            // or 647 and the refusal alert at 582 — travel this client's feed
             // from the region's worker. Reaching the frame means no connector was
             // installed, which is the pin's own silence at 537 and 591 when
             // notices are off, so the answer is the post's own: accepted, nothing

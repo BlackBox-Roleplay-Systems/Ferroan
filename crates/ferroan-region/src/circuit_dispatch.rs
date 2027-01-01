@@ -411,12 +411,12 @@ pub(super) async fn dispatch_circuits(
         // `GroupsModule.cs` 535-587 and 589-648 — which are the same handler's
         // other two branches and which read the copy 501's hold put in the group's
         // own folder. Built beside the create path because it asks the same two
-        // clients: the groups connector for 559's and 603's `GetGroupNotice`, and
-        // the arrival walk's inventory service for 575's give and 621's read. It
+        // clients: the groups connector for 560's and 604's `GetGroupNotice`, and
+        // the arrival walk's inventory service for 577's give and 624's read. It
         // takes its place from the semaphore above rather than a second one, the
         // pin running 32, 33 and 34 inside the one `OnInstantMessage` handler on
         // its one job queue. The two permission figures are the give worker's own
-        // (`startup.rs` 2243-2249): 575's `GiveInventoryItem` is P5.32's and reads
+        // (`startup.rs` 2243-2249): 577's `GiveInventoryItem` is P5.32's and reads
         // both at 1270 and 1433.
         let group_notice_attachments = GroupNoticeAttachment::new(
             groups.clone(),
@@ -739,7 +739,7 @@ pub(super) async fn dispatch_circuits(
             // dialog switch reads off the same instant message 32 rides and which
             // `GroupsModule.OnInstantMessage` answers at 535 and 589. The queueing
             // is Q942's FIX 1 for the same reason and on the same worker; what the
-            // viewer reads back is the create-update 586 or 643 puts on its feed
+            // viewer reads back is the create-update 586 or 647 puts on its feed
             // and the refusal alert 582 raises, and neither is an answer to this
             // post.
             if let SceneCall::GroupNoticeAttachment(packet) = call {

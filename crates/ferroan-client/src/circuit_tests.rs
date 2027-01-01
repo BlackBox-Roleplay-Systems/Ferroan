@@ -1352,7 +1352,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupNoticeSend(_)
             // Q771's accept and decline post the same way: the pin's two arms
             // (`GroupsModule.cs` 535-587 and 589-648) return void and answer the
-            // viewer with packets on its feed — the create-update at 586 or 643
+            // viewer with packets on its feed — the create-update at 586 or 647
             // and the refusal alert at 582 — and not with a scene reply.
             | SceneCall::GroupNoticeAttachment(_)
             | SceneCall::EstateChangeInfo(_)
@@ -30461,10 +30461,10 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
 /// This helper records every variant, and the negative below is 37 alone.
 ///
 /// The pin reads four fields off the block for these two: 354's `remoteClient.AgentId`
-/// as the agent, 539's and 593's `new UUID(im.imSessionID)` as the notice, 552-554's
+/// as the agent, 540's and 594's `new UUID(im.imSessionID)` as the notice, 551-552's
 /// first sixteen bytes of `im.binaryBucket` as the folder, and the dialog byte
-/// itself, which decides which of 535 and 589 runs. It reads no `toAgentID` — 568
-/// takes one into `giver` and 570 overwrites it before anything reads it — and no
+/// itself, which decides which of 535 and 589 runs. It reads no `toAgentID` — 571
+/// takes one into `giver` and 572 overwrites it before anything reads it — and no
 /// message, no name, no timestamp and no region id, and the packet below sets a
 /// session id and a region id that are neither the notice's nor the group's so that a
 /// post which took either would fail rather than pass.
@@ -30507,11 +30507,11 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
         .parse::<u8>()
         .expect("the recorded dialog is a byte");
     assert!(
-        notice_call("13b", requested).await.is_none(),
+        notice_call("15b", requested).await.is_none(),
         "dialog {requested} posts no attachment post"
     );
 
-    for name in ["13b", "13c"] {
+    for name in ["15b", "15c"] {
         let pair = notice_pairs(name, "in ");
         let value = |key: &str| notice_value(&pair, key);
         let dialog = value("dialog")
@@ -30555,10 +30555,10 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
             value("notice_id")
                 .parse::<Uuid>()
                 .expect("the recorded notice"),
-            "case {name}: 539's and 593's `new UUID(im.imSessionID)`"
+            "case {name}: 540's and 594's `new UUID(im.imSessionID)`"
         );
-        // 552-554's cut. Case 13b records the sixteen bytes and 13c records no
-        // bucket at all, which is 553's false and 549's zero id standing; the
+        // 551-552's cut. Case 15b records the sixteen bytes and 15c records no
+        // bucket at all, which is 551's false and 548's zero id standing; the
         // decline arm reads no part of the block, so both are the right answer.
         match pair
             .iter()
@@ -30579,13 +30579,13 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
                 assert_eq!(
                     packet.bucket,
                     Some(expected),
-                    "case {name}: 552-554 read the first sixteen and the switch cut \
+                    "case {name}: 551-552 read the first sixteen and the switch cut \
                      no further"
                 );
             }
             None => assert_eq!(
                 packet.bucket, None,
-                "case {name}: no block, so 553's test is false and 549's zero stands"
+                "case {name}: no block, so 551's test is false and 548's zero stands"
             ),
         }
     }

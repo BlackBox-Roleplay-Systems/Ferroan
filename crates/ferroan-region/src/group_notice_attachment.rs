@@ -31,32 +31,32 @@
 //      create path's 501 call site of the hold, which
 //      `crates/ferroan-region/src/group_notice_send.rs` reaches through)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//     (`GiveInventoryItem` 1206-1444, which 576-577 calls; ported in full by
+//     (`GiveInventoryItem` 1206-1444, which 577-578 calls; ported in full by
 //      P5.32 as `crates/ferroan-region/src/give_drive.rs`, and called from here
 //      and not re-ported)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (`HandlerImprovedInstantMessage` 9126-9149, `SendAgentAlertMessage` and
-//      `SendInventoryItemCreateUpdate` 2867-2920)
+//     (`HandlerImprovedInstantMessage` 9126-9149, `SendInventoryItemCreateUpdate` 2867-2918
+//      and `SendAgentAlertMessage` 3232-3244)
 //   OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: a region with no `[InventoryService] InventoryServerURI` has
-//   no service to ask, and 576's give, 621's item read and 624's folder read each
+//   no service to ask, and 577's give, 624's item read and 628's folder read each
 //   answer the pin's null rather than throwing out of the handler — the pin's
 //   `scene.InventoryService` is never null on a loaded scene — so the accept
-//   alerts 575's default text, the one place that string is reachable, and the
-//   decline takes 622's silent return; a connector call that fails on the wire is
-//   logged and answered the same null, 559 and 621 having no `try` of their own;
-//   636's `MoveItems` answer is discarded by the pin and logged here on a false and
-//   the arm goes on to 643 either way; 638-641's `if (itemCopy == null)` is dead in
-//   the pin, the local having been null-checked at 622 and reassigned nowhere, and
-//   is not ported; 554's `new UUID(im.binaryBucket, 0)` is read as the sixteen
+//   alerts 576's default text, the one place that string is reachable, and the
+//   decline takes 626's silent return; a connector call that fails on the wire is
+//   logged and answered the same null, 560 and 624 having no `try` of their own;
+//   639's `MoveItems` answer is discarded by the pin and logged here on a false and
+//   the arm goes on to 647 either way; 641-645's `if (itemCopy == null)` is dead in
+//   the pin, the local having been null-checked at 625 and reassigned nowhere, and
+//   is not ported; 552's `new UUID(im.binaryBucket, 0)` is read as the sixteen
 //   bytes in the order the fixture records `ToBytes` writing at 1193, which is the
 //   order `Uuid::from_bytes` reads; the two arms take a place from Q942's
 //   `region.group-notice-posts` budget and not one of their own, the pin running
-//   all three dialogs inside the one handler's job queue; and 586's and 643's
+//   all three dialogs inside the one handler's job queue; and 586's and 647's
 //   create-update is posted through the frame's `InventoryCreateUpdate` door, which
 //   resolves the recipient off the row and not off the client that asked — so the
-//   decliner hears 643 when the decliner owns the item, which is the ordinary case
+//   decliner hears 647 when the decliner owns the item, which is the ordinary case
 //   because a given item is re-owned by its recipient, and hears nothing when the
 //   item names another owner. The pin sends to `remoteClient` either way.
 // Copyright (c) 2026 Ferroan contributors
@@ -77,12 +77,12 @@
 //!   deleted or changed theirs." Without it the notice carries the sender's item,
 //!   which is the pin's own `?? item` fallback and what
 //!   [`super::group_notice_send`] recorded before this row landed.
-//! * The accept arm, 535-587. 537's gate, 539's notice id and 546's zero test, then
-//!   549-556's folder, 559-566's notice read, 568-570's giver, and 576-577's give
-//!   with 578-583's refusal alert and 586's create-update.
+//! * The accept arm, 535-587. 537's gate, 540's notice id and 546's zero test, then
+//!   548-558's folder, 560-567's notice read, 570-572's giver, and 577-578's give
+//!   with 580-584's refusal alert and 586's create-update.
 //! * The decline arm, 589-648. The same gate and the same two tests, then
-//!   611-615's three-way refusal, 621-622's item read, 624-629's trash folder,
-//!   632-633's two silent returns, 635-636's move and 643's create-update.
+//!   613-617's three-way refusal, 624-626's item read, 628-633's trash folder,
+//!   632 and 636's two silent returns, 638-639's move and 647's create-update.
 //!
 //! The packet is the create path's packet. A notice is sent as an instant message,
 //! so it is answered as one: the viewer that was sent a notice answers with an
@@ -100,32 +100,32 @@
 //! here.
 //!
 //! The two arms read the notice the viewer was *sent*, and not one the viewer
-//! names: 539 and 593 both take `im.imSessionID`, which `CreateGroupNoticeIM`
-//! stamps with the notice's own id at 1176-1178 and the viewer answers with. That is
+//! names: 540 and 594 both take `im.imSessionID`, which `CreateGroupNoticeIM`
+//! stamps with the notice's own id at 1160 and the viewer answers with. That is
 //! the difference from the create path, whose 453 mints one, and it is why neither
 //! arm tests membership or group powers. 537 and 591 test `m_groupNoticesEnabled`
-//! and nothing else, and 559's `GetGroupNotice` carries no permission test at all
+//! and nothing else, and 560's `GetGroupNotice` carries no permission test at all
 //! (`GroupsService.cs` 897-905, which [`GroupsClient::group_notice`] records). What
 //! the two arms do test is the item's: 487-489's `Copy` and `Transfer` at send
-//! time, 480-483's sender's own item, and 632-633's own item and already-trashed
+//! time, 480-483's sender's own item, and 635's own item and already-trashed
 //! item at decline.
 //!
 //! [`GroupsClient::group_notice`]: ferroan_region::groups::GroupsClient::group_notice
 //!
 //! # The give
 //!
-//! 576-577's `scene.GiveInventoryItem(remoteClient.AgentId, giver,
+//! 577-578's `scene.GiveInventoryItem(remoteClient.AgentId, giver,
 //! AttachmentItemID, folderID, out message)` is P5.32's, ported in full as
 //! [`ferroan_region::give_drive`]'s `give_service` and called from here and not
 //! re-ported: the row names it, and a second copy of 1206-1444 would be a second
 //! thing to keep in step with the pin. Its four arguments are the arm's own — the
-//! recipient is 354's `remoteClient.AgentId`, the sender is 570's `giver`, the item
-//! is the notice's `AttachmentItemID` and the folder is 554's — and its refusal text
+//! recipient is 354's `remoteClient.AgentId`, the sender is 572's `giver`, the item
+//! is the notice's `AttachmentItemID` and the folder is 552's — and its refusal text
 //! is what 582 alerts.
 //!
 //! `giver` is the notice's `AttachmentOwnerID` run through
-//! `Util.ParseUniversalUserIdentifier` at 570, which overwrites the `im.toAgentID`
-//! 568 put there and so makes that field's value decide nothing. With the hold in
+//! `Util.ParseUniversalUserIdentifier` at 572, which overwrites the `im.toAgentID`
+//! 571 put there and so makes that field's value decide nothing. With the hold in
 //! place the owner is the **group**, so the give reads the group's own copy and its
 //! 1237 owner test compares the group against the group; when the hold answered
 //! null the owner is the sender and the give reads the sender's item, which is the
@@ -140,7 +140,7 @@
 //! the one part of the create path they touch is 501's call, which
 //! [`super::group_notice_send::GroupNoticeSend::on_instant_message`] makes.
 //!
-//! The bounds. No new one. The only outside size this file sees is 552-554's
+//! The bounds. No new one. The only outside size this file sees is 551-552's
 //! `im.binaryBucket`, and the circuit bounds it to the sixteen bytes it can decide
 //! from before the post is built, so what arrives here is already fixed-size; the
 //! packet's own limit is in front of both. The two arms take a place from Q942's
@@ -170,7 +170,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 /// 677's `public const string NoticeAttachmentsFolder = "Group notice attachments"`,
-/// the name of the folder 689 creates under the group's own id. A folder whose id is
+/// the name of the folder 691 creates under the group's own id. A folder whose id is
 /// the group's is one no viewer sees, which 680-684's comment says is the point: the
 /// group's copy is not in anybody's inventory tree.
 ///
@@ -178,33 +178,33 @@ use uuid::Uuid;
 /// region's own end-to-end test reads the folder back by name.
 pub const NOTICE_ATTACHMENTS_FOLDER: &str = "Group notice attachments";
 
-/// `(short)FolderType.None`, the type 689's `InventoryFolderBase` carries.
+/// `(short)FolderType.None`, the type 691's `InventoryFolderBase` carries.
 ///
 /// `-1`, and not `0`. The first draft of this port typed it as the enum's zero and
 /// the fixture now measures the other way: `env folder_type_none=-1`, read from the
 /// assembly rather than assumed, with `out hold_folder_type=-1` and
-/// `out hold_folder_type_is_none=1` in case 13a as the witness that 689 really did
+/// `out hold_folder_type_is_none=1` in case 15a as the witness that 691 really did
 /// pass it. A folder of type -1 is one no viewer's folder-for-type lookup finds,
 /// which is 680-684's "no viewer sees it".
 const FOLDER_TYPE_NONE: i32 = -1;
 
-/// The version 689's `InventoryFolderBase` carries, the sixth argument. `1`, and not
+/// The version 691's `InventoryFolderBase` carries, the sixth argument. `1`, and not
 /// `0`: [`InventoryClient::add_folder`] sends it as the `Version` field and the
 /// service stores what it is given.
 const FOLDER_VERSION: i32 = 1;
 
-/// `UUID.ZeroString`, which 614 compares `giver` against. The stored
+/// `UUID.ZeroString`, which 616 compares `giver` against. The stored
 /// `AttachmentOwnerID` is 508's `attached.Owner.ToString()` — the zero id's text
 /// when 507 answered the zero id — so this is the text a notice whose owner is
-/// nobody carries, and 614's test is what keeps a decline from moving an item nobody
+/// nobody carries, and 616's test is what keeps a decline from moving an item nobody
 /// owns.
 const UUID_ZERO_TEXT: &str = "00000000-0000-0000-0000-000000000000";
 
-/// 575's `string message = "Could not find group notice attached item";`, the text
+/// 576's `string message = "Could not find group notice attached item";`, the text
 /// 582 alerts when the give answered null.
 ///
-/// The give overwrites it on every one of its own refusal roads — 1213, 1222, 1231,
-/// 1237, 1249 and 1418 each assign `message` before returning null, and 1442 sets it
+/// The give overwrites it on every one of its own refusal roads — 1213, 1222, 1228,
+/// 1237, 1248 and 1418 each assign `message` before returning null, and 1442 sets it
 /// to null on the road that returns the copy — so on the pin this string is reached
 /// by nothing. It is reached here by one thing: a region with no
 /// `[InventoryService] InventoryServerURI`, whose give never runs and so never
@@ -214,7 +214,7 @@ const UUID_ZERO_TEXT: &str = "00000000-0000-0000-0000-000000000000";
 const ALERT_NO_ITEM: &str = "Could not find group notice attached item";
 
 /// `(int)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds`
-/// (`InventoryItemBase.cs` 391), the second 707 stamps the held copy with. Its own
+/// (`InventoryItemBase.cs` 391), the second 710 stamps the held copy with. Its own
 /// and not [`ferroan_region::give_drive`]'s, which is private there and which the
 /// two other modules that stamp an item at the wall clock
 /// (`create_user.rs` 354 and `group_chat.rs` 2461) each carry their own copy of.
@@ -227,28 +227,28 @@ fn unix_seconds() -> i32 {
 
 /// 685-719: the group's own copy of a notice's attachment.
 ///
-/// 688-690 first, and in the pin's own short-circuit order: `GetFolder(groupID,
+/// 690-692 first, and in the pin's own short-circuit order: `GetFolder(groupID,
 /// groupID)` is asked for a folder whose **id is the group's id** and whose
 /// principal is the group, and only when that answers null is `AddFolder` called —
 /// so a second notice in the same group finds the folder and adds to it, and the
 /// folder is made once per group and not once per notice. The `&&` is the pin's and
 /// matters: a folder that is already there is not added again, and an `AddFolder`
-/// that answers false — 689's `!inventory.AddFolder(...)` — is 690's null.
+/// that answers false — 691's `!inventory.AddFolder(...)` — is 690's null.
 ///
-/// The item 691-708 builds is `new InventoryItemBase(UUID.Random(), groupID)`, whose
+/// The item 694-711 builds is `new InventoryItemBase(UUID.Random(), groupID)`, whose
 /// two-argument constructor is `(ID, Owner)` (`InventoryItemBase.cs` 420-424), so
 /// the copy is owned by the **group** and not by the sender, and its id is drawn
-/// here and not taken from the sender's item. Every field 693-707 names is the
+/// here and not taken from the sender's item. Every field 696-710 names is the
 /// sender's item's; the five it does not name — `GroupID`, `GroupOwned`,
 /// `SalePrice`, `SaleType` and `ExperienceID` — keep `InventoryItemBase`'s own field
 /// initialisers, which are the zero id, false, 0, 0 and the zero id
-/// (`InventoryItemBase.cs` 294-405), and `CreationDate` at 707 overwrites the field
+/// (`InventoryItemBase.cs` 294-405), and `CreationDate` at 710 overwrites the field
 /// initialiser's own "now" with `Util.UnixTimeSinceEpoch()`.
 ///
-/// `None` is 690's, 709's false and 717's catch, and 501's `?? item` answers the
+/// `None` is 692's, 712's false and 717's catch, and 501's `?? item` answers the
 /// sender's item for all three: the notice then points at the sender's own, which is
 /// the state the row closes on as "a failed copy leaves the notice pointing at the
-/// sender's item". The pin's catch at 712-716 logs 715's line and returns null; the
+/// sender's item". The pin's catch at 714-718 logs 716's line and returns null; the
 /// three roads that reach it here are logged the same way and not thrown, because a
 /// throw would leave the handler and the sender's notice would not be stored at
 /// all, where 501's caller stores it either way.
@@ -257,19 +257,19 @@ pub async fn hold_notice_attachment(
     group: Uuid,
     item: &InvItem,
 ) -> Option<InvItem> {
-    // 688: `inventory.GetFolder(groupID, groupID) == null`.
+    // 690: `inventory.GetFolder(groupID, groupID) == null`.
     let found = match inventory.folder(group, group).await {
         Ok(folder) => folder,
         Err(error) => {
             tracing::debug!(
                 "ferroan-region: the group notice attachment folder read for {group} failed: {error}; \
-                 GroupsModule.cs 712-716 logs and keeps no copy"
+                 GroupsModule.cs 714-718 logs and keeps no copy"
             );
             return None;
         }
     };
     if found.is_none() {
-        // 689: `!inventory.AddFolder(new InventoryFolderBase(groupID,
+        // 691: `!inventory.AddFolder(new InventoryFolderBase(groupID,
         // NoticeAttachmentsFolder, groupID, (short)FolderType.None, UUID.Zero, 1))`.
         let folder = InvFolder {
             id: group,
@@ -285,13 +285,13 @@ pub async fn hold_notice_attachment(
             Err(error) => {
                 tracing::debug!(
                     "ferroan-region: the group notice attachment folder for {group} was not added: {error}; \
-                     GroupsModule.cs 712-716 logs and keeps no copy"
+                     GroupsModule.cs 714-718 logs and keeps no copy"
                 );
                 return None;
             }
         }
     }
-    // 691-708.
+    // 694-711.
     let held = InvItem {
         id: Uuid::new_v4(),
         asset_id: item.asset_id,
@@ -316,16 +316,16 @@ pub async fn hold_notice_attachment(
         creation_date: unix_seconds(),
         experience_id: Uuid::nil(),
     };
-    // 709: `return inventory.AddItem(held) ? held : null;`. The pin's connector
+    // 712: `return inventory.AddItem(held) ? held : null;`. The pin's connector
     // catches nothing in 413-445 and rethrows at 847, so a transport failure is
-    // caught by 712 and this is that one catch.
+    // caught by 714 and this is that one catch.
     match inventory.add_item(&held).await {
         Ok(true) => Some(held),
         Ok(false) => None,
         Err(error) => {
             tracing::debug!(
                 "ferroan-region: the group notice attachment copy for {group} was not stored: {error}; \
-                 GroupsModule.cs 712-716 logs and keeps no copy"
+                 GroupsModule.cs 714-718 logs and keeps no copy"
             );
             None
         }
@@ -341,10 +341,10 @@ pub async fn hold_notice_attachment(
 pub enum Outcome {
     /// 537 or 591, or no connector registered: nothing is read and nothing is sent.
     Off,
-    /// 546 or 597: `im.imSessionID` is the zero id, so there is no notice to answer.
-    /// Both arms return before 559 or 603 reads one.
+    /// 546 or 600: `im.imSessionID` is the zero id, so there is no notice to answer.
+    /// Both arms return before 560 or 604 reads one.
     NoNoticeId,
-    /// 559-566 or 603-610: no row carries the id the viewer named. Both arms log
+    /// 560-567 or 604-611: no row carries the id the viewer named. Both arms log
     /// under `m_debugEnabled` and return, and neither tells the viewer.
     NoNotice,
     /// Neither arm's test: the circuit's dialog switch admits only 33 and 34, so
@@ -352,38 +352,38 @@ pub enum Outcome {
     /// 535 and 589 falls past both for any other dialog and does nothing, and running
     /// one arm for an unknown dialog would be a door the pin does not have.
     NotADialog,
-    /// 578-583: the give answered null and 582's alert went out with the text it
-    /// answered. The text is the give's own and not 575's default on every road but
+    /// 580-584: the give answered null and 582's alert went out with the text it
+    /// answered. The text is the give's own and not 576's default on every road but
     /// the one a region with no inventory service takes.
     Refused(String),
     /// 586: the give stored a copy and the viewer was sent its create-update. The two
-    /// are the copy's id and the folder it landed in, which is 554's when the block
+    /// are the copy's id and the folder it landed in, which is 552's when the block
     /// named one and the give's own resolution when it did not.
     Given { item: Uuid, folder: Uuid },
     /// The give answered neither: `give_folder_service`'s two folder outcomes (1589
     /// and its halt), which belong to the give worker and not to `give_service`.
     /// Unreachable by construction, and logged rather than given an invented refusal
-    /// text, because the pin has no third state at 578 and a string the viewer never
+    /// text, because the pin has no third state at 580 and a string the viewer never
     /// reads on the pin would be a string this port made up.
     GiveStopped,
-    /// 613-615: the notice carries no attachment — 614's item id is zero, or its
+    /// 613-617: the notice carries no attachment — 614's item id is zero, or its
     /// owner is null or the zero id's text. The decline arm's only refusal with no
     /// alert and no log of its own.
     NoAttachment,
-    /// 621-622: the decliner holds no item with the attachment's id. Silent, as the
+    /// 624-626: the decliner holds no item with the attachment's id. Silent, as the
     /// pin's is.
     NoItem,
-    /// 624-629: the decliner has no trash folder. 627's debug line and the return.
+    /// 628-633: the decliner has no trash folder. 631's debug line and the return.
     NoTrash,
-    /// 632's first test: the item is already in the trash. Silent, and the reason a
+    /// 635's first test: the item is already in the trash. Silent, and the reason a
     /// second decline of the same notice does nothing.
     AlreadyTrashed,
-    /// 632's second test: `remoteAgentIDstr == AttachmentOwnerID`, so the decliner is
+    /// 635's second test: `remoteAgentIDstr == AttachmentOwnerID`, so the decliner is
     /// the attachment's own owner and cannot trash it by declining. Silent, and the
     /// reason a sender who declines their own notice keeps their item.
     OwnAttachment,
-    /// 643: the item moved to the trash and the viewer was sent its create-update,
-    /// whose folder is the trash 635 put on it. The two are the item's id and the
+    /// 647: the item moved to the trash and the viewer was sent its create-update,
+    /// whose folder is the trash 638 put on it. The two are the item's id and the
     /// trash's.
     Moved { item: Uuid, folder: Uuid },
 }
@@ -396,12 +396,12 @@ pub enum Outcome {
 pub struct GroupNoticeAttachment {
     groups: GroupsClient,
     frame: Arc<TerrainFrame>,
-    /// 621's `GetItem`, 624's `GetFolderForType`, 636's `MoveItems` and the hold's
+    /// 624's `GetItem`, 628's `GetFolderForType`, 639's `MoveItems` and the hold's
     /// three calls. `None` is a region with no `[InventoryService]
     /// InventoryServerURI`, which the module doc and the header name.
     inventory: Option<InventoryClient>,
     /// `Permissions.PropagatePermissions()` and `Permissions.BypassPermissions()`,
-    /// which 576's give reads through 1270 and 1433. The region resolves both once
+    /// which 577's give reads through 1270 and 1433. The region resolves both once
     /// at startup and `circuit_dispatch.rs` copies them out here as it does for the
     /// give worker, because `config` moves into the dispatch context further down.
     propagate: bool,
@@ -454,12 +454,12 @@ impl GroupNoticeAttachment {
         if !self.enabled() {
             return Outcome::Off;
         }
-        // 539 and 593: `UUID noticeID = new UUID(im.imSessionID);`. The circuit
+        // 540 and 594: `UUID noticeID = new UUID(im.imSessionID);`. The circuit
         // decoded the block's session field into this `Uuid` already, and `imSessionID`
         // is a `Guid` the pin wraps rather than re-orders, so the text both arms
-        // compare and 559 and 603 ask with is the one the viewer sent.
+        // compare and 560 and 604 ask with is the one the viewer sent.
         let notice_id = packet.notice;
-        // 546 and 597.
+        // 546 and 600.
         if notice_id.is_nil() {
             return Outcome::NoNoticeId;
         }
@@ -474,25 +474,25 @@ impl GroupNoticeAttachment {
 
     /// 535-587: the accept.
     async fn accept(&self, agent: Uuid, notice_id: Uuid, bucket: Option<[u8; 16]>) -> Outcome {
-        // 549-556: the folder the copy lands in. 549 declares `UUID.Zero` and 553's
+        // 548-558: the folder the copy lands in. 548 declares `UUID.Zero` and 551's
         // test — `im.binaryBucket != null && im.binaryBucket.Length >= 16` — is the
-        // `Option` the circuit built, so a null or short block leaves 549's zero
-        // standing and 576's give resolves the folder at 1398-1421 instead. The pin's
+        // `Option` the circuit built, so a null or short block leaves 548's zero
+        // standing and 577's give resolves the folder at 1398-1421 instead. The pin's
         // `try` around the two statements catches nothing that can throw: `new
-        // UUID(byte[], int)` on an array of at least sixteen units does not, so 557-558's
+        // UUID(byte[], int)` on an array of at least sixteen units does not, so 556-557's
         // debug line and return are unreachable on the pin and have no counterpart
         // here.
         //
-        // The order is the pin's: the folder is read before 559's notice, and a viewer
+        // The order is the pin's: the folder is read before 560's notice, and a viewer
         // whose block names a folder the give will not take is told by the give's
         // refusal and not by an earlier return.
         let folder = bucket.map(Uuid::from_bytes).unwrap_or_default();
         let Some(notice) = self.read_notice(agent, notice_id).await else {
             return Outcome::NoNotice;
         };
-        // 568-570: `giver` starts as 568's `new UUID(im.toAgentID)` and 570 overwrites
+        // 570-572: `giver` starts as 571's `new UUID(im.toAgentID)` and 572 overwrites
         // it from the stored owner text. The overwrite is the whole of the statement —
-        // `ParseUniversalUserIdentifier` assigns `out giver` on every road — so 568's
+        // `ParseUniversalUserIdentifier` assigns `out giver` on every road — so 571's
         // value decides nothing and the circuit does not carry the field.
         // [`member_agent_id`] is the port of `Util.cs` 3928-4009, which for a
         // 36-character text answers `UUID.TryParse` of it and the zero id for a text
@@ -500,10 +500,10 @@ impl GroupNoticeAttachment {
         let giver = member_agent_id(&notice.record.attachment_owner_id);
         let Some(inventory) = self.inventory.as_ref() else {
             // The pin's `scene.InventoryService` is never null on a loaded scene, so
-            // 576 always has one to call. A Ferroan region naming no
-            // `[InventoryService] InventoryServerURI` cannot give, and 578's null
+            // 577 always has one to call. A Ferroan region naming no
+            // `[InventoryService] InventoryServerURI` cannot give, and 580's null
             // branch is what the pin's own throw would not reach: the alert goes out
-            // with 575's default text, the one road that string is observable on, and
+            // with 576's default text, the one road that string is observable on, and
             // nothing is copied.
             tracing::debug!(
                 "ferroan-region: the group notice attachment for notice {notice_id} was not given, this region naming no inventory service"
@@ -511,7 +511,7 @@ impl GroupNoticeAttachment {
             self.alert(agent, ALERT_NO_ITEM);
             return Outcome::Refused(ALERT_NO_ITEM.to_owned());
         };
-        // 576-577: `scene.GiveInventoryItem(remoteClient.AgentId, giver,
+        // 577-578: `scene.GiveInventoryItem(remoteClient.AgentId, giver,
         // notice.noticeData.AttachmentItemID, folderID, out message)`. P5.32's, and
         // the row names it: the four arguments are the arm's own, and the copy, its
         // masks, its folder resolution and its no-copy removal are 1254-1440's and
@@ -528,7 +528,7 @@ impl GroupNoticeAttachment {
         )
         .await
         {
-            // 578-583: the give answered null, `message` holds its refusal text and
+            // 580-584: the give answered null, `message` holds its refusal text and
             // 582 alerts it non-modally, exactly as `GiveInventoryItem`'s six refusal
             // roads leave it.
             GiveOutcome::Refused(text) => {
@@ -558,15 +558,15 @@ impl GroupNoticeAttachment {
 
     /// 589-648: the decline.
     async fn decline(&self, agent: Uuid, notice_id: Uuid) -> Outcome {
-        // 599: `UUID remoteAgentID = remoteClient.AgentId;`, which 603, 621 and 624
+        // 602: `UUID remoteAgentID = remoteClient.AgentId;`, which 604, 624 and 628
         // all read. It is the same id 354's `remoteAgentIDstr` is the text of, and the
-        // two are compared at 632 against one stored text.
+        // two are compared at 635 against one stored text.
         let Some(notice) = self.read_notice(agent, notice_id).await else {
             return Outcome::NoNotice;
         };
-        // 611-615: the notice must carry an attachment whose owner is a real id.
-        // `giver` is 611's stored owner **text** here and not 570's parsed uuid — the
-        // decline arm never parses it, and 614 compares the text against
+        // 613-617: the notice must carry an attachment whose owner is a real id.
+        // `giver` is 613's stored owner **text** here and not 572's parsed uuid — the
+        // decline arm never parses it, and 616 compares the text against
         // `UUID.ZeroString` — so a notice whose owner is the zero id's text is refused.
         let owner = &notice.record.attachment_owner_id;
         let attachment = notice.record.attachment_item_id;
@@ -574,20 +574,20 @@ impl GroupNoticeAttachment {
             return Outcome::NoAttachment;
         }
         let Some(inventory) = self.inventory.as_ref() else {
-            // As the accept's: 621 has no service to ask, the pin's call would throw
-            // out of the handler, and 622's null return is the nearer road.
+            // As the accept's: 624 has no service to ask, the pin's call would throw
+            // out of the handler, and 626's null return is the nearer road.
             tracing::debug!(
                 "ferroan-region: the group notice attachment decline for notice {notice_id} read no item, this region naming no inventory service"
             );
             return Outcome::NoItem;
         };
-        // 621-622: `scene.InventoryService.GetItem(remoteAgentID, attachmentUUID)`.
+        // 624-626: `scene.InventoryService.GetItem(remoteAgentID, attachmentUUID)`.
         // The principal is the decliner and not the notice's owner, so this reads the
         // item out of the **decliner's** inventory: with the hold in place the stored
         // id is the group's copy, which is not in the decliner's inventory and answers
         // null, and it is only the sender's own item — the `?? item` fallback — that a
-        // decline can find. That is the pin's shape and not a divergence: 611 reads
-        // the owner and 621 does not use it to read.
+        // decline can find. That is the pin's shape and not a divergence: 613 reads
+        // the owner and 624 does not use it to read.
         let item = match inventory.get_item(agent, attachment).await {
             Ok(Some(item)) => item,
             Ok(None) => return Outcome::NoItem,
@@ -598,26 +598,26 @@ impl GroupNoticeAttachment {
                 return Outcome::NoItem;
             }
         };
-        // 624-629: `GetFolderForType(remoteAgentID, FolderType.Trash)`. The connector
+        // 628-633: `GetFolderForType(remoteAgentID, FolderType.Trash)`. The connector
         // catches nothing in 190-199, so a body the reader cannot parse is an error
-        // here and 627's debug line and the return are what the pin's throw would
+        // here and 631's debug line and the return are what the pin's throw would
         // leave.
         let trash = match inventory.folder_for_type(agent, FOLDER_TYPE_TRASH).await {
             Ok(Some(folder)) => folder,
             Ok(None) => {
                 tracing::debug!(
-                    "ferroan-region: failed to find a trash folder for {agent}, as GroupsModule.cs 624-629 does"
+                    "ferroan-region: failed to find a trash folder for {agent}, as GroupsModule.cs 628-633 does"
                 );
                 return Outcome::NoTrash;
             }
             Err(error) => {
                 tracing::debug!(
-                    "ferroan-region: the trash folder read for {agent} failed: {error}; GroupsModule.cs 624-629 logs and returns"
+                    "ferroan-region: the trash folder read for {agent} failed: {error}; GroupsModule.cs 628-633 logs and returns"
                 );
                 return Outcome::NoTrash;
             }
         };
-        // 632-633: two silent returns, in the pin's own order. The item is already in
+        // 632 and 636: two silent returns, in the pin's own order. The item is already in
         // the trash, or the decliner is the attachment's own owner and cannot trash it
         // by declining their own notice.
         if item.folder == trash.id {
@@ -626,12 +626,12 @@ impl GroupNoticeAttachment {
         if agent.to_string() == *owner {
             return Outcome::OwnAttachment;
         }
-        // 635-636: `itemCopy.Folder = trash.ID;` then `MoveItems(itemCopy.Owner, new
+        // 638-639: `itemCopy.Folder = trash.ID;` then `MoveItems(itemCopy.Owner, new
         // List<InventoryItemBase>() { itemCopy });`. The principal is the **item's**
         // owner and not the decliner, which for an item read out of the decliner's own
         // inventory is the same id and for anything else is the pin's own choice. The
-        // answer is discarded at 636 — the pin assigns nothing — so a false is logged
-        // here and the arm goes on to 643 either way, which is what the pin does.
+        // answer is discarded at 639 — the pin assigns nothing — so a false is logged
+        // here and the arm goes on to 647 either way, which is what the pin does.
         match inventory
             .move_items(item.owner, &[(item.id, trash.id)])
             .await
@@ -639,21 +639,21 @@ impl GroupNoticeAttachment {
             Ok(true) => {}
             Ok(false) => {
                 tracing::warn!(
-                    "ferroan-region: the move of group notice attachment {} to the trash for {agent} was refused; GroupsModule.cs 636 discards the answer and 643 runs either way",
+                    "ferroan-region: the move of group notice attachment {} to the trash for {agent} was refused; GroupsModule.cs 639 discards the answer and 647 runs either way",
                     item.id
                 );
             }
             Err(error) => {
                 tracing::warn!(
-                    "ferroan-region: the move of group notice attachment {} to the trash for {agent} failed: {error}; GroupsModule.cs 636 discards the answer and 643 runs either way",
+                    "ferroan-region: the move of group notice attachment {} to the trash for {agent} failed: {error}; GroupsModule.cs 639 discards the answer and 647 runs either way",
                     item.id
                 );
             }
         }
-        // 638-641's `if (itemCopy == null)` is dead: the local was null-checked at 622
-        // and reassigned nowhere, so 641's return is unreachable on the pin and is not
+        // 641-645's `if (itemCopy == null)` is dead: the local was null-checked at 625
+        // and reassigned nowhere, so 644's return is unreachable on the pin and is not
         // ported.
-        // 643: the create-update, whose folder is the trash 635 put on the item.
+        // 647: the create-update, whose folder is the trash 638 put on the item.
         let mut moved = item;
         moved.folder = trash.id;
         self.create_update(agent, &moved);
@@ -663,11 +663,11 @@ impl GroupNoticeAttachment {
         }
     }
 
-    /// 559-566 and 603-610, the read both arms open with and the one neither gives the
+    /// 560-567 and 604-611, the read both arms open with and the one neither gives the
     /// viewer anything for. [`GroupsClient::group_notice`] carries no permission test
     /// at all, so the requesting agent rides to the wire on the remote arm and is read
     /// by nothing on the local one; a connector failure is logged and answered with
-    /// the pin's null, 559 and 603 having no `try` of their own.
+    /// the pin's null, 560 and 604 having no `try` of their own.
     async fn read_notice(&self, agent: Uuid, notice: Uuid) -> Option<NoticeInfo> {
         match self.groups.group_notice(agent, notice).await {
             Ok(notice) => notice,
@@ -680,7 +680,7 @@ impl GroupNoticeAttachment {
         }
     }
 
-    /// 586's and 643's `SendInventoryItemCreateUpdate(itemCopy, 0)`, through the
+    /// 586's and 647's `SendInventoryItemCreateUpdate(itemCopy, 0)`, through the
     /// frame's one channel. The frame resolves the recipient and seats the packet, so
     /// a stopped frame drops it with its own line — a failure mode the pin does not
     /// have, and the reason the failure is logged and not returned.

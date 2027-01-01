@@ -1170,7 +1170,7 @@ pub enum SceneCall {
     /// handler 342 is, and the region's port branches on the byte the same way.
     ///
     /// The post is not answered by a scene reply and is not silent to the viewer:
-    /// 586 and 643 each send the viewer an inventory create-update for the copy, and
+    /// 586 and 647 each send the viewer an inventory create-update for the copy, and
     /// 582 sends a refusal alert when the give answered null. Both travel the way
     /// every other viewer packet does — the frame's feed, from the region's worker —
     /// and not as this call's answer, so the answer is the post's own and the
@@ -9063,10 +9063,10 @@ impl State {
                     // between the two entries, and [`SceneCall::GroupChat`] already
                     // carries four dialogs on one post for the same reason.
                     //
-                    // `block.binary_bucket` is cut to the sixteen bytes 552-554 can
+                    // `block.binary_bucket` is cut to the sixteen bytes 551-552 can
                     // decide from and not carried whole as the create path's is:
                     // that one rides into an LLSD decode whose own budget bounds it,
-                    // and this one has no decode behind it. The byte order 554 reads
+                    // and this one has no decode behind it. The byte order 552 reads
                     // is the region's to decode and the region's port to record.
                     self.request_group_notice_attachment(
                         expect,
@@ -16752,7 +16752,7 @@ mod tests {
                 // Q771's accept and decline are the same kind of post: the two
                 // arms at `GroupsModule.cs` 535-587 and 589-648 return void,
                 // and what the viewer reads back is the create-update at 586 or
-                // 643 and the refusal alert at 582, all three put on this
+                // 647 and the refusal alert at 582, all three put on this
                 // client's feed by the frame rather than answered here.
                 | SceneCall::GroupNoticeAttachment(_)
                 | SceneCall::EstateChangeInfo(_)

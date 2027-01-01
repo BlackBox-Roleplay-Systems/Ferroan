@@ -56,15 +56,15 @@ pub const DIALOG_GROUP_NOTICE_INVENTORY_DECLINED: u8 = 34;
 ///   against this connection and not a field a sender could put in the block. 576
 ///   gives it to `GiveInventoryItem` as the recipient and 602 takes it as the
 ///   decliner whose inventory the trashed item is read from.
-/// * `notice` is `im.imSessionID`, which 539 and 593 both take as the notice's id.
+/// * `notice` is `im.imSessionID`, which 540 and 594 both take as the notice's id.
 ///   Unlike the create path, whose 453 mints one, these two arms read the id the
 ///   viewer was sent: `CreateGroupNoticeIM` stamps the notice's id onto the message
-///   at 1176-1178 and the viewer answers with it.
-/// * `bucket` is the sixteen bytes 552-554 reads out of `im.binaryBucket`, and the
+///   at 1160 and the viewer answers with it.
+/// * `bucket` is the sixteen bytes 551-552 reads out of `im.binaryBucket`, and the
 ///   decline arm at 589-648 reads no part of the block at all.
 ///
 /// Three the pin reads and keeps nothing are not carried. `im.toAgentID` is taken
-/// at 568 into `giver` and overwritten by 570's `ParseUniversalUserIdentifier`
+/// at 571 into `giver` and overwritten by 572's `ParseUniversalUserIdentifier`
 /// before anything reads it, so its value decides nothing; `im.message` and
 /// `im.fromAgentName` are read by neither arm. `im.timestamp`, `im.offline`,
 /// `im.Position`, `im.fromGroup`, `im.ParentEstateID` and `im.RegionID` are read by
@@ -76,13 +76,13 @@ pub struct Packet {
     pub dialog: u8,
     /// `remoteClient.AgentId` (354): the viewer answering the notice.
     pub from_agent: Uuid,
-    /// `im.imSessionID` (539, 593), the notice the viewer is answering.
+    /// `im.imSessionID` (540, 594), the notice the viewer is answering.
     pub notice: Uuid,
-    /// The folder the accept's copy lands in, as 552-554 reads it: `new
+    /// The folder the accept's copy lands in, as 551-552 reads it: `new
     /// UUID(im.binaryBucket, 0)` when the block is at least sixteen bytes long, and
     /// the zero id when it is null or shorter. `None` is therefore the same
-    /// statement the pin's `if` at 553 makes, and the sixteen bytes are the whole
-    /// of what 552-554 can decide from.
+    /// statement the pin's `if` at 551 makes, and the sixteen bytes are the whole
+    /// of what 551-552 can decide from.
     ///
     /// Bounded here rather than carried whole as [`super::group_notice_send::Packet`'s
     /// bucket is](crate::GroupNoticeSendPacket): that one rides into an LLSD decode
@@ -94,15 +94,15 @@ pub struct Packet {
     pub bucket: Option<[u8; 16]>,
 }
 
-/// The sixteen bytes [`Packet::bucket`] carries: 553's `im.binaryBucket.Length >=
-/// 16` and 554's `new UUID(im.binaryBucket, 0)`, read as the test and the first
+/// The sixteen bytes [`Packet::bucket`] carries: 551's `im.binaryBucket.Length >=
+/// 16` and 552's `new UUID(im.binaryBucket, 0)`, read as the test and the first
 /// sixteen units of the array and nothing further. A block that is null or shorter
-/// than sixteen answers [`None`], which is 553's false and leaves 549's
+/// than sixteen answers [`None`], which is 551's false and leaves 548's
 /// `UUID folderID = UUID.Zero` standing.
 ///
 /// `pub(crate)` because the circuit's dialog switch is the only caller: the bound is
 /// taken where the array is still a borrow of the decoded block, and the region's
-/// port — which holds the byte order 554 reads — never sees a longer one.
+/// port — which holds the byte order 552 reads — never sees a longer one.
 pub(crate) fn first_sixteen(bucket: &[u8]) -> Option<[u8; 16]> {
     if bucket.len() < 16 {
         return None;
