@@ -91,7 +91,11 @@ async fn a_reliable_packet_is_resent_with_its_sequence_after_four_seconds() {
     // The floor is the shortest resend wait a packet gets: a tick inside it
     // resends nothing, and the tick at it resends with the packet's own
     // sequence. Both instants come from the window, so neither is a margin the
-    // host's scheduling has to fit inside.
+    // host's scheduling has to fit inside. A tick scheduled from the window
+    // moves with the window, so the wait this test is named for is asserted and
+    // not only derived: `RESEND_FLOOR` is `OpenMetaverse/Settings.cs`'s
+    // `RESEND_TIMEOUT`, the source `circuit.rs`'s notice records.
+    assert_eq!(circuit.resend_timeout(), Duration::from_millis(4_000));
     let due = due_at(&circuit);
     circuit.tick_at(due - Duration::from_millis(100)).await;
     nothing(&region).await;
@@ -266,6 +270,11 @@ async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     let policy = Resend::LOGIN_USE_CIRCUIT_CODE
         .timeout
         .expect("the login policy carries a timeout");
+    // Asserted for the same reason as the floor's: the resends below are spaced
+    // by the policy's own timeout, and a policy that moved would move every tick
+    // with it and leave this test green. The count-limited policies are the
+    // bot's own and not the pin's, which keeps a packet until it is acked.
+    assert_eq!(policy, Duration::from_secs(5));
     let mut due = due_at(&circuit);
     circuit.tick_at(due - Duration::from_millis(1)).await;
     nothing(&region).await;
