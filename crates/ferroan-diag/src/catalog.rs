@@ -2601,6 +2601,18 @@ pub const LIVE_PROVISION_REPLY_BYTES: &str = "live.provision-reply-bytes";
 /// than a hundred times the 597-byte file at Pin10 and still below the
 /// `live.sdk-bytes` bound a `global.json` blob rides under.
 pub const LIVE_SHIRT_DOCUMENT_BYTES: &str = "live.shirt-document-bytes";
+/// One read of the pin's `rainbow.j2c`, the JPEG 2000 codestream the first-hour
+/// walk hands to the bot as `Harness.texture` and uploads (Q937): the harness
+/// reads the file out of the reference checkout at run time, so it is outside
+/// input like every other read of the pin. Hard, and charged on the read in
+/// 8 KiB chunks rather than on the file's length after a whole one had been
+/// loaded, which is the shape the harness's evidence reads already take and the
+/// one `hg_pair::read_capped` was generalized for. The bound is the 2 MiB
+/// `texture_bytes` already refused past; the FIX moves its position and not its
+/// value. 1127 bytes at Pin10, so the bound is over a thousand times the file
+/// and the codestream still goes out as one datagram under the 4096 the bot's
+/// circuit charges on send.
+pub const LIVE_TEXTURE_FILE_BYTES: &str = "live.texture-file-bytes";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
