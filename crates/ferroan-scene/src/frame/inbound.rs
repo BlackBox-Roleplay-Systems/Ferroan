@@ -2346,9 +2346,9 @@ impl Avatar {
     pub(super) fn remove_actor(&mut self) {
         // 1821-1836's `Interlocked.Exchange` nulls `m_physActor` and the scene
         // destroys the `CharacterVirtual` and the query marker with it
-        // (`JoltScene.cs` 1000-1003), so the latch the removed actor took goes too and
-        // is not carried to the next one (Q981). Ungated as the pin's is: only
-        // the mass below remembers a presence that holds none.
+        // (`JoltScene.cs` 1000-1003), so the latch the removed actor took goes
+        // too and is not carried to the next one (Q981). Ungated as the pin's is:
+        // only the mass below remembers a presence that holds none.
         self.body.drop_jump_press();
         if self.body.has_actor() && self.mass > 0.0 {
             self.last_known_mass = self.mass;

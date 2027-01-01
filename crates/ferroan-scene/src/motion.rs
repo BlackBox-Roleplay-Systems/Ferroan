@@ -746,7 +746,7 @@ impl Body {
 
     /// Not root for `ScenePresence.Update`: away in another region, or the
     /// actor held open after `CompleteMovement` has already run. The `!actor`
-    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 16376) drops
+    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 19770) drops
     /// the actor with the flag cleared, where the pin counts that presence root
     /// — so it reads wrong in that one window and `child_agent` is the flag to
     /// read where the pin's flag is what is being asked.

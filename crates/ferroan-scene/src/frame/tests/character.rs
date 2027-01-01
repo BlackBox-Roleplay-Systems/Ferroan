@@ -6993,7 +6993,7 @@ enum Q981Paused {
     /// the stand is `StandUp`, whose `AddToPhysicalScene` is at 3418.
     GroundSit,
     /// A sit on a prim: the object-seat flag both production doors write —
-    /// `Scene::seat_avatar` (`frame.rs` 24159) for the viewer's `AgentSit` and
+    /// `Scene::seat_avatar` (`frame.rs` 24168) for the viewer's `AgentSit` and
     /// `seat_from_physics` (`frame/physics_sit.rs` 469) for the sit ray — and
     /// `Body::stand_up` clears. The pin takes the actor away at 3738 and 3817.
     PrimSit,
@@ -7075,7 +7075,7 @@ fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>,
     );
 
     // The beat that puts the avatar on the ground. A fresh actor has no contact
-    // and the gate at `animation.rs` 1609 reads it, so the press rides the beat
+    // and the gate at `animation.rs` 1628 reads it, so the press rides the beat
     // after this one and not this one.
     let mut sequence = 1;
     inbound(&mut scene, agent, &update_at(Q981_FIRST_MS, sequence, 0));
