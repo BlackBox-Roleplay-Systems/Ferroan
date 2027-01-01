@@ -5733,6 +5733,80 @@ mod tests {
         }
     }
 
+    /// The inventory family's six guards, each read off an empty hand.
+    ///
+    /// [`an_object_step_with_nothing_to_act_on_sends_no_packet`] is the same
+    /// measurement over the two object steps whose predecessor left nothing, and
+    /// this is the six of the inventory family that act on something an earlier
+    /// step made. The chain lives in [`Built`], so an empty `Built` is the state
+    /// every one of them arrives in when the step in front of it failed.
+    ///
+    /// **This test did not exist and its absence is the reason it is here.** Every
+    /// `knock` test in this module drove an object step, so dropping a guard below
+    /// or turning its [`Knock::Unready`] into a [`Knock::Sent`] left the whole
+    /// crate green -- and a walk that sent `CreateNewInventoryItem` into a folder
+    /// it had never made would have recorded a [`Verdict::Missing`] of the region's
+    /// for this bot's own empty hand, which is the one confusion the variant exists
+    /// to prevent.
+    ///
+    /// `create-folder` is not in the list and its absence is the point rather than
+    /// an omission: it is the chain head, it chooses its own folder id instead of
+    /// waiting for one from the region (`LLClientView.cs` 10372-10379 at Pin10
+    /// `7dbaf74dd6` raises `FolderData.FolderID` unchanged and
+    /// `Scene.PacketHandlers.cs` 639-650 builds the folder from it), so there is no
+    /// guard for it to lose. `open-object-contents` and `select-land` are in
+    /// [`an_inventory_door_with_no_free_place_sends_nothing_and_says_why`] and
+    /// [`the_contents_door_asks_about_the_prims_own_stand`], because what those two
+    /// wait on is a place and a prim and not a predecessor.
+    #[tokio::test]
+    async fn an_inventory_step_with_nothing_to_act_on_sends_no_packet() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built::default();
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        for id in [
+            "create-notecard",
+            "create-script",
+            "rename-item",
+            "copy-item",
+            "move-item",
+            "delete-item",
+        ] {
+            let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
+            match knock(
+                &harness(),
+                &mut owner,
+                &mut chat,
+                step,
+                &context,
+                &mut built,
+                &mut draws,
+            )
+            .await
+            {
+                Knock::Unready(how) => assert!(
+                    !how.is_empty(),
+                    "{id} sent nothing and named no reason for it"
+                ),
+                Knock::Sent(_)
+                | Knock::Heard(_)
+                | Knock::Untried(_)
+                | Knock::Refused(_)
+                | Knock::Fetched(_) => {
+                    panic!("{id} sent a packet with nothing to act on")
+                }
+            }
+        }
+        // Nothing in the hand was consumed on the way to the refusal, so a walk
+        // arriving here twice -- as the compare's two legs do on one recording --
+        // arrives in the same state both times.
+        assert!(built.folder.is_none(), "a refused arm made a folder");
+        assert!(built.notecard.is_none(), "a refused arm made a notecard");
+        assert!(built.script.is_none(), "a refused arm made a script");
+        assert!(built.copy.is_none(), "a refused arm made a copy");
+    }
+
     /// The bound of distinct prim ids, read from the one place it is written.
     ///
     /// Both full-set tests build their set from this rather than from a number of
@@ -6336,5 +6410,180 @@ mod tests {
             "a refused draw wrote a place down anyway"
         );
         assert!(draws.drawn.is_empty(), "a refused candidate was kept");
+    }
+
+    /// The two doors that need a standing prim, with no free place to draw.
+    ///
+    /// [`standing_box`] has three outcomes and
+    /// [`an_object_step_with_no_free_place_sends_nothing_and_says_why`] pins one of
+    /// them for the object steps, which reach it through no arm of their own;
+    /// `open-object-contents` and `select-land` are its **only** callers, so this
+    /// is the other side of the same split and the reason the split is measurable
+    /// at all. With [`Built::places`] holding every place [`dense_grid`] covers,
+    /// [`Draws::draw`] finds nothing at least three placement tolerances clear and
+    /// each arm answers [`Knock::Unready`] with [`NO_PLACE_DRAWN`] before a byte
+    /// leaves the circuit.
+    ///
+    /// That is a [`Verdict::Fail`] and not a [`Verdict::Missing`] for the reason the
+    /// object test gives, and the difference matters more here than there: a MISSING
+    /// would put a place this bot never drew into the gaps list's language, and the
+    /// gaps list is the one file the compare reads to decide that a region owes an
+    /// answer. A refusal at a draw is this walk's own failure on both servers and
+    /// must never become a claim about either of them.
+    ///
+    /// Of [`standing_box`]'s three outcomes this pins [`Standing::NoPlace`] and
+    /// [`the_contents_door_asks_about_the_prims_own_stand`] pins
+    /// [`Standing::Prim`]. The third, [`Standing::Unanswered`], is **not** pinned
+    /// here and the reason is its cost rather than an oversight: the box goes out on
+    /// a loopback that answers nothing, so reaching it means waiting out a whole
+    /// [`first_hour::STEP_WAIT`] inside [`built_local`], and the outcome is the
+    /// region's silence rather than a decision this file makes. It is what a live
+    /// leg records as a MISSING once the door is open -- the state
+    /// `open-object-contents` was in from Q922 until this item gave it a prim to ask
+    /// about -- and both of this item's legs witnessed it on a server or on the
+    /// other.
+    #[tokio::test]
+    async fn an_inventory_door_with_no_free_place_sends_nothing_and_says_why() {
+        let grid = dense_grid();
+        let attempts = usize::try_from(DRAW_ATTEMPTS).expect("the attempts fit a usize");
+        assert!(
+            grid.len() > attempts,
+            "the grid holds {} places against {attempts} attempts, so it does not cover the area",
+            grid.len(),
+        );
+        let (mut owner, _silent) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut draws = Draws::new(0x967);
+        let mut built = Built {
+            places: keyed(&grid),
+            ..Default::default()
+        };
+
+        let context = knock_context();
+        for id in ["open-object-contents", "select-land"] {
+            let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
+            let knocked = knock(
+                &harness(),
+                &mut owner,
+                &mut chat,
+                step,
+                &context,
+                &mut built,
+                &mut draws,
+            )
+            .await;
+            match knocked {
+                Knock::Unready(how) => assert_eq!(
+                    how, NO_PLACE_DRAWN,
+                    "{id} gave a reason other than the draw's own for not sending"
+                ),
+                Knock::Sent(_)
+                | Knock::Heard(_)
+                | Knock::Refused(_)
+                | Knock::Untried(_)
+                | Knock::Fetched(_) => {
+                    panic!("{id} went on to act with no free place to send its request to")
+                }
+            }
+        }
+        assert_eq!(
+            built.places.len(),
+            grid.len(),
+            "a refused draw wrote a place down anyway"
+        );
+        assert!(draws.drawn.is_empty(), "a refused candidate was kept");
+        assert!(
+            built.standing.is_none(),
+            "a refused draw left a prim the walk is not standing on"
+        );
+    }
+
+    /// The contents door with a prim already standing, and the task id its question
+    /// carries.
+    ///
+    /// [`standing_box`] returns [`Standing::Prim`] when [`Built::standing`] is
+    /// already held, and that is the state `select-land` arrives in one step behind
+    /// `open-object-contents` -- which is the reason `standing` is a field of
+    /// [`Built`] and not a local inside one arm, and the reason this test drives one
+    /// door and not both: the field is shared, so the arm that reads it is pinned
+    /// here and the arm behind it reads the same value.
+    ///
+    /// What is measured is the join, and it is measured on the [`Knock::Sent`] the
+    /// arm returns rather than on the wire: that the door asks about the prim the
+    /// walk stands on and that the wait looks for the **full** id. The request names
+    /// the **local** one, and the two are not interchangeable -- `RequestTaskInventory`
+    /// (289) and `ReplyTaskInventory` (290) at Pin10 `7dbaf74dd6`, with
+    /// `SendTaskInventory` called with `m_part.UUID` at every road through
+    /// `SceneObjectPartInventory.RequestInventoryFile` (1532, 1539, 1575, 1674) --
+    /// so an arm that seeked the local id would wait for an answer no reply can
+    /// carry and record a MISSING on a region that answered correctly. The request's
+    /// own fields are measured in
+    /// `first_hour_inventory::tests::the_task_step_asks_by_the_local_id_and_nothing_else`,
+    /// which hands `task_inventory` an id of its own choosing; for the same reason
+    /// [`the_rez_step_asks_for_the_item_the_take_numbered`] does not measure the
+    /// place, this test would pass with a wrong id inside the packet, and the two
+    /// are told apart by saying so here rather than by measuring it twice.
+    ///
+    /// `select-land` is not driven. Its arm runs [`drive_both`] for [`LAND_TURN`]
+    /// between the recount and the select, so a test would spend a quarter of a
+    /// second proving that a wait waits, and what it would be for is the pin's order
+    /// at `LandManagementModule.cs` 1711-1727 -- which both live legs witnessed and
+    /// this file cannot.
+    #[tokio::test]
+    async fn the_contents_door_asks_about_the_prims_own_stand() {
+        let (mut owner, _region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let full = Uuid::from_u128(0x967);
+        let mut built = Built {
+            standing: Some(Rezzed {
+                full,
+                local: 41,
+                at: HERE + Vec3::Y * 2.0,
+            }),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let step =
+            crate::first_hour::Step::find("open-object-contents").expect("the walk knocks on it");
+        let context = knock_context();
+        let knocked = knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await;
+        match knocked {
+            Knock::Sent(Seek::TaskInventory { task }) => assert_eq!(
+                task, full,
+                "the contents question carries a task id other than the standing prim's"
+            ),
+            Knock::Sent(_) => {
+                panic!("the contents door asked for something other than a task inventory")
+            }
+            Knock::Unready(how) => panic!("the contents door was not knocked on: {how}"),
+            Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) | Knock::Fetched(_) => {
+                panic!("the contents door did not send a request")
+            }
+        }
+        // The prim the door asked about is still the one the next door reads, and
+        // the arm drew no second box over it: `Built::standing` was already held,
+        // so one candidate was drawn and no place written down.
+        let held = built.standing.expect("the arm dropped the standing prim");
+        assert_eq!(
+            held.full, full,
+            "the arm replaced the standing prim's full id"
+        );
+        assert_eq!(
+            held.local, 41,
+            "the arm replaced the standing prim's local id"
+        );
+        assert!(
+            draws.drawn.is_empty(),
+            "the door drew a place it did not need"
+        );
     }
 }
