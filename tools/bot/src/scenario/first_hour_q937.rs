@@ -3871,9 +3871,12 @@ mod tests {
                     let _ = sim.send_to(&wire_at(&complete, sequence), peer).await;
                 } else if let Ok(update) = packet.decode::<UpdateInventoryItem>() {
                     sequence += 1;
-                    let create =
-                        created(update.agent_data.transaction_id, item, asset, SHIRT_NAME);
-                    if chat_sim.send_to(&wire_at(&create, sequence), observer).await.is_ok() {
+                    let create = created(update.agent_data.transaction_id, item, asset, SHIRT_NAME);
+                    if chat_sim
+                        .send_to(&wire_at(&create, sequence), observer)
+                        .await
+                        .is_ok()
+                    {
                         sends.lock().unwrap().push(create);
                     }
                 }
