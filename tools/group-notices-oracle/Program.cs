@@ -888,11 +888,12 @@ public static class Program
     /// <para>
     /// Four fields are relations and not values in a case that carries them: an
     /// accept's copy has an id <c>UUID.Random()</c> minted (Scene.Inventory.cs
-    /// 1254) and the CRC at 2908-2915 that covers it, and both dialogs' item has a
-    /// <c>CreationDate</c> that <c>InventoryItemBase</c>'s own constructor stamped
-    /// off the clock. <c>rig.MintedItemId</c> and <c>rig.WallClockCreationDate</c>
-    /// are those cases' markers, and <c>rig.WireHexUnpinnable</c> says why the
-    /// datagram's hex is not recorded for them either.
+    /// 1254) and the CRC <c>LLClientView.cs</c> 2908-2915 computes over it, and
+    /// both dialogs' item has a <c>CreationDate</c> that <c>InventoryItemBase</c>'s
+    /// own constructor stamped off the clock. <c>rig.MintedItemId</c> and
+    /// <c>rig.WallClockCreationDate</c> are those cases' markers, and
+    /// <c>rig.WireHexUnpinnable</c> says why the datagram's hex is not recorded for
+    /// them either.
     /// </para>
     /// </summary>
     static void WriteCreateUpdate(List<string> lines, Rig rig, int index, UpdateCreateInventoryItemPacket create)
@@ -2082,14 +2083,14 @@ public static class Program
         Require(copy.ID.Equals(rig.Client(MemberA).CreateUpdates[0].Item.ID),
             "case 15b: the create-update is not of the copy the give made");
         // Two values in this case's create-update differ on every run: the copy's
-        // id, which 577's give mints at Scene.Inventory.cs 1254 and the CRC at
-        // 2908-2915 that covers it, and the CreationDate InventoryItemBase's own
-        // constructor stamped, which 1254's initialiser never assigns. Both are
-        // recorded as relations and the hex is not recorded at all, for the reason
-        // the header gives for 453's notice id.
+        // id, which 577's give mints at Scene.Inventory.cs 1254 and the CRC
+        // LLClientView.cs 2908-2915 computes over it, and the CreationDate
+        // InventoryItemBase's own constructor stamped, which 1254's initialiser
+        // never assigns. Both are recorded as relations and the hex is not
+        // recorded at all, for the reason the header gives for 453's notice id.
         Require((long)copy.CreationDate >= started && (long)copy.CreationDate <= ended,
             "case 15b: the copy's CreationDate is outside the run window");
-        rig.WireHexUnpinnable = "the copy's id UUID.Random() minted at Scene.Inventory.cs 1254, the CRC at 2908-2915 that covers it, and the CreationDate InventoryItemBase's constructor stamped";
+        rig.WireHexUnpinnable = "the copy's id UUID.Random() minted at Scene.Inventory.cs 1254, the CRC LLClientView.cs 2908-2915 computes over it, and the CreationDate InventoryItemBase's constructor stamped";
         rig.MintedItemId = true;
         rig.WallClockCreationDate = true;
 
