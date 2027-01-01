@@ -6745,8 +6745,9 @@ pub(crate) enum Request {
     ///
     /// Every packet in the batch is built for `to`: the region builds them and
     /// the circuit only frames them. A viewer the scene holds no feed for takes
-    /// none of them, and the module gates on the seat before it posts rather
-    /// than reading this back.
+    /// none of them, and the module reads the seat first, 1014's and 1030's
+    /// `LocateClientObject`, then reads this answer back after the post to
+    /// decide whether 1020's re-read and 1047's cache write run beside it.
     ///
     /// The answer is whether the feed took the **whole** batch, and Q972's FIX 3
     /// is the first reason a caller wants it: the two packets of a rights grant
