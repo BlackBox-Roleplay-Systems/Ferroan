@@ -29,18 +29,15 @@ rename-item	Q967	the pin answers UpdateInventoryItem (266) only where it sets `s
 copy-item	Q967	the pin answers CopyInventoryItem (269) on the circuit with the same UpdateCreateInventoryItem (267) the take reads and the request's own callback id -- `Scene.Inventory.cs` 1592, 1625 and 1638 into 1775-1777 -- so no later inventory fetch is owed, and the reason this line used to give was false
 move-item	Q967	the pin answers MoveInventoryItem (268) on the circuit with one bulk update per item moved -- `Scene.Inventory.cs` 1694-1699 -- which the walk does not read yet, and `fetch_folder` in `tools/bot/src/scenario.rs` is in this crate too
 delete-item	Q967	the pin sends nothing on the circuit for RemoveInventoryItem (270) -- `Scene.Inventory.cs` 1855-1863 deletes and returns -- so the witness the brief asks for is a caps fetch, which `fetch_folder` in `tools/bot/src/scenario.rs` already makes in this crate
-teleport-map	Q936	a teleport leaves the region the rest of the walk needs
-teleport-landmark	Q936	a teleport leaves the region the rest of the walk needs
-teleport-home	Q936	a teleport leaves the region the rest of the walk needs
-teleport-offer	Q936	a teleport leaves the region the rest of the walk needs
-make-friendship	Q936	the door's answer is not bounded from the pin yet
-end-friendship	Q936	the door's answer is not bounded from the pin yet
-find-person	Q936	the door's answer is not bounded from the pin yet
-create-group	Q936	the door's answer is not bounded from the pin yet
-join-group	Q936	the door's answer is not bounded from the pin yet
-leave-group	Q936	the door's answer is not bounded from the pin yet
+teleport-landmark	Q970	the pin makes a landmark without an upload, from the avatar's own position (InventoryAccessModule 205-222 at Pin10), so this is a door the walk has not built
+teleport-home	Q970	the harness's account is the estate owner the home region names, so the pin's land-owner case lets it set home; the walk has not built the door
+teleport-offer	Q970	a viewer sends an offer as StartLure and not as an instant message, and the pin's LureModule is on by default; the walk has not built the door
+find-person	Q970	the people search is AvatarPickerRequest and the pin always replies to it; the reason this step carried was FindAgent's, which tracks a friend on the map
+create-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
+join-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
+leave-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 script-into-object	Q967	the door's answer is not bounded from the pin yet
 script-out-of-object	Q967	the door's answer is not bounded from the pin yet
 open-object-contents	Q967	the pin always answers RequestTaskInventory (289) with ReplyTaskInventory (290), an empty object included -- `SceneObjectPartInventory.cs` 1532, 1539, 1575 and 1674 -- and Ferroan handles 289 in `crates/ferroan-client/src/circuit.rs`, so the reason this line used to give was false
 select-land	Q967	the walking account does own the parcel -- the sim-wide default goes to the estate owner (`LandManagementModule.cs` 321), both regions are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs`) and the stored land tables hold that uuid as parcel 1's `OwnerUUID`, not group owned -- so `CanEditParcelProperties` passes on its first test (`PermissionsModule.cs` 1140) and `SendForceObjectSelect` sends (`LandObject.cs` 1745, 1780). What a select on its own may find is an empty `primsOverMe`, and an empty list sends nothing (`LLClientView.cs` 6928); `ParcelObjectOwnersRequest` (56) triggers the recount that refills it (`LandManagementModule.cs` 1722-1726), and Ferroan handles both packets already (`circuit.rs`). So this is bot work and not a land grant, and the reason this line used to give was false
-log-out-in	Q936	logging out ends the walk; the run's teardown does it
+log-out-in	Q970	the walk does not log out inside a run; the inventory read and the relogin it needs are already in this crate

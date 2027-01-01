@@ -475,7 +475,7 @@ fn compare_with(
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
 
     // What is counted here is what the judge **refuses**, and that is not the set
-    // of steps the two servers read differently. `instant-message` is PASS on the
+    // of steps the two servers read differently. `end-friendship` is PASS on the
     // reference side and MISSING on Ferroan's and the gaps file names it, so the
     // two columns differ and the count does not move; `look-at-profile` is MISSING
     // on both and is counted, because a reference-side MISSING is never excused.
@@ -1059,7 +1059,7 @@ mod tests {
 
     /// The two servers reading differently is not the same as the compare refusing.
     /// A step the gaps file names is PASS on the reference side and MISSING on
-    /// Ferroan's, which is the shape `instant-message` has today: the two columns
+    /// Ferroan's, which is the shape `end-friendship` has today: the two columns
     /// of the table differ and the count does not move, so the compare succeeds and
     /// its line must not claim the two servers agree.
     #[test]

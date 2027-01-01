@@ -132,13 +132,19 @@ impl Step {
 /// of this file holds the two lists to each other in both directions: a knocked
 /// step in the untried list and an unknocked one out of it are both errors.
 ///
-/// In [`STEPS`] order, which is what the test at the bottom of this file
-/// compares it against: a step listed out of order reads as a step the walk does
-/// not do.
+/// In [`STEPS`] order, which is the order the walk's own test compares against:
+/// `teleport-map`, `make-friendship` and `end-friendship` are Q936's, and their
+/// answers are bounded by `tools/bot/src/scenario/first_hour_people_travel.rs`
+/// and not by that file's `answers`, which lists message numbers and cannot say
+/// which of them answers on which circuit. A step listed out of order reads as a
+/// step the walk does not do.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
     "change-clothes",
+    "teleport-map",
+    "make-friendship",
+    "end-friendship",
     "instant-message",
     "look-at-profile",
     "build-object",

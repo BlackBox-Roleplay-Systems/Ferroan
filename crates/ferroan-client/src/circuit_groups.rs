@@ -32,22 +32,22 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The circuit's groups bridge (Q758, row P5.24a; Q762, row P5.24b): the five
-//! group requests a viewer posts — the (368) activate, the (237) names, the
-//! (366) members, the (375) titles and the (351) profile — each one handed off
-//! the circuit's own loop to the one worker `spawn_group_requests` runs for it,
-//! Q759's first FIX having moved all eight group requests onto that worker and
-//! none of them onto a task of its own, and
-//! answered on a bounded channel the serve loop reads, the packets those answers
-//! turn into, and the one caps event the (368)'s membership rows leave as while
-//! the viewing agent's event queue is open. C# registers all five async
-//! (`LLClientView.cs` 8534 and 8680-8683) and runs them on the client's
-//! `m_asyncPacketProcess` job queue, so the loop keeps answering pings, resends,
-//! ACKs and `AgentUpdate`s while the group service is asked; this file is that
-//! half of the shape. The model it copies is [`super::GroupRequests`] and not
-//! [`super::State::request_agent_data_update`], Q745's (386) bridge, which still
-//! starts a task per request: Q759's first FIX gave the eight group requests the
-//! pin's own one engine and left the 386 as Q745 wrote it.
+//! The circuit's groups bridge (Q758, row P5.24a; Q762, row P5.24b; Q763, row
+//! P5.25): the seven group requests a viewer posts — the (368) activate, the
+//! (237) names, the (366) members, the (371) role data, the (373) role members,
+//! the (375) titles and the (351) profile — each one handed off the circuit's own
+//! loop to the one worker `spawn_group_requests` runs for it, Q759's first FIX
+//! having moved all eight group requests onto that worker and none of them onto a
+//! task of its own, and answered on a bounded channel the serve loop reads, the
+//! packets those answers turn into, and the one caps event the (368)'s membership
+//! rows leave as while the viewing agent's event queue is open. C# registers all
+//! seven async (`LLClientView.cs` 8534, 8680-8683 and 8684-8685) and runs them on
+//! the client's `m_asyncPacketProcess` job queue, so the loop keeps answering
+//! pings, resends, ACKs and `AgentUpdate`s while the group service is asked; this
+//! file is that half of the shape. The model it copies is [`super::GroupRequests`]
+//! and not [`super::State::request_agent_data_update`], Q745's (386) bridge, which
+//! still starts a task per request: Q759's first FIX gave the eight group requests
+//! the pin's own one engine and left the 386 as Q745 wrote it.
 //!
 //! Q758 moved these out of `circuit.rs` and edited no body, so a feature that
 //! adds one of them lands here and not in `circuit.rs`, which is busy: the
@@ -128,6 +128,19 @@ pub(super) fn agent_group_data_update_event(agent: Uuid, rows: &[SceneGroupMembe
 /// at `LLClientView.cs` 12159-12160, which `Util.cs` 2880-2882 defines over
 /// `Utils.StringToBytes(str, 255)`.
 const GROUP_NOTICE_TEXT_MAX: usize = 255;
+
+/// `InstantMessageDialog.GroupInvitationAccept`, the dialog
+/// `GroupsModule.OnInstantMessage` (358) accepts on, and
+/// `GroupInvitationDecline`, the dialog the same test declines on (Q760, row
+/// P5.26). Both measured by reflecting the pin's own `UtopiaSkye.OpenMetaverse`
+/// 1.2.9 assembly (`OpenMetaverse` 1.2.0.0), whose `InstantMessageDialog` is
+/// byte-based and also answers `GroupInvitation` 3 and `MessageBox` 1. The enum
+/// is not in the reference source, so the values are recorded in
+/// `fixtures/group-notices/group-notices.txt` and not assumed; the region's
+/// copies of all four live in `crates/ferroan-region/src/group_invites.rs`,
+/// which is the side that builds the messages.
+pub(super) const DIALOG_GROUP_INVITATION_ACCEPT: u8 = 35;
+pub(super) const DIALOG_GROUP_INVITATION_DECLINE: u8 = 36;
 
 /// [`GROUP_NOTICE_TEXT_MAX`] over one stored notice field, reported when the cut
 /// takes something (`client.group-notice-text-bytes`).
@@ -344,6 +357,62 @@ impl State {
                     group,
                     request_id,
                     members,
+                }),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleGroupRoleDataRequest` (`LLClientView.cs` 11987-12022): the two ids
+    /// the (372) echoes ride the answer, and the role list comes from the module
+    /// with the handler's own null-module return behind it — the region answers
+    /// [`SceneReply::Missing`] when no connector is registered, which posts
+    /// nothing, as 11989-11990 does. The handler reads nothing from the packet
+    /// beyond `GroupData.GroupID`, and the service call under it
+    /// (`GroupsService.cs` 466-470) reads nothing of the requester either, so
+    /// the answer is the group's whole role list whatever asked. Registered
+    /// async at 8684, so the bridge runs off this loop and the one (372) is
+    /// built where the answer lands.
+    pub(super) fn request_group_role_data(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupRoleDataRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.group_data.group_id;
+        let request_id = request.group_data.request_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupRoleData(group),
+            move |result| match result {
+                Ok(SceneReply::GroupRoles(roles)) => Some(GroupRequest::RoleData {
+                    group,
+                    request_id,
+                    roles,
+                }),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleGroupRoleMembersRequest` (12024-12068): the same shape as the
+    /// (371)'s and the same two ids riding the answer, because every (374) the
+    /// loop sends echoes the request's own `GroupID` and `RequestID` (12046-12047)
+    /// and carries the whole count in each (12049). Registered async at 8685.
+    pub(super) fn request_group_role_members(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupRoleMembersRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.group_data.group_id;
+        let request_id = request.group_data.request_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupRoleMembers(group),
+            move |result| match result {
+                Ok(SceneReply::GroupRoleMembers(pairs)) => Some(GroupRequest::RoleMembers {
+                    group,
+                    request_id,
+                    pairs,
                 }),
                 _ => None,
             },
@@ -621,6 +690,90 @@ impl State {
         )
     }
 
+    /// `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260) for one (349):
+    /// the group and one `(invitee, role)` pair per `InviteData` block, in the
+    /// packet's own order. The pin's `foreach` runs
+    /// `GroupsModule.InviteGroupRequest` (1403-1406) once per block and bounds
+    /// nothing, so past [`MAX_GROUP_INVITES`] the whole request is refused with a
+    /// readout and no invite is stored, rather than a prefix being honoured: a
+    /// viewer that invites more than the bound gets nothing it can mistake for a
+    /// complete answer, as with the (237) above. An empty block list posts
+    /// nothing, because the pin's `foreach` fires nothing for it.
+    ///
+    /// The answer is no packet. The handler is a `void` delegate over the `bool`
+    /// `InviteGroup` returns (1408, 1455) and discards it, and the one message
+    /// `InviteGroup` can build (1428-1451) leaves on the instant-message door, so
+    /// the region answers [`SceneReply::Applied`] and this closure produces
+    /// nothing for the serve loop.
+    pub(super) fn request_group_invite(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &InviteGroupRequest,
+    ) -> Result<(), CircuitError> {
+        let invitees: Vec<SceneGroupInvitee> = request
+            .invite_data
+            .iter()
+            .map(|block| SceneGroupInvitee {
+                agent: block.invitee_id,
+                role: block.role_id,
+            })
+            .collect();
+        if invitees.len() > MAX_GROUP_INVITES {
+            ferroan_diag::refuse(
+                ferroan_diag::CLIENT_GROUP_INVITES,
+                Kind::Hard,
+                MAX_GROUP_INVITES as u64,
+                invitees.len() as u64,
+                "groups",
+            );
+            return Ok(());
+        }
+        if invitees.is_empty() {
+            // The pin's `foreach` fires nothing for no blocks, and a post with no
+            // invitee would store no invite either.
+            return Ok(());
+        }
+        self.request_group(
+            expect,
+            SceneCall::InviteGroup {
+                group: request.group_data.group_id,
+                invitees,
+            },
+            |_| None,
+        )
+    }
+
+    /// One of the two group invitation dialogs on a (254) (Q760):
+    /// `GroupsModule.OnInstantMessage` (342) for one invite the stored row
+    /// still names. The invite id is `MessageBlock.ID` (9142), which the pin
+    /// reads as `im.imSessionID` at 361. The invitee is **not** carried, because
+    /// 375 compares `im.fromAgentID` — the packet's own `AgentData.AgentID`
+    /// (9136), which `valid_packet_ids` already matched against this circuit —
+    /// with the invitee the stored row names, so the region reads it off the row
+    /// and a sender cannot answer another agent's invite by writing an id in the
+    /// block.
+    ///
+    /// A decline answers [`SceneReply::Applied`] and sends nothing, as 415-421
+    /// does. An accept answers [`SceneReply::InviteResult`], whose two fields are
+    /// the pin's `if`/`else` at 378-411 and of which exactly one is set.
+    pub(super) fn request_group_invite_response(
+        &mut self,
+        expect: &CircuitExpect,
+        dialog: u8,
+        invite: Uuid,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::GroupInviteResponse { dialog, invite },
+            |result| match result {
+                Ok(SceneReply::InviteResult { update, alert }) => {
+                    Some(GroupRequest::Invite { update, alert })
+                }
+                _ => None,
+            },
+        )
+    }
+
     /// The membership half of `LLClientView.SendAgentGroupDataUpdate`
     /// (4216-4247), in the order the pin takes its two branches.
     ///
@@ -807,12 +960,152 @@ impl State {
             // a path that reads a list from outside, and a count past the ceiling
             // is the smaller of the two lies rather than a wrapped negative one.
             total: i32::try_from(members.len()).unwrap_or(i32::MAX),
-            rows: members.into(),
+            rows: HeldRows::Members(members.into()),
             reported: false,
         });
         // Admit what the outbox has room for on this call, so a list that fits
         // leaves exactly as it did before the hold and the fifteen recorded
         // cases below are unaffected by the change.
+        self.take_member_blocks();
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupRoleDataRequest` (11987-12022): one (372) per
+    /// request however many roles the group carries, its `AgentData` the
+    /// requester, its `GroupData` the group the request named, the `RequestID` it
+    /// echoes and `RoleCount` the whole list's length (12003), and one `RoleData`
+    /// block per role in the order the region returned them — the pin's `foreach`
+    /// at 12007 sorts nothing, skips nothing and cuts nothing, and a group with no
+    /// roles still answers, with `RoleCount` zero and no block, which is what
+    /// 12004's `new RoleDataBlock[titles.Count]` builds for a zero.
+    ///
+    /// `Name` and `Title` go through `Util.StringToBytes256` (12012-12013) and
+    /// `Description` through the wider `Util.StringToBytes1024` (12014), the two
+    /// widths the pin's own calls name. The 1024 is the pin's argument and not a
+    /// width the wire carries: a `Variable 1` field's length is one byte, so the
+    /// generated `encode` writes all three through `Writer::var1`, which cuts at
+    /// 255 whatever the input held. The two widths therefore reach the same bytes
+    /// for every description a recording can hold — the fixture's longest is the
+    /// 254 bytes where the pin's own length byte is still honest — and a row
+    /// past that could not be compared at all, the pin writing its whole payload
+    /// under a wrapped length. [TB481](../../../docs/tranquillity-bugs/tb481-a-role-description-longer-than-its-one-length-byte.md)
+    /// records it, and it is why no test here distinguishes the 1024 from a 255:
+    /// the constant is for the call it mirrors, and the divergence it would hide
+    /// belongs to the protocol crate's writer and not to this row. `Title`'s null
+    /// test at 12013 and the
+    /// empty text reach the same bytes, which is why [`SceneGroupRole`] carries a
+    /// `String` and not an `Option`. `Members` is the pin's `(uint)d.Members`
+    /// (12016), a reinterpretation of a C# `int` and not a saturation, so the
+    /// cast here is the same one and not a clamp.
+    ///
+    /// One packet and not a held list, unlike the (374) below: the pin makes one
+    /// and `OutPacket` splits it, so a role list past this circuit's reliable
+    /// window is refused whole by the splitter and reported under
+    /// `udp.split-datagrams` before the circuit drops it. That is the refusal
+    /// [`Self::send_group_titles`] and [`Self::send_group_notices`] swallow and
+    /// this swallows the same way, for the reason they give — letting it reach
+    /// the serve loop would end service over one group's role list. A group's
+    /// role count is a handful on any grid this serves, so the refusal is not a
+    /// path a viewer reaches; holding a list the pin sends as one packet would
+    /// change the wire form, which is the other reason it is not here.
+    pub(super) fn send_group_role_data(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        request_id: Uuid,
+        roles: Vec<SceneGroupRole>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = GroupRoleDataReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.group_data.group_id = group;
+        reply.group_data.request_id = request_id;
+        // `RoleCount = titles.Count` (12003): a C# `int` and the block's field an
+        // S32, so a list longer than `i32::MAX` cannot be counted truthfully. The
+        // store's bound makes that unreachable and the saturating conversion keeps
+        // an unreachable from becoming a panic on a path that reads a list from
+        // outside, as the (367)'s total does.
+        reply.group_data.role_count = i32::try_from(roles.len()).unwrap_or(i32::MAX);
+        for role in roles {
+            reply.role_data.push(group_role_data_reply::RoleData {
+                role_id: role.role_id,
+                name: string_to_bytes(&role.name, 255),
+                title: string_to_bytes(&role.title, 255),
+                description: string_to_bytes(&role.description, 1024),
+                powers: role.powers,
+                // `Members = (uint)d.Members` (12016).
+                members: role.members as u32,
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge | CircuitError::Split(_))
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupRoleMembersRequest` (12024-12068): one (374) per
+    /// 32 (role, member) pairs — the pin's `if (pairs > 32) pairs = 32;` at
+    /// 12039-12040 — each carrying the request's own `AgentID`, `GroupID` and
+    /// `RequestID` and `TotalPairs` the **whole** list's length, read once at
+    /// 12034 before the loop (12049). An empty list sends no packet at all,
+    /// because the pin's `while (mappings.Count > 0)` (12036) never runs: the
+    /// shape [`Self::send_group_members`] gives the (366), and the reason
+    /// [`SceneReply::GroupRoleMembers`] answers an empty list with an empty list
+    /// rather than with [`SceneReply::Missing`].
+    ///
+    /// The pairs join the (367)'s member rows in [`super::State::held_members`]
+    /// rather than going to `enqueue_task` one packet at a time, and for the same
+    /// reason Q762 gave them: `enqueue_task` answers the 1,024-datagram outbox
+    /// bound with success, so a list crossing it loses its tail in silence while
+    /// every packet that did queue advertises the whole count. What binds here is
+    /// the count and not the width — a full block leaves as the 1,087-byte
+    /// datagram the recording measures, under the packing's 1,200-byte budget,
+    /// so `udp.unacked`'s window is not what stops a 3,125-packet list and a
+    /// single-datagram message bypasses the window check by design —
+    /// and the tail waits and resumes under `udp.group-role-member-hold` instead
+    /// of vanishing.
+    pub(super) fn send_group_role_members(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        request_id: Uuid,
+        pairs: Vec<SceneGroupRoleMember>,
+    ) -> Result<(), CircuitError> {
+        // 12036's `while (mappings.Count > 0)` never runs on an empty list, so an
+        // empty one joins no hold and sends no packet at all.
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        // The bound is the sum across the lists a circuit holds at once and not
+        // one list, for the reason [`Self::send_group_members`] gives: a lone list
+        // is admitted whatever its length, because `groups.store-rows` bounds one
+        // read at 100,000 rows and a count of this circuit's on a single list
+        // would refuse a list the pin answers.
+        let held: usize = self.held_members.iter().map(|hold| hold.rows.len()).sum();
+        if !self.held_members.is_empty() && held.saturating_add(pairs.len()) > MAX_MEMBER_HELD_ROWS
+        {
+            ferroan_diag::refuse(
+                UDP_GROUP_ROLE_MEMBER_HOLD,
+                Kind::Soft,
+                MAX_MEMBER_HELD_ROWS as u64,
+                held.saturating_add(pairs.len()) as u64,
+                "udp",
+            );
+            return Ok(());
+        }
+        self.held_members.push_back(HeldMembers {
+            agent_id: expect.agent_id,
+            group,
+            request_id,
+            // `TotalPairs = (uint)mappingsCount` (12049), from the same C# `int`
+            // the (367)'s `MemberCount` is and bounded by the same figure.
+            total: i32::try_from(pairs.len()).unwrap_or(i32::MAX),
+            rows: HeldRows::RoleMembers(pairs.into()),
+            reported: false,
+        });
+        // Admit what the outbox has room for on this call, so a list that fits
+        // leaves exactly as it did before the hold existed.
         self.take_member_blocks();
         Ok(())
     }
@@ -1100,7 +1393,8 @@ mod tests {
         MsgId, build_packet,
         msgs::{
             AgentAlertMessage, AgentGroupDataUpdate, GroupMembersReply, GroupMembersRequest,
-            RegionHandshake,
+            GroupRoleDataReply, GroupRoleDataRequest, GroupRoleMembersReply,
+            GroupRoleMembersRequest, RegionHandshake,
         },
         packet, parse_packet,
     };
@@ -3768,5 +4062,353 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The (372) and (374) recording `tools/group-members-oracle` took from the
+    /// pinned C#'s own send path (Q763, row P5.25): each case's incoming (371) or
+    /// (373) in wire hex, the rows the stub module answered with, the module calls
+    /// it made, and every reply that went out — header included, and the body
+    /// coded the way `LLUDPServer.ZeroEncode` codes it (`Harness.Wire`,
+    /// 451-464). Both replies are declared `Unencoded` in the message template
+    /// where the (367) is `Zerocoded`, so a recorded packet's `length` is its
+    /// datagram's size here and was not there.
+    fn roles_recording() -> &'static serde_json::Value {
+        static RECORDING: OnceLock<serde_json::Value> = OnceLock::new();
+        RECORDING.get_or_init(|| {
+            serde_json::from_str(include_str!("../../../fixtures/group-roles/roles.json"))
+                .expect("fixtures/group-roles/roles.json")
+        })
+    }
+
+    /// The role rows one recorded case answers, as the region's
+    /// [`group_role_data`](ferroan_region::group_bridge) bridge hands them on.
+    /// Every text field is ASCII in the recording, so the 255 and 1024 the pin's
+    /// two `StringToBytes` calls name narrow the same way here as they narrow
+    /// there whether the cap counts characters or bytes; a non-ASCII field would
+    /// be the one place the two rules could part and is not a case of this row.
+    fn role_rows(case: &serde_json::Value) -> Vec<SceneGroupRole> {
+        case["roles"]
+            .as_array()
+            .expect("roles")
+            .iter()
+            .map(|row| SceneGroupRole {
+                role_id: row["role_id"]
+                    .as_str()
+                    .expect("role_id")
+                    .parse()
+                    .expect("a recorded uuid"),
+                name: text(row.get("name")),
+                title: text(row.get("title")),
+                description: text(row.get("description")),
+                powers: row["powers"]
+                    .as_str()
+                    .expect("powers")
+                    .parse()
+                    .expect("powers the template's U64 holds"),
+                members: i32::try_from(row["members"].as_i64().expect("members"))
+                    .expect("a member count the template's S32 holds"),
+            })
+            .collect()
+    }
+
+    /// The (role, member) pairs one recorded case answers, narrowed as the
+    /// region's bridge narrows them. The `nil-member` case is the one that says
+    /// why the narrowing is here and not in the recording: the pin's importer
+    /// keeps only the parsed uuid of a stored principal text, and this row is
+    /// handed uuids already.
+    fn pair_rows(case: &serde_json::Value) -> Vec<SceneGroupRoleMember> {
+        case["pairs"]
+            .as_array()
+            .expect("pairs")
+            .iter()
+            .map(|row| SceneGroupRoleMember {
+                role_id: row["role_id"]
+                    .as_str()
+                    .expect("role_id")
+                    .parse()
+                    .expect("a recorded uuid"),
+                member_id: row["member_id"]
+                    .as_str()
+                    .expect("member_id")
+                    .parse()
+                    .expect("a recorded uuid"),
+            })
+            .collect()
+    }
+
+    /// The whole datagram one queued packet would put on the wire, built the way
+    /// the serve loop builds it.
+    fn datagram_of(queued: &super::super::Payload) -> Vec<u8> {
+        let mut datagram = Vec::new();
+        packet::build_raw(
+            &queued.bytes,
+            queued.coding == Coding::Zero,
+            0,
+            queued.reliable,
+            false,
+            &[],
+            &mut datagram,
+        );
+        datagram
+    }
+
+    /// Both recorded doors replayed: every case's rows go through
+    /// [`State::send_group_role_data`] or [`State::send_group_role_members`] —
+    /// whichever the case's own recorded request names, so a label in the fixture
+    /// cannot choose the door — and every queued packet is compared with the bytes
+    /// the pin's send path wrote.
+    ///
+    /// Four claims are compared separately from the bytes, because each is a claim
+    /// the row makes in words and a byte difference would not say which one broke:
+    /// the number of packets, which for the (372) is always one and for the (374)
+    /// is the list cut into blocks of 32; `RoleCount` (12003) and `TotalPairs`
+    /// (12049), each the **whole** list's length and not the block's; the echoed
+    /// `GroupID` and `RequestID`, which the request's own recorded bytes carry and
+    /// not the recording's top-level ids; and the packet's own `Length`.
+    ///
+    /// `no-module-roles` and `no-module-pairs` answer no packet, because the region
+    /// answers [`SceneReply::Missing`] for a circuit with no connector and that
+    /// posts nothing; `no-roles` answers one packet with `RoleCount` zero and
+    /// `no-pairs` answers none, which is the asymmetry between 12021's
+    /// unconditional `OutPacket` and 12036's `while`.
+    #[tokio::test]
+    async fn every_recorded_role_case_leaves_as_the_pins_datagram() {
+        let recording = roles_recording();
+        let cases = recording["role_cases"].as_array().expect("role_cases");
+        assert_eq!(
+            cases.len(),
+            25,
+            "the recording is not the size this documents"
+        );
+        let agent: Uuid = recording["agent"]
+            .as_str()
+            .expect("agent")
+            .parse()
+            .expect("a recorded uuid");
+        let mut doors = [0usize; 2];
+        for case in cases {
+            let name = case["case"].as_str().expect("case");
+            let wire = unhex(name, case["in"].as_str().expect("in"));
+            let request_packet = packet::parse_packet(&wire).unwrap_or_else(|error| {
+                panic!("case {name}: the recorded request does not parse: {error}")
+            });
+            let sent = case["sent"].as_array().expect("sent");
+            // The pin's two null-module returns — 11989-11990 and 12026-12027 —
+            // send nothing at all, and the module's absence is the **region's**
+            // answer and not this circuit's: Ferroan's bridge answers those two
+            // posts with `SceneReply::Missing`, which
+            // `a_region_with_no_connector_answers_missing_for_the_two_role_requests`
+            // in `group_bridge.rs` witnesses, and the serve loop turns that into
+            // no call into this file at all. So the two rows carrying
+            // `module: false` are replayed as the circuit meets them — with no
+            // packet — and the assertion below is the witness that the recording
+            // holds no bytes for them either. A (372) is sent whatever the list
+            // holds, so an empty role list is **not** one of these two rows: it is
+            // `no-roles`, and it queues the one packet 12021 builds outside the
+            // loop with `RoleCount` zero.
+            if case["module"].as_bool() == Some(false) {
+                if request_packet.id == GroupRoleDataRequest::ID {
+                    doors[0] += 1;
+                } else {
+                    doors[1] += 1;
+                }
+                assert!(
+                    sent.is_empty(),
+                    "case {name}: the pin sent a packet with no groups module registered"
+                );
+                continue;
+            }
+            let mut state = state(agent);
+            if request_packet.id == GroupRoleDataRequest::ID {
+                doors[0] += 1;
+                let request = request_packet
+                    .decode::<GroupRoleDataRequest>()
+                    .unwrap_or_else(|error| {
+                        panic!("case {name}: the 371 does not decode: {error}")
+                    });
+                let roles = role_rows(case);
+                state
+                    .send_group_role_data(
+                        &expect(agent),
+                        request.group_data.group_id,
+                        request.group_data.request_id,
+                        roles.clone(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    state.pending_task.len(),
+                    sent.len(),
+                    "case {name}: the packets that went out are not the number the pin sent"
+                );
+                let total = i32::try_from(roles.len()).unwrap_or(i32::MAX);
+                for (queued, recorded) in state.pending_task.iter().zip(sent) {
+                    let datagram = datagram_of(queued);
+                    let want = unhex(name, recorded["bytes"].as_str().expect("bytes"));
+                    assert_eq!(
+                        datagram, want,
+                        "case {name}: the 372 is not the bytes the pin sent"
+                    );
+                    assert_eq!(
+                        recorded["name"].as_str(),
+                        Some("GroupRoleDataReply"),
+                        "case {name}: the pin did not send a 372"
+                    );
+                    assert_eq!(
+                        recorded["length"].as_u64(),
+                        Some((packet::HEADER_SIZE + queued.bytes.len()) as u64),
+                        "case {name}: the packet's own length is not the header plus the message"
+                    );
+                    let parsed = packet::parse_packet(&datagram).unwrap_or_else(|error| {
+                        panic!("case {name}: the datagram does not parse: {error}")
+                    });
+                    assert_eq!(parsed.id, GroupRoleDataReply::ID, "case {name}");
+                    let reply = parsed
+                        .decode::<GroupRoleDataReply>()
+                        .unwrap_or_else(|error| {
+                            panic!("case {name}: the 372 does not decode: {error}")
+                        });
+                    assert_eq!(
+                        reply.agent_data.agent_id, agent,
+                        "case {name}: the 372 does not name the requester (11995)"
+                    );
+                    assert_eq!(
+                        reply.group_data.group_id, request.group_data.group_id,
+                        "case {name}: the 372 does not echo the request's group (11998)"
+                    );
+                    assert_eq!(
+                        reply.group_data.request_id, request.group_data.request_id,
+                        "case {name}: the 372 does not echo the request's id (11999)"
+                    );
+                    assert_eq!(
+                        reply.group_data.role_count, total,
+                        "case {name}: RoleCount is not the whole list's length (12003)"
+                    );
+                    assert_eq!(
+                        reply.role_data.len(),
+                        roles.len(),
+                        "case {name}: the list is not one block per role (12004)"
+                    );
+                    for (block, role) in reply.role_data.iter().zip(&roles) {
+                        assert_eq!(block.role_id, role.role_id, "case {name}: a role's id");
+                        assert_eq!(
+                            block.name,
+                            string_to_bytes(&role.name, 255),
+                            "case {name}: a role's name is not StringToBytes256 of the row (12012)"
+                        );
+                        assert_eq!(
+                            block.title,
+                            string_to_bytes(&role.title, 255),
+                            "case {name}: a role's title is not StringToBytes256 of the row (12013)"
+                        );
+                        assert_eq!(
+                            block.description,
+                            string_to_bytes(&role.description, 1024),
+                            "case {name}: a role's description is not StringToBytes1024 of the row (12014)"
+                        );
+                        assert_eq!(block.powers, role.powers, "case {name}: a role's powers");
+                        assert_eq!(
+                            block.members, role.members as u32,
+                            "case {name}: Members is (uint)d.Members and not a clamp (12016)"
+                        );
+                    }
+                }
+            } else {
+                doors[1] += 1;
+                assert_eq!(
+                    request_packet.id,
+                    GroupRoleMembersRequest::ID,
+                    "case {name}: the recorded request is neither door"
+                );
+                let request = request_packet
+                    .decode::<GroupRoleMembersRequest>()
+                    .unwrap_or_else(|error| {
+                        panic!("case {name}: the 373 does not decode: {error}")
+                    });
+                let pairs = pair_rows(case);
+                state
+                    .send_group_role_members(
+                        &expect(agent),
+                        request.group_data.group_id,
+                        request.group_data.request_id,
+                        pairs.clone(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    state.pending_task.len(),
+                    sent.len(),
+                    "case {name}: the packets that went out are not the number the pin sent"
+                );
+                assert_eq!(
+                    sent.len(),
+                    pairs.chunks(super::super::GROUP_ROLE_MEMBERS_BLOCK).count(),
+                    "case {name}: the list is not cut into blocks of 32 (12039-12040)"
+                );
+                let total = i32::try_from(pairs.len()).unwrap_or(i32::MAX);
+                let mut seen = Vec::new();
+                for (queued, recorded) in state.pending_task.iter().zip(sent) {
+                    let datagram = datagram_of(queued);
+                    let want = unhex(name, recorded["bytes"].as_str().expect("bytes"));
+                    assert_eq!(
+                        datagram, want,
+                        "case {name}: the 374 is not the bytes the pin sent"
+                    );
+                    assert_eq!(
+                        recorded["name"].as_str(),
+                        Some("GroupRoleMembersReply"),
+                        "case {name}: the pin did not send a 374"
+                    );
+                    assert_eq!(
+                        recorded["length"].as_u64(),
+                        Some((packet::HEADER_SIZE + queued.bytes.len()) as u64),
+                        "case {name}: the packet's own length is not the header plus the message"
+                    );
+                    let parsed = packet::parse_packet(&datagram).unwrap_or_else(|error| {
+                        panic!("case {name}: the datagram does not parse: {error}")
+                    });
+                    assert_eq!(parsed.id, GroupRoleMembersReply::ID, "case {name}");
+                    let reply = parsed
+                        .decode::<GroupRoleMembersReply>()
+                        .unwrap_or_else(|error| {
+                            panic!("case {name}: the 374 does not decode: {error}")
+                        });
+                    assert_eq!(
+                        reply.agent_data.agent_id, agent,
+                        "case {name}: the 374 does not name the requester (12043)"
+                    );
+                    assert_eq!(
+                        reply.agent_data.group_id, request.group_data.group_id,
+                        "case {name}: the 374 does not echo the request's group (12046)"
+                    );
+                    assert_eq!(
+                        reply.agent_data.request_id, request.group_data.request_id,
+                        "case {name}: the 374 does not echo the request's id (12047)"
+                    );
+                    assert_eq!(
+                        reply.agent_data.total_pairs, total as u32,
+                        "case {name}: TotalPairs is not the whole list's length (12049)"
+                    );
+                    assert!(
+                        !reply.member_data.is_empty(),
+                        "case {name}: an empty block went out"
+                    );
+                    for pair in &reply.member_data {
+                        seen.push((pair.role_id, pair.member_id));
+                    }
+                }
+                let want: Vec<(Uuid, Uuid)> = pairs
+                    .iter()
+                    .map(|pair| (pair.role_id, pair.member_id))
+                    .collect();
+                assert_eq!(
+                    seen, want,
+                    "case {name}: the pairs are not the list, in order, across every packet"
+                );
+            }
+        }
+        assert_eq!(
+            doors,
+            [14, 11],
+            "the recording is not the two doors this documents"
+        );
     }
 }
