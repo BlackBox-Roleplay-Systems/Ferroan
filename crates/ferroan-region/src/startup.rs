@@ -1550,13 +1550,157 @@ async fn stage_caps(
     // names, so the service holds no state and no scene; its name is disjoint
     // from every name below, so it is tried before them.
     let map_layer = ferroan_region::world_map::map_layer_service();
+    // MaterialsModule.OnRegisterCaps (230-243) registers two names on every
+    // agent's cap set with no config gate: RenderMaterials, the older-materials
+    // pair this row grants, and ModifyMaterialParams, the PBR pair whose scene
+    // side is Q505 and whose UDP send is Q65c3b. Only the first is granted
+    // here, because a grant whose handler is a refusal is a URL a viewer is
+    // given and cannot use. Its name is disjoint from every name in the chain
+    // below, so its place in the nesting decides nothing; it sits beside the
+    // map layer, the other cap whose handler holds no scene.
+    //
+    // The store it answers is the region's own, and the pin fills it two ways:
+    // from a part's texture entry as an object joins the scene
+    // (`EventManager_OnObjectAddedToScene` 212-219 through
+    // `GetStoredMaterialsInPart` 339-372, reading the asset service at
+    // 392-397) and from a viewer's PUT (553-733). The first is ported below and
+    // run here; the second is not, because it needs a path from a capability
+    // handler to a stored prim's texture entry that Ferroan does not have.
+    // `docs/found/Q923.md` records both fills and the PUT as the rest.
+    let materials_store = std::sync::Arc::new(std::sync::Mutex::new(
+        ferroan_scene::materials_store::MaterialsStore::new(),
+    ));
+    // `AddRegion` (99) hangs the object-added event on the scene, so a region
+    // that restores its objects fills the store before the listener is built and
+    // before the first viewer can ask for anything. The frame's stored snapshot
+    // is what that event walked: `stage_config` loaded the groups through
+    // `load_stored_objects` and nothing has rezzed or deleted since, so the same
+    // parts are the same parts.
+    //
+    // The module's own switch gates the walk and not only the grant. `AddRegion`
+    // (93-94) returns before it subscribes to `OnObjectAddedToScene` (99) when
+    // `m_enabled` is false, so a region that has it switched off fills nothing at
+    // the pin either; `materials::grant`, called through `caps_policy::cap_grants`
+    // at 151, reads the same key and grants no path. A region with the module off
+    // therefore has a store no cap can reach and a cap that was never granted, and
+    // walking it would still spend up to `MAX_STARTUP_MATERIAL_ASSETS` fetches and
+    // the whole of `MAX_STARTUP_FILL`. The same reader `grant` uses is the reader
+    // here. Its `Err` is one of the throws `Initialise` makes at 77-78, so an
+    // unreadable value ends the start before any of this, whether or not the
+    // module would have been on -- which is the pin's order too, since
+    // `Initialise` reads both keys before `AddRegion` tests the switch. The reader
+    // takes the server section and not the region, which is why `cap_grants` at
+    // config.rs 1272 is built from `server` too.
+    let materials_on = ferroan_region::materials::enabled(&config.server)?;
+    // Q923: the frame records the material ids its admissions name only while the
+    // module is on, and the switch is pushed here rather than left to the
+    // capability because an admission can happen before the cap stage builds it —
+    // the frame is running by the time `stage_config` has loaded the groups. A
+    // region with the module off therefore records nothing and reports no drop for
+    // a queue nobody will drain.
+    if let Some(frame) = terrain.as_ref() {
+        frame.set_materials_tracking(materials_on);
+    }
+    // The asset client is built here and not shared with `environment_caps`'s,
+    // for the reason that cap's own comment gives: the two are bound in different
+    // stages and one outliving the other is not worth a shared seat. An unset
+    // `asset_server_uri` answers `None`, which is the pin's null `AssetService`,
+    // and the pass below runs for it too: 322 stores the embedded value before
+    // 392 asks an asset service for one, so a region with no URI still adopts
+    // what its parts' own `OpenSim`/`Materials` attributes carry and only the
+    // fetch is skipped (Q923's second finding).
+    let materials_assets = if materials_on {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok()
+            .and_then(|http| AssetClient::new(&config.asset_server_uri, http))
+    } else {
+        None
+    };
+    let mut deferred = Vec::new();
+    // The module's switch and the frame gate this walk, and the asset client
+    // does not. The switch is the pin's: `AddRegion` (93-94) returns before it
+    // subscribes to `OnObjectAddedToScene` (99), so a region with the module off
+    // fills nothing there either. The client is not, because 322 stores the
+    // embedded value twenty lines before 392 asks an asset service for one, so a
+    // region whose `asset_server_uri` is unset still adopts what its parts' own
+    // `OpenSim`/`Materials` attributes carry and only the fetch is skipped
+    // (Q923's second finding).
+    if materials_on && let Some(frame) = terrain.as_ref() {
+        let groups = frame.stored_groups();
+        let fill = ferroan_region::materials::fill_stored_objects(
+            &materials_store,
+            &groups,
+            materials_assets.as_ref(),
+        )
+        .await;
+        deferred = fill.outstanding;
+        // Q923's third finding: under `FillStop::Collected` the ids past the bound
+        // are cut and not carried, so `deferred` is empty and nothing would ever
+        // go back for them. The cut leaves one id — the last the bound took — and
+        // the read path's walk starts after it.
+        if let Some(cursor) = fill.cut_at {
+            frame.note_material_cut(cursor);
+        }
+        if fill.stopped.is_some() {
+            tracing::warn!(
+                named = fill.named,
+                stored = fill.stored,
+                cleared = fill.cleared,
+                adopted = fill.adopted,
+                carried = deferred.len(),
+                "the region start's materials pass ended before it ran out of \
+                 groups, so the objects past that point are served without their \
+                 normal and specular maps until a read resolves them"
+            );
+        } else if fill.named > 0 || fill.adopted > 0 {
+            tracing::debug!(
+                named = fill.named,
+                stored = fill.stored,
+                cleared = fill.cleared,
+                adopted = fill.adopted,
+                "the region start read the legacy materials its stored objects \
+                 reference"
+            );
+        }
+    }
+    // Q923: the frame and the asset service go to the capability as well as to
+    // the start's fill, because the ids a part admitted after the start names and
+    // the ids this pass did not reach are both resolved on a read rather than on
+    // the add. `materials_assets` is `None` for a region with no asset server, and
+    // the capability then leaves the frame's queue alone rather than taking ids it
+    // cannot resolve.
+    let materials_caps = std::sync::Arc::new(ferroan_region::materials::MaterialsCaps::new(
+        materials_store,
+        terrain.clone(),
+        materials_assets.clone(),
+        deferred,
+    ));
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
             ferroan_region::viewer_bakes::compose(mesh_upload_flag, object_costs.service()),
+            // The older-materials service nests *under* the map layer's and not
+            // over it, which composes the same two services and reddens nothing,
+            // because `compose` tries its primary first and falls through on
+            // `handled: false` and the two cap names are disjoint: neither
+            // claims a path the other answers. The order is not free either.
+            // Q646's source witness in `main.rs` slices this stage's text from
+            // the registry's call to its close and looks for the map layer's
+            // binding followed by a comma, so a pair written the other way
+            // round fails a test that has nothing to do with materials -- which
+            // is what happened here until the two were put back in this order.
+            // Q919's side of this merge moved `map_layer` under the build-window
+            // pair and kept the rest of the chain as its fallback, so the pair
+            // this side wrote sits where that side put `map_layer` and the chain
+            // nests under both: the pair is ahead of every name it was ahead of,
+            // no service is reached twice, and `compose` is called with the two
+            // arguments it takes.
             ferroan_region::viewer_bakes::compose(
-                map_layer,
+                ferroan_region::viewer_bakes::compose(map_layer, materials_caps.service()),
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
@@ -4824,6 +4968,912 @@ mod tests {
             RegionEnd::ShutDown,
             "a start that took no request answered as if one had, so the binary \
              runs the region a second time over a stop nobody asked to repeat"
+        );
+    }
+
+    /// Q923: the registry `stage_caps` builds serves the older-materials cap, and
+    /// serves it through the chain this module composes.
+    ///
+    /// `crates/ferroan-region/tests/materials_cap.rs` stands its own registry over
+    /// `MaterialsCaps::service()` alone, so that test stays green when this module
+    /// stops composing the materials service — and the granted `RenderMaterials`
+    /// URL a viewer is handed would then answer nothing, because no route holds
+    /// the path and the registry's fallback takes it. This walks the stage's own
+    /// registry instead: the grant set is the one `RegionConfig::from_configs`
+    /// built for a stock region, an agent is registered against it, the seed
+    /// answers the name with the URL the registry allocated, and a GET goes out
+    /// over a socket to that URL. The mutation it reddens is the deletion of
+    /// `materials_caps.service()` from the `viewer_bakes::compose` nesting.
+    ///
+    /// What it witnesses is the path and not the fill. The stage is handed no
+    /// frame here, so there are no stored objects and the store stays empty; the
+    /// answer is then the empty document the pin answers for a region with no
+    /// legacy materials — the `empty-get` row of `fixtures/materials-cap/cases.json`,
+    /// and the one reply on which the pin's `DeflateStream` and flate2's
+    /// `Compression::best` agree byte for byte. The test below is the one that
+    /// fills the store, and it is the one that would stay green if this stage
+    /// stopped running the fill over the loaded objects.
+    #[tokio::test]
+    async fn the_cap_stage_registry_serves_the_older_materials_cap() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let mut config = smtp_region_config("");
+        // The fixture ini names port 9000, which another lane on this host may be
+        // holding. `CapsRegistry::with_grants` builds every granted URL from
+        // `server_uri` and no other line of this stage reads it, so the bound port
+        // goes there and the ini keeps its shipped shape.
+        config.server_uri = format!("http://127.0.0.1:{port}");
+        let (
+            _fetch,
+            caps,
+            _jobs,
+            _inbox,
+            _gate,
+            _estate_context,
+            _estate,
+            _media,
+            _xp,
+            _env,
+            _features,
+        ) = stage_caps(&config, &None)
+            .await
+            .expect("the cap stage builds over a stock region");
+        let registry = caps.clone();
+        caps.register_agent("/CAPS/q923stage0000/", Uuid::nil())
+            .expect("the agent registers");
+        let served = tokio::spawn(async move {
+            axum::serve(listener, registry.router())
+                .await
+                .expect("the cap listener serves");
+        });
+
+        let origin = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        let seed = http
+            .post(format!("{origin}/CAPS/q923stage0000/"))
+            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
+            .body(format!(
+                "<llsd><array><string>{}</string></array></llsd>",
+                ferroan_region::materials::RENDER_MATERIALS_CAP
+            ))
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(seed.status(), axum::http::StatusCode::OK);
+        let seed_body = seed.bytes().await.expect("the seed body");
+        let granted = ferroan_llsd::from_xml(&seed_body).expect("the seed is LLSD");
+        let url = granted
+            .get(ferroan_region::materials::RENDER_MATERIALS_CAP)
+            .to_osd_string();
+        assert!(
+            url.starts_with(&format!("{origin}/")),
+            "the granted URL {url:?} is not on this region's listener"
+        );
+
+        let answer = http.get(&url).send().await.expect("the get");
+        assert_eq!(answer.status(), axum::http::StatusCode::OK);
+        let body = answer.bytes().await.expect("the get body");
+        assert_eq!(
+            body.as_ref(),
+            ferroan_scene::materials::EMPTY_MATERIALS_RESPONSE,
+            "the stage's own registry answered something other than the empty \
+             document, so the chain it composes is not the one the door test \
+             stands up"
+        );
+        served.abort();
+    }
+
+    /// Q923 FIX 1: the stage fills the store the capability serves from the
+    /// objects the frame loaded, and both handlers then answer it through the seed
+    /// URL a viewer is given.
+    ///
+    /// `AddRegion` (99 at Pin10 `7dbaf74dd6`) hangs `EventManager_OnObjectAddedToScene`
+    /// on the scene and 212-219 walks every part of every group it admits, so a
+    /// region that restores its objects holds the materials those objects
+    /// reference before the first viewer arrives. This drives the whole path over
+    /// a socket: one stored part whose default face names one asset, that asset
+    /// served by a mock asset service, `stage_caps` run over the frame holding the
+    /// part, and then a GET and a POST for the id through the URL the seed
+    /// answers. Before the fill was connected both answered the empty document
+    /// with a 200, and the viewer lost the face's normal and specular maps.
+    ///
+    /// The material and the expectation are both the recording's: the `plain`
+    /// face's own `osmaterial` bytes as the asset the service serves, and the
+    /// `held-get-one` row's own inflated digest and length as what a store holding
+    /// that one material answers. Nothing here works out the answer from the input.
+    #[tokio::test]
+    async fn the_cap_stage_serves_the_materials_the_loaded_objects_reference() {
+        use sha2::Digest as _;
+
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/materials-cap/cases.json"))
+                .expect("the recording parses");
+        let plain = recording["materials"]
+            .as_array()
+            .expect("the materials group")
+            .iter()
+            .find(|row| row["name"] == serde_json::json!("plain"))
+            .cloned()
+            .expect("the recording holds a plain face");
+        let asset_id = Uuid::parse_str(plain["id"].as_str().expect("the recorded id"))
+            .unwrap_or_else(|error| panic!("the recorded id is not a uuid: {error}"));
+        let asset = base64::engine::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            plain["asset"].as_str().expect("the recorded asset"),
+        )
+        .expect("the recorded asset is base64");
+        assert_eq!(
+            format!("{:x}", sha2::Sha256::digest(&asset)),
+            plain["asset_sha256"].as_str().expect("the digest"),
+            "the fixture moved, so the asset this test serves is not the one it recorded"
+        );
+
+        // The part's texture entry, as a restored one arrives: the default face
+        // carrying the material id, encoded and decoded the way the object reader
+        // does it. The round trip is asserted rather than assumed, so a failure
+        // here names the entry and not the cap.
+        let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            material_id: Some(asset_id),
+            ..Default::default()
+        });
+        let texture = entry.to_bytes();
+        let reread = ferroan_types::TextureEntry::from_bytes(&texture)
+            .expect("the entry the test wrote decodes");
+        assert_eq!(
+            reread.default_view().map(|view| view.material_id),
+            Some(asset_id),
+            "the texture entry does not carry the material id back, so the walk \
+             below has nothing to name"
+        );
+
+        let mut part = ferroan_scene::blank_part();
+        part.shape.texture = texture;
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None)
+            .expect("the frame admits the restored group");
+        assert_eq!(
+            frame.stored_groups().len(),
+            1,
+            "the frame did not keep the group, so the stage has nothing to walk"
+        );
+
+        let assets = mock_asset_service(vec![(asset_id, asset)]).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let mut config =
+            smtp_region_config(&format!("\n[AssetService]\nAssetServerURI={assets}\n"));
+        config.server_uri = format!("http://127.0.0.1:{port}");
+        assert!(
+            !config.asset_server_uri.is_empty(),
+            "the ini did not carry the asset service, so the stage fills nothing"
+        );
+
+        let (
+            _fetch,
+            caps,
+            _jobs,
+            _inbox,
+            _gate,
+            _estate_context,
+            _estate,
+            _media,
+            _xp,
+            _env,
+            _features,
+        ) = stage_caps(&config, &Some(Arc::new(frame)))
+            .await
+            .expect("the cap stage builds over a region with stored objects");
+
+        caps.register_agent("/CAPS/q923fill0000/", Uuid::nil())
+            .expect("the agent registers");
+        let served = tokio::spawn(async move {
+            axum::serve(listener, caps.router())
+                .await
+                .expect("the cap listener serves");
+        });
+
+        let origin = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        let seed = http
+            .post(format!("{origin}/CAPS/q923fill0000/"))
+            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
+            .body(format!(
+                "<llsd><array><string>{}</string></array></llsd>",
+                ferroan_region::materials::RENDER_MATERIALS_CAP
+            ))
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(seed.status(), axum::http::StatusCode::OK);
+        let seed_body = seed.bytes().await.expect("the seed body");
+        let granted = ferroan_llsd::from_xml(&seed_body).expect("the seed is LLSD");
+        let url = granted
+            .get(ferroan_region::materials::RENDER_MATERIALS_CAP)
+            .to_osd_string();
+
+        // 750-782: the whole store, which is the one material the part named.
+        let answer = http.get(&url).send().await.expect("the get");
+        assert_eq!(answer.status(), axum::http::StatusCode::OK);
+        let body = answer.bytes().await.expect("the get body");
+        assert_ne!(
+            body.as_ref(),
+            ferroan_scene::materials::EMPTY_MATERIALS_RESPONSE,
+            "the GET still answers the empty document, so the loaded object's \
+             material never reached the store the capability serves"
+        );
+        assert_answers_like(&recording, "held-get-one", &body);
+
+        // 473-551: the subset the request names, in the request's own order. The
+        // id is spelled as a binary element here and as a uuid element in
+        // `crates/ferroan-region/tests/materials_cap.rs`'s `post-uuid-id` row, and
+        // the pin answers the two with one document.
+        let array = ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Binary(
+            asset_id.as_bytes().to_vec(),
+        )]);
+        let zipped = ferroan_scene::materials::z_compress_osd(&array).expect("the stream");
+        let mut map = ferroan_llsd::Map::new();
+        map.insert("Zipped".to_owned(), ferroan_llsd::Llsd::Binary(zipped));
+        let posted = http
+            .post(&url)
+            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
+            .body(ferroan_llsd::to_xml(&ferroan_llsd::Llsd::Map(map)))
+            .send()
+            .await
+            .expect("the post");
+        assert_eq!(posted.status(), axum::http::StatusCode::OK);
+        let posted_body = posted.bytes().await.expect("the post body");
+        assert_answers_like(&recording, "held-get-one", &posted_body);
+        served.abort();
+    }
+
+    /// Q923 FIX 2's gate, witnessed at the site the finding named.
+    ///
+    /// The finding is that `stage_caps` would not enter the fill without an asset
+    /// client, so a region started with no `asset_server_uri` adopted nothing and
+    /// both verbs answered the empty document over a part that carried its material
+    /// in its own `OpenSim`/`Materials` attribute. The repair is at the gate and
+    /// the pin's order is what justifies it — `GetStoredMaterialsInPart` runs
+    /// `GetLegacyStoredMaterialsInPart` at 348, which stores the embedded value at
+    /// 322, twenty lines before the asset get at 392 — but a gate is a decision
+    /// about whether a callee runs at all, and the test that witnesses the callee
+    /// (`the_startup_fill_adopts_with_no_asset_service_at_all`, in
+    /// `crates/ferroan-region/src/materials.rs`) calls `fill_stored_objects`
+    /// directly with `None` and so cannot see it. Re-adding `&&
+    /// materials_assets.is_some()` to the gate left every test in the crate green;
+    /// this test is the one that reddens.
+    ///
+    /// It drives the stage itself over a socket, as the two tests above do: a
+    /// stored part whose attribute carries the recording's `one-plain-element` row
+    /// and whose texture names a **different** id, the module on, no
+    /// `[AssetService]` section at all, and then a GET through the URL the seed
+    /// grants. The attribute is the only route to the store, so a reply that is
+    /// not the empty document and carries that one id can only have come through
+    /// the gate. The expectation is the recording's own — one row, that id, and the
+    /// material the pin decoded from those bytes — and nothing here works the
+    /// answer out from the input.
+    #[tokio::test]
+    async fn the_cap_stage_adopts_the_embedded_material_with_no_asset_service() {
+        use std::io::Read as _;
+
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/materials-cap/cases.json"))
+                .expect("the recording parses");
+        let row = recording["legacy"]
+            .as_array()
+            .expect("the legacy group")
+            .iter()
+            .find(|entry| entry["name"] == serde_json::json!("one-plain-element"))
+            .cloned()
+            .expect("the recording carries a one-plain-element row");
+        assert_eq!(
+            row["count"].as_u64(),
+            Some(1),
+            "the recorded row does not adopt one material, so the reply this test \
+             expects is not the one the pin answers"
+        );
+        let legacy_id = Uuid::parse_str(row["ids"][0].as_str().expect("the recorded id"))
+            .expect("the recorded id is a uuid");
+        let face = match ferroan_llsd::from_xml(
+            row["materials"][0]
+                .as_str()
+                .expect("the recorded material")
+                .as_bytes(),
+        ) {
+            Ok(ferroan_llsd::Llsd::Map(map)) => map,
+            other => panic!("the recorded material is not an LLSD map: {other:?}"),
+        };
+
+        // 348 reads the attribute and 352-364 the faces, and the two name different
+        // ids here: the texture's is the one a fetch would have had to reach, and
+        // with no asset service nothing can reach it.
+        let texture_id = Uuid::from_bytes([0x9a; 16]);
+        let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            material_id: Some(texture_id),
+            ..Default::default()
+        });
+        let mut element = ferroan_llsd::Map::new();
+        element.insert("ID".to_owned(), ferroan_llsd::Llsd::Uuid(legacy_id));
+        element.insert("Material".to_owned(), ferroan_llsd::Llsd::Map(face.clone()));
+        // Four levels, the array last: the namespace map, then the store map
+        // `SetStore` writes (`DAMap.cs` 228-247), then that store's
+        // `"Materials"`, then the array. `legacy_entries` reads the same four and
+        // documents why; `dyn_attrs_from_llsd` is `pub(crate)` to
+        // `ferroan-scene`, so this crate spells the shape out. A three-level form
+        // was here until Q923's fix round.
+        let mut inner = ferroan_llsd::Map::new();
+        inner.insert(
+            "Materials".to_owned(),
+            ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Map(element)]),
+        );
+        let mut stores = ferroan_llsd::Map::new();
+        stores.insert("Materials".to_owned(), ferroan_llsd::Llsd::Map(inner));
+        let mut namespaces = ferroan_llsd::Map::new();
+        namespaces.insert("OpenSim".to_owned(), ferroan_llsd::Llsd::Map(stores));
+        let mut part = ferroan_scene::blank_part();
+        part.shape.texture = entry.to_bytes();
+        part.dyn_attrs = Some(ferroan_scene::DynAttrs { namespaces });
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None)
+            .expect("the frame admits the restored group");
+        assert_eq!(
+            frame.stored_groups().len(),
+            1,
+            "the frame did not keep the group, so a stage that walked it would have \
+             had nothing to adopt and this test would pass either way"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        // No `[AssetService]` section: this is the review's reproduction, with only
+        // that URI cleared and everything else the test above keeps.
+        let mut config = smtp_region_config("");
+        config.server_uri = format!("http://127.0.0.1:{port}");
+        assert!(
+            config.asset_server_uri.is_empty(),
+            "the ini carried an asset service, so the stage would have had a client \
+             and this test would not witness the gate"
+        );
+        assert!(
+            ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the module is off, so the stage fills nothing whatever the gate says"
+        );
+        assert!(
+            config
+                .cap_grants
+                .contains(ferroan_region::materials::RENDER_MATERIALS_CAP),
+            "the module is on and the grant set still holds no cap, so the path this \
+             test seeds is not the one a viewer is given"
+        );
+
+        let (
+            _fetch,
+            caps,
+            _jobs,
+            _inbox,
+            _gate,
+            _estate_context,
+            _estate,
+            _media,
+            _xp,
+            _env,
+            _features,
+        ) = stage_caps(&config, &Some(Arc::new(frame)))
+            .await
+            .expect("the cap stage builds over a region with no asset service");
+        caps.register_agent("/CAPS/q923gate0000/", Uuid::nil())
+            .expect("the agent registers");
+        let served = tokio::spawn(async move {
+            axum::serve(listener, caps.router())
+                .await
+                .expect("the cap listener serves");
+        });
+
+        let origin = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a client");
+        let seed = http
+            .post(format!("{origin}/CAPS/q923gate0000/"))
+            .header(axum::http::header::CONTENT_TYPE, "application/llsd+xml")
+            .body(format!(
+                "<llsd><array><string>{}</string></array></llsd>",
+                ferroan_region::materials::RENDER_MATERIALS_CAP
+            ))
+            .send()
+            .await
+            .expect("the seed");
+        assert_eq!(seed.status(), axum::http::StatusCode::OK);
+        let seed_body = seed.bytes().await.expect("the seed body");
+        let granted = ferroan_llsd::from_xml(&seed_body).expect("the seed is LLSD");
+        let url = granted
+            .get(ferroan_region::materials::RENDER_MATERIALS_CAP)
+            .to_osd_string();
+
+        // 750-782 over a store holding the one material 322 put there.
+        let answer = http.get(&url).send().await.expect("the get");
+        assert_eq!(answer.status(), axum::http::StatusCode::OK);
+        let body = answer.bytes().await.expect("the get body");
+        assert_ne!(
+            body.as_ref(),
+            ferroan_scene::materials::EMPTY_MATERIALS_RESPONSE,
+            "the GET answers the empty document, so the stage did not enter the fill \
+             with no asset service: this is the review's reproduction, and the gate \
+             at `materials_on && let Some(frame)` has an asset client back in it"
+        );
+        let document = ferroan_llsd::from_xml(&body).expect("the reply is LLSD XML");
+        let mut plain = Vec::new();
+        flate2::read::ZlibDecoder::new(document.get("Zipped").as_binary())
+            .read_to_end(&mut plain)
+            .expect("the stream is a zlib stream, which 808 opens it as");
+        let (inflated, _) =
+            ferroan_llsd::from_binary(&plain).expect("the inflated document is LLSD");
+        let rows = inflated.as_array();
+        assert_eq!(
+            rows.len(),
+            1,
+            "the reply carries {} rows where the recorded row adopts one",
+            rows.len()
+        );
+        assert_eq!(
+            rows[0].get("ID").as_binary(),
+            legacy_id.as_bytes(),
+            "the row is not for the material the part's attribute names"
+        );
+        assert_eq!(
+            rows[0].get("Material"),
+            &ferroan_llsd::Llsd::Map(face),
+            "the material the cap answers is not the one the recording decoded from \
+             the pin's own bytes"
+        );
+        assert_ne!(
+            rows[0].get("ID").as_binary(),
+            texture_id.as_bytes(),
+            "the row is for the texture's id, which no asset service was asked about"
+        );
+        served.abort();
+    }
+
+    /// The material the `index`th stored part of a test scene names (Q923's third
+    /// finding).
+    ///
+    /// A derived id and not a generated one, so a test can name the id a bound cut
+    /// at: the thousand and twenty fourth part of a scene of one thousand and
+    /// twenty five names this one, and that is the cursor the start has to leave.
+    fn stored_material_at(index: usize) -> Uuid {
+        Uuid::from_u128(
+            0x9231_0000_0000_0000_0000_0000_0000_0000
+                + u128::try_from(index).expect("a test scene stays below u128::MAX"),
+        )
+    }
+
+    /// `count` stored parts in one group, each naming its own material and each
+    /// with its own uuid and local id (Q923's third finding).
+    ///
+    /// The ids are distinct and the parts are distinct because
+    /// [`ferroan_scene::TerrainFrame::with_objects`] admits them into the scene and
+    /// not only into the row the start walks: a shared local id would collapse the
+    /// runtime layer to one part and the walk the read path makes over the scene
+    /// would read a scene shorter than the one the start collected from.
+    fn stored_parts_naming(count: usize) -> Vec<ferroan_scene::ObjectPart> {
+        (0..count)
+            .map(|index| {
+                let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+                entry.apply_default(&ferroan_types::TextureFaceSet {
+                    material_id: Some(stored_material_at(index)),
+                    ..Default::default()
+                });
+                let local_id = u32::try_from(index + 1).expect("a test scene stays below u32::MAX");
+                let mut part = ferroan_scene::blank_part();
+                part.shape.texture = entry.to_bytes();
+                part.uuid = Uuid::from_u128(u128::from(local_id) + 0x5731_0000_0000_0000_0000);
+                part.local_id = local_id;
+                part
+            })
+            .collect()
+    }
+
+    /// The frame [`stored_parts_naming`] builds, as one stored group.
+    fn frame_naming(count: usize) -> Arc<ferroan_scene::TerrainFrame> {
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: stored_parts_naming(count),
+            }]),
+            None,
+        )
+        .expect("the frame admits the stored group");
+        assert_eq!(
+            frame
+                .stored_groups()
+                .iter()
+                .map(|group| group.parts.len())
+                .sum::<usize>(),
+            count,
+            "the frame did not keep every part, so the stage walked a shorter scene \
+             than this test built and the cursor would name another part"
+        );
+        Arc::new(frame)
+    }
+
+    /// Q923's third finding at the door that leaves the mark: a start whose stored
+    /// objects name more materials than the collection bound holds leaves a cursor
+    /// and not a remainder list.
+    ///
+    /// The review's reproduction is a region naming one thousand and twenty five
+    /// references whose assets are absent, and the thousand and twenty fifth never
+    /// appeared in a reply again. The repair is that the bound's cut leaves one id
+    /// — the last the bound took — on the scene, and the capability's read walks
+    /// the scene from it on the next read that finds nothing outstanding. What this
+    /// test witnesses is the *leaving*: `stage_caps` run over a frame one part past
+    /// the bound, with the module on and no asset service so that the collection
+    /// runs and nothing is fetched, and the cursor read back off the same frame.
+    /// The walk itself is witnessed in `crates/ferroan-region/src/materials.rs`, by
+    /// `the_walk_finds_the_material_the_start_cut`, which takes this cursor and
+    /// shows the id past it is resolved.
+    ///
+    /// The value is the thousand and twenty fourth part's own material and not the
+    /// thousand and twenty fifth's: a mark left at the cut id would start the walk
+    /// *at* an id already fetched rather than after it, and a mark left at the
+    /// first would walk the whole scene. Both are wrong in a way the read path
+    /// would not report.
+    #[tokio::test]
+    async fn the_cap_stage_leaves_the_cursor_the_start_cut() {
+        let bound = ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS;
+        let config = smtp_region_config("");
+        assert!(
+            ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the module is off, so the stage collects no ids, cuts nothing and \
+             leaves no cursor, and this test would pass on a stage that never ran"
+        );
+        assert!(
+            config
+                .cap_grants
+                .contains(ferroan_region::materials::RENDER_MATERIALS_CAP),
+            "the module is on and the grant set holds no cap, so the stage this \
+             test reads the cursor off is not the one a viewer is given"
+        );
+        assert!(
+            config.asset_server_uri.is_empty(),
+            "the ini carried an asset service, so the stage would spend its fetches \
+             on the ids in front of the cut and the cursor would be a figure this \
+             test did not build"
+        );
+
+        let frame = frame_naming(bound + 1);
+        stage_caps(&config, &Some(Arc::clone(&frame)))
+            .await
+            .expect("the cap stage builds over a region with stored objects");
+
+        assert_eq!(
+            frame.materials_cut(),
+            Some(stored_material_at(bound - 1)),
+            "the stage left no cursor for the ids the collection bound cut, or one \
+             that is not the last id it took, so nothing ever goes back for the ids \
+             past the bound: this is the review's reproduction"
+        );
+    }
+
+    /// The control for the test above: a start whose stored objects name exactly as
+    /// many materials as the bound holds is not cut, and leaves no cursor.
+    ///
+    /// A mark set where nothing was cut would be worse than no mark at all. The
+    /// flag is what keeps a region whose references are all missing from walking
+    /// the scene on every read for the life of the region, and a stage that left
+    /// one unconditionally would put every region in that state — each quiet read
+    /// walking up to [`ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS`] ids
+    /// and fetching them, forever, with nothing to show for it.
+    ///
+    /// `crates/ferroan-region/src/materials.rs`
+    /// `a_region_of_missing_references_walks_once_and_then_stops` witnesses the
+    /// stopping given a mark; this witnesses that the start withholds one where
+    /// there was nothing to remember.
+    #[tokio::test]
+    async fn the_cap_stage_leaves_no_cursor_when_the_bound_cut_nothing() {
+        let bound = ferroan_region::materials::MAX_TRACKED_MATERIAL_IDS;
+        let config = smtp_region_config("");
+        assert!(
+            ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the module is off, so the stage collects no ids and this test could not \
+             tell a bound that cut nothing from a stage that never ran"
+        );
+
+        let frame = frame_naming(bound);
+        stage_caps(&config, &Some(Arc::clone(&frame)))
+            .await
+            .expect("the cap stage builds over a region at the bound");
+
+        assert_eq!(
+            frame.materials_cut(),
+            None,
+            "the stage left a cursor for a scene the collection bound never cut, so \
+             every read of this region walks the scene again and the walk never ends"
+        );
+    }
+
+    /// One reply's inflated document is the recording's row's, down to its digest
+    /// and its length.
+    ///
+    /// The stream is read with a plain zlib decoder and not with
+    /// [`ferroan_scene::materials::z_decompress_to_osd`], so the figure compared is
+    /// bytes neither side's own LLSD parser has touched, which is what the pin
+    /// records from `ZDecompressBytesToOsd` (805-813) and `SerializeLLSDBinary`
+    /// (798). Ferroan's deflate stream is a different program's and is not
+    /// compared; the integration test measures that margin.
+    fn assert_answers_like(recording: &serde_json::Value, name: &str, body: &[u8]) {
+        use sha2::Digest as _;
+        use std::io::Read as _;
+
+        let row = recording["verbs"]
+            .as_array()
+            .expect("the verbs group")
+            .iter()
+            .find(|entry| entry["name"] == serde_json::json!(name))
+            .unwrap_or_else(|| panic!("the recording carries no {name} row"));
+        let document = ferroan_llsd::from_xml(body).expect("the reply is LLSD XML");
+        let mut plain = Vec::new();
+        flate2::read::ZlibDecoder::new(document.get("Zipped").as_binary())
+            .read_to_end(&mut plain)
+            .expect("the stream is a zlib stream, which 808 opens it as");
+        assert_eq!(
+            format!("{:x}", sha2::Sha256::digest(&plain)),
+            row["inflated_sha256"].as_str().expect("the digest"),
+            "{name}: the document this region answered is not the one the pin compressed"
+        );
+        assert_eq!(
+            plain.len(),
+            row["inflated_length"].as_u64().expect("the length") as usize,
+            "{name}: the document's length is not the recording's"
+        );
+        // The row names the id the loaded part referenced, and carries the
+        // material the asset service served.
+        let (document, _) =
+            ferroan_llsd::from_binary(&plain).expect("the inflated document is LLSD");
+        let rows = document.as_array();
+        assert_eq!(
+            rows.len(),
+            1,
+            "{name}: the reply carries {} rows",
+            rows.len()
+        );
+        assert_eq!(
+            rows[0].get("ID").as_binary(),
+            recording["materials"]
+                .as_array()
+                .expect("the materials group")
+                .iter()
+                .find(|entry| entry["name"] == serde_json::json!("plain"))
+                .and_then(|entry| entry["id"].as_str())
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .expect("the recorded id")
+                .as_bytes(),
+            "{name}: the row is not for the material the loaded part referenced"
+        );
+        let material = rows[0].get("Material");
+        let recorded = ferroan_llsd::from_xml(
+            recording["materials"]
+                .as_array()
+                .expect("the materials group")
+                .iter()
+                .find(|entry| entry["name"] == serde_json::json!("plain"))
+                .and_then(|entry| entry["stored_osd"].as_str())
+                .expect("the recorded osd")
+                .as_bytes(),
+        )
+        .expect("the recorded osd is LLSD XML");
+        assert_eq!(
+            material, &recorded,
+            "{name}: the material the cap answers is not the one the recording \
+             decoded from the pin's own asset bytes"
+        );
+    }
+
+    /// A mock asset service holding the documents it is given, read at
+    /// `/assets/{id}` the way `remote_asset.rs` 103 asks. Only the document's
+    /// `data` reaches the store, so the type code is the mock's and not the
+    /// asset's.
+    async fn mock_asset_service(documents: Vec<(Uuid, Vec<u8>)>) -> String {
+        use axum::response::IntoResponse as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("the bound port"));
+        let served = Arc::new(documents);
+        let app = axum::Router::new().route(
+            "/assets/{id}",
+            axum::routing::get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let served = Arc::clone(&served);
+                    async move {
+                        let Ok(asset) = Uuid::parse_str(&id) else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        let Some(data) = served
+                            .iter()
+                            .find(|(held, _)| *held == asset)
+                            .map(|(_, data)| data)
+                        else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        let asset = ferroan_services::Asset {
+                            id: asset,
+                            name: "osmaterial".to_owned(),
+                            description: String::new(),
+                            type_code: 0,
+                            local: false,
+                            temporary: false,
+                            creator_id: Uuid::nil().to_string(),
+                            flags: 0,
+                            data: data.clone(),
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                            ferroan_services::encode_asset(&asset),
+                        )
+                            .into_response()
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the asset service serves");
+        });
+        base
+    }
+
+    /// A mock asset service that answers 404 to every id and counts what asked.
+    ///
+    /// [`fill_stored_objects`] reads a 404 as "nothing to store" and moves on to
+    /// the next id, so this counts the *requests* and not the answers: the question
+    /// it witnesses is whether the start spent the fetches at all, which is the
+    /// cost the module's switch is there to avoid.
+    async fn counting_asset_service() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::response::IntoResponse as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("the bound port"));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let app = axum::Router::new().route(
+            "/assets/{id}",
+            axum::routing::get(move |_id: axum::extract::Path<String>| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::http::StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("the counting asset service serves");
+        });
+        (base, asked)
+    }
+
+    /// Q923 FIX 1's own switch: with `[Materials] enable_materials` off the start
+    /// asks the asset service for nothing, because the pin asks for nothing.
+    ///
+    /// `AddRegion` (93-94 at Pin10 `7dbaf74dd6`) returns before it subscribes to
+    /// `OnObjectAddedToScene` (99), so the event [`fill_stored_objects`] ports never
+    /// fires, and `materials::grant` reads the same key and grants no path — which
+    /// `crates/ferroan-region/tests/materials_cap.rs` 564-569 measures. What the
+    /// switch costs a start is not the store but the walk: up to
+    /// `MAX_STARTUP_MATERIAL_ASSETS` fetches and the whole of `MAX_STARTUP_FILL` on
+    /// a region whose cap was never granted and whose store nothing can reach.
+    ///
+    /// The counter is the witness, because `stage_caps` hands back the registry and
+    /// not the store the fill wrote. The service answers 404 to every id, so a walk
+    /// that ran is counted and a walk that did not is not; the control is the test
+    /// above, which over the same frame with the module on is asked and fills.
+    #[tokio::test]
+    async fn the_cap_stage_walks_no_materials_when_the_module_is_switched_off() {
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/materials-cap/cases.json"))
+                .expect("the recording parses");
+        let asset_id = Uuid::parse_str(
+            recording["materials"]
+                .as_array()
+                .expect("the materials group")
+                .iter()
+                .find(|row| row["name"] == serde_json::json!("plain"))
+                .and_then(|row| row["id"].as_str())
+                .expect("the recording holds a plain face with an id"),
+        )
+        .expect("the recorded id is a uuid");
+
+        // The same stored part the test above loads, so the two differ in the one
+        // key and in nothing else.
+        let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            material_id: Some(asset_id),
+            ..Default::default()
+        });
+        let mut part = ferroan_scene::blank_part();
+        part.shape.texture = entry.to_bytes();
+        let groups = vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None)
+            .expect("the frame admits the restored group");
+        assert_eq!(
+            frame.stored_groups().len(),
+            1,
+            "the frame did not keep the group, so a stage that walked it would \
+             have had nothing to name and this test would pass either way"
+        );
+
+        let (assets, asked) = counting_asset_service().await;
+        let config = smtp_region_config(&format!(
+            "\n[AssetService]\nAssetServerURI={assets}\n[Materials]\nenable_materials=false\n"
+        ));
+        assert!(
+            !config.asset_server_uri.is_empty(),
+            "the ini did not carry the asset service, so this test could not tell \
+             a skipped walk from a fill that found nothing"
+        );
+        assert!(
+            !ferroan_region::materials::enabled(&config.server)
+                .expect("the switch reads as a boolean"),
+            "the ini did not switch the module off, so the stage would fill and \
+             this test would fail for the wrong reason"
+        );
+        assert!(
+            !config
+                .cap_grants
+                .contains(ferroan_region::materials::RENDER_MATERIALS_CAP),
+            "the module is off and the grant set still holds the cap, so the gate \
+             this test measures is not the switch the pin's `AddRegion` tests"
+        );
+
+        stage_caps(&config, &Some(Arc::new(frame)))
+            .await
+            .expect("the cap stage builds over a region with the module off");
+
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the start asked the asset service {} time(s) for materials on a \
+             region whose module is switched off, so it spent fetches and the \
+             ceiling on a store no cap can reach",
+            asked.load(std::sync::atomic::Ordering::SeqCst)
         );
     }
 
