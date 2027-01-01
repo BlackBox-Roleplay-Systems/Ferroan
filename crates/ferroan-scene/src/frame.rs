@@ -57867,6 +57867,101 @@ mod tests {
         assert_eq!(create_npc(&mut scene, at_title), Some(at_title_id));
     }
 
+    /// `count` distinct worn items spread over layers of five, the shape
+    /// `AvatarWearable.Add` gives a look that large: a layer holds five
+    /// (`AvatarWearable.cs` 160–161) and a repeated item keeps its first place
+    /// (155–158), so every id here is its own and the layers are built through
+    /// [`crate::outfit::wearable_layers`], which is the pin's `Add` and not a
+    /// `Vec` pushed into.
+    fn worn_outfit(count: usize) -> crate::outfit::Outfit {
+        let mut layers: Vec<Vec<crate::outfit::AppearanceItem>> = Vec::new();
+        let mut start = 0;
+        while start < count {
+            let end = (start + 5).min(count);
+            layers.push(
+                (start..end)
+                    .map(|index| crate::outfit::AppearanceItem {
+                        item: Uuid::from_u128(index as u128 + 1),
+                        asset: Uuid::from_u128(index as u128 + 100_000),
+                    })
+                    .collect(),
+            );
+            start = end;
+        }
+        crate::outfit::Outfit {
+            wearables: crate::outfit::wearable_layers(&layers),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// Q899: the third leg of the appearance bound. The test above stages the two
+    /// byte fields and an empty outfit, so the term [`crate::npc`] adds at
+    /// `npc.rs` 529 — `Outfit::bytes`, 32 per worn item — has no test of its own,
+    /// and a bound that stopped charging the ids would stay green. 1 MiB is
+    /// 32,768 worn items, so a create whose ids alone sit exactly there is
+    /// admitted and one item past it is refused; both doors charge the total, so
+    /// the same look that was admitted on the create is refused on the change.
+    #[test]
+    fn the_outfit_leg_of_the_appearance_bound_refuses_at_both_doors() {
+        let _lock = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let before = crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse");
+        let at_bound = crate::npc::APPEARANCE_BYTES as usize / 32;
+
+        let mut seated = npc_input(
+            Some(Uuid::from_u128(62840)),
+            "Out",
+            "Npc",
+            [130.0, 132.0, 25.0],
+        );
+        seated.appearance.visual_params = Vec::new();
+        seated.appearance.texture = Vec::new();
+        seated.appearance.outfit = worn_outfit(at_bound);
+        let seated_id = Uuid::from_u128(62840);
+        assert_eq!(
+            create_npc(&mut scene, seated),
+            Some(seated_id),
+            "the ids alone at the bound are admitted, both byte fields empty"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse"),
+            before,
+            "and an admitted create is silent"
+        );
+
+        let over_look = crate::npc::NpcAppearance {
+            outfit: worn_outfit(at_bound + 1),
+            visual_params: Vec::new(),
+            texture: Vec::new(),
+            height: 1.9,
+            hover: 0.0,
+        };
+        let mut over = npc_input(
+            Some(Uuid::from_u128(62841)),
+            "Over",
+            "Npc",
+            [130.0, 134.0, 25.0],
+        );
+        over.appearance = over_look.clone();
+        let over_id = Uuid::from_u128(62841);
+        assert_eq!(create_npc(&mut scene, over), None);
+        assert!(!scene.presences.contains_key(&over_id));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse"),
+            before + 1,
+            "one item past the bound refuses and reports once"
+        );
+
+        // The change door charges the same total, so the look that was refused
+        // on the create is refused here too, on a presence that does exist.
+        assert!(!set_npc_appearance(&mut scene, seated_id, &over_look));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse"),
+            before + 2,
+            "and the change door reports it under the same id"
+        );
+    }
+
     /// Q628: a viewer that logs in after the create sees the NPC —
     /// `SendOtherAgentsAvatarFullToMe` walks `ForEachRootScenePresence`
     /// (`ScenePresence.cs` 4430), an NPC root included — and its full
