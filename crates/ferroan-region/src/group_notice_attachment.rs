@@ -632,7 +632,10 @@ impl GroupNoticeAttachment {
         // inventory is the same id and for anything else is the pin's own choice. The
         // answer is discarded at 636 — the pin assigns nothing — so a false is logged
         // here and the arm goes on to 643 either way, which is what the pin does.
-        match inventory.move_items(item.owner, &[(item.id, trash.id)]).await {
+        match inventory
+            .move_items(item.owner, &[(item.id, trash.id)])
+            .await
+        {
             Ok(true) => {}
             Ok(false) => {
                 tracing::warn!(

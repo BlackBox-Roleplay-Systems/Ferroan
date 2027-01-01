@@ -29471,7 +29471,10 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
     let requested = notice_value(&env, "dialog_group_notice_requested")
         .parse::<u8>()
         .expect("the recorded dialog is a byte");
-    assert_ne!(requested, dialog, "the request path is not the notice's own dialog");
+    assert_ne!(
+        requested, dialog,
+        "the request path is not the notice's own dialog"
+    );
     assert!(
         notice_post("4", requested).await.is_none(),
         "dialog {requested} posts nothing"
@@ -29586,7 +29589,10 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
         let SceneCall::GroupNoticeAttachment(packet) = post else {
             panic!("case {name}: the switch posted {post:?}, not the attachment's");
         };
-        assert_eq!(packet.dialog, dialog, "case {name}: the dialog rides the post");
+        assert_eq!(
+            packet.dialog, dialog,
+            "case {name}: the dialog rides the post"
+        );
         assert_eq!(
             packet.from_agent,
             value("agent").parse::<Uuid>().expect("the recorded agent"),
@@ -29613,7 +29619,9 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
                 let bytes = notice_bytes(text);
                 assert_eq!(
                     bytes.len(),
-                    value("bucket_length").parse::<usize>().expect("the recorded length"),
+                    value("bucket_length")
+                        .parse::<usize>()
+                        .expect("the recorded length"),
                     "case {name}: the recorded bucket is the length it names"
                 );
                 let mut expected = [0u8; 16];
@@ -29626,8 +29634,7 @@ async fn a_group_notice_accept_and_decline_post_the_scene_call() {
                 );
             }
             None => assert_eq!(
-                packet.bucket,
-                None,
+                packet.bucket, None,
                 "case {name}: no block, so 553's test is false and 549's zero stands"
             ),
         }
@@ -29711,7 +29718,6 @@ async fn notice_call(name: &str, dialog: u8) -> Option<SceneCall> {
     );
     posted.pop()
 }
-
 
 /// Q942's FIX 1: a (58) notice-list request sent after a group notice must
 /// not reach the region before that notice's work is done. The pin's

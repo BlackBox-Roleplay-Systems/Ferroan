@@ -161,8 +161,7 @@ fn rig_foreign() -> Uuid {
 /// `in bucket` is this id's canonical text read as bytes, and
 /// `env uuid_bytes_zero_is_the_textual_order` measures the pin reading them back.
 fn rig_recipient_folder() -> Uuid {
-    Uuid::parse_str(&rig_value("recipient_folder"))
-        .expect("the recorded recipient folder parses")
+    Uuid::parse_str(&rig_value("recipient_folder")).expect("the recorded recipient folder parses")
 }
 
 /// `rig trash_folder` (Q771): what 624's `GetFolderForType` answers and 636 moves
@@ -4139,7 +4138,11 @@ fn sixteen(case: &Recorded) -> [u8; 16] {
         case.number("bucket_length") as usize,
         "the case's bucket is the length it records"
     );
-    assert_eq!(bytes.len(), 16, "553's `Length >= 16` and nothing longer is read");
+    assert_eq!(
+        bytes.len(),
+        16,
+        "553's `Length >= 16` and nothing longer is read"
+    );
     let mut out = [0u8; 16];
     out.copy_from_slice(&bytes);
     out
@@ -4234,7 +4237,10 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     let _ = region.seat(sender).await;
 
     let outcome = region
-        .send(sender, packet(&body(), attachment_bucket(rig_item(), sender)))
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
         .await;
     let Outcome::Stored {
         delivered: delivered_count,
@@ -4266,7 +4272,11 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     let folders = book.bodies("ADDFOLDER");
     assert_eq!(folders.len(), 1, "689 asked once, 688 having answered null");
     let folder = &folders[0];
-    assert_eq!(form_value(folder, "ID"), group.to_string(), "the folder's id");
+    assert_eq!(
+        form_value(folder, "ID"),
+        group.to_string(),
+        "the folder's id"
+    );
     assert!(case.flag("hold_folder_id_is_the_group"));
     assert_eq!(
         form_value(folder, "Name"),
@@ -4274,7 +4284,11 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         "677's constant, and `hold_folder_name_is_the_pin_constant`"
     );
     assert_eq!(form_value(folder, "Name"), case.value("hold_folder_name"));
-    assert_eq!(form_value(folder, "Owner"), group.to_string(), "689's owner");
+    assert_eq!(
+        form_value(folder, "Owner"),
+        group.to_string(),
+        "689's owner"
+    );
     assert_eq!(
         form_value(folder, "Type"),
         env_signed("folder_type_none").to_string(),
@@ -4301,7 +4315,11 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     );
     assert_ne!(held_id, Uuid::nil().to_string(), "not the nil id either");
     assert_eq!(form_value(held, "Owner"), group.to_string(), "694's owner");
-    assert_eq!(form_value(held, "Folder"), group.to_string(), "695's folder");
+    assert_eq!(
+        form_value(held, "Folder"),
+        group.to_string(),
+        "695's folder"
+    );
     assert_eq!(
         form_value(held, "Name"),
         rig_value("item_name"),
@@ -4323,13 +4341,31 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         ("Name", "name_is_the_sender_item_name"),
         ("Description", "description_is_the_sender_item_description"),
         ("CreatorId", "creator_id_is_the_sender_item_creator"),
-        ("CreatorData", "creator_data_is_the_sender_item_creator_data"),
+        (
+            "CreatorData",
+            "creator_data_is_the_sender_item_creator_data",
+        ),
         ("Flags", "flags_is_the_sender_item_flags"),
-        ("BasePermissions", "base_permissions_is_the_sender_item_base"),
-        ("CurrentPermissions", "current_permissions_is_the_sender_item_current"),
-        ("NextPermissions", "next_permissions_is_the_sender_item_next"),
-        ("EveryOnePermissions", "everyone_permissions_is_the_sender_item_everyone"),
-        ("GroupPermissions", "group_permissions_is_the_sender_item_group"),
+        (
+            "BasePermissions",
+            "base_permissions_is_the_sender_item_base",
+        ),
+        (
+            "CurrentPermissions",
+            "current_permissions_is_the_sender_item_current",
+        ),
+        (
+            "NextPermissions",
+            "next_permissions_is_the_sender_item_next",
+        ),
+        (
+            "EveryOnePermissions",
+            "everyone_permissions_is_the_sender_item_everyone",
+        ),
+        (
+            "GroupPermissions",
+            "group_permissions_is_the_sender_item_group",
+        ),
     ] {
         assert!(
             case.flag(&format!("held_{column}")),
@@ -4345,7 +4381,11 @@ async fn case_13a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         Uuid::nil().to_string(),
         "694-708 sets no group, so the copy belongs to no group"
     );
-    assert_eq!(form_value(held, "GroupOwned"), "False", "and is not group-owned");
+    assert_eq!(
+        form_value(held, "GroupOwned"),
+        "False",
+        "and is not group-owned"
+    );
     assert_eq!(form_value(held, "SalePrice"), "0", "709 carries no sale");
     assert_eq!(form_value(held, "SaleType"), "0");
     assert_ne!(
@@ -4435,7 +4475,10 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     // The notice 559 reads, stored by a send whose hold failed — case 6's branch,
     // and the shape both cases' `in` lines name.
     let stored = region
-        .send(sender, packet(&body(), attachment_bucket(rig_item(), sender)))
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
         .await;
     assert!(
         matches!(stored, Outcome::Stored { .. }),
@@ -4515,7 +4558,11 @@ async fn case_13b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
     let added = &book.bodies("ADDITEM")[send_adds..];
     assert_eq!(added.len(), 1, "AddInventoryItem added once");
     let copy = &added[0];
-    assert_eq!(form_value(copy, "ID"), item.to_string(), "the copy the arm named");
+    assert_eq!(
+        form_value(copy, "ID"),
+        item.to_string(),
+        "the copy the arm named"
+    );
     assert_eq!(
         form_value(copy, "Owner"),
         recipient.to_string(),
@@ -4610,7 +4657,10 @@ async fn case_13c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     let sender_feed = region.seat(sender).await;
 
     let stored = region
-        .send(sender, packet(&body(), attachment_bucket(rig_item(), sender)))
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
         .await;
     assert!(
         matches!(stored, Outcome::Stored { .. }),

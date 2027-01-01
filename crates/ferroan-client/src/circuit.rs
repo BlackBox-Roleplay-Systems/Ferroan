@@ -8724,7 +8724,8 @@ impl State {
                             bucket: block.binary_bucket.clone(),
                         },
                     )?;
-                } else if dialog == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED
+                } else if dialog
+                    == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED
                     || dialog
                         == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED
                 {
