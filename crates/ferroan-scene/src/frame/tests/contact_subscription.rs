@@ -1986,8 +1986,9 @@ fn an_unconfirmed_gate_stays_pending_and_is_retried_once_capacity_returns() {
     }
 
     // Park the worker and fill its request queue. The hold opens on `release`
-    // below and nothing else releases it, so a worker left parked here would take
-    // no further post and this test would hang on the drain rather than fail.
+    // below and nothing else opens it, so a path that ends the test before that
+    // send leaves the worker parked until `Physics`'s drop sets `stopping`, which
+    // is the one way out of the hold without a token.
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     physics
