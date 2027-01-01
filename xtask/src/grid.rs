@@ -8454,7 +8454,7 @@ mod tests {
             let mut rest = text;
             while let Some(at) = rest.find('<') {
                 rest = &rest[at + 1..];
-                let end = rest.find(|c: char| c == '>' || c == ' ' || c == '/' || c == '\n');
+                let end = rest.find(['>', ' ', '/', '\n']);
                 let end = end.unwrap_or(rest.len());
                 let name = &rest[..end];
                 if !name.is_empty()
@@ -8508,28 +8508,28 @@ mod tests {
             "the body does not open the elements the pin's own body opens, in its order"
         );
         assert_eq!(
-            xml_text_of(posted, "Flags").as_deref(),
-            xml_text_of(&reference, "Flags").as_deref(),
+            xml_text_of(posted, "Flags"),
+            xml_text_of(&reference, "Flags"),
             "the flags text is not the name the pin's serializer writes for value 0"
         );
         assert_eq!(
-            xml_text_of(posted, "Data").as_deref(),
+            xml_text_of(posted, "Data"),
             Some("TExXZWFyYWJsZSB2ZXJzaW9uIDIyDQpOZXcgU2hpcnQNCg=="),
             "the body does not carry the document it was given"
         );
         assert_eq!(
-            xml_text_of(posted, "Type").as_deref(),
+            xml_text_of(posted, "Type"),
             Some("5"),
             "AssetType.Clothing is 5"
         );
         assert_eq!(
-            xml_text_of(posted, "Name").as_deref(),
+            xml_text_of(posted, "Name"),
             Some(SHIRT_NAME),
             "the body does not carry the name the item will be told it wears"
         );
         for element in ["ID", "Guid"] {
             assert_eq!(
-                xml_text_of(posted, element).as_deref(),
+                xml_text_of(posted, element),
                 Some("00000000-9937-1111-024e-222222111199"),
                 "<{element}> is not the id the body was given: the pin reads FullID \
                  from the nested Guid and ID from the flat element"
