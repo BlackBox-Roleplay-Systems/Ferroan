@@ -537,8 +537,22 @@ pub fn validate_assets(
         // 585-586: `textures N`, the count taken from the ninth byte on.
         if let Some(rest) = line.strip_prefix("textures ") {
             // `Convert.ToInt32` on anything that is not a number throws, and the
-            // catch at 630 skips the line, leaving the count where it was.
-            if let Ok(parsed) = rest.trim().parse::<i32>() {
+            // catch at 630 skips the line, leaving the count where it was. The
+            // read is `ferroan_services::parse_i32` and not
+            // `rest.trim().parse()`: .NET's `NumberStyles.Integer` strips
+            // U+0009 through U+000D and U+0020 and nothing else, while
+            // `str::trim` strips every character `char::is_whitespace` counts,
+            // so `textures \u{a0}8002` took the count 8002 here and left it at 0
+            // at the pin, and a trailing NUL went the other way, `"8002\0"` being
+            // refused here and read as 8002 at the pin.
+            // `ferroan_services::dotnet` records the probe that settles which
+            // characters belong: `int.TryParse`, `uint.TryParse` and
+            // `Convert.ToInt32` were each asked on the .NET 10 the pin ships and
+            // all three allow the same six, so the port of `Int32.TryParse` is
+            // the port of this read too. Both of the module's count reads are
+            // driven over all twenty recorded spellings by
+            // `a_texture_count_is_read_as_the_pins_integer_parser_reads_it`.
+            if let Some(parsed) = ferroan_services::parse_i32(rest) {
                 textures = parsed;
             }
             continue;
@@ -546,12 +560,16 @@ pub fn validate_assets(
         if textures <= 0 {
             continue;
         }
-        // 590-593: `Split()` on whitespace, then the index and the uuid.
+        // 590-593: `Split()` on whitespace, then the index and the uuid. The
+        // index is read with the same port as the count above and not with
+        // `parse()`: `split_whitespace` leaves a trailing NUL in the field where
+        // .NET's parameterless `Split()` does not split one out, so a line of
+        // `"0\0 <uuid>"` was skipped here and read as index 0 at the pin.
         let mut parts = line.split_whitespace();
         let (Some(index_text), Some(texture_text)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let Ok(index) = index_text.parse::<i32>() else {
+        let Some(index) = ferroan_services::parse_i32(index_text) else {
             continue;
         };
         let Some(texture) = crate::objects::omv_uuid_parsed(texture_text) else {
@@ -634,7 +652,9 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
     let mut textures: i32 = 0;
     for line in content.split('\n') {
         if let Some(rest) = line.strip_prefix("textures ") {
-            if let Ok(parsed) = rest.trim().parse::<i32>() {
+            // 677's `Convert.ToInt32`, read with the same port as
+            // `validate_assets`'s count at 586 and for the same reason.
+            if let Some(parsed) = ferroan_services::parse_i32(rest) {
                 textures = parsed;
             }
             continue;
@@ -642,11 +662,13 @@ pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid
         if textures <= 0 {
             continue;
         }
+        // 681-684 splits the same two fields and 684 reads the index with the
+        // same `Convert.ToInt32`, so the same port reads it here.
         let mut parts = line.split_whitespace();
         let (Some(index_text), Some(texture_text)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let Ok(index) = index_text.parse::<i32>() else {
+        let Some(index) = ferroan_services::parse_i32(index_text) else {
             continue;
         };
         // The pin's own parse, and the two things it is for here: a field
@@ -2896,6 +2918,186 @@ mod tests {
             is_library_texture(TEXTURE, LIBRARY, 0x17, &|_, _| Err(PermissionsUnavailable)),
             None,
             "630-633"
+        );
+    }
+
+    /// [fixtures/friends/dotnet-parse.json](../../../fixtures/friends/dotnet-parse.json)
+    /// — the twenty integer spellings the pin answers `Int32.TryParse` and
+    /// `Convert.ToInt32` over, recorded at the revision this port names. Included
+    /// rather than restated because the four reads below are the reads the fixture
+    /// measures, and a test carrying its own copy of the twenty answers would not
+    /// redden when `cargo xtask friends parse-generate` regenerated them at a
+    /// moved pin.
+    const PARSE_FIXTURE: &str = include_str!("../../../fixtures/friends/dotnet-parse.json");
+    const PARSE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    /// The fixture's document at the revision, and its twenty cases.
+    fn recorded_integer_cases() -> Vec<serde_json::Value> {
+        let document: serde_json::Value =
+            serde_json::from_str(PARSE_FIXTURE).expect("the dotnet-parse fixture parses");
+        assert_eq!(
+            document["revision"].as_str(),
+            Some(PARSE_PIN),
+            "the answers are the pin's at the revision this port records"
+        );
+        let cases = document["integer_cases"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recorded integer spellings"));
+        assert_eq!(cases.len(), 20, "every recorded spelling compared");
+        cases.clone()
+    }
+
+    /// 586 and 677 both read the `textures N` count with `Convert.ToInt32`, and
+    /// both read it with `rest.trim().parse::<i32>()`. The strip is the
+    /// divergence and it is Ferroan's, not the pin's: .NET's `NumberStyles.Integer`
+    /// allows U+0009 through U+000D and U+0020 and nothing else, while
+    /// `str::trim` strips every character `char::is_whitespace` counts. Of the
+    /// twenty recorded spellings **seven** answer differently — the four Unicode
+    /// whitespace ones (`nbsp-leading`, `nbsp-trailing`, `nel-leading`,
+    /// `figure-space-trailing`) were taken here and refused at the pin, and the
+    /// three trailing-NUL ones (`trailing-nul`, `double-nul`, `space-then-nul`)
+    /// were refused here and taken at the pin — and `ferroan_services::parse_i32`
+    /// is the port both answers come from. This drives all twenty through **both**
+    /// count reads, under both cultures the fixture probed.
+    ///
+    /// A spelling is fed as the count line of a text with exactly one well-formed
+    /// texture line under it, so the count's answer is observable twice: as the
+    /// pairs the old-texture read keeps, and as the mask `validate_assets` answers
+    /// when the one texture is one the agent holds nothing of. A count the pin
+    /// took and that is positive reads the line and spends one; a count the pin
+    /// refused, or took as zero or less, never reads it. `tab-nl-padded-plus` is
+    /// the one spelling carrying a newline; the text's own `split('\n')` consumes
+    /// it on both sides and .NET strips a trailing newline either way, so the
+    /// recorded answer is the answer to the text this builds.
+    #[test]
+    fn a_texture_count_is_read_as_the_pins_integer_parser_reads_it() {
+        const REQUIRED: u32 = 0x0000_0017;
+        let nothing =
+            |_agent: Uuid, _texture: Uuid| -> Result<u32, PermissionsUnavailable> { Ok(0) };
+
+        for case in recorded_integer_cases() {
+            let label = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a label: {case}"));
+            let spelling = case["spelling"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: the spelling"));
+            for (culture, answer) in [
+                ("invariant", &case["answers"]["invariant"]),
+                ("en-us", &case["answers"]["en_us"]),
+            ] {
+                let ok = answer["ok"]
+                    .as_bool()
+                    .unwrap_or_else(|| panic!("{label}/{culture}: the pin's answer"));
+                let value = answer["value"]
+                    .as_i64()
+                    .unwrap_or_else(|| panic!("{label}/{culture}: the pin's value"));
+                // A negative count opens no line either, `textures <= 0` at 546
+                // and the pin's own test at 588.
+                let taken = ok && value > 0;
+                let what = format!("{spelling:?} ({label}/{culture})");
+
+                let old = format!("textures {spelling}\n0 {TEXTURE}\n");
+                let pairs = extract_textures_from_old_data(Some(old.as_bytes()));
+                assert_eq!(
+                    pairs.len(),
+                    usize::from(taken),
+                    "{what}: 681-685's read kept {} pair(s) where the pin's count of \
+                     {value}{}",
+                    pairs.len(),
+                    if taken { "" } else { " opens none" }
+                );
+
+                let text = format!("textures {spelling}\n0 {OTHER}\n");
+                let mask = validate_assets(
+                    asset_types::CLOTHING,
+                    text.as_bytes(),
+                    &[],
+                    Uuid::nil(),
+                    AGENT,
+                    REQUIRED,
+                    &nothing,
+                );
+                assert_eq!(
+                    mask,
+                    if taken { 0 } else { 0x7fff_ffff },
+                    "{what}: 602-620 answers 0 for a texture the count opens and the \
+                     agent holds nothing of"
+                );
+            }
+        }
+    }
+
+    /// 593 and 684 read the index field with the same `Convert.ToInt32`, and the
+    /// field arrives from a split that leaves a trailing NUL in it where .NET's
+    /// parameterless `Split()` does not split one out.
+    ///
+    /// The six spellings named here carry no whitespace character at all, under
+    /// `char::is_whitespace` and under .NET's strip alike, so the field reaches
+    /// the parse unchanged on both sides and the integer read is the only read
+    /// that can differ; a spelling carrying whitespace would be moved by the
+    /// split first and the recorded answer would no longer be the answer to the
+    /// text this builds. Each is fed as the index of an old text's one texture
+    /// line, so the pin's answer is observable as the pair's index or as the
+    /// line's absence.
+    #[test]
+    fn a_texture_index_is_read_as_the_pins_integer_parser_reads_it() {
+        const UNSTRIPPED: [&str; 6] = [
+            "plain",
+            "trailing-nul",
+            "double-nul",
+            "leading-nul",
+            "file-separator-leading",
+            "unit-separator-trailing",
+        ];
+        let mut seen = Vec::new();
+        for label in UNSTRIPPED {
+            let case = recorded_integer_cases()
+                .into_iter()
+                .find(|case| case["label"].as_str() == Some(label))
+                .unwrap_or_else(|| panic!("{label} is among the recorded spellings"));
+            let spelling = case["spelling"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: the spelling"));
+            assert!(
+                !spelling.contains(char::is_whitespace),
+                "{spelling:?} ({label}): a split moves a field carrying whitespace, so the \
+                 recorded answer is not the answer to the text this builds"
+            );
+            let answer = &case["answers"]["invariant"];
+            let ok = answer["ok"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{label}: the pin's answer"));
+            let value = answer["value"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{label}: the pin's value"));
+            assert!(
+                (i32::MIN as i64..=i32::MAX as i64).contains(&value),
+                "{label}: the index this reads is an i32 and {value} is not one"
+            );
+
+            let old = format!("textures 1\n{spelling} {TEXTURE}\n");
+            let pairs = extract_textures_from_old_data(Some(old.as_bytes()));
+            if ok {
+                assert_eq!(
+                    pairs,
+                    vec![(value as i32, TEXTURE)],
+                    "{spelling:?} ({label}): 684's index is what the pin's \
+                     Convert.ToInt32 read"
+                );
+            } else {
+                assert!(
+                    pairs.is_empty(),
+                    "{spelling:?} ({label}): 689's catch skipped this line at the pin and \
+                     the port read an index it threw on"
+                );
+            }
+            seen.push(label);
+        }
+        assert_eq!(
+            seen.len(),
+            UNSTRIPPED.len(),
+            "every named spelling compared"
         );
     }
 }

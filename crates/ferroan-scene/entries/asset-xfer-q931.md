@@ -152,3 +152,32 @@ regenerating a 77,715-byte, eight-case document the reviewer matched byte for by
 `a_padded_texture_line_is_read_where_the_pin_skips_it` holds the port's face over a
 leading space, a run of separators and the unpadded control, and says which figure
 each side answers.
+
+The fourth is the integer strip, and it is the self-review's finding rather than
+the review's. 586 and 677 read the `textures N` count with `Convert.ToInt32` and
+593 and 684 read the index field with the same call, and all four of this
+module's reads went through `str::trim` or `str::parse`. The two strips are not
+the same: .NET's `NumberStyles.Integer` allows U+0009 through U+000D and U+0020
+and nothing else, while `str::trim` strips every character `char::is_whitespace`
+counts and `str::parse` strips nothing at all. Of the twenty spellings
+[fixtures/friends/dotnet-parse.json](../../../fixtures/friends/dotnet-parse.json)
+records at the pin, **seven** answered differently — `nbsp-leading`,
+`nbsp-trailing`, `nel-leading` and `figure-space-trailing` were taken here and
+refused at the pin, and `trailing-nul`, `double-nul` and `space-then-nul` were
+refused here and taken at the pin. All four reads now go through
+`ferroan_services::parse_i32`, the port of `Int32.TryParse` the permission read
+already moved to, and that port's own record names the probe which settles which
+characters belong: `int.TryParse`, `uint.TryParse` and `Convert.ToInt32` were
+each asked on the .NET 10 the pin ships. **Closed rather than recorded**, unlike
+the three above, because closing it costs nothing — no fixture is regenerated, no
+viewer-visible behaviour moves, because a wearable's own text is machine-written
+and what moves is only noncanonical text, which moves towards the pin — and the
+measurement was already in the repository.
+`a_texture_count_is_read_as_the_pins_integer_parser_reads_it` drives the twenty
+through both count reads under both cultures, observable as the pairs the
+old-texture read keeps and as the mask `validate_assets` answers, and
+`a_texture_index_is_read_as_the_pins_integer_parser_reads_it` drives the six
+spellings that carry no whitespace at all through both index reads. Measured at
+both ends: 26 tests green with the port, and with the four reads put back the
+same build reddens exactly those two and nothing else, the first divergence
+landing at `nbsp-leading`.
