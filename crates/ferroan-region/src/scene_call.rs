@@ -715,6 +715,35 @@ pub(super) fn scene_call_with_address(
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        // `ObjectDuplicateOnRay` (91, Q864): the ray's two ends, the target
+        // prim's uuid and the packet's two copy flags beside every block's
+        // local id. `HandleObjectDuplicateOnRay` (`LLClientView.cs`
+        // 10079–10098) folds the group through the membership cache and then
+        // walks the blocks, invoking `Scene.doObjectDuplicateOnRay` once per
+        // block, so the post carries the whole packet. `BypassRaycast` and
+        // `RayEndIsIntersection` are arguments of that body and it reads
+        // neither, so they do not ride. One post, no answer, as the pin's
+        // handler returns void.
+        SceneCall::ObjectDuplicateOnRay {
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            local_ids,
+        } => queued(frame.object_duplicate_on_ray(
+            agent,
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            local_ids,
+        )),
         // `ObjectOwner` (100, Q757): the header's new owner and group and
         // every local id the packet listed, in its own order. The gate that
         // refuses a deed and the walk that answers the asker both run in the
@@ -784,10 +813,18 @@ pub(super) fn scene_call_with_address(
         // reached directly, which is that same module-null shape. The row's third
         // packet, `HandleSetGroupAcceptNotices` (12105-12115), is routed by the
         // arm below: P5.24c (Q759) names that handler and owns it.
+        // Q763's two role reads take the same routing again:
+        // `HandleGroupRoleDataRequest` and `HandleGroupRoleMembersRequest`
+        // (`LLClientView.cs` 11987-12022 and 12024-12068) each return at their
+        // `m_GroupsModule is null` test and send nothing, so the login-scene
+        // closure answers them from the groups connector and the frame holds no
+        // role record of its own.
         SceneCall::ActivateGroup(_)
         | SceneCall::GroupMembers(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
+        | SceneCall::GroupRoleData(_)
+        | SceneCall::GroupRoleMembers(_)
         | SceneCall::GroupTitles(_)
         | SceneCall::GroupNoticesList(_)
         | SceneCall::GroupNotice(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
@@ -801,6 +838,20 @@ pub(super) fn scene_call_with_address(
         SceneCall::CreateGroup { .. }
         | SceneCall::UpdateGroupInfo { .. }
         | SceneCall::SetGroupAcceptNotices { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q760's invite and the two dialogs that answer one take the same
+        // routing: `HandleInviteGroupRequest` (`LLClientView.cs` 12247-12260)
+        // returns at its `m_GroupsModule is null` test (12249) and sends nothing,
+        // and `GroupsModule.OnInstantMessage`'s invitation arm (358-421) reads
+        // every invite through `m_groupData`, which no region without the module
+        // has. The login-scene closure answers both from the groups bridge and
+        // the frame holds no group record of its own, so each arm answers with
+        // nothing if the call is reached directly — the same module-null shape,
+        // and for the dialogs the same result the pin's 363-367 reaches for an
+        // invite id no row names: no packet, no error, and the viewer's request
+        // simply goes unanswered.
+        SceneCall::InviteGroup { .. } | SceneCall::GroupInviteResponse { .. } => {
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
         // Q860's (261) generic messages take the same routing: the login-scene
         // closure answers them from the profiles bridge, which is where the pin's
         // `UserProfileModule` does it too, and the frame holds no profile record
@@ -836,6 +887,16 @@ pub(super) fn scene_call_with_address(
         // `HandlerAvatarPropertiesUpdate`'s 9088-9089 null test returns and the
         // viewer hears nothing. `avatar_properties.rs` gives that answer.
         SceneCall::AvatarPropertiesUpdate(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q927's (175), which `circuit_dispatch` answers before the frame is
+        // reached — the write, the cache flush and the (169) the pin re-enters at
+        // 1626 all read the profile connector — so this arm stands only to keep the
+        // match exhaustive, and answers the (174) arm's silence above: 430 is the
+        // third of the three subscriptions `OnNewClient` makes together at
+        // 428-430, so a region with no subscriber has no
+        // `OnAvatarInterestUpdate` handler either, 12419's `?.Invoke` finds an
+        // empty delegate, and the viewer hears nothing. `avatar_properties.rs`
+        // gives that answer.
+        SceneCall::AvatarInterestsUpdate(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q921's (43), which `circuit_dispatch` answers before the frame is
         // reached — the books, the cache and the profile service are all the
         // connector's and the frame holds none of them — so this arm stands only

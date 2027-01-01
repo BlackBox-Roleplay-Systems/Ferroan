@@ -110,6 +110,15 @@ const FULL: u32 = 0x00ff_ffff & !(1 << 1);
 const ANIM: u32 = 1 << 24;
 /// `PrimUpdateFlags.MaterialOvr`.
 const MATERIAL_OVR: u32 = 1 << 1;
+/// `PrimUpdateFlags.TerseUpdate`: Position | Rotation | Velocity |
+/// Acceleration | AngularVelocity, the five bits `IClientAPI.cs` 634–638 names
+/// and 645 composes (Pin10 `7dbaf74dd6`). Every one sits inside [`FULL`], so a
+/// part that already took the full word carries the terse one with it and the
+/// only thing a terse schedule adds on top is the CRC step.
+const TERSE: u32 = (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16);
+/// `Quaternion.Identity`, xyzw: `SceneGraph.DuplicateObject`'s `rot` argument
+/// when the caller passes the identity, as `Scene.DuplicateObject` does.
+const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// The sale price `SceneGraph.LinkObjects` resets a collected root to.
 const SALE_RESET_PRICE: i32 = 10;
 
@@ -251,6 +260,17 @@ impl Sched {
             }
             self.step(part.local_id);
             self.word(part.local_id, word);
+        }
+    }
+
+    /// `SceneObjectPart.ScheduleTerseUpdate` (3442–3469 at Pin10
+    /// `7dbaf74dd6`): the CRC steps with no client connected, and the terse
+    /// bits go into the word only with one. `TriggerSceneObjectPartUpdated`
+    /// stays with the script events.
+    fn schedule_terse(&mut self, id: u32) {
+        self.step(id);
+        if self.clients {
+            self.word(id, TERSE);
         }
     }
 
@@ -1274,10 +1294,17 @@ fn solo_group(part: ObjectPart, sched: &Sched) -> GroupPlan {
 /// the `AllocateLocalId` and `UUID.Random` values in the C#'s order: the root's
 /// local id and uuid, then the root's item ids, then each non-root in link
 /// order. The copy persists: `Copy(true)` attaches it to the backup.
+///
+/// `rotation` is `SceneGraph.DuplicateObject`'s `rot` argument, xyzw and
+/// already normalised the way the `RotationOffset` setter normalises it
+/// (`SceneObjectPart.cs` 1013–1017 at Pin10 `7dbaf74dd6`): `Scene.DuplicateObject`
+/// passes the identity (`Scene.cs` 3879–3880) and the ray duplicate passes the
+/// target's world rotation when the packet asks for one (`Scene.cs` 3951–3954).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_duplicate(
     source: &[ObjectPart],
     offset: [f32; 3],
+    rotation: [f32; 4],
     agent: Uuid,
     group_id: Uuid,
     create_selected: bool,
@@ -1366,6 +1393,19 @@ pub fn plan_duplicate(
                 apply_next_owner(std::slice::from_mut(part));
             }
         }
+    }
+    // `if (rot != Quaternion.Identity) copy.UpdateGroupRotationR(rot)`
+    // (`SceneGraph.cs` 2257–2258 at Pin10 `7dbaf74dd6`), which only the ray
+    // duplicate reaches with anything but the identity. The write is
+    // `SceneObjectPart.UpdateRotation` (5188–5199): the root's rotation moves
+    // when the target differs from the one the memberwise clone kept, and the
+    // terse update it schedules steps the CRC and ORs in bits [`FULL`] already
+    // holds, so the second schedule below carries the word either way and the
+    // step is the only thing this adds. The caller normalises, as the
+    // `RotationOffset` setter does.
+    if rotation != IDENTITY_ROTATION && rotation != parts[0].rotation {
+        parts[0].rotation = rotation;
+        sched.schedule_terse(parts[0].local_id);
     }
     // `SceneGraph.DuplicateObject` ends with the second schedule.
     sched.schedule_group_update(&parts);
@@ -2003,6 +2043,7 @@ mod tests {
         let plan = plan_duplicate(
             &source,
             [1.0, 0.0, 0.0],
+            IDENTITY_ROTATION,
             owner(),
             Uuid::nil(),
             false,
@@ -2066,6 +2107,7 @@ mod tests {
         let plan = plan_duplicate(
             &source,
             [0.0; 3],
+            IDENTITY_ROTATION,
             stranger(),
             rez_group,
             false,
@@ -2103,6 +2145,7 @@ mod tests {
         let plan = plan_duplicate(
             &source,
             [0.0; 3],
+            IDENTITY_ROTATION,
             owner(),
             Uuid::nil(),
             false,
@@ -2219,6 +2262,7 @@ mod tests {
         let plan = plan_duplicate(
             &source,
             [0.0; 3],
+            IDENTITY_ROTATION,
             stranger(),
             Uuid::nil(),
             false,
@@ -2249,6 +2293,7 @@ mod tests {
         let _ = plan_duplicate(
             &source,
             [3.0, 0.0, 0.0],
+            IDENTITY_ROTATION,
             stranger(),
             Uuid::nil(),
             true,
