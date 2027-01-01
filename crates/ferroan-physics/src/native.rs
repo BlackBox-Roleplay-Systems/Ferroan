@@ -35998,6 +35998,41 @@ mod tests {
                     .find(|group| group.tail == tail)
                     .expect("the typed group")
                     .types[index] = tokens[2].to_owned();
+            } else if let Some(rest) = line.strip_prefix("fomega ") {
+                // Q889's spin lines (P4.G8.4a). The parse reads every word and
+                // checks the shape; the figures are compared by
+                // `the_physical_root_spin_matches_the_recording` out of the
+                // recording's own block, as the toggle witness reads its case's
+                // shape line, so nothing folds here.
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                assert_eq!(
+                    tokens.len(),
+                    20,
+                    "fomega {rest:?} is a tail, a part, a label, four vectors and a body bit"
+                );
+                hex(tokens[0]);
+                // The first vector is the value the entry point handed over and
+                // carries no name of its own; the three after it do.
+                for word in &tokens[3..=5] {
+                    hex(word);
+                }
+                for (index, key) in [(6, "cache"), (10, "part"), (14, "actor")] {
+                    assert_eq!(tokens[index], key, "fomega {rest:?}");
+                    for offset in 1..=3 {
+                        hex(tokens[index + offset]);
+                    }
+                }
+                assert_eq!(tokens[18], "body", "fomega {rest:?}");
+                assert!(
+                    matches!(tokens[19], "0" | "1"),
+                    "fomega {rest:?} names no body bit"
+                );
+            } else if let Some(rest) = line.strip_prefix("fstep ") {
+                // The step Q889's case drives, and what the engine answered.
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                for key in ["dt", "returned"] {
+                    hex(tokens[at(&tokens, key) + 1]);
+                }
             } else if line.starts_with("fscale ") || line.starts_with("fphysactor ") {
                 // The scale does not move the count, and the re-cook re-cooks
                 // the shape the placement cooks; neither folds.
@@ -36091,6 +36126,7 @@ mod tests {
                 && !line.starts_with("scene ")
                 && !line.starts_with("group ")
                 && !line.starts_with("part ")
+                && !line.starts_with("api ")
                 && !line.starts_with("dialog ")
                 && !line.starts_with("client ")
                 && !line.starts_with("util ")
@@ -36697,6 +36733,331 @@ mod tests {
             });
         }
     }
+
+    /// Q889 (P4.G8.4a), the spin of a physical root: the body, not the stored
+    /// part. Every omega row the script oracle holds is taken on a part whose
+    /// actor is inert, so `PrimTargetOmega`'s physical branch
+    /// (`LSLSystemAPI.cs` 11222) is witnessed nowhere in it. The Pin9
+    /// recording's `root-spin` case closes that: it drives the property both
+    /// entry points end at, the public `AngularVelocity`
+    /// (`SceneObjectPart.cs` 1108-1120), on a physical root and on a child of
+    /// the same group, and records the part's copy, the public read and the
+    /// actor's cache after each.
+    ///
+    /// The worker is compared with the recording's root rows bit for bit: each
+    /// of the four products the physical branch stores lands on the root's body
+    /// exactly, signed zeros and all, which is what
+    /// `JoltPrim.RotationalVelocity`'s setter does (`JoltPrim.cs` 1594-1605).
+    /// The child's rows are the pin's own witness of the setter's third test,
+    /// `ParentGroup.RootPart == this` (1115-1119): the child's copy takes the
+    /// value and its actor stays at zero. The worker reaches the same place by
+    /// the other door — a welded child has left `prims` for the root's child
+    /// list (4732-4745) and `set_prim_angular` takes its spin without pushing a
+    /// body (8602-8610) — so this drains the linkset and compares the root's
+    /// body before and after a child's ask. The scene rule's own root gate,
+    /// which is what stops Ferroan asking for a child at all, is
+    /// `a_physical_groups_child_stores_its_spin_and_writes_no_body` in
+    /// ferroan-scene's `velocity_mass_worker`.
+    ///
+    /// The recording's impulse and step rows are read and not replayed. An
+    /// impulse reaches the backend and moves neither cache
+    /// (`JoltPrim.cs` 2199-2208, 57, 721); the step's drain moves the actor's
+    /// cache and not the part's, so the read at 1104 is what carries the new
+    /// figure into the part. Neither figure is reproduced here: the worker's
+    /// body is not the pin's compound, so a stepped velocity would not match,
+    /// and the test compares the recording's own claims about them instead.
+    #[test]
+    fn the_physical_root_spin_matches_the_recording() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, table, _cases, frames) = parse_complexity(recording);
+        let case = frames
+            .iter()
+            .find(|case| case.name == "root-spin")
+            .expect("the recorded root-spin case");
+        // The case's own block, read from the recording rather than from the
+        // parse: `parse_complexity` checks an `fomega` row's shape and folds
+        // nothing, so the figures this test is compared with are taken here, as
+        // the toggle witness takes its case's shape line.
+        let lines: Vec<&str> = recording.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| line.starts_with("fcase root-spin "))
+            .expect("the case this test replays");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.starts_with("case ") || line.starts_with("fcase "))
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        let block = &lines[start..end];
+
+        /// One recorded row: the part, the label, and the four vectors the case
+        /// printed — the value handed over, the part's copy before the read,
+        /// the public read, and the actor's cache — beside whether the part
+        /// holds a body at all.
+        #[derive(Debug)]
+        struct SpinRow {
+            part: String,
+            label: String,
+            set: [u32; 3],
+            cache: [u32; 3],
+            read: [u32; 3],
+            actor: [u32; 3],
+            body: bool,
+        }
+
+        let rows: Vec<SpinRow> = block
+            .iter()
+            .filter(|line| line.starts_with("fomega "))
+            .map(|line| {
+                let tokens: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(
+                    tokens.len(),
+                    21,
+                    "an fomega row is a tail, a part, a label, four vectors and a body bit: \
+                     {line:?}"
+                );
+                let words = |from: usize| -> [u32; 3] {
+                    let mut out = [0u32; 3];
+                    for (slot, word) in out.iter_mut().enumerate() {
+                        *word = u32::from_str_radix(tokens[from + slot], 16).expect("hex");
+                    }
+                    out
+                };
+                let named = |key: &str| -> [u32; 3] {
+                    let at = tokens
+                        .iter()
+                        .position(|token| *token == key)
+                        .unwrap_or_else(|| panic!("{key} is not in {tokens:?}"));
+                    words(at + 1)
+                };
+                assert_eq!(
+                    tokens[19], "body",
+                    "the row's last pair is the body bit: {line:?}"
+                );
+                SpinRow {
+                    part: tokens[2].to_owned(),
+                    label: tokens[3].to_owned(),
+                    set: words(4),
+                    cache: named("cache"),
+                    read: named("part"),
+                    actor: named("actor"),
+                    body: tokens[20] == "1",
+                }
+            })
+            .collect();
+
+        assert_eq!(rows.len(), 10, "eight writes, an impulse and a step");
+        let roots: Vec<&SpinRow> = rows.iter().filter(|row| row.part == "root").collect();
+        let children: Vec<&SpinRow> = rows.iter().filter(|row| row.part == "1").collect();
+        assert_eq!(roots.len(), 6, "four products, the impulse and the step");
+        assert_eq!(children.len(), 4, "the four products on the child");
+
+        // The four products in the order the case stored them: rate 2 under the
+        // three gains the recording names, then the negative rate. The order is
+        // what makes the four vectors below read as one product each.
+        let labels: Vec<&str> = roots[..4].iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["gain-0.5", "gain-2", "gain-0", "neg-rate"],
+            "the case's products are not in the order the entry point stored them"
+        );
+        assert_eq!(
+            children
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<&str>>(),
+            labels,
+            "the child's rows are not the root's four products"
+        );
+
+        // The root's actor follows every product bit for bit, and so do the
+        // part's copy and the part's own read: the setter writes the actor at
+        // 1118 and the getter refreshes the copy from it at 1104.
+        for row in &roots[..4] {
+            assert!(
+                row.body,
+                "the root holds no body, so its actor proves nothing: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.cache,
+                "the copy before the read moved: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.read,
+                "the read is not what was stored: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.actor,
+                "the root's actor does not follow: {row:?}"
+            );
+        }
+        // The child's copy takes the value and its actor does not: the setter's
+        // third test, `ParentGroup.RootPart == this` (1115-1119). The body bit
+        // is 1 on all four, so the zero is the gate's and not an absent actor.
+        for row in &children {
+            assert!(
+                row.body,
+                "the child holds no body, so its zero proves nothing: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.cache,
+                "the child's copy before the read: {row:?}"
+            );
+            assert_eq!(
+                row.cache, row.read,
+                "the child's read is not its copy: {row:?}"
+            );
+            assert_eq!(
+                row.actor,
+                [0, 0, 0],
+                "the child's actor is not unwritten: {row:?}"
+            );
+        }
+
+        // An impulse reaches the backend and moves neither cache: the torque is
+        // handed over (`JoltPrim.cs` 2199-2208) and the actor's cache is the
+        // last drained one (57, 721). The row's own vector is the impulse and
+        // never lands in a cache, so it stands apart from the last product.
+        let last = roots[3];
+        let impulse = roots[4];
+        assert_ne!(impulse.set, last.actor, "the impulse row is another write");
+        assert_eq!(
+            impulse.cache, last.actor,
+            "an impulse moved the copy: {impulse:?}"
+        );
+        assert_eq!(
+            impulse.read, last.actor,
+            "an impulse moved the read: {impulse:?}"
+        );
+        assert_eq!(
+            impulse.actor, last.actor,
+            "an impulse moved the cache: {impulse:?}"
+        );
+
+        // The step's drain moves the actor's cache and not the part's copy, so
+        // the read at 1104 is what carries the new figure into the part: the
+        // copy stands at the last product while the read and the actor agree on
+        // a figure that is not it.
+        let step = roots[5];
+        assert_eq!(
+            step.cache, last.actor,
+            "the copy moved before the read: {step:?}"
+        );
+        assert_eq!(
+            step.read, step.actor,
+            "the getter did not follow the actor: {step:?}"
+        );
+        assert_ne!(
+            step.read, step.cache,
+            "the drain moved nothing, so 1104 is not witnessed"
+        );
+
+        // The step's own time is the frame the worker runs its complexity
+        // scenes at, so the two harnesses drive one step.
+        let step_line = block
+            .iter()
+            .find(|line| line.starts_with("fstep "))
+            .copied()
+            .expect("the case's step line");
+        let words: Vec<&str> = step_line.split_whitespace().collect();
+        let at = words
+            .iter()
+            .position(|word| *word == "dt")
+            .expect("the step's time");
+        assert_eq!(
+            f32::from_bits(u32::from_str_radix(words[at + 1], 16).expect("hex")),
+            0.0909f32,
+            "the step is not the frame the worker drives: {step_line}"
+        );
+
+        // The four products on the worker's own body, bit for bit, and a
+        // child's ask that moves no body.
+        let products: Vec<[f32; 3]> = roots[..4]
+            .iter()
+            .map(|row| {
+                [
+                    f32::from_bits(row.set[0]),
+                    f32::from_bits(row.set[1]),
+                    f32::from_bits(row.set[2]),
+                ]
+            })
+            .collect();
+        let group_line = block
+            .iter()
+            .find(|line| line.starts_with("fgroup "))
+            .copied()
+            .expect("the case's group line");
+        let tail = u32::from_str_radix(
+            group_line
+                .split_whitespace()
+                .nth(1)
+                .expect("the group's tail"),
+            16,
+        )
+        .expect("hex");
+        let group = case
+            .groups
+            .iter()
+            .find(|group| group.tail == tail)
+            .expect("the recorded group")
+            .clone();
+        assert!(group.physical, "the case makes its group physical");
+        assert_eq!(group.kinds.len(), 2, "the case is a root and a child");
+        let root = group.tail << 8;
+        let child = root | 1;
+        let batch = complexity_batch(&table, &group, group.physical, &case.name);
+        let limit = case.limit;
+        run_complexity_scene(limit, move |scene| {
+            assert_eq!(
+                scene.sync_prims(&[], &batch),
+                batch.len(),
+                "both parts are placed"
+            );
+            assert!(
+                scene.drain_complexity_refusals().is_empty(),
+                "a group at no limit is not refused"
+            );
+            for want in &products {
+                assert!(
+                    scene.set_prim_angular(root, *want),
+                    "the worker takes the spin"
+                );
+                assert_eq!(
+                    scene
+                        .prim_body_state(root)
+                        .expect("the root holds a body")
+                        .angular,
+                    *want,
+                    "the root's body does not carry the spin the recording's actor holds"
+                );
+            }
+            // The drain that welds the child, which is the top of the step the
+            // recording drove (`JoltScene.cs` 2786-2797). After it the child is
+            // in the root's child list and holds no body of its own.
+            scene.drain_dirty_links();
+            assert!(
+                scene.prim_body_state(child).is_none(),
+                "the child still holds a body, so it was not welded"
+            );
+            let before = scene
+                .prim_body_state(root)
+                .expect("the root holds a body")
+                .angular;
+            assert!(
+                scene.set_prim_angular(child, products[1]),
+                "a welded child's spin is taken and stored, as 8324-8331 says"
+            );
+            assert_eq!(
+                scene
+                    .prim_body_state(root)
+                    .expect("the root holds a body")
+                    .angular,
+                before,
+                "a child's spin moved the group's body, which is the pin's zero at 1116"
+            );
+            Ok(())
+        });
+    }
+
     /// A part a frame places into a linkset the scene already holds.
     /// `SceneObjectPart.AddToPhysics` links a physical child's new actor to its
     /// root's (`SceneObjectPart.cs` 5123–5133) and the root then waits for

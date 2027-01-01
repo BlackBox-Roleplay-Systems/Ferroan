@@ -154,10 +154,12 @@ impl State {
         Ok(())
     }
 
-    /// [`State::request_group`] in `circuit_groups.rs` on the same bound and the
-    /// same count, and not on the same shape: that one starts a task per request
-    /// and these are queued. `JobEngine.QueueJob` (`JobEngine.cs` 182-216) puts
-    /// the work on the client's own queue and its single worker (71 and 75) runs
+    /// [`State::request_group`] in `circuit_groups.rs` on the same bound, the
+    /// same count and — since Q759's first FIX moved that one off its task per
+    /// request — the same shape: both hand their work to one worker per circuit
+    /// instead of starting a task per request. `JobEngine.QueueJob`
+    /// (`JobEngine.cs` 182-216) puts the work on the client's own queue and its
+    /// single worker (71 and 75) runs
     /// one action to completion (246) before it takes the next, so two requests
     /// for the same agent finish in the order the viewer posted them and a slow
     /// first lookup cannot land after a newer one and overwrite it.
@@ -168,7 +170,12 @@ impl State {
     /// count is what [`MAX_GENERIC_REQUESTS`] reads and what the replay's wait
     /// settles on, so the worker lowers it as its last instruction and a job that
     /// was never admitted never raised it.
-    fn request_generic_bridge(
+    /// `pub(super)` and not private from Q862 onward: Q914's three friendship
+    /// doors (`circuit_friends.rs`) post onto the same one queue and worker, and
+    /// the pin registers all of those packets async on the same engine
+    /// (`LLClientView.cs` 8546-8548), so the count, the queue and the worker are
+    /// one bound and not two.
+    pub(super) fn request_generic_bridge(
         &mut self,
         expect: &CircuitExpect,
         call: SceneCall,

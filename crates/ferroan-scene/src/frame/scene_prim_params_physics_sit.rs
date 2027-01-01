@@ -544,16 +544,20 @@ impl Scene {
     /// the strict reader instead, so the two conversions differ here on a
     /// numeric string, a null and a parseable key alone, and nowhere else.
     ///
-    /// The omega itself, the `NotEqual` gate and the `s_primOmegas` record are
-    /// [`Self::prim_omega_write`]'s, which Q467's `llTargetOmega` reaches
-    /// through the same body. The physical-actor branch of the pin's pair
-    /// (`axis * (spinrate * gain)` when the part's actor is physical,
-    /// 11220-11222) has no Ferroan counterpart this turn — D147 puts the actor
-    /// seam with the physics row, as Q467's `llTargetOmega` records for the
-    /// identical call — and [`crate::look_at::target_omega`] is the else branch
-    /// every harness recording takes, the harness having no physics module and
-    /// so no part it ran ever carrying a `PhysActor`.
-    pub(super) fn prim_omega_set(&self, local_id: u32, values: &[ListValue]) {
+    /// The omega itself, the `NotEqual` gate, the body write and the
+    /// `s_primOmegas` record are [`Self::prim_omega_write`]'s, which Q467's
+    /// `llTargetOmega` reaches through the same body.
+    ///
+    /// `physics` is the frame's worker handle, carried so the write can reach
+    /// the body; `None` is a region whose worker is not running, and the pin's
+    /// counterpart of that region holds no `PhysActor` at all, so the choice
+    /// stays the stored flags' and only the write is lost.
+    pub(super) fn prim_omega_set(
+        &self,
+        local_id: u32,
+        values: &[ListValue],
+        physics: Option<&Physics>,
+    ) {
         let Some(ListValue::Vector(axis)) = values.first() else {
             return;
         };
@@ -566,13 +570,34 @@ impl Scene {
         let Some(facts) = self.objects.describe(local_id) else {
             return;
         };
-        self.prim_omega_write(local_id, &facts, *axis, spinrate, gain);
+        self.prim_omega_write(local_id, &facts, *axis, spinrate, gain, physics);
+    }
+
+    /// Whether the frame's placement record holds a **dynamic** body for this
+    /// root, which is the question Q889's review FIX 2 puts to the omega rule:
+    /// the pin's actor is already the body the flag rule made when an omega rule
+    /// runs after it in one call, and Ferroan's is not until the next
+    /// `sync_prim_bodies`.
+    ///
+    /// The record is [`Scene::physics_placed`], the frame's own vouching for what
+    /// the worker holds (its note at `scene_state.rs`), read at the root's own
+    /// prim and not at the linkset's: `ScenePrim::physical` is the group's
+    /// Dynamic layer flag, carried on every part of it, and the re-push loop
+    /// reads the same field for the same question (`run.rs` 314). A root the
+    /// record holds no entry for is not
+    /// dynamic — the worker holds no body to write, which is the pin's `pa == null`
+    /// arm — and the spin it is owed waits with the rest.
+    fn placed_body_is_dynamic(&self, root: u32) -> bool {
+        self.physics_placed
+            .get(&root)
+            .and_then(|prims| prims.iter().find(|prim| prim.local == root))
+            .is_some_and(|prim| prim.physical)
     }
 
     /// `PrimTargetOmega` 11218-11226 over one resolved write. The pin reaches
     /// this one body from three entry points — `llTargetOmega` (11204-11208),
     /// this row's PRIM_OMEGA rule (8057-8070) and `iwLinkTargetOmega`
-    /// (11261-11264), which walks a link's parts — and Ferroan's two are
+    /// (11261-11265), which walks a link's parts — and Ferroan's two are
     /// [`Self::prim_omega_set`] and Q467's `scene_target_omega`, so both run
     /// the same omega, the same gate and the same record.
     ///
@@ -585,29 +610,46 @@ impl Scene {
     /// drag's `RecordScriptOmega` refusal (`SceneObjectGroup.cs`
     /// 5165-5177) never fires on a scene with no drag.
     ///
-    /// The omega is the pin's **else** branch (11224): a gain of zero stops the
-    /// spin and otherwise the axis times the spin rate, the axis not
-    /// normalized. The branch beside it (11220-11222), `axis * (spinrate *
-    /// gain)` for a part whose actor is physical, has no Ferroan counterpart.
-    /// Two facts put it there. The pin's physical branch exists to spin a
-    /// **body**, and what it does next with that spin — `actor.RotationalVelocity`
-    /// (1115-1119), and the `AngularVelocity` getter's refresh off it
-    /// (1101-1105) — is the scene-prim rotational-velocity seam D147 and
-    /// [docs/found/Q467.md] put with the physics row; computing the gain-scaled
-    /// omega with no seam to carry it would store a spin no body takes. And
-    /// this row's capture cannot witness the branch either: the harness that
-    /// recorded it — `PPSHarness` in `PrimParamsPhysicsSit.cs` — registers no
-    /// physics module, only the `ChatModule`, and `SceneHelpers.SetupSceneModules`
-    /// at Pin10 `7dbaf74dd6` adds no other, so `SceneObjectPart.PhysActor`, an
-    /// auto-property no physics code ever sets there, is null on every part it
-    /// ran and `actor != null` at 11220 is false for all three sections.
-    /// Ferroan's own replay region is not that region: its frame thread runs
-    /// the startup `ApplyPhysics` counterpart (`run.rs`'s `sync_prim_bodies`)
-    /// and places a body for the box, whose recorded flag word carries
-    /// `Physics` (`00000001`), so a branch keyed on the placed record would
-    /// answer the other way and turn the three recorded `*-omega after` lines
-    /// against a capture that never had a body to read. The branch therefore
-    /// waits for the seam.
+    /// The omega is the pin's pair and [`crate::look_at::target_omega`] takes
+    /// which one it is. The physical branch (11220-11222) is `axis *
+    /// (spinrate * gain)`; the else branch (11223) is `axis * spinrate` with a
+    /// gain of zero stopping it. The pin tests the **addressed** part's own
+    /// actor at 11220 — `m_host` for `llTargetOmega` (11207), the part the walk
+    /// names for this rule (8068) and for `iwLinkTargetOmega`'s (11264) — so a
+    /// script in a child that names itself is tested on the child's actor and
+    /// not the root's. Both facts come from [`StoredScene::actor_is_physical`],
+    /// which reads the actor the pin reads and not the flag beside it: the root's
+    /// `PrimFlags.Physics` bit goes true on a `PRIM_PHYSICS, TRUE` edit the
+    /// region refuses, because `DoPhysicsPropertyUpdate` returns at
+    /// `SceneObjectPart.cs` 2499-2500 with `physical_prim` off and never turns
+    /// the actor physical, and the refusal is tracked where the edit made it
+    /// (`track_actor_edits`, 3551). Reading the bit instead scaled a refused
+    /// spin by the gain the pin does not apply. A region with no worker holds no
+    /// actor at all, so the choice falls to 11223 there as it does in the pin's
+    /// module-less region.
+    ///
+    /// The body write is the setter's (1115-1119) and its three tests are the
+    /// pin's: the actor is not null, it is physical, and **the part is the
+    /// group's root** (`ParentGroup.RootPart == this`). A child of a physical
+    /// group therefore stores the value and writes no body, `UpdateAngularVelocity`
+    /// having reached the part and not the group. The route is the one Q465
+    /// opened, `physics.set_scene_prim_angular`, and no second one.
+    /// `Ok(false)` is the worker holding no body for the local — the pin's
+    /// `pa == null` arm — and `Err` is a Ferroan failure with no C# equivalent;
+    /// neither changes what is stored, because the pin assigns the cache at
+    /// 1113 **before** it writes the actor at 1118, and an `Err` is reported
+    /// rather than answered because neither caller of this body answers a
+    /// failure the pin does not answer.
+    ///
+    /// The value the body takes is the **stored** one, past the setter's NaN and
+    /// infinity guard, and not the omega this computed: C# writes
+    /// `m_angularVelocity` at 1111 or 1113 according to that guard and then
+    /// hands the actor the field it just wrote (1118), so a guard-shaped zero
+    /// reaches the body rather than the omega that tripped it. The actor's own
+    /// setter refuses a value that is not a number as well (`JoltPrim.cs`
+    /// 1810-1821, 1815), which is the second guard this row's `stored` already
+    /// satisfies. The gain of zero on a physical root stops it through the rate
+    /// rather than through the else branch's `==`.
     ///
     /// The unsaved `s_primOmegas` entry (11225) is stored **whatever** the gate
     /// did, because the pin's `AddOrUpdate` runs after it and not inside it.
@@ -620,6 +662,32 @@ impl Scene {
     /// addressed prim and not by the root. It holds what `part.AngularVelocity`
     /// now reads, which is the omega past the setter's NaN and infinity guard
     /// (`SceneObjectPart.cs` 1110-1113) and not the omega this computed.
+    ///
+    /// That figure is the omega this computed only while the actor holds what
+    /// the gate wrote, and 11225's read is what makes it so: the getter
+    /// (`SceneObjectPart.cs` 1097-1107) refreshes a physical root's cache from
+    /// the actor when it is read, and the read runs after the gate and not
+    /// inside it. A body still turning under a cache the gate saw as zero is the
+    /// case that decides it — the gate skips both of two consecutive stops, and
+    /// the pin's first one records the rate the actor holds and its second,
+    /// comparing against a cache the first refreshed, stops the body. So a
+    /// physical root's record takes the actor's own figure through
+    /// [`Physics::scene_prim_state`], and the part's cache is refreshed to it
+    /// beside the record, as the getter's assignment (1104) does and as
+    /// [`StoredScene::prim_omega`]'s comparison against the part's live field
+    /// needs.
+    ///
+    /// Q889's second round's FIX 2 adds the case where the actor holds nothing at
+    /// all yet. A gate that skipped **and** a placement still pending leaves the
+    /// body the record holds static, so the read-back above has no dynamic actor
+    /// to answer, and the pin's getter (1104) would refresh the cache from the
+    /// **fresh** actor the next placement builds at `SceneObjectPart.cs` 4992 —
+    /// whose `_rotationalVelocity` nothing wrote, and so is zero. The record then
+    /// takes that zero and refreshes the cache to it, which is what lets the
+    /// second of two equal physical requests through the gate at 1081 instead of
+    /// letting both skip and leaving the body at rest under a part that reads as
+    /// spinning. A gate that admitted keeps the branch's own product, because that
+    /// is the figure the actor will hold once the placement sends the owed value.
     pub(super) fn prim_omega_write(
         &self,
         local_id: u32,
@@ -627,6 +695,7 @@ impl Scene {
         axis: [f32; 3],
         spinrate: f32,
         gain: f32,
+        physics: Option<&Physics>,
     ) {
         let Some(current) = self
             .objects
@@ -635,10 +704,80 @@ impl Scene {
         else {
             return;
         };
-        let omega = crate::look_at::target_omega(axis, spinrate, gain);
+        let physical = physics.is_some() && self.objects.actor_is_physical(local_id);
+        // Q889's review FIX 2: which of the pin's two shapes this write is. The
+        // pin's flag rule has already turned the actor physical and recreated the
+        // body when an omega rule runs after it in the same call
+        // (`SceneObjectPart.cs` 5004 over 2541, `JoltPrim.RecreateBody` 1399), so
+        // 1118 writes onto a dynamic body. Ferroan's flag rule records and marks,
+        // and the body is placed at the next synchronization, so the record here
+        // still holds the **static** one and a spin written into it is lost with
+        // the entry `sync_prims` removes. The placed state is the frame's own
+        // record (`physics_placed`), read here rather than asked of the worker:
+        // the worker's body is the one the record vouches for, and the two cannot
+        // disagree inside one scene call because only `sync_prim_bodies` writes
+        // the record and it runs on this thread.
+        let body_dynamic = physical && facts.is_root && self.placed_body_is_dynamic(local_id);
+        let omega = crate::look_at::target_omega(axis, spinrate, gain, physical);
+        let stored = if crate::look_at::is_nan_or_infinity(omega) {
+            [0.0, 0.0, 0.0]
+        } else {
+            omega
+        };
+        // Q889's review FIX 2 (29 December, second round): whether this call
+        // queued a spin the placement has not sent yet. The read below answers a
+        // different figure for each of the three shapes this write takes — a gate
+        // that skipped, which queues nothing and leaves the actor the next
+        // placement makes holding zero; a gate that admitted onto a body already
+        // dynamic, which queues nothing and reads the body back; and a gate that
+        // admitted while the placement is pending, which queues and whose actor
+        // will hold what it queued. Only the first, and only while its placement
+        // is pending, reaches the branch below.
+        let mut queued = false;
         if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
             && self.objects.script_angular_velocity(local_id, omega)
         {
+            // 1115-1119, and its third test: the group's root. A child of a
+            // physical group stores above and writes no body here, and a part
+            // whose actor is not physical stores and writes nothing either.
+            if physical && facts.is_root {
+                if body_dynamic {
+                    if let Some(physics) = physics {
+                        // The three arms of `Physics::set_scene_prim_angular`, as
+                        // `scene_velocity_mass.rs` answers its two writes: the body
+                        // took the spin, or the worker holds no body for the local
+                        // and answers the pin's `pa == null` arm, and neither
+                        // changes what is stored. An `Err` is a Ferroan failure
+                        // with no C# equivalent, reported here because neither
+                        // caller of this body answers a failure the pin does not
+                        // answer.
+                        match physics.set_scene_prim_angular(local_id, stored) {
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    local_id,
+                                    %error,
+                                    "the spin reached the part and not its body: the worker did not answer"
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    // The body the record holds is the static one this root's
+                    // next placement replaces, so the spin waits in the scene
+                    // instead of going into it. Nothing is written to the body:
+                    // the pin writes the actor and not a body that is about to be
+                    // thrown away, and `sync_prims` takes the retained motion with
+                    // the entry (native.rs's `set_prim_angular` keeps it for a
+                    // static body precisely so a later placement can read it, and
+                    // `run.rs`'s replacement removes the entry and with it that
+                    // copy). The frame's `sync_prim_bodies` sends what it took
+                    // back for the roots it placed as dynamic, which is the pin's
+                    // order — the body holds the spin before the step runs.
+                    self.objects.note_owed_spin(local_id, stored);
+                    queued = true;
+                }
+            }
             let offer = if facts.attachment {
                 Offer::Full(local_id)
             } else {
@@ -646,18 +785,95 @@ impl Scene {
             };
             self.offer_edit(&[offer]);
         }
-        let stored = if crate::look_at::is_nan_or_infinity(omega) {
-            [0.0, 0.0, 0.0]
-        } else {
-            omega
-        };
+        // 11225's read, after the gate and not inside it, so it runs on a write
+        // the gate skipped too. The three arms of `Physics::scene_prim_state`
+        // answer as the pin's actor does: a state is the actor's own
+        // rotational velocity, `Ok(None)` is the pin's `pa == null` arm and
+        // leaves the cache the getter would have answered, and an `Err` is a
+        // Ferroan failure with no C# equivalent — the request queue is full, not
+        // the actor missing — for which `stored` stands in exactly as it does for
+        // the write above, reported rather than answered because neither caller
+        // of this body answers a failure the pin does not answer.
+        let mut recorded = stored;
+        // The read-back waits for the body that will hold the spin. A root whose
+        // placed body is still the static one reads **zero** back from it, where
+        // the pin's getter (1104) would refresh the cache from the dynamic actor
+        // that 1118 just wrote, so an owed spin records the branch's own product —
+        // which is the figure the actor will hold once the synchronization places
+        // the body and hands it the owed value. The window this leaves is the lag
+        // itself: a `PRIM_OMEGA` read between the rule and the placement answers
+        // the spin the body is owed and not yet turning under, where the pin's
+        // in-place update has no such window.
+        if body_dynamic && let Some(physics) = physics {
+            match physics.scene_prim_state(local_id) {
+                Ok(Some(state)) => {
+                    recorded = state.angular;
+                    // The getter's assignment (1104) and nothing more. The pin's
+                    // getter marks the group nothing and schedules no block, so
+                    // this is the field write and not
+                    // `script_angular_velocity`'s revised one; the effect it
+                    // answers carries no CRC step and no properties, and a
+                    // skipped write has no offer to make either, as the gate's
+                    // own offer above is the only one this call offers.
+                    let _ = self.objects.apply_script_field(
+                        local_id,
+                        &crate::stored_scene::ScriptFieldEdit::AngularVelocity {
+                            angular: recorded,
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        local_id,
+                        %error,
+                        "the spin's record could not read the body back: the worker did not answer"
+                    );
+                }
+            }
+        } else if physical && facts.is_root && !queued {
+            // Q889's review FIX 2 (29 December, second round): the gate skipped
+            // **and** the placement is still pending, so this call queued no spin
+            // and the figure the placement hands this root's body is whatever the
+            // store already holds for it. The pin's getter (1101-1105) refreshes
+            // the part's cache **from the actor**, and the actor is the one
+            // `SceneObjectPart.cs` 4992's `AddToPhysics` — where 4982 took the old
+            // one away — or `JoltPrim.IsPhysical`'s `RecreateBody` (1399) makes,
+            // built from a `_rotationalVelocity` nothing wrote **except** an
+            // earlier rule's spin, which sits in the store and goes to the body at
+            // the same synchronization.
+            //
+            // So the read answers the owed figure when one is owed, and the fresh
+            // actor's zero when none is. That second case is the whole of FIX 2:
+            // recording the requested value instead let two equal physical requests
+            // both skip, the first leaving the cache holding the figure the second
+            // then compared against, so neither ever reached 1118 and the body the
+            // synchronization placed stood at rest under a part that reads as
+            // spinning. A gate that admitted leaves `queued` set and keeps the
+            // branch's product above, which is the figure the actor will hold once
+            // the placement hands it the owed value — the same reasoning, and the
+            // owe an **earlier** rule queued is the third round's self-review
+            // finding, which this call's own `queued` local cannot see. Neither
+            // figure is one this call computed: both are what the store or the
+            // fresh actor holds. The cache assignment is the getter's (1104) and
+            // nothing more, for the reason the arm above gives: no CRC step, no
+            // properties and no offer.
+            recorded = self
+                .objects
+                .peek_owed_spin(local_id)
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let _ = self.objects.apply_script_field(
+                local_id,
+                &crate::stored_scene::ScriptFieldEdit::AngularVelocity { angular: recorded },
+            );
+        }
         self.objects.note_omega(
             local_id,
             crate::stored_scene::OmegaSet {
                 axis,
                 spinrate,
                 gain,
-                omega: stored,
+                omega: recorded,
             },
         );
     }
