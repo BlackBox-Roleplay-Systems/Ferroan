@@ -938,15 +938,15 @@ struct HeldPrim {
     /// non-physical writes it from the body it removes.
     motion: RetainedMotion,
     /// Q465b: the actor's `_acceleration`, and the `_velocity` the last drain
-    /// compared against to work it out. [`Self::drain_accelerations`] is the
-    /// per-step half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10) that this
-    /// scene does not otherwise keep: `prim_state` reads a body's pose and
+    /// compared against. [`RegionScene::drain_accelerations`] is the
+    /// once-per-heartbeat half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10)
+    /// this scene does not otherwise keep: `prim_state` reads a body's pose and
     /// motion live, so nothing here writes them between two reads, and an
-    /// acceleration is a difference between two steps and has to be stored to
-    /// be answered. A static or kinematic part is never drained and answers the
-    /// zero this starts at, as `ApplyStepState`'s own guards leave
-    /// `_acceleration` there (682-683 and 706-707, Pin10) and the `IsPhysical`
-    /// setter zeroes it on the way out (1387, Pin10).
+    /// acceleration is a difference across the whole heartbeat over the
+    /// heartbeat's own seconds, so it has to be stored. A static or kinematic
+    /// part is never drained and answers the zero this starts at: the guards
+    /// leave it there (682-683 and 706-707, Pin10) and the `IsPhysical` setter
+    /// zeroes it on the way out (1387, Pin10).
     drain: DrainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
@@ -1063,10 +1063,10 @@ struct DrainedMotion {
     acceleration: [f32; 3],
     /// Whether the body was active at the last drain. The pin reads the same
     /// fact off `BodyStateFlags.JustDeactivated` (727, Pin10), which only a
-    /// body the step buffer holds can carry; this scene walks every dynamic
-    /// part, so it keeps the flag itself to tell a body that slept **this**
-    /// step — which the pin zeroes — from one that was already asleep and out
-    /// of the buffer, whose `_acceleration` the pin leaves alone.
+    /// body the step buffer holds can carry, and that buffer is filled on the
+    /// last step of a heartbeat alone (3288): the pin's flag names a body that
+    /// slept in that step only, while this one is the wider and names one that
+    /// slept anywhere in the heartbeat, and the pin leaves the earlier report.
     active: bool,
 }
 
@@ -1094,29 +1094,33 @@ fn approx_zero(vector: [f32; 3], epsilon: f32) -> bool {
 
 /// `StepAcceleration` (`JoltPrim.cs` 1222-1234, Pin10: the ubODE rule comment
 /// 1222-1225 over the method 1226-1234), the arithmetic `ApplyStepState` runs
-/// at 727 to fill `_acceleration`: the change of velocity over the last step,
-/// "as ubODE works it out" in the file's own words at 1989.
+/// at 727 to fill `_acceleration`: the change of velocity over the time the
+/// drain covers, "as ubODE works it out" in the file's own words at 1989.
 ///
 /// The three guards are the pin's and in its order. A new velocity within
 /// `0.005` of zero is snapped to the zero first, so a body that has come to
-/// rest divides by a step that changed nothing; a body that went to sleep this
-/// step, or a step of no positive length — `!(stepSeconds > 0f)` also takes a
-/// NaN, as C#'s `>` does — answers the zero without dividing; and a result
-/// within `0.01` of zero is snapped to it, which is what makes a resting body
-/// answer exactly `Vector3.Zero` rather than a float residue of the contact
-/// solver. The multiply is OpenMetaverse's: `(newVel - oldVel) * (1f /
-/// stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already spells.
+/// rest divides by a span that changed nothing; a body that went to sleep
+/// during it, or a span of no positive length — `!(stepSeconds > 0f)` also
+/// takes a NaN, as C#'s `>` does — answers the zero without dividing; and a
+/// result within `0.01` of zero is snapped to it, which is what makes a resting
+/// body answer exactly `Vector3.Zero` rather than a float residue of the
+/// contact solver. The multiply is OpenMetaverse's: `(newVel - oldVel) *
+/// (1f / stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already
+/// spells.
 ///
 /// The `stepSeconds` handed in is the time the drained velocity change spans,
-/// which in this crate is the step and not the solver slice inside it:
+/// which in this crate is the **heartbeat** and not either of the two figures
+/// inside it — the fixed step and the solver slice the step divides into:
 /// [`RegionScene::drain_accelerations`] carries the pin's two paths and why.
 ///
 /// Neither arm of that guard has a test, and the two reasons differ. `no_span`
 /// is unreachable by construction: this function's only caller is
 /// [`RegionScene::drain_accelerations`], and its one call site sits behind
-/// `thread.rs` 3745's `dt.is_finite() && dt > 0.0` gate on `advance`, so the
-/// `step_seconds` handed down is finite and positive at every call and this
-/// half is a contract rather than a case. `went_to_sleep` is reachable in
+/// `thread.rs`'s `dt.is_finite() && dt > 0.0` gate on `advance` and behind
+/// `steps > 0`, which a heartbeat only satisfies when its own `frame_seconds`
+/// was finite and positive (`SubstepAccumulator::advance` returns 0 otherwise),
+/// so the `step_seconds` handed down is finite and positive at every call and
+/// this half is a contract rather than a case. `went_to_sleep` is reachable in
 /// production — the engine's deactivation listener `on_body_deactivated`
 /// queues a delta when Jolt puts a body to sleep inside a step, and the
 /// vehicle rest rule calls `deactivate` once `held_time` passes
@@ -3706,10 +3710,28 @@ impl RegionScene {
         (self.last_time_step, self.push_force_scale)
     }
 
+    /// One heartbeat: `steps` fixed steps of `dt`, and then the one report the
+    /// pin makes for the whole of it.
+    ///
+    /// `heartbeat` is the `timeStep` `Simulate` was called with
+    /// (`JoltScene.cs` 2923, Pin10) and not the `n * dt` the steps cover: the
+    /// pin collects the body state on the last step only
+    /// (`backend.Step(dt, last ? _bodyBuf : Span<BodyState>.Empty, ...)`, 3288)
+    /// and hands every entry it collected to `ApplyStepState` with the
+    /// heartbeat's own duration (`ReportStep(backend, in r, timeStep, ...)`,
+    /// 3300, over `p?.ApplyStepState(in bs, timeStep)`, 3199), so
+    /// `StepAcceleration` divides the change of velocity across the whole
+    /// heartbeat by the heartbeat. `DrainCoversSeconds = n * dt` one line above
+    /// (3299) is the covered time and the pin keeps the two apart — it is what
+    /// `_arrivalStepped` accumulates (`JoltPrim.cs` 710) and what a slow-step
+    /// warning reads (998), never the acceleration's divisor. A heartbeat that
+    /// steps nothing reports nothing: `if (n == 0) return 1f;` (3262-3263), which
+    /// leaves the last report standing.
     pub(crate) fn advance(
         &mut self,
         steps: i32,
         dt: f32,
+        heartbeat: f32,
         collision_steps: i32,
     ) -> Result<(), NativeError> {
         // The record's buffer holds this advance's steps and nothing before
@@ -3725,6 +3747,7 @@ impl RegionScene {
         // step that consumes the moves (`JoltScene.cs` 2806–2834): the pin's
         // `timeStep` at rate 0, `n * dt` on the substepping path (3119).
         self.step_supports(steps as f32 * dt);
+        let mut result = Ok(());
         for index in 0..steps {
             // `Simulate`'s order (`JoltScene.cs` 2818–2822, Pin9): the
             // script forces arm and apply once per heartbeat, after the drains
@@ -3732,18 +3755,44 @@ impl RegionScene {
             // collision slice of this update and a region-axes force is on the
             // body before `Update2` accumulates it.
             self.step_script_forces(dt);
-            self.update(dt, collision_steps)?;
+            // A step that failed ends the heartbeat as `?` ended this loop, but
+            // the report still runs: the pin's `ReportStep` reads what
+            // `backend.Step` returned and is not guarded on its error, and the
+            // drain used to run inside [`Self::update`] ahead of that check.
+            if let Err(error) = self.update(dt, collision_steps) {
+                result = Err(error);
+                break;
+            }
             // Q909's second FIX: a heartbeat that runs more than one backend
             // step records each of them but the last, which is the one
             // `SimulateSubsteps` gives the character buffer and therefore the one
             // the drain reports (`JoltScene.cs` 3288 and 3300 at Pin10). The
             // last step's readout is taken after this returns, so capturing it
-            // here too would write one character twice under two numbers.
+            // here too would write one character twice under two numbers. A step
+            // that failed takes the break above and captures nothing, as the
+            // `?` this replaced did.
             if self.step_record && index + 1 < steps {
                 self.capture_step_record(index);
             }
         }
-        Ok(())
+        // Q934 (P4.G8.2b, FIX 3): the one sample of the heartbeat, after the
+        // last step and not after each one, over the whole heartbeat and not the
+        // last step's slice. `ReportStep` is called once per heartbeat
+        // (`JoltScene.cs` 3300, Pin10) from the buffer the last step filled
+        // (3288), and a heartbeat that ran no step returns before either
+        // (3262-3263) and leaves the prior report standing.
+        //
+        // Under [`system_lock`] for the reason [`Self::update`] holds it: the
+        // pass reads two Jolt entry points per dynamic body, and every Jolt call
+        // in this repository runs under that lock so no two systems share
+        // joltc's global allocator. The lock is free here — `update` dropped its
+        // guard on returning, and this is the physics thread between jobs, so no
+        // scene write can land between the last step and this pass.
+        if steps > 0 {
+            let _guard = system_lock();
+            self.drain_accelerations(heartbeat);
+        }
+        result
     }
 
     /// `DrainDirtyLinksets` (`JoltScene.cs` 2768–2783): rebuild each root a
@@ -3865,19 +3914,17 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.drain_activations();
         }
-        // Q465b: the drain's `_acceleration` write, after the solve and after
-        // the activation drain, as the pin's order puts it: `StepLocked` solves
-        // (`JoltPhysicsBackend.cs` 5180-5182, Pin10), folds the activation
-        // deltas (5191-5216) and fills the state buffer (5221 onward) before it
-        // returns, and only then does `JoltScene.ReportStep`'s loop (3192-3201,
-        // Pin10) hand each entry to `ApplyStepState` (3199).
-        //
-        // The argument is this call's `delta_time` and not the `step_seconds`
-        // slice computed above it: `Update2` covers the whole `delta_time` in
-        // `collision_steps` sub-steps, so the velocity the drain reads has moved
-        // by all of it. [`Self::drain_accelerations`] carries the pin's two
-        // paths and the arithmetic.
-        self.drain_accelerations(delta_time);
+        // Q465b put the drain's `_acceleration` write here, after the solve and
+        // after the activation drain, which is the pin's order within one step:
+        // `StepLocked` solves (`JoltPhysicsBackend.cs` 5180-5182, Pin10), folds
+        // the activation deltas (5191-5216) and fills the state buffer (5221
+        // onward) before it returns, and only then does `JoltScene.ReportStep`'s
+        // loop (3192-3201, Pin10) hand each entry to `ApplyStepState` (3199).
+        // Q934 (P4.G8.2b, FIX 3) moved it out to [`Self::advance`], which calls
+        // it once per heartbeat: the pin fills the state buffer on the **last**
+        // step of a heartbeat (3288) and reports once (3300), so a per-step write
+        // here threw away the first `n - 1` steps' change of velocity and divided
+        // what was left by one step instead of by the heartbeat.
         self.note(format!(
             "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
             delta_time.to_bits()
@@ -3889,39 +3936,47 @@ impl RegionScene {
         }
     }
 
-    /// Q465b: the per-step half of `ApplyStepState` this scene does not
-    /// otherwise keep — the `_acceleration` write at `JoltPrim.cs` 727, Pin10,
-    /// worked out by `StepAcceleration` (1222-1234, Pin10) from the velocity the
-    /// body held at the last drain and the one it holds now. `Run`'s own order
-    /// puts it after the solve and after the activation drain: `StepLocked`
-    /// solves, folds the deltas and fills the state buffer
+    /// Q465b: the half of `ApplyStepState` this scene does not otherwise keep —
+    /// the `_acceleration` write at `JoltPrim.cs` 727, Pin10, worked out by
+    /// `StepAcceleration` (1222-1234, Pin10) from the velocity the body held at
+    /// the last drain and the one it holds now. `Run`'s own order puts it after
+    /// the solve and after the activation drain: `StepLocked` solves, folds the
+    /// deltas and fills the state buffer
     /// (`JoltPhysicsBackend.cs` 5180-5182, 5191-5216 and 5221 onward, Pin10),
     /// and `JoltScene.ReportStep`'s loop over what came back is what calls the
-    /// pin's drain (3192-3201, Pin10). [`Self::update`] is where this one runs.
+    /// pin's drain (3192-3201, Pin10). [`Self::advance`] is where this one runs,
+    /// once per heartbeat and not once per step (Q934, P4.G8.2b FIX 3).
     ///
-    /// The denominator is the time this pass's solve covers — [`Self::update`]'s
-    /// `delta_time` — and not the solver slice it divides that into. `Update2`
-    /// runs `collision_steps` sub-steps of `delta_time / collision_steps` inside
-    /// one call, so the velocity read here has moved by the whole `delta_time`,
-    /// and dividing by a slice overstates the answer by `collision_steps`:
-    /// twice the acceleration in a region at the shipped 45 Hz step rate, which
-    /// runs two (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin
-    /// hands the two to the solver as separate arguments —
-    /// `_system.Update(deltaTime, collisionSteps, pool.System)`
-    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the whole of the
-    /// rule: the time and its divisor are two figures, not one.
+    /// The denominator is the **heartbeat** — [`Self::advance`]'s `heartbeat`,
+    /// the `timeStep` `Simulate` was called with — and neither the solver slice
+    /// nor the span of the steps. `Update2` runs `collision_steps` sub-steps of
+    /// `delta_time / collision_steps` inside one call, so the velocity read here
+    /// has moved by the whole `delta_time`, and dividing by a slice overstates
+    /// the answer by `collision_steps`: twice the acceleration in a region at the
+    /// shipped 45 Hz step rate, which runs two (`jolt_config.rs` 209 through
+    /// [`collision_steps_at`]). The pin hands the two to the solver as separate
+    /// arguments — `_system.Update(deltaTime, collisionSteps, pool.System)`
+    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the rule for the
+    /// inner figure: the time and its divisor are two figures, not one.
     ///
-    /// The pin's two paths agree on it even though they differ in how often they
-    /// drain. `StepOnce` hands `backend.Step` and `ReportStep` the same
-    /// `timeStep` (`JoltScene.cs` 3030 and 3034, Pin10, inside 3023-3034), so
-    /// there the divisor is exactly what its velocity spans. `SimulateSubsteps`
-    /// takes `n` steps of `dt` (3258-3259 and the loop at 3281-3291) and then
-    /// drains once, handing `ReportStep` the whole `timeStep` at 3300 while
-    /// naming `DrainCoversSeconds = n * dt` one line above at 3299: on that path
-    /// the divisor is the heartbeat and the steps cover slightly less, the
-    /// accumulator's remainder carrying into the next. Ferroan drains once per
-    /// `update` rather than once per heartbeat, so it has no remainder to allow
-    /// for and the figure that spans it is `delta_time`.
+    /// The outer figure is the heartbeat, and the pin's two paths agree on it
+    /// even though they differ in how often they drain. `StepOnce` hands
+    /// `backend.Step` and `ReportStep` the same `timeStep` (`JoltScene.cs` 3030
+    /// and 3034, Pin10, inside 3023-3034), so there the divisor is exactly what
+    /// its velocity spans. `SimulateSubsteps` takes `n` steps of `dt`
+    /// (3258-3259 and the loop at 3281-3291), fills the state buffer on the last
+    /// one alone (3288) and then drains once, handing `ReportStep` the whole
+    /// `timeStep` at 3300 while naming `DrainCoversSeconds = n * dt` one line
+    /// above at 3299: the divisor is the heartbeat and the steps cover slightly
+    /// less, the accumulator's remainder carrying into the next. So the velocity
+    /// this pass compares against is the one the **previous heartbeat's** report
+    /// left — [`DrainedMotion::prev_linear`] — and the change it divides spans
+    /// every step of the heartbeat, including one whose force or contact moved
+    /// the body while the steps after it were already at rest. Q465b drained per
+    /// `update` and so had no remainder to allow for; that per-step sample was
+    /// the defect Q934's third finding names. `acceleration_worker.rs`'s
+    /// `a_force_applied_in_the_first_step_is_reported_over_the_whole_heartbeat`
+    /// measures it on a real body and `docs/found/Q934.md` carries the figures.
     ///
     /// The pin reads its bodies off the step result's buffer, one entry per body
     /// Jolt reported, and maps each to its prim through `bs.UserData`. This
@@ -3932,19 +3987,23 @@ impl RegionScene {
     /// `ApplyStepState`'s own guards return on (682-683 and 706-707, Pin10).
     /// What the walk costs
     /// over the pin's buffer is every dynamic part in the region rather than
-    /// every part Jolt reported this step, so a region whose dynamic parts are
-    /// mostly asleep pays two reads per body per step where the pin pays none.
+    /// every part Jolt reported, so a region whose dynamic parts are mostly
+    /// asleep pays two reads per body per heartbeat where the pin pays one set
+    /// per step.
     ///
     /// Walking the whole map rather than [`Self::active_rigid_ids`] is what
     /// lets sleep be told from stillness. The pin's zeroing case is
     /// `BodyStateFlags.JustDeactivated` (727, Pin10): a body that deactivated
-    /// **during** this step is in the buffer and answers `Vector3.Zero`, while
-    /// one that was already asleep is not in it at all and keeps the
-    /// `_acceleration` it already holds. A post-step active list has dropped the
-    /// first before this pass can see it, so [`DrainedMotion::active`] keeps the
-    /// fact: drained while active, zeroed on the step that goes inactive, and
-    /// left alone afterwards — which is the pin's two cases in one flag.
-    fn drain_accelerations(&mut self, delta_time: f32) {
+    /// **during** the step whose state the buffer holds is in it and answers
+    /// `Vector3.Zero`, while one that was already asleep is not in it at all and
+    /// keeps the `_acceleration` it already holds. A post-step active list has
+    /// dropped the first before this pass can see it, so
+    /// [`DrainedMotion::active`] keeps the fact: drained while active, zeroed on
+    /// the heartbeat that goes inactive, and left alone afterwards — which is the
+    /// pin's two cases in one flag. One sample per heartbeat makes it wider
+    /// than the pin's, whose buffer is filled on the last step alone (3288):
+    /// the pin names a sleeper of that step and leaves an earlier one alone.
+    fn drain_accelerations(&mut self, heartbeat: f32) {
         for held in self.prims.values_mut() {
             if held.weld.is_none() {
                 continue;
@@ -3958,9 +4017,10 @@ impl RegionScene {
             // Lifetime: the velocity is a stack local Jolt fills before the
             // call returns and is copied out of it; neither call retains the
             // pointer or outlives the call.
-            // Threading: `update` holds `system_lock` across this pass, so no
-            // create, destroy, weld or second update runs alongside, and the
-            // job workers inside `Update2` have finished.
+            // Threading: [`Self::advance`] holds `system_lock` across this pass,
+            // so no create, destroy, weld or second update runs alongside, the
+            // job workers inside `Update2` have finished, and no other thread is
+            // inside joltc's system map.
             // Bounds: `held.id` is one this system issued and still holds a
             // body for — an entry whose body was destroyed leaves `prims` at
             // the same site — and the two out values are finite solver state.
@@ -3974,10 +4034,11 @@ impl RegionScene {
             };
             let went_to_sleep = held.drain.active && !active;
             held.drain.acceleration =
-                step_acceleration(held.drain.prev_linear, velocity, delta_time, went_to_sleep);
+                step_acceleration(held.drain.prev_linear, velocity, heartbeat, went_to_sleep);
             // `_velocity = newVel` (728, Pin10) runs after the acceleration on
             // every body the buffer holds, asleep or not, so the previous
-            // velocity is written back whether or not this step drained one.
+            // velocity is written back whether or not this heartbeat drained
+            // one, and it is the `oldVel` of the next heartbeat's report.
             held.drain.prev_linear = velocity;
             held.drain.active = active;
         }
@@ -8555,9 +8616,23 @@ impl RegionScene {
                 motion: RetainedMotion::default(),
                 // Q465b: a welded child had no actor of its own and was never
                 // drained (`JoltPrim.cs` 2010-2011 over `SyncFromLink`
-                // 1521-1537), so the part this makes dynamic starts where its
-                // retained motion does — at the zero the new body is born with.
-                drain: DrainedMotion::default(),
+                // 1521-1537). Q934 (P4.G8.2b, FIX 5): the part this makes
+                // dynamic is born carrying `linear`, the velocity the delink
+                // computed for it above, and the pin seeds its `_velocity` with
+                // that same figure **before** it recreates the independent body
+                // (`JoltPrim.cs` 2226 over 2235, Pin10) — so the first report's
+                // `oldVel` is the motion it inherited and not the zero a fresh
+                // history starts at. A zero history counted the inheritance as a
+                // change of velocity: a child detached from a root falling at
+                // -5.201841 m/s reached -5.417383 m/s one 1/45 s step later and
+                // reported -243.7822 m/s², where the pin's arithmetic on those
+                // two measured velocities gives -9.6994. The retained motion
+                // above stays at the zero this comment used to describe, because
+                // a dynamic part's answer is its body's and never the cache.
+                drain: DrainedMotion {
+                    prev_linear: linear,
+                    ..DrainedMotion::default()
+                },
                 link_root: local,
                 prim,
                 cook,
@@ -8847,6 +8922,19 @@ impl RegionScene {
         // reaches the body when the part turns physical again, exactly as
         // the angular setter's does.
         held.motion.velocity = linear;
+        // Q934 (P4.G8.2b, FIX 4): the drain compares against the same field the
+        // pin's setter writes. `JoltPrim.Velocity`'s setter takes `_velocity = v`
+        // (`JoltPrim.cs` 1806, Pin10) ahead of the push to the body at 1807, and
+        // `ApplyStepState` reads that field back as `StepAcceleration`'s `oldVel`
+        // at 727 — so a speed a script writes is the baseline the next report
+        // subtracts from, and not a change of velocity the report counts. Left at
+        // the pre-write velocity it turned the write itself into an acceleration:
+        // one 1/45 s step after an X write of 10 m/s reached 9.995557 m/s and
+        // reported +449.8001 m/s², where the pin's arithmetic on that same
+        // measured velocity gives -0.1999. The welded-child branch above has no
+        // entry of its own and so no drain; the pin's part cache is what that
+        // branch writes, and `m_velocity` is not `oldVel` for a child either.
+        held.drain.prev_linear = linear;
         let id = held.id;
         let _guard = system_lock();
         // SAFETY:
@@ -25059,7 +25147,7 @@ mod tests {
             );
             assert_eq!(placed, 2);
             scene.drain_dirty_links();
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             // An id the scene does not hold.
             assert_eq!(
                 scene.add_force(5399, [1.0, 0.0, 0.0], false),
@@ -25217,7 +25305,7 @@ mod tests {
             // 1/11 s, is 20 N·s on 20 kg, about 1 m/s east, and the 25 N m
             // torque turns the compound at about a tenth of a radian per
             // second.
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5311).expect("root state");
             assert!(
                 root.velocity[0] > 0.5,
@@ -25238,7 +25326,7 @@ mod tests {
                 scene.add_angular_force(5312, [0.0, 25.0, 0.0], true),
                 Ok(())
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5311).expect("root state");
             assert!(
                 root.velocity[0] > 1.0,
@@ -25310,7 +25398,7 @@ mod tests {
                 scene.add_angular_force(5411, [0.0, 25.0, 0.0], true),
                 Ok(())
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let held = scene.prim_body_state(5401).expect("held state");
             let live = scene.prim_body_state(5411).expect("live state");
             // Both moved, so neither action was dropped on the way.
@@ -25377,7 +25465,7 @@ mod tests {
             scene.note_rebuild_pending(5421);
             scene.rebuild(5421, &[5422]);
             scene.release_held_forces(5421, 1);
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5421).expect("state");
             assert!(
                 root.velocity[0].abs() < 1e-4,
@@ -25387,7 +25475,7 @@ mod tests {
             // The mark's own rebuild spends the pair, and the two held actions
             // then move the root east and turn it.
             scene.release_held_forces(5421, 2);
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5421).expect("state");
             assert!(
                 root.velocity[0] > 0.5,
@@ -25440,7 +25528,7 @@ mod tests {
             scene.drain_dirty_links();
             // Pair B's force, after its own hold is spent.
             assert_eq!(scene.add_force(5451, [20.0, 0.0, 0.0], false), Ok(()));
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let held = scene.prim_body_state(5441).expect("held state");
             let live = scene.prim_body_state(5451).expect("live state");
             assert!(
@@ -25519,7 +25607,7 @@ mod tests {
             // The drain rebuilds both roots: A's has nothing held for it, B's
             // spends the pair its mark waited for.
             scene.drain_dirty_links();
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let replaced = scene.prim_body_state(5471).expect("A's new body");
             let held = scene.prim_body_state(5472).expect("B's body");
             assert!(
@@ -25588,7 +25676,7 @@ mod tests {
                 scene.prim_body_state(5471).is_none(),
                 "a root removed inside the window still has a body"
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let stayed = scene.prim_body_state(5472).expect("the root that stayed");
             assert!(
                 stayed.velocity[0] > 0.5,
@@ -26619,7 +26707,7 @@ mod tests {
                     scene.set_water_height(water)?;
                     // The warm-up step the harness runs before Setup, ahead of
                     // the box's first step.
-                    scene.advance(1, heartbeat, collision_steps)?;
+                    scene.advance(1, heartbeat, heartbeat, collision_steps)?;
                     let prim = script_force_box(recording, block, local);
                     assert_eq!(
                         scene.sync_prims(&[], std::slice::from_ref(&prim)),
@@ -26644,7 +26732,7 @@ mod tests {
                         for step in plan.iter().filter(|step| step.beat == beat) {
                             apply_script_cmd(scene, local, &step.cmd);
                         }
-                        scene.advance(1, heartbeat, collision_steps)?;
+                        scene.advance(1, heartbeat, heartbeat, collision_steps)?;
                         let states = scene.read_prims()?;
                         assert_eq!(states.len(), 1, "{name} beat {beat}: one placed prim");
                         let (state, active) = (states[0].1, states[0].2);
@@ -27039,7 +27127,12 @@ mod tests {
             assert!(!held.script.torque_local);
             assert_eq!(held.script.torque_in_body, [0.0; 3]);
             assert_eq!(scene.script_forced, vec![5150]);
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             assert!(
                 scene.prims[&5150].script.attachment.is_some(),
                 "the forwarded vectors did not attach the provider on the root"
@@ -27197,7 +27290,12 @@ mod tests {
             assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
             // A local script force; the walk attaches the provider on the step.
             assert!(scene.set_script_force(5150, [25.0, 0.0, 0.0], true));
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             assert!(
                 scene.prims[&5150].script.attachment.is_some(),
                 "the walk did not attach the script-force provider"
@@ -27217,7 +27315,12 @@ mod tests {
             );
             // The next walk re-arms the attachment on the rebuilt body, the
             // recreation path the recording's recreate case runs.
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             assert!(
                 scene.prims[&5150].script.attachment.is_some(),
                 "the walk did not re-arm the attachment after the rebuild"
@@ -27248,7 +27351,7 @@ mod tests {
             scene.set_height_map(&level_map(25.0))?;
             let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
             // The warm-up step the harness runs before Setup.
-            scene.advance(1, heartbeat, 6)?;
+            scene.advance(1, heartbeat, heartbeat, 6)?;
             let prim = ScenePrim {
                 local: 5152,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -27277,7 +27380,7 @@ mod tests {
             // box sleeps at heartbeat 42, so the bound is generous.
             let mut slept = None;
             for beat in 0..120 {
-                scene.advance(1, heartbeat, 6)?;
+                scene.advance(1, heartbeat, heartbeat, 6)?;
                 let states = scene.read_prims()?;
                 assert_eq!(states.len(), 1, "the placed box left the scene");
                 if !states[0].2 {
@@ -27290,7 +27393,7 @@ mod tests {
             // provider, arms it and wakes the body (1736-1737).
             let before = listener_fires(scene);
             assert!(scene.set_script_force(5152, [25.0, 0.0, 0.0], true));
-            scene.advance(1, heartbeat, 6)?;
+            scene.advance(1, heartbeat, heartbeat, 6)?;
             let states = scene.read_prims()?;
             assert_eq!(states.len(), 1, "the placed box left the scene");
             let (state, active) = (states[0].1, states[0].2);
@@ -27392,7 +27495,12 @@ mod tests {
             // drives one heartbeat — the walk arms and applies, then the
             // backend step integrates the force, as `JoltScene.Simulate` does.
             assert!(scene.set_script_force(5150, [1.0e6, 0.0, 0.0], true));
-            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            scene.advance(
+                1,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                (1.0 / HEARTBEAT_HZ) as f32,
+                6,
+            )?;
             let prims = scene.read_prims()?;
             let (_, state, _) = prims
                 .iter()
@@ -27691,7 +27799,7 @@ mod tests {
                     _ => [0.0, 0.0, 100.0],
                 };
                 scene.add_angular_force(local, torque, true)?;
-                scene.advance(1, 1.0 / 11.0, 6)?;
+                scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
                 let state = scene.prim_state(local).expect("state");
                 assert!(
                     crate::vehicle_math::len(state.angular) < 0.001,
@@ -27706,7 +27814,7 @@ mod tests {
                     "the unlock left a record byte"
                 );
                 scene.add_angular_force(local, torque, true)?;
-                scene.advance(1, 1.0 / 11.0, 6)?;
+                scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
                 let state = scene.prim_state(local).expect("state");
                 let axis = match bit {
                     0x02 => 0,
@@ -27757,7 +27865,7 @@ mod tests {
             );
             // The body turns again: the unlock restored the free tensor.
             scene.add_angular_force(5511, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5511).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) > 0.5,
@@ -27877,7 +27985,7 @@ mod tests {
                 scene.set_prim_density(5531, 500.0),
                 PrimSet::Applied
             ));
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             assert_eq!(
                 scene.prims[&5531].axis_locks, 0x02,
                 "the rebuild dropped the stored byte"
@@ -27888,7 +27996,7 @@ mod tests {
             );
             // The new body still holds the locked axis.
             scene.add_angular_force(5531, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5531).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -27948,7 +28056,7 @@ mod tests {
                 "the toggle back did not re-apply the stored byte"
             );
             scene.add_angular_force(5541, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5541).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -27991,7 +28099,7 @@ mod tests {
                 "the re-cook's mass write dropped the record"
             );
             scene.add_angular_force(5551, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5551).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28038,7 +28146,7 @@ mod tests {
                 rescaled.mass
             );
             scene.add_angular_force(5561, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5561).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28066,7 +28174,7 @@ mod tests {
                 1
             );
             scene.add_angular_force(5571, [0.0, 100.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let turning = scene.prim_state(5571).expect("state");
             assert!(
                 turning.angular[1].abs() > 0.5,
@@ -28081,7 +28189,7 @@ mod tests {
                 "the lock did not stop the turning: {:?}",
                 stopped.angular
             );
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let later = scene.prim_state(5571).expect("state");
             assert!(
                 crate::vehicle_math::len(later.angular) < 0.001,
@@ -28187,7 +28295,7 @@ mod tests {
             for local in [5581u32, 5582, 5583] {
                 scene.add_angular_force(local, [0.0, 0.0, 100.0], true)?;
             }
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let still = scene.prim_state(5583).expect("state");
             assert!(
                 crate::vehicle_math::len(still.angular) < 0.001,
@@ -28273,7 +28381,7 @@ mod tests {
                 "the first body did not take the stored byte"
             );
             scene.add_angular_force(5591, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5591).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28307,7 +28415,7 @@ mod tests {
             );
             // The locked axis holds on the new body; the other two are free.
             scene.add_angular_force(5601, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5601).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28315,7 +28423,7 @@ mod tests {
                 state.angular
             );
             scene.add_angular_force(5601, [0.0, 100.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5601).expect("state");
             assert!(
                 state.angular[1].abs() > 0.5,
@@ -28351,7 +28459,7 @@ mod tests {
                 "the placed body did not take the stored byte"
             );
             scene.add_angular_force(5611, [100.0, 0.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5611).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -28435,7 +28543,7 @@ mod tests {
             // them with a spin of its own.
             scene.drain_dirty_links();
             scene.add_angular_force(5622, [0.0, 100.0, 0.0], true)?;
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5622).expect("state");
             assert!(
                 crate::vehicle_math::len(state.angular) < 0.001,
@@ -33280,7 +33388,7 @@ mod tests {
                     ));
                 }
                 scene
-                    .advance(1, heartbeat, collision_steps as i32)
+                    .advance(1, heartbeat, heartbeat, collision_steps as i32)
                     .expect("the step");
             }
             Ok((setup, snaps))
@@ -33566,7 +33674,7 @@ mod tests {
             assert_eq!(scene.set_prim_density(9101, 2000.0), PrimSet::Applied);
             let marks = (scene.dirty_roots.len(), scene.dirty_seen.len());
             // The drain at the top of the next simulate rebuilds the root.
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.advance(1, 1.0 / 11.0, 1.0 / 11.0, 6)?;
             let rebuilds = scene
                 .calls
                 .iter()
@@ -70235,7 +70343,7 @@ mod tests {
             scene.set_height_map(&level_map(25.0))?;
             let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
             // The warm-up step the harness runs before Setup.
-            scene.advance(1, heartbeat, 6)?;
+            scene.advance(1, heartbeat, heartbeat, 6)?;
             let prim = ScenePrim {
                 local: 9203,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -70265,7 +70373,7 @@ mod tests {
             // generous.
             let mut slept = None;
             for beat in 0..120 {
-                scene.advance(1, heartbeat, 6)?;
+                scene.advance(1, heartbeat, heartbeat, 6)?;
                 let states = scene.read_prims()?;
                 assert_eq!(states.len(), 1, "the placed box left the scene");
                 if !states[0].2 {
@@ -70698,7 +70806,9 @@ mod tests {
             scene.set_height_map(&level_map(25.0)).expect("terrain");
             let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
             // The warm-up step the harness runs before Setup.
-            scene.advance(1, heartbeat, 6).expect("the warm-up");
+            scene
+                .advance(1, heartbeat, heartbeat, 6)
+                .expect("the warm-up");
             assert_eq!(
                 scene.sync_prims(
                     &[],
@@ -70725,7 +70835,7 @@ mod tests {
             // The drain wakes the body the delink made, asleep as a created
             // body is, and the part falls its half metre onto the terrain.
             for _ in 0..150 {
-                scene.advance(1, heartbeat, 6).expect("step");
+                scene.advance(1, heartbeat, heartbeat, 6).expect("step");
             }
             let had = scene.body_had_contact(body);
             Ok((carried, had))
@@ -70802,7 +70912,9 @@ mod tests {
                 scene.set_height_map(&level_map(25.0)).expect("terrain");
                 let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
                 // The warm-up step the harness runs before Setup.
-                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                scene
+                    .advance(1, heartbeat, heartbeat, 6)
+                    .expect("the warm-up");
                 assert_eq!(
                     scene.sync_prims(
                         &[],
@@ -70836,7 +70948,7 @@ mod tests {
                 // frames carry the time the worker's own clock would.
                 let mut time = 0.0f64;
                 for _ in 0..120 {
-                    scene.advance(1, heartbeat, 6).expect("step");
+                    scene.advance(1, heartbeat, heartbeat, 6).expect("step");
                     let contacts = crate::thread::contact_reports(scene);
                     persists += contacts
                         .iter()
@@ -71076,7 +71188,9 @@ mod tests {
             run_scene(|scene| {
                 scene.set_height_map(&level_map(25.0)).expect("terrain");
                 let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
-                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                scene
+                    .advance(1, heartbeat, heartbeat, 6)
+                    .expect("the warm-up");
                 let mut place = Vec::with_capacity(PARTS);
                 for index in 0..PARTS {
                     let column = u16::try_from(index % 20).expect("a column fits");
@@ -71102,7 +71216,7 @@ mod tests {
                 let mut actors = 0usize;
                 for _ in 0..BEATS {
                     let started = std::time::Instant::now();
-                    scene.advance(1, heartbeat, 6).expect("step");
+                    scene.advance(1, heartbeat, heartbeat, 6).expect("step");
                     step += started.elapsed();
                     let started = std::time::Instant::now();
                     let contacts = crate::thread::contact_reports(scene);
