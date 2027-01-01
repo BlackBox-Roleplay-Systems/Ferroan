@@ -145,6 +145,20 @@ pub enum AvatarPacket {
     /// unencoded, so the circuit writes it reliable and not zero-coded
     /// (`LLClientView.cs` 2339–2371).
     PayPriceReply(PayPriceReply),
+    /// `SendAvatarProperties` (Q921): the (171) a viewer that asked about a
+    /// resident gets, built by the region for that viewer's own agent id and
+    /// riding the frame's feed. `LLClientView.SendAvatarProperties`
+    /// (3380-3397) writes it with `SendPacketData` on the `Task` category, so
+    /// it is reliable; the packet class is zero-coded, which `encode_payload`
+    /// gives from the template. A second viewer waiting on the same avatar gets
+    /// the same packet through the same door
+    /// (`UserProfileModule.ProcessRequest` 200-215).
+    AvatarPropertiesReply(Box<ferroan_protocol::msgs::AvatarPropertiesReply>),
+    /// `SendAvatarInterestsReply` (Q921): the (172) that follows the (171) in
+    /// the pin's order, `UserProfileModule.cs` 186-189 and 205-207. The same
+    /// category, the same coding and the same ready-built packet as the one
+    /// above; the circuit writes the pair in this order and never one alone.
+    AvatarInterestsReply(Box<ferroan_protocol::msgs::AvatarInterestsReply>),
     /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
     /// region-settings state for this client. C# writes it with `OutPacket` on
     /// the `Task` category (`LLClientView.cs` 6676), so it is reliable and, as

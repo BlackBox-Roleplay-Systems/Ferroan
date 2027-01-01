@@ -144,6 +144,8 @@ pub const KNOCKED: &[&str] = &[
     "build-object",
     "link-objects",
     "copy-object",
+    "take-object",
+    "rez-object",
 ];
 
 /// The first hour, in the order the brief lists it. Steps 1 to 38 are the
@@ -963,7 +965,7 @@ mod tests {
     const CLOSES: &str = "Q922 part 2";
 
     /// The item a generated untried line names.
-    const TEACHES: &str = "Q935";
+    const TEACHES: &str = "Q967";
 
     /// One complete comparison: the two recordings, and the two lists that go
     /// with them.
@@ -1422,11 +1424,11 @@ mod tests {
         assert_eq!(gaps[0].closes, "Q922");
         assert_eq!(gaps[0].why, "the door does not exist yet");
 
-        let untried = parse_untried("# a comment\n\nfly\tQ935\tthe walk has no fly step\n")
+        let untried = parse_untried("# a comment\n\nfly\tQ967\tthe walk has no fly step\n")
             .expect("the untried file reads");
         assert_eq!(untried.len(), 1);
         assert_eq!(untried[0].step, "fly");
-        assert_eq!(untried[0].teaches, "Q935");
+        assert_eq!(untried[0].teaches, "Q967");
         assert_eq!(untried[0].why, "the walk has no fly step");
     }
 
@@ -1439,8 +1441,8 @@ mod tests {
         assert!(parse_gaps("walk\tQ922\n").is_err());
         assert!(parse_gaps("\tQ922\twhy\n").is_err());
         assert!(parse_untried("fly\n").is_err());
-        assert!(parse_untried("fly\tQ935\n").is_err());
-        assert!(parse_untried("\tQ935\twhy\n").is_err());
+        assert!(parse_untried("fly\tQ967\n").is_err());
+        assert!(parse_untried("\tQ967\twhy\n").is_err());
 
         let error = parse_gaps("walk\n").expect_err("a short line is refused");
         assert!(error.contains("an item that closes it"), "{error}");
@@ -1457,7 +1459,7 @@ mod tests {
     #[test]
     fn a_step_listed_twice_is_an_error() {
         assert!(parse_gaps("walk\tQ922\tone\nwalk\tQ923\ttwo\n").is_err());
-        assert!(parse_untried("fly\tQ935\tone\nfly\tQ936\ttwo\n").is_err());
+        assert!(parse_untried("fly\tQ967\tone\nfly\tQ936\ttwo\n").is_err());
     }
 
     /// Each list has its own byte bound and its own id, and the refusal names the
@@ -1539,7 +1541,7 @@ mod tests {
         let mut rows = String::from("# side: csharp\n");
         for step in STEPS {
             gaps.push_str(&format!("{}\tQ922\tthe door does not exist yet\n", step.id));
-            untried.push_str(&format!("{}\tQ935\tthe walk does not do it yet\n", step.id));
+            untried.push_str(&format!("{}\tQ967\tthe walk does not do it yet\n", step.id));
             rows.push_str(&format!("{} PASS the region answered\n", step.id));
         }
         assert!(
@@ -1639,7 +1641,7 @@ mod tests {
         let untried = dir.join("untried.txt");
         let mut list = String::from("# a list past its own cap\n");
         while list.len() <= UNTRIED_BYTES * 4 {
-            list.push_str("fly\tQ935\tthe walk does not do it yet\n");
+            list.push_str("fly\tQ967\tthe walk does not do it yet\n");
         }
         std::fs::write(&untried, &list).expect("the list");
         let error = read_untried_file(&untried).expect_err("it is past the cap");
@@ -1679,10 +1681,10 @@ mod tests {
         assert_eq!(list[0].closes, "Q922");
 
         let untried = dir.join("untried.txt");
-        std::fs::write(&untried, "fly\tQ935\tthe walk does not do it yet\n").expect("the list");
+        std::fs::write(&untried, "fly\tQ967\tthe walk does not do it yet\n").expect("the list");
         let list = read_untried_file(&untried).expect("it reads");
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].teaches, "Q935");
+        assert_eq!(list[0].teaches, "Q967");
 
         // An absent file is an error and not an empty list: a run that reads no
         // gaps has every step unlisted and missing, which is not the same as a

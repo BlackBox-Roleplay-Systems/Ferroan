@@ -482,6 +482,16 @@ pub enum RanEvent {
     /// arguments and no detect records but the bot's
     /// (`SensorRepeat.cs` 207-208 and 238-239, `NoSensorDetect` 253-256).
     NoSensor,
+    /// A posted `experience_permissions_denied` event ran to completion
+    /// (Q721): a script of the one item whose grant ended took the granter's
+    /// key and the reason the region posted to it once an Experience grant may
+    /// no longer stand (`ExperienceModule.cs` 710-716 at Pin10
+    /// `7dbaf74dd6`). A dropped post — the state has no
+    /// `experience_permissions_denied` handler — leaves no ran entry, as the
+    /// pin's trace never runs a dropped event, and the pin posts the event
+    /// whatever the script declares, so the drop is the common case for a
+    /// script that never asked for an Experience.
+    ExperiencePermissionsDenied,
 }
 
 /// The ran-event codes the Rust side names by number, equal to
@@ -539,7 +549,8 @@ impl RanEvent {
             | Self::NotAtRotTarget
             | Self::HttpRequest
             | Self::Sensor
-            | Self::NoSensor => return None,
+            | Self::NoSensor
+            | Self::ExperiencePermissionsDenied => return None,
         })
     }
 
@@ -557,11 +568,12 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these thirty-four: the
+    /// (the drive's own completion list only carries these thirty-five: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
     /// `run_time_permissions`, the four target events Q466 adds, Q478's
-    /// `attach`, Q844a's `http_request` and the two sensor events Q845 adds).
+    /// `attach`, Q844a's `http_request`, the two sensor events Q845 adds and
+    /// Q721's `experience_permissions_denied`).
     /// The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -599,6 +611,7 @@ impl RanEvent {
             32 => Some(Self::HttpRequest),
             33 => Some(Self::Sensor),
             34 => Some(Self::NoSensor),
+            35 => Some(Self::ExperiencePermissionsDenied),
             _ => None,
         }
     }
@@ -654,6 +667,7 @@ impl fmt::Display for RanEvent {
             Self::HttpRequest => "HTTP_REQUEST",
             Self::Sensor => "SENSOR",
             Self::NoSensor => "NO_SENSOR",
+            Self::ExperiencePermissionsDenied => "EXPERIENCE_PERMISSIONS_DENIED",
         })
     }
 }
@@ -1651,6 +1665,26 @@ pub(crate) fn session_handles_sensor(
     event: crate::events::SensorEvent,
 ) -> bool {
     session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
+}
+
+/// The engine's event index of `experience_permissions_denied` (Q721):
+/// `LSLEvent::ExperiencePermissionsDenied`, the 38th `X(...)` row of
+/// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1 at SLua
+/// `a02d459a`. The head carries no index for this kind — it names one event —
+/// but the handler mask is indexed by the engine's own number, so the
+/// admission question below reads it.
+const EXPERIENCE_PERMISSIONS_DENIED_EVENT: u64 = 38;
+
+/// Whether a held session's script declares an `experience_permissions_denied`
+/// handler (Q721): the pin asks the same question twice, once inside
+/// `PostEvent` and once inside the delivery
+/// (`PhloxExecutionScheduler.cs` 1811-1813's `FindEventHandler` null), and
+/// Ferroan asks it at admission for the reason [`session_handles_sensor`]'s
+/// caller states — a walk over a region's prims posts one event per item whose
+/// grant ended, and a region full of scripts that never asked for an
+/// Experience would otherwise spend the queue's 64 slots on drops.
+pub(crate) fn session_handles_experience_denied(session: &RegionSession) -> bool {
+    session_event_handlers(session) & (1 << (EXPERIENCE_PERMISSIONS_DENIED_EVENT - 1)) != 0
 }
 
 /// The script text the pin's asset boundary produces.
@@ -3745,6 +3779,54 @@ fn region_continue_inner(
             head_hr_body_len = 0;
             head_rtp_mask = 0;
         }
+        Some(crate::events::PostRef::ExperiencePermissionsDenied(_)) => {
+            // The experience-permissions-denied head (Q721): the granter's key
+            // and the reason, which ride their own two matches below for the
+            // reason Q478's attach key does, so this arm names the kind and
+            // takes the default for every field the big match carries. Code 19
+            // — `FERROAN_HEAD_EXPERIENCE_DENIED` in `ferroan_executor.h`, one
+            // past the sensor kind's 18, which origin/main's Q845 published on
+            // the merge this round lands on.
+            head_kind = 19;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -3810,6 +3892,27 @@ fn region_continue_inner(
     let head_attach_key: *const u8 = match head {
         Some(crate::events::PostRef::Attach(key)) => key.as_ptr(),
         _ => core::ptr::null(),
+    };
+    // The posted `experience_permissions_denied`'s two arguments (Q721): the
+    // granter's 16 bytes and the reason, borrowed out of the queue's payload
+    // for the call's duration, the way the attach head's key is and for the
+    // same reason — the engine interns them as a key and reads them whole
+    // while it sets up the handler's argument, and the reason is the one
+    // integer beside it. Every other kind passes null and zero, and the
+    // boundary refuses a null granter for this kind alone
+    // (`FERROAN_HEAD_EXPERIENCE_DENIED` in `ferroan_executor.h`), so the null
+    // below is the kind's own statement and not a default a later kind could
+    // inherit by accident. The two ride their own matches rather than the
+    // head's big one above for the reason Q478's key does: a kind added after
+    // this one reads its own argument here and leaves every arm of the match
+    // above alone.
+    let head_xpd_agent: *const u8 = match head {
+        Some(crate::events::PostRef::ExperiencePermissionsDenied(post)) => post.agent.as_ptr(),
+        _ => core::ptr::null(),
+    };
+    let head_xpd_reason: i32 = match head {
+        Some(crate::events::PostRef::ExperiencePermissionsDenied(post)) => post.reason,
+        _ => 0,
     };
     // The target head's values (Q466): the C struct the boundary reads for a
     // kind-15 head, built from the posted payload, which stays in the session's
@@ -4053,6 +4156,8 @@ fn region_continue_inner(
             head_oz_key,
             head_attach_key,
             head_rtp_mask,
+            head_xpd_agent,
+            head_xpd_reason,
             head_target,
             says.as_mut_ptr(),
             says.len(),
@@ -6707,6 +6812,8 @@ unsafe extern "C" {
         head_oz_key: *const u8,
         head_attach_key: *const u8,
         head_rtp_mask: i32,
+        head_xpd_agent: *const u8,
+        head_xpd_reason: i32,
         head_target: *const FerroanTargetHead,
         says: *mut u8,
         says_cap: usize,

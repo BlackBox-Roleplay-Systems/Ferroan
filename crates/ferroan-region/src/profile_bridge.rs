@@ -76,19 +76,25 @@
 //! [docs/found/Q795.md](../../../docs/found/Q795.md) gives for splitting the
 //! region binary's hot files.
 //!
-//! What is *not* here is the rest of the row, and
-//! [docs/found/Q860.md](../../../docs/found/Q860.md) proposes it rather than
-//! claiming it: `AvatarPropertiesRequest` (169), `ClassifiedInfoRequest` (43),
-//! `UserInfoRequest` (399) and their five replies; the `ClientsWaitingProps`
-//! fan-out; the three write paths; the `m_classifiedCache` and
-//! `m_classifiedInterest` counters the classifieds loop bumps (533-542 and
-//! 585-594); `PickInfoRequest`'s hypergrid illusion branch (1071-1107) with
-//! `cacheForeignImage` (1065-1066); the foreign half of
+//! What is *not* here is the rest of Q860's row, four items of which Q921 has
+//! now carried elsewhere: the (169) `AvatarPropertiesRequest` and the (171),
+//! (172) and (173) it raises (`avatar_properties.rs`); the (43)
+//! `ClassifiedInfoRequest` and the (44) it raises (`classified_info.rs`); the
+//! (399) `UserInfoRequest` (`user_preferences.rs`); the `ClientsWaitingProps`
+//! fan-out (`ProfileCache::add_waiting` and `take_waiting`); and the
+//! `m_classifiedCache` and `m_classifiedInterest` counters the two classifieds
+//! loops bump (533-542 and 585-594), which [`ClassifiedBooks`] holds, these two
+//! loops write and `classified_info.rs` drains at 614-628.
+//!
+//! What remains, and [docs/found/Q860.md](../../../docs/found/Q860.md) proposes
+//! rather than claims: `PickInfoRequest`'s hypergrid illusion branch
+//! (1071-1107) with `cacheForeignImage` (1065-1066); the foreign half of
 //! `GetUserProfileServerURI` (1918-1934) for the **reads** — Q861 ports it for the
 //! four writes and reads the URI off the arriving circuit rather than fetching,
-//! which is why every read here still posts to the configured endpoint;
-//! `GetPick` (1127) and the write at
-//! 1334; and the one alert this row owes the viewer on a failed pick call
+//! and Q921's (43) is the one read that now takes it, resolving its **owner** at
+//! 650 and posting 657 to whatever grid answered, so the four handlers below are
+//! what is left posting to the connector; `GetPick` (1127) and the
+//! write at 1334; and the one alert this row owes the viewer on a failed pick call
 //! (1061).
 //!
 //! Every item is `pub(super)`, which is the visibility a private item of the
@@ -99,7 +105,7 @@
 use super::*;
 use ferroan_client::ScenePickInfo;
 use ferroan_region::global_pos::parse_global_pos;
-use ferroan_region::profiles::{ProfileCache, ProfilesClient, random_json_id};
+use ferroan_region::profiles::{ClassifiedBooks, ProfileCache, ProfilesClient, random_json_id};
 // Only the test below reads it: it binds `MR_OPEN_SIM`'s bytes to the constant
 // the login response already carries, so a change to either without the other
 // fails here and not in a viewer's classifieds list.
@@ -183,9 +189,16 @@ enum Rows {
 ///
 /// The `FindPresence(targetID)` / `p.IsNPC` test (516-521) is **not**
 /// reproduced: the bridge holds no presence handle, so an NPC target is answered
-/// from the service like any other avatar. The `m_classifiedCache` and
-/// `m_classifiedInterest` counters the loop bumps (533-542 and 585-594) are the
-/// classifieds management path's, which is the rest of the row.
+/// from the service like any other avatar.
+///
+/// The two loops do note every classified they answer in the pin's
+/// `m_classifiedCache` and `m_classifiedInterest` (533-542 out of a cached list,
+/// 585-594 out of a service answer), and Q921 is what makes that worth doing:
+/// `ClassifiedInfoRequest` (609-686) drains the pair at 614-628 to find whose
+/// classified a (43) is about, so an id the books never saw is answered about the
+/// asker. See [`locked_books`] for the lock order and
+/// [region.classified-interest](../../../docs/limits/region.classified-interest.md)
+/// for the bound the pin's dictionaries do not have.
 pub(super) fn classifieds_request(
     profiles: ProfilesClient,
     _agent: Uuid,
@@ -203,13 +216,21 @@ pub(super) fn classifieds_request(
         }));
     }
     let cache = profiles.cache();
+    let books = profiles.books();
     // 527-545: a cached list answers as it stands and no call is made. The pin
     // sends `uce.classifiedsLists` here and the copy it just built into
     // `classifieds` is the same object, so the two are one list.
     if let Some(rows) = locked(&cache, |cache| {
-        cache
+        let list = cache
             .get(target, Instant::now())
-            .and_then(|entry| entry.classifieds_lists)
+            .and_then(|entry| entry.classifieds_lists)?;
+        // 533-542, inside the cache's own lock section and in a second one of its
+        // own, per row: every classified the reply is about is noted against the
+        // avatar it was listed for, so a (43) that follows finds its owner.
+        for (classified, _) in &list {
+            locked_books(&books, |books| books.note_listed(*classified, target));
+        }
+        Some(list)
     }) {
         return SceneAnswer::Ready(Ok(SceneReply::Classifieds {
             target,
@@ -222,6 +243,7 @@ pub(super) fn classifieds_request(
             "avatarclassifiedsrequest",
             target,
             "classifieduuid",
+            Some((&books, target)),
         )
         .await
         {
@@ -286,7 +308,8 @@ pub(super) fn picks_request(
         }));
     }
     SceneAnswer::wait(async move {
-        let rows = match list_rows(&profiles, "avatarpicksrequest", target, "pickuuid").await {
+        let rows = match list_rows(&profiles, "avatarpicksrequest", target, "pickuuid", None).await
+        {
             Rows::Read(rows) => {
                 // 946-952, past the same three exits (913-916, 924-928, 931-935):
                 // a failed call caches nothing, as the classifieds handler above
@@ -452,7 +475,22 @@ fn pick_info(record: &UserProfilePick, position: [f64; 3]) -> ScenePickInfo {
 /// `key` are the pin's own strings at 563 and 580 for the classifieds and
 /// 924 and 941 for the picks; `creatorId` is `OSD.FromUUID(targetID)` (559
 /// and 921).
-async fn list_rows(profiles: &ProfilesClient, method: &str, target: Uuid, key: &str) -> Rows {
+///
+/// `books` is `Some((books, owner))` for the classifieds and `None` for the
+/// picks, because 585-594 notes every row in the two books and the picks loop at
+/// 940-950 notes nothing — the picks have no management path, which is what
+/// `picks_request`'s own doc says at 955. The note is taken **per row read**
+/// and not per row kept, so a service that answers the same classified id twice
+/// leaves it in the books twice, as the pin's does, even though [`push_row`]
+/// collapses it to one row; that is the one place the two disagree, and the
+/// disagreement is the pin's.
+async fn list_rows(
+    profiles: &ProfilesClient,
+    method: &str,
+    target: Uuid,
+    key: &str,
+    books: Option<(&Mutex<ClassifiedBooks>, Uuid)>,
+) -> Rows {
     let mut params = Osd::map();
     params.insert("creatorId", Osd::Uuid(target));
     let Ok(envelope) = profiles
@@ -476,12 +514,14 @@ async fn list_rows(profiles: &ProfilesClient, method: &str, target: Uuid, key: &
         if !matches!(item, Osd::Map(_)) {
             return Rows::Abort;
         }
-        push_row(
-            &mut rows,
-            &mut places,
-            row_uuid(item, key),
-            row_name(item, "name"),
-        );
+        let id = row_uuid(item, key);
+        push_row(&mut rows, &mut places, id, row_name(item, "name"));
+        // 585-594, inside the loop and inside the row's own `lock (m_classifiedCache)`:
+        // a new id enters with the avatar it was listed for and a count of zero,
+        // and the count is then incremented whatever happened before.
+        if let Some((books, owner)) = books {
+            locked_books(books, |books| books.note_listed(id, owner));
+        }
     }
     Rows::Read(rows)
 }
@@ -585,6 +625,25 @@ pub(super) fn locked<T>(
     body: impl FnOnce(&mut ProfileCache) -> T,
 ) -> T {
     let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+    body(&mut guard)
+}
+
+/// [`locked`]'s companion over the two classifieds books, for the pin's second
+/// `lock` — `lock (m_classifiedCache)` at 534, 586 and 615 — and on the same
+/// reading: a poisoned lock is the previous holder having panicked, and what it
+/// holds is still a coherent [`ClassifiedBooks`], no invariant of one being
+/// half-applied by a panic between two of its methods.
+///
+/// The two locks are taken in one order only. `ClassifiedsRequest` nests the
+/// books inside the cache exactly as the pin does (523 into 533, and 597's
+/// section holds neither), and the (43) takes the books, **releases** them at
+/// 628 and only then takes the cache at 631, so no thread ever holds the books
+/// and waits for the cache and there is no cycle to deadlock on.
+pub(super) fn locked_books<T>(
+    books: &Mutex<ClassifiedBooks>,
+    body: impl FnOnce(&mut ClassifiedBooks) -> T,
+) -> T {
+    let mut guard = books.lock().unwrap_or_else(|poison| poison.into_inner());
     body(&mut guard)
 }
 
@@ -764,7 +823,15 @@ mod tests {
         let body = format!(r#"{{"result":[{}]}}"#, vec!["{}"; offered].join(","));
         let (addr, _server) = stub(axum::http::StatusCode::OK, body).await;
         let target = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
-        match list_rows(&registered(addr), "avatarpicksrequest", target, "pickuuid").await {
+        match list_rows(
+            &registered(addr),
+            "avatarpicksrequest",
+            target,
+            "pickuuid",
+            None,
+        )
+        .await
+        {
             Rows::Read(rows) => rows,
             _ => panic!(
                 "an array of {offered} empty maps answered the empty list or an \
@@ -1188,7 +1255,7 @@ mod tests {
 
     /// A member the reply does not answer keeps what the request carried, because
     /// [`ProfilesClient::request_members`] applies the reply over a clone of the
-    /// request (`crates/ferroan-region/src/profiles.rs` 686-688) and not over a
+    /// request (`crates/ferroan-region/src/profiles.rs` 1631-1632) and not over a
     /// fresh model. The `applied` array of
     /// [fixtures/profiles/reads.json](../../../fixtures/profiles/reads.json)
     /// measured this over five shapes; its first is the pick half below, a

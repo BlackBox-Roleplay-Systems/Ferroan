@@ -21,10 +21,30 @@ the key the harness wrote, and not taken from the command line: an extractor
 that took it on trust could label a Jolt run's observations as a no-module
 run's, after which the gate would compare a Ferroan run against numbers no C#
 region produced. Two directories that selected the same regime are refused, and
-so is one directory alone. So is one whose ini names no module: the gate reads
-the non-Jolt pair under the BasicPhysics name, so a run naming nothing would be
-filed under `_shipped`, a name no gate reads, and the fixture would lose the
-pair every non-Jolt Ferroan login reads.
+so is one directory alone. So is one whose ini names no module: the gate looks a
+pair up by `Physics::fixture_regime`, which answers Jolt or Basic and never
+`Shipped`, so a run naming nothing would be filed under `_shipped`, a name no
+gate reads, and the pair held there would be read by no run at all.
+`Physics::fixture_suffix` still answers `"_shipped"` for `Shipped` to keep the
+function total over the enum, and since Q924 no path reaches it.
+
+A Ferroan run that named no module is not a region with no physics, and since
+Q924 it does not answer the stand-in's number either. The harness spawns the
+region with `--inidirectory` and no `--inimaster`, so `inimaster` falls back to
+its default `RegionServerDefaults.ini`, the pin's copy of which carries a live,
+uncommented `physics = ubODE` at 313, while the harness's own file is merged
+after that master and names no key for this selection
+(`ConfigurationLoader.LoadConfigSettings`, `ConfigurationLoader.cs` 82 for the
+default and 159-172 for the merge; Ferroan's loader takes the same default and
+merges in the same order). Q924 put `ubODE` among the values whose `AddAvatar`
+builds a real character body, so a shipped run's effective `[Startup] physics`
+is `ubODE` on both servers. Ferroan has no ubODE module to run — D110 runs Jolt
+for the prims whatever the key says, and Q924 carries that to the avatar — so
+the characters it runs are Jolt's, and `Physics::fixture_regime` maps the
+shipped selection onto the Jolt pair: a shipped Ferroan run reads the
+unsuffixed `online` and `online_second` blocks, the C# Jolt observations, and
+holds no named difference and no tolerance on either leg. That selection's label
+reads "the shipped default" and not "no physics module" for the same reason.
 
 `PresenceDetector.DoOnMakeRootAgent` calls `ReportAgent(session, region)`.
 `ActivityDetector.DoOnMakeRootAgent` calls `SetLastPosition(user, region,
@@ -102,7 +122,8 @@ module is a third case and is recorded below.
   height moved reddens on the pin's own side first, and any other number on
   either side reddens. X and Y stay exact,
   every Jolt leg stays exact, no tolerance is added, and the pair belongs to
-  Q196, which deletes the stand-in. A Ferroan run now passes both non-Jolt legs.
+  Q196, which deletes the stand-in. Only a Ferroan run that selected
+  BasicPhysics reaches both non-Jolt legs.
   Its second stores `[128.0, 128.0, 27.100000381469727]`, equal to C#'s, because
   the second login starts at the `GridUser` row the first one's logout left and
   that row is `27.1` on both servers in this selection, measured at each one's
@@ -115,30 +136,26 @@ module is a third case and is recorded below.
   leg its probe wrote last and both legs' `setposition` forms sit in that same
   run's `proxy-robust-private.cap`;
   [docs/found/Q833.md](../../docs/found/Q833.md) carries the pair, the
-  mechanism and the item. A C# run that selected no module at all reads the same
-  first leg
-  and a third second leg,
-  `[128.0, 128.0, 26.0340576171875]` in one run and
-  `[128.0, 128.0, 26.03327178955078]` in another of the same scenario at the
-  same pin, so that leg is not bit-stable; neither Ferroan run reproduces either
-  and no gate compares them, because a Ferroan region's ini carries
-  `physics = Jolt` for the Jolt selection and no key at all for the other two,
-  so a Ferroan run that selected no module and one that selected BasicPhysics
-  are one region reading one ini, and the gate reads that absent key as the
-  shipped selection, which `Physics::fixture_regime` collapses onto the
-  BasicPhysics pair. The extractor refuses that absent key rather than filing it,
-  for the reason above.
+  mechanism and the item. A C# run whose own ini named no module reads the same
+  first leg and a third second leg, `[128.0, 128.0, 26.0340576171875]` in one
+  run and `[128.0, 128.0, 26.03327178955078]` in another of the same scenario at
+  the same pin, so that leg is not bit-stable; no gate compares them, because no
+  Ferroan run reaches them. The shipped selection reads the Jolt pair and the
+  BasicPhysics selection reads the pair this bullet names, and the extractor
+  refuses a run directory whose ini names no module rather than filing it under
+  a name no gate reads.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries the first centre as `26.06`, its f32 spelling.
 - `ferroan-first-basic.json` — the one file in this directory whose `source` is
   not `csharp`, and the other half of the pair named above. It is a Ferroan
   run's own first-login online observation, `[128.0, 128.0, 25.809999465942383]`
   on that leg's Z, carrying the `source` and `revision` keys the probe wrote into
-  it. The run selected BasicPhysics against a Ferroan region at Pin10; a second
-  Ferroan run of the same scenario that selected no module holds a
-  byte-identical copy, which is what a Ferroan region's absent `physics` key
-  means. Its own gate leg went red on that one axis before the pair was held,
-  which is the divergence the entry names and not a fault in the capture.
+  it. The run selected BasicPhysics against a Ferroan region at Pin10, and that
+  selection is the only one that reads it: a shipped Ferroan run holds no named
+  difference and compares the Jolt pair, so no shipped run is ever measured
+  against this file. Its own gate leg went red on that one axis before the pair
+  was held, which is the divergence the entry names and not a fault in the
+  capture.
 
 Stored LookAt remains zero; the viewer arrival's fallback direction is distinct.
 The fixture extractor verifies the pinned C# channel marker and, for each leg,
@@ -185,5 +202,8 @@ whose `source` is not `ferroan`, one whose named axis is missing or not numeric,
 and one read for a leg holding no named difference. The revision inside it is
 **not** checked against the current pin, because the capture is Ferroan's answer
 and not the pin's and a pin move does not change what the stand-in answers; what
-keeps it from going stale is the comparison, since a run that answers any other
-number reddens against the file.
+keeps it from going stale is the comparison, since a `--physics basicphysics`
+run that answers any other number reddens against the file.
+
+The capture belongs to that one selection. A run with no `--physics` flag reads
+the Jolt pair for the reason above and never reads this file.

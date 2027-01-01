@@ -13,21 +13,23 @@
 # the run until this line goes, exactly as a step named in `gaps.txt` that begins
 # to pass does.
 #
-# The three items are the split the manager ruled on 30 December 2026: Q935 takes
-# parts 2 and 3 of this row with the sit step, Q936 takes parts 4, 5 and 7, and
-# Q937 takes part 6 with the change of clothes and Q931's shirt edit.
-fly	Q935	the viewer's fly control bit is not bounded from the pin yet
-sit	Q935	sitting needs a seeded sit target, which the seeded-sit row owns
+# The items are the split the manager ruled on 30 December 2026, amended on
+# 31 December: Q935 took parts 2 and 3 of this row and closed on `take-object`
+# and `rez-object` alone, and the fifteen steps it had been named as teaching are
+# Q967's; Q936 takes parts 4, 5 and 7, and Q937 takes part 6 with the change of
+# clothes and Q931's shirt edit.
+fly	Q967	the viewer's fly control bit is not bounded from the pin yet
+sit	Q967	sitting needs a seeded sit target, which the seeded-sit row owns
 change-clothes	Q937	the appearance blob belongs to the set-appearance row, and Q937 carries Q917's comparison with it
-wear-attachment	Q935	the attachment answer is not bounded from the pin yet
-take-off-attachment	Q935	the attachment answer is not bounded from the pin yet
-create-folder	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-create-notecard	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-create-script	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-rename-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-copy-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-move-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
-delete-item	Q935	an inventory write answers by a later inventory fetch, which part 3 supplies
+wear-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
+take-off-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
+create-folder	Q967	neither server answers CreateInventoryFolder (273) on the circuit -- `Scene.PacketHandlers.cs` 639-649 adds the folder and returns, and Ferroan's `FolderOp::Create` arm in `inventory_ops_drive.rs` does the same -- so the witness is a caps fetch, which `fetch_folder` in `tools/bot/src/scenario.rs` already makes in this crate
+create-notecard	Q967	the pin answers CreateInventoryItem (305) on the circuit with the same UpdateCreateInventoryItem (267) the take reads and the request's own callback id -- `InventoryAccessModule.cs` 216 into `Scene.Inventory.cs` 1775-1777 -- so no later inventory fetch is owed, and the reason this line used to give was false
+create-script	Q967	the pin answers CreateInventoryItem (305) on the circuit with the same UpdateCreateInventoryItem (267) the take reads and the request's own callback id -- `InventoryAccessModule.cs` 216 into `Scene.Inventory.cs` 1775-1777 -- so no later inventory fetch is owed, and the reason this line used to give was false
+rename-item	Q967	the pin answers UpdateInventoryItem (266) only where it sets `sendUpdate` -- `Scene.Inventory.cs` 1041, 1050 and 1138, none of them an ordinary rename -- so the witness is a caps fetch, which `fetch_folder` in `tools/bot/src/scenario.rs` already makes in this crate
+copy-item	Q967	the pin answers CopyInventoryItem (269) on the circuit with the same UpdateCreateInventoryItem (267) the take reads and the request's own callback id -- `Scene.Inventory.cs` 1592, 1625 and 1638 into 1775-1777 -- so no later inventory fetch is owed, and the reason this line used to give was false
+move-item	Q967	the pin answers MoveInventoryItem (268) on the circuit with one bulk update per item moved -- `Scene.Inventory.cs` 1694-1699 -- which the walk does not read yet, and `fetch_folder` in `tools/bot/src/scenario.rs` is in this crate too
+delete-item	Q967	the pin sends nothing on the circuit for RemoveInventoryItem (270) -- `Scene.Inventory.cs` 1855-1863 deletes and returns -- so the witness the brief asks for is a caps fetch, which `fetch_folder` in `tools/bot/src/scenario.rs` already makes in this crate
 teleport-landmark	Q970	the pin makes a landmark without an upload, from the avatar's own position (InventoryAccessModule 205-222 at Pin10), so this is a door the walk has not built
 teleport-home	Q970	the harness's account is the estate owner the home region names, so the pin's land-owner case lets it set home; the walk has not built the door
 teleport-offer	Q970	a viewer sends an offer as StartLure and not as an instant message, and the pin's LureModule is on by default; the walk has not built the door
@@ -35,12 +37,10 @@ find-person	Q970	the people search is AvatarPickerRequest and the pin always rep
 create-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 join-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 leave-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
-take-object	Q935	taking an object answers by an inventory fetch
-rez-object	Q935	the door's answer is not bounded from the pin yet
-script-into-object	Q935	the door's answer is not bounded from the pin yet
-script-out-of-object	Q935	the door's answer is not bounded from the pin yet
-open-object-contents	Q935	the door's answer is not bounded from the pin yet
-select-land	Q935	the door's answer is not bounded from the pin yet
+script-into-object	Q967	the door's answer is not bounded from the pin yet
+script-out-of-object	Q967	the door's answer is not bounded from the pin yet
+open-object-contents	Q967	the pin always answers RequestTaskInventory (289) with ReplyTaskInventory (290), an empty object included -- `SceneObjectPartInventory.cs` 1532, 1539, 1575 and 1674 -- and Ferroan handles 289 in `crates/ferroan-client/src/circuit.rs`, so the reason this line used to give was false
+select-land	Q967	the walking account does own the parcel -- the sim-wide default goes to the estate owner (`LandManagementModule.cs` 321), both regions are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs`) and the stored land tables hold that uuid as parcel 1's `OwnerUUID`, not group owned -- so `CanEditParcelProperties` passes on its first test (`PermissionsModule.cs` 1140) and `SendForceObjectSelect` sends (`LandObject.cs` 1745, 1780). What a select on its own may find is an empty `primsOverMe`, and an empty list sends nothing (`LLClientView.cs` 6928); `ParcelObjectOwnersRequest` (56) triggers the recount that refills it (`LandManagementModule.cs` 1722-1726), and Ferroan handles both packets already (`circuit.rs`). So this is bot work and not a land grant, and the reason this line used to give was false
 upload-texture	Q937	an upload is a CAPS exchange, not a circuit packet
 upload-mesh	Q937	an upload is a CAPS exchange, not a circuit packet
 log-out-in	Q970	the walk does not log out inside a run; the inventory read and the relogin it needs are already in this crate

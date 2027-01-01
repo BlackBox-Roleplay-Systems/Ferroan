@@ -454,11 +454,14 @@ impl Seams {
 }
 
 /// One limit's hit count, read the way the crate's other counter tests read
-/// theirs — `main.rs` 24369-24375 — as the metrics text's one line per
-/// (limit, action) pair. No serial lock is taken, and the reason holds per id
-/// rather than globally: each of the four this file reports is driven by
-/// exactly one test in this file, so no counter can move under a test running
-/// alongside it. `region.group-chat-bucket`'s truncate is
+/// theirs — `main.rs` 24370-24376 — as the metrics text's one line per
+/// (limit, action) pair. Read before and after and never absolute: the store is
+/// process-global, and a delta between two reads is only a delta if nothing else in
+/// this binary reported that id between them.
+///
+/// Three of the four ids this file reports are driven by exactly one test each, so
+/// no counter can move under a test running alongside it and those three take no
+/// lock. `region.group-chat-bucket`'s truncate is
 /// `a_group_name_past_the_cut_delivers_the_bytes_the_oracle_recorded`, the one
 /// test that renames a group past the 254-byte cut — every other line here
 /// fills its bucket from the seed's four-letter name and reports nothing.
@@ -467,19 +470,38 @@ impl Seams {
 /// `region.group-chat-presence-cache`'s refuse is
 /// `the_online_cache_holds_its_bound_and_asks_again_past_it`; neither renames a
 /// group, so neither trips the bucket's bound either.
-/// `region.group-chat-deliveries`'s refuse is
-/// `a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused`,
-/// and it is the only test here that posts with every place held: the other one
-/// that reaches [`FrameDelivery`], `a_closed_frame_gives_its_place_back`, posts
+///
+/// The fourth is not, and Q942 made it so. `region.group-chat-deliveries`'s refuse
+/// was driven by `a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused`
+/// alone, it being the only test here that posted with every place held: the other
+/// one that reaches [`FrameDelivery`], `a_closed_frame_gives_its_place_back`, posts
 /// a single delivery into a budget of one and is accepted, and the fan-out rows
-/// drive [`NoSeams`], which posts nothing at all. The count is read before and
-/// after that one test's line and the difference is the witness.
+/// drive [`NoSeams`], which posts nothing at all. Q942's
+/// `one_budget_behind_two_handles_refuses_either_path_when_it_is_spent` has to
+/// spend a budget to show two handles sharing one refuse, so it drives the same id
+/// and became a second driver. The two now take [`deliveries_guard`] across every
+/// refusal they drive, whether or not they read the delta — a mover left unguarded
+/// reddens the measuring test on one run and greens on the next. Any test here that
+/// spends a budget takes the guard too.
 fn limit_hits(limit: &str, action: &str) -> u64 {
     let needle = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
         .lines()
         .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
         .unwrap_or(0)
+}
+
+/// The serial guard on `region.group-chat-deliveries`'s refusal counter, the shape
+/// `admin_fetch.rs`'s `BOUND_GUARD` and `object_in.rs`'s `CROSS_IN_METRICS` take.
+/// Tokio's and not std's because a window here may grow an await, and a std guard
+/// held across one is a lint this workspace turns into an error. It is held from
+/// before the first `before` read to after the last one in each of the two tests
+/// named above, and not around the whole test: the guard serialises the counters
+/// and nothing else.
+static DELIVERIES_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn deliveries_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    DELIVERIES_GUARD.lock().await
 }
 
 /// 312: `m_presenceService.GetAgents`, answered from [`Seams::online`] and
@@ -4622,6 +4644,7 @@ async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused
         "the region's budget holds every one of its {} places",
         BOUND
     );
+    let guard = deliveries_guard().await;
     let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse");
     let refused = delivery.send(owner(), &delivery_message());
     let reported = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse") - before;
@@ -4634,12 +4657,120 @@ async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused
         reported, 1,
         "the one refusal is reported once, under its own id"
     );
+    // Released before the frame is let read below: that delivery is accepted and
+    // reports nothing, so it is not part of what the guard serialises.
+    drop(guard);
     // Let the frame read: one place comes back and the next line arrives.
     drop(held.pop());
     assert_eq!(
         delivery.send(owner(), &delivery_message()),
         Ok(()),
         "the next line arrives once a place is free"
+    );
+}
+
+/// The region's two delivery paths spend from **one** budget and not from one
+/// each (Q942's second finding).
+///
+/// Group chat and the group notice create path each built their own
+/// [`FrameDelivery`], and every construction allocates a fresh
+/// [`DeliveryBudget`] of [`MAX_DELIVERIES`] places, so a region whose chat had
+/// spent all 4,096 could still deliver 4,096 notices. That is the first half of
+/// this test, and it is the defect held as a state rather than argued about:
+/// chat's budget is spent, chat refuses, and the notice path posts against a
+/// region that has none left. The second half is the shape `circuit_dispatch.rs`
+/// now builds — one `Arc` handle cloned into both paths, the clone sharing the
+/// budget's `Arc<Semaphore>` — and the review's own test of it: exhausting the
+/// budget through one path prevents the other from posting.
+///
+/// The two handles here stand in for the two paths. What makes them one path's
+/// figure is the `Arc<DeliveryBudget>` inside, and the review's ask is answered
+/// at that seam: `DeliveryBudget::take` is private to this module, so a test that
+/// holds every place by hand can only be written here, and the create path's own
+/// half of the claim is
+/// `the_notice_path_spends_from_the_handle_it_was_given` in the binary's tests.
+///
+/// Not recorded, and the source is [docs/limits/region.group-chat-deliveries.md](../../../../docs/limits/region.group-chat-deliveries.md),
+/// which registers one aggregate for the region and names no per-path figure.
+/// [`MAX_DELIVERIES`] is checked against the registered 4096 by the test above
+/// and is not repeated here.
+#[tokio::test]
+async fn one_budget_behind_two_handles_refuses_either_path_when_it_is_spent() {
+    let frame = Arc::new(
+        ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+            .expect("the frame opens"),
+    );
+
+    // ---- the defect: two constructions, two budgets ----
+    let chat_budget = DeliveryBudget::new();
+    let chat = FrameDelivery::with_budget(Arc::clone(&frame), chat_budget.clone());
+    let notices = FrameDelivery::with_budget(Arc::clone(&frame), DeliveryBudget::new());
+    let held: Vec<OwnedSemaphorePermit> = (0..MAX_DELIVERIES)
+        .filter_map(|_| chat_budget.take())
+        .collect();
+    assert_eq!(
+        held.len(),
+        MAX_DELIVERIES,
+        "the region's budget holds every one of its {} places",
+        MAX_DELIVERIES
+    );
+    // The guard starts here and not at the `before` read below. This test drives
+    // `region.group-chat-deliveries`'s refusal three times — once per half's `chat`
+    // handle and once for the `notices` handle it counts — and the first two are
+    // outside the span it measures, so releasing the guard only around that span
+    // would still let one of them land inside the other test's window.
+    let guard = deliveries_guard().await;
+    assert_eq!(
+        chat.send(owner(), &delivery_message()),
+        Err(DeliveryError::NoPermit),
+        "chat, having spent the budget, is refused"
+    );
+    assert_eq!(
+        notices.send(owner(), &delivery_message()),
+        Ok(()),
+        "the defect, and the reason the two paths now share one handle: the notice \
+         path builds its own budget and posts against a region that has none left"
+    );
+    drop(held);
+
+    // ---- the fix: one handle, cloned into both ----
+    let budget = DeliveryBudget::new();
+    let delivery: Arc<dyn Delivery> = Arc::new(FrameDelivery::with_budget(
+        Arc::clone(&frame),
+        budget.clone(),
+    ));
+    let chat: Arc<dyn Delivery> = Arc::clone(&delivery);
+    let notices: Arc<dyn Delivery> = Arc::clone(&delivery);
+    let mut held: Vec<OwnedSemaphorePermit> =
+        (0..MAX_DELIVERIES).filter_map(|_| budget.take()).collect();
+    assert_eq!(held.len(), MAX_DELIVERIES, "every place is held again");
+    assert_eq!(
+        chat.send(owner(), &delivery_message()),
+        Err(DeliveryError::NoPermit),
+        "chat is refused, as before"
+    );
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse");
+    assert_eq!(
+        notices.send(owner(), &delivery_message()),
+        Err(DeliveryError::NoPermit),
+        "exhausted through chat, the notice path posts nothing: one aggregate for \
+         the region, not one per path"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse") - before,
+        1,
+        "the refusal is reported once, under the region's one id"
+    );
+    // Released here: the last delivery below is accepted and reports nothing, so it
+    // is not part of what the guard serialises.
+    drop(guard);
+    // And it is the budget and not the handle: one place comes back and the path
+    // that was refused posts.
+    drop(held.pop());
+    assert_eq!(
+        notices.send(owner(), &delivery_message()),
+        Ok(()),
+        "the notice path posts once a place is free"
     );
 }
 
