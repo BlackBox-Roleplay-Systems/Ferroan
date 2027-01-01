@@ -396,6 +396,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
+        SceneCall::NowWearing(rows) => queued(frame.now_wearing(agent, rows)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(
@@ -1184,6 +1185,28 @@ pub(super) fn scene_call_with_address(
         // (`Scene.Inventory.cs` 2584) the region puts on its feed, and this arm
         // carries no reply, as Q856's does not.
         SceneCall::RezScript(job) => queued(frame.rez_new_script(job)),
+        // Q938's task-inventory delete: the (287)
+        // `RemoveTaskInventory` for one item the viewer took out of one prim's
+        // contents. `HandleRemoveTaskInventory` (`LLClientView.cs` 10637-10641)
+        // reads `InventoryData.ItemID` and `InventoryData.LocalID` and raises
+        // `OnRemoveTaskItem`; `Scene.cs` 3687 wires it to
+        // `Scene.RemoveTaskInventory` (`Scene.Inventory.cs` 1899-1944), which
+        // resolves the prim, puts `CanEditObjectInventory`
+        // (`PermissionsModule.cs` 1390-1403) over it, finds the row and reads
+        // the agent's Trash folder. The four are store reads and they run on the
+        // frame thread, so this arm carries the agent the packet arrived on, the
+        // two ids and the circuit's own admission generation and posts them, as
+        // 288's arm above does. The answer is not this arm's either: the row goes
+        // to the inventory worker, whose add owes the remover an
+        // `UpdateCreateInventoryItem` (`Scene.Inventory.cs` 711-715 at 2067) and
+        // whose completion the frame applies to run 1931's re-check, 1939's
+        // prim-side removal and 1943's `SendPropertiesToClient`. Both come back
+        // on the viewer's feed, and this arm carries no reply, as Q915's does.
+        SceneCall::RemoveTaskInventory {
+            local_id,
+            item_id,
+            generation,
+        } => queued(frame.remove_task_inventory(agent, local_id, item_id, generation)),
         // Q885's viewer profile row (P5.47d): the (169)
         // `AvatarPropertiesRequest` for one avatar. `UserProfileModule
         // .RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs` 1647-1655)
@@ -2074,6 +2097,10 @@ mod tests {
                 .unwrap();
             let circuit = CircuitServer::bind().await.unwrap();
             let scene_frame = Arc::clone(&frame);
+            // The frame's live outfit map, as the region's dispatch installs it
+            // (Q917 FIX 1): a real circuit here reads the same window the frame
+            // folds into.
+            circuit.set_outfit_window(frame.outfit_window());
             circuit.set_login_scene(Arc::new(move |agent, call| {
                 scene_call(&scene_frame, agent, call)
             }));

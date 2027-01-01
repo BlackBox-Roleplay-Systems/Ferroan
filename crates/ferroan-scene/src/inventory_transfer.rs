@@ -623,7 +623,7 @@ fn creator_uuid(creator_id: &str) -> Uuid {
 /// `LLSDxmlEncode2.AddElem(string, UUID, osUTF8)`: a nil id writes an empty
 /// element and any other writes its hyphenated text. The recording carries
 /// both — `GroupID` as `<uuid />` and `OwnerID` in full.
-fn uuid_element(name: &str, id: Uuid) -> String {
+pub(crate) fn uuid_element(name: &str, id: Uuid) -> String {
     if id.is_nil() {
         format!("<key>{name}</key><uuid />")
     } else {
@@ -634,7 +634,7 @@ fn uuid_element(name: &str, id: Uuid) -> String {
 /// `AddElem(string, uint, osUTF8)`: four bytes, most significant first, in
 /// base64. `CallbackID` at zero is `AAAAAA==`, four zero bytes and not one, and
 /// the recorded `CRC` is its own value's four bytes.
-fn binary_element(name: &str, value: u32) -> String {
+pub(crate) fn binary_element(name: &str, value: u32) -> String {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     format!(
         "<key>{name}</key><binary>{}</binary>",
@@ -652,7 +652,7 @@ fn binary_element(name: &str, value: u32) -> String {
 /// `as i8` cast, so a type whose low byte has its high bit set narrows to a
 /// negative sbyte; `given-negative-type` offers 255 and the pin's own element
 /// records `<integer>-1</integer>`, which is the case that keeps this honest.
-fn integer_element(name: &str, value: i64) -> String {
+pub(crate) fn integer_element(name: &str, value: i64) -> String {
     if value == 0 {
         format!("<key>{name}</key><integer />")
     } else {
@@ -663,7 +663,7 @@ fn integer_element(name: &str, value: i64) -> String {
 /// `AddElem(string, bool, osUTF8)`. `GroupOwned` is always false here — 1425
 /// clears it before the element is built — so the recording carries only the
 /// zero form, `<boolean>0</boolean>`.
-fn boolean_element(name: &str, value: bool) -> String {
+pub(crate) fn boolean_element(name: &str, value: bool) -> String {
     format!(
         "<key>{name}</key><boolean>{}</boolean>",
         if value { 1 } else { 0 }
@@ -674,7 +674,7 @@ fn boolean_element(name: &str, value: bool) -> String {
 /// the value. The text is escaped by the encoder, and the cut of
 /// [`element_text`] happens before the escaping, so a character that would
 /// widen past the maximum is gone before `&amp;` is written for it.
-fn string_element(name: &str, text: &str) -> String {
+pub(crate) fn string_element(name: &str, text: &str) -> String {
     format!("<key>{name}</key><string>{}</string>", escaped(text))
 }
 
@@ -685,7 +685,10 @@ fn string_element(name: &str, text: &str) -> String {
 /// they are — `]]>` becomes `]]&gt;`, the `]]` untouched. A raw carriage
 /// return and a raw control byte are not valid XML and are not repaired here,
 /// because the pin hands them to the viewer as they are.
-fn escaped(text: &str) -> String {
+///
+/// The pin applies it in both encoder overloads, so the placement writer's
+/// text fields escape through it too (`crate::placement::text_element`).
+pub(crate) fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -2181,6 +2184,14 @@ mod replay {
         /// (`LLClientView.cs` 2869) is eight, so the two values differ and
         /// neither can stand in for the other.
         bulk: FixtureCrcBulk,
+        /// Q941: `PermissionMask.All`'s sum over the same fixed ids — the third
+        /// mask set the fixture pins. `Scene.ChangePlacement`'s 682 reaches the
+        /// two-array overload of `SendBulkUpdateInventory`, whose 13685-13692
+        /// passes it at all four permission arguments, and that element is
+        /// recorded as `placementBodies` with its `CRC` stripped to `«crc»`, so
+        /// this block and `placement_element` are the only two places the
+        /// recording says what the mask is.
+        placement: FixtureCrcBulk,
         /// What the pin's own `EventQueueGetModule.SendBulkUpdateInventoryItem`
         /// wrote into each element's `CRC`, counted while the cases ran. The
         /// element's CRC is the one field no recorded case carries, because it is
@@ -2189,6 +2200,13 @@ mod replay {
         /// many equalled `Helpers.InventoryCRC` over that item's own six ids at
         /// `mask`, and `mismatched` names the rest.
         element: FixtureCrcElement,
+        /// Q941: the same observation over the three placement elements the pin's
+        /// own writer enqueued for 682, recomputed at `PermissionMask.All` and
+        /// not at `BulkFullMask`. `mask` is the pin's enum value as the compiler
+        /// sees it, which is what pins
+        /// [`PLACEMENT_CRC_MASK`](crate::placement::PLACEMENT_CRC_MASK) against
+        /// `Util.cs` 86 rather than against this module's reading of it.
+        placement_element: FixtureCrcElement,
     }
 
     #[derive(Deserialize)]
@@ -2882,6 +2900,119 @@ mod replay {
             u32::from_str_radix(&mask[2..], 16).expect("the recorded mask is hexadecimal"),
             crate::create_update::BULK_FULL_MASK_PERMISSIONS,
             "the mask the pin's elements matched is the constant this module passes"
+        );
+    }
+
+    /// Q941: the placement mask, pinned the same way and for the same reason.
+    ///
+    /// `Scene.ChangePlacement`'s 682 reaches the two-array overload of
+    /// `SendBulkUpdateInventory`, whose 13685-13692 passes
+    /// `(uint)PermissionMask.All` at all four permission arguments — a third mask
+    /// set, neither of the two [`create_update`](crate::create_update) carries.
+    /// The element it enqueues is recorded as `placementBodies` with that `CRC`
+    /// stripped to `«crc»`, and the region's replay recomputes it through
+    /// `inventory_crc` over [`PLACEMENT_CRC_MASK`](crate::placement::PLACEMENT_CRC_MASK)
+    /// before tokenising it — so without this block the assertion is Ferroan's
+    /// code against Ferroan's code and the constant could be any of the three
+    /// masks below without reddening a test.
+    ///
+    /// The two halves are the two halves of the finding. `crc.placement` is the
+    /// pinned library's own sum over the fixture's fixed ids at the mask, which
+    /// is what a wrong constant fails: `AllAndExport` (`0x9e000`, `Util.cs` 87)
+    /// and the give's `BulkFullMask` each give a third number and neither is the
+    /// recorded one. `crc.placementElement` is the observation of the mask in an
+    /// element the pin actually wrote, which is what a wrong reading of the *call
+    /// site* fails: 682's writer passed `AllEffective` or the item's own masks and
+    /// `matched` would sit below `elements` with the item named in `mismatched`.
+    #[test]
+    fn the_recorded_placement_crc_pins_the_placement_mask() {
+        let fixture = fixture();
+        assert_eq!(
+            crate::create_update::inventory_crc(
+                6,
+                6,
+                source_asset(),
+                Uuid::nil(),
+                recipient(),
+                creator(),
+                fixed_id(),
+                object_folder(),
+                crate::placement::PLACEMENT_CRC_MASK,
+            ),
+            fixture.crc.placement.value,
+            "the placement CRC over the fixture's fixed ids: Ferroan's sum at \
+             `PLACEMENT_CRC_MASK` against the pinned library's at \
+             `PermissionMask.All`"
+        );
+        // Both encoded forms, because `bytes` is what the encoder writes and
+        // `base64` is what the element's `CRC` field carries and the replay's
+        // `tokenise` compares the second.
+        assert_eq!(
+            upper_hex(&fixture.crc.placement.value.to_be_bytes()),
+            fixture.crc.placement.bytes,
+            "the encoder's own bytes for the placement sum"
+        );
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        assert_eq!(
+            STANDARD.encode(fixture.crc.placement.value.to_be_bytes()),
+            fixture.crc.placement.base64,
+            "the base64 the placement element's CRC field carries"
+        );
+        // Three mask sets, three numbers. The two bulk-update ones already differ
+        // by `0x20000000`; the placement one is a fourth bit apart from both, so
+        // a constant that drifted onto either neighbour is visible here and not
+        // only in the sum above.
+        assert_ne!(
+            fixture.crc.value, fixture.crc.placement.value,
+            "the create-update mask and `PermissionMask.All` give different sums"
+        );
+        assert_ne!(
+            fixture.crc.bulk.value, fixture.crc.placement.value,
+            "the give's bulk mask and `PermissionMask.All` give different sums, so \
+             `BulkFullMask` cannot stand in for the placement mask"
+        );
+        // The observation half: the three elements the pin's own writer enqueued
+        // for 682, each checked against the mask rather than against a number
+        // this module chose.
+        assert!(
+            fixture.crc.placement_element.elements > 0,
+            "the recording observed no placement element at all, so the mask is \
+             pinned by a sum alone and no element the pin wrote witnesses it"
+        );
+        assert_eq!(
+            fixture.crc.placement_element.matched,
+            fixture.crc.placement_element.elements,
+            "every placement element the pin wrote carries `PermissionMask.All`'s \
+             sum: {}",
+            fixture.crc.placement_element.mismatched.join("; ")
+        );
+        assert!(
+            fixture.crc.placement_element.mismatched.is_empty(),
+            "the pin's own placement elements disagree: {}",
+            fixture.crc.placement_element.mismatched.join("; ")
+        );
+        // The mask the observation matched is the constant, read out of the
+        // recording's own hex spelling of the pin's enum value.
+        let mask = &fixture.crc.placement_element.mask;
+        assert!(
+            mask.starts_with("0x"),
+            "the recording spells the mask in hex: {mask}"
+        );
+        assert_eq!(
+            u32::from_str_radix(&mask[2..], 16).expect("the recorded mask is hexadecimal"),
+            crate::placement::PLACEMENT_CRC_MASK,
+            "the mask the pin's placement elements matched is the constant \
+             `placement.rs` passes, and `Util.cs` 86's `PermissionMask.All`"
+        );
+        // The two element blocks are separate observations of two writers and
+        // they matched two different masks. Asserting that keeps the counts apart
+        // in the reading: a placement element folded into `element` would leave
+        // that block one short of the rows the give writes and this one claiming
+        // the give's would put its mask beside `BulkFullMask`'s sum.
+        assert_ne!(
+            fixture.crc.element.mask, fixture.crc.placement_element.mask,
+            "the give's element and the placement element were observed at two \
+             masks, and the blocks say which is which"
         );
     }
 
