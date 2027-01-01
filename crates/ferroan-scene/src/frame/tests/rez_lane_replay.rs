@@ -3,7 +3,8 @@
 
 //! Q450f's (P4.G6.4 part (b)) two bound calls through a running script: the
 //! observable result of a rez that lands, the pause the pin leaves on it, the one
-//! refusal the recording was missing, and both of the places the frame speaks a
+//! refusal the recording was missing, the name a script builds one UTF-16 unit at
+//! a time rather than writing out, and both of the places the frame speaks a
 //! refusal — `script_rez_call`'s `Stage::Refused` arm and the
 //! `Request::ScriptRezAsset` arm's, which is the asset's and not the checks'.
 //!
@@ -43,7 +44,7 @@
 //! What the recording does carry is compared against the recording's own bytes:
 //! the fixture is read whole, its digest checked and its pin line asserted before
 //! a single byte is compared, and a section is found by its own
-//! `section <name>` line, the form the tool writes. Three of the five sources
+//! `section <name>` line, the form the tool writes. Four of the six sources
 //! below are the fixtures' own files and not retyped copies, so the script that
 //! runs is the script the pin ran.
 //!
@@ -66,7 +67,7 @@
 //! name, so a frame in a test holds a queue nothing drains and a lane body that
 //! blocks on it blocks forever rather than failing. [`TerrainFrame::script_rez_inbox`]
 //! is the seam: it hands the queue's one receiver to whoever takes it, and the
-//! three tests below that answer a job take it and play the worker's half of one
+//! four tests below that answer a job take it and play the worker's half of one
 //! job — read the item's asset, post it back through the frame's own
 //! [`TerrainFrame::script_rez_asset`], forward the answer to the reply the job
 //! carried — which is the same two reads the drive makes and the same arm the
@@ -74,13 +75,13 @@
 //! the group-service read beside it, both `ferroan-region`'s and both covered by
 //! Q450d's replay, so the split is a boundary and not a hole.
 //!
-//! Two of the five sources are this replay's own and are disclosed as such. The
+//! Two of the six sources are this replay's own and are disclosed as such. The
 //! recorded `RezSource` has no statement after the call, and the success branch
 //! is the one branch whose pause this file has to read off the clock, so it gains
 //! one line; `llRezAtRoot`'s is the same call under the other name, because the
 //! review's FIX 1 names the two declarations at `LSLSystemAPI.cs` 6403 and 6406
 //! as differing in nothing but the root-placement flag and no marker test reaches
-//! a body. The other three are the recording's.
+//! a body. The other four are the recording's.
 
 use super::*;
 
@@ -122,6 +123,21 @@ const RZ_CALLER_ITEM: u128 = 0x450f_0000_0000_0000_0100;
 const RZ_OBJECT_ITEM: u128 = 0x450f_0000_0000_0000_0101;
 const RZ_OBJECT_ASSET: u128 = 0x450f_0000_0000_0000_0102;
 
+/// The object item's name in the seven sections that store `box`, and the name
+/// the rig's prim holds unless [`rz_frame_named`] says otherwise. `pair` is the
+/// eighth section and the only one whose name holds a code point outside the
+/// BMP, which is [`RZ_PAIR_ITEM_NAME`].
+const RZ_ITEM_NAME: &str = "box";
+
+/// The `pair` section's item name (Q450f): `box` and U+1F600, one code point
+/// outside the BMP and therefore five UTF-16 units, the two surrogate units
+/// being what `llGetSubString` hands back one at a time and what `Op_Concat`
+/// (`Source/InWorldz.Phlox/VM/Interpreter.Actions.cs` 1756) rejoins. The rig's
+/// object item carries it and the recording's `source items` line holds the same
+/// bytes, which is the tie between the name the script copies and the name
+/// `checked` looks up: neither side is allowed to name a different code point.
+const RZ_PAIR_ITEM_NAME: &str = "box\u{1F600}";
+
 /// The recording's own distance-refusal source: a position 20 m out in Y from
 /// the prim, which `RezChecked` 6466-6469 refuses before it reads the inventory.
 const RZ_FAR_SOURCE: &str =
@@ -140,6 +156,17 @@ const RZ_MISSING_SOURCE: &str =
 /// `said` lines and not three — nothing was rezzed, so the post never arrives.
 const RZ_NOASSET_SOURCE: &str =
     include_str!("../../../../../fixtures/script-oracle/script-rez.lsl");
+
+/// The recording's own `pair` source, and the only one of the six that does not
+/// write its item name out: it reads the stored name back with
+/// `llGetInventoryName(INVENTORY_OBJECT, 0)`, copies it one `llGetSubString`
+/// unit at a time with `+=` and hands the copy to `llRezObject`. Five UTF-16
+/// units are copied as five single-unit substrings, so the six bytes the call
+/// carries are two three-byte surrogate encodings side by side and not the four
+/// bytes of the code point the pin's .NET string holds. The source says the unit
+/// count as well, which is the pin's own figure for the copy.
+const RZ_PAIR_SOURCE: &str =
+    include_str!("../../../../../fixtures/script-oracle/script-rez-pair.lsl");
 
 /// This replay's own success source: the recorded `RezSource`'s call with one
 /// statement after it, because the success branch's 100 ms at 6496 is read here
@@ -333,7 +360,8 @@ fn rz_config() -> Config {
 }
 
 /// A frame holding one prim at the recording's `PrimAt`, over the parcel its
-/// owner holds, with the running LSL item and the object item in it.
+/// owner holds, with the running LSL item and the object item named
+/// [`RZ_ITEM_NAME`] in it.
 ///
 /// The parcel is not decoration: the script-rez path's `can_rez` (frame.rs
 /// 19969) reads `Scene::can_rez_at_with` (28166), whose `rez_gate` (28177)
@@ -341,15 +369,23 @@ fn rz_config() -> Config {
 /// doc at 28175-28176 names the pin's `landdata` null at 1798 as the same
 /// answer — so without one every placement refuses before it reads the asset and
 /// the landing test below would read a refusal as a placement that never
-/// happened. The object row is an `InventoryType.Object` named `box` under an
-/// asset id, which is what `RezChecked`'s lookup and type check admit and what
-/// `FindInventoryItem` (`LSLSystemAPI.cs` 19519-19527) compares ordinally.
+/// happened. The object row is an `InventoryType.Object` under an asset id, which
+/// is what `RezChecked`'s lookup and type check admit and what `FindInventoryItem`
+/// (`LSLSystemAPI.cs` 19519-19527) compares ordinally.
 fn rz_frame() -> TerrainFrame {
+    rz_frame_named(RZ_ITEM_NAME)
+}
+
+/// [`rz_frame`] with the object item stored under `item_name`, which is the
+/// `pair` section's one difference from `rez`: the same id, the same asset, the
+/// same position and the same call, under a name holding one code point outside
+/// the BMP.
+fn rz_frame_named(item_name: &str) -> TerrainFrame {
     let map = Heightmap::from_cells(256, 256, vec![20.0; 256 * 256]);
     let mut prim = cube(RZ_HOST, RZ_AT);
     prim.parts[0].name = "Prim".to_owned();
     prim.parts[0].owner_id = Uuid::from_u128(RZ_OWNER);
-    prim.parts[0].items = vec![rz_caller_item(), rz_object_item()];
+    prim.parts[0].items = vec![rz_caller_item(), rz_object_item(item_name)];
     TerrainFrame::with_object_settings(
         Some(map),
         Some(crate::parcels::test_parcel_cover(
@@ -379,14 +415,14 @@ fn rz_caller_item() -> crate::objects::InventoryItem {
 }
 
 /// The object item the call rezzes, as `script_rez_queue.rs`'s `object_item`
-/// builds one and under the same name.
-fn rz_object_item() -> crate::objects::InventoryItem {
+/// builds one and under the name the section stores it by.
+fn rz_object_item(name: &str) -> crate::objects::InventoryItem {
     crate::objects::InventoryItem {
         item_id: Uuid::from_u128(RZ_OBJECT_ITEM),
         asset_id: Uuid::from_u128(RZ_OBJECT_ASSET),
         inv_type: crate::INV_TYPE_OBJECT,
         asset_type: crate::take::ASSET_TYPE_OBJECT,
-        name: "box".to_owned(),
+        name: name.to_owned(),
         owner_id: Uuid::from_u128(RZ_OWNER),
         current_permissions: ferroan_types::PERM_ALL_EFFECTIVE,
         next_permissions: ferroan_types::PERM_ALL_EFFECTIVE,
@@ -926,8 +962,14 @@ fn rz_answer_one(
 /// and the success are the two that leave one — and the claim here is not that it
 /// is. It is that the recording now holds a refusal that resumes at once beside
 /// the one that waits, stopped at 6469 by an item name the prim does hold, which
-/// no section held before: a port that read the inventory first would rez the
-/// object the pin refuses and differ on `added`.
+/// no section held before. A third review run narrowed the sentence that followed
+/// it. That sentence said a port which read the inventory first would rez the
+/// object the pin refuses and differ on `added`, and that is too strong: an
+/// implementation could find the item, *then* test the distance, and speak these
+/// same two lines, because both orders refuse. What `far` establishes is the
+/// observable refusal for an item the prim holds beyond 10 m, and not the order
+/// of the two checks — a recording witnesses the lines a run spoke, and two
+/// orders that speak the same lines are one recording.
 #[test]
 fn the_over_distance_rez_says_what_the_recording_says_places_nothing_and_pauses_nothing() {
     let recorded = rz_section("far");
@@ -1421,5 +1463,131 @@ fn the_placement_refusal_is_spoken_from_the_calling_prim_and_the_recording_holds
         rz_state(&thread, "the placement refusal").wake,
         None,
         "the asset refusal armed a sleep, and 6494 returns before the ScriptSleep at 6476"
+    );
+}
+
+/// The review's FIX, replayed through the bound call: the item is in the prim
+/// under a name holding one code point outside the BMP, the script never writes
+/// that name out, and the object lands.
+///
+/// The pin's half of the crossing is `ConvToString` (`SyscallShim.cs` 53-58),
+/// whose first arm is `if (o is string s) return s;` — the shim converts nothing
+/// because the engine's stack already holds the argument as one .NET string, five
+/// `char`s for `box` and U+1F600. The script rebuilds that string from its own
+/// units instead of naming it: `llGetInventoryName` (`LSLSystemAPI.cs`
+/// 5373-5377) reads the stored name, `llStringLength` counts it in units, and
+/// each `llGetSubString(source, i, i)` yields one, so five concatenations produce
+/// the copy and the two surrogate units are two of them. `Op_Concat`
+/// (`Interpreter.Actions.cs` 1756) is what rejoins the pair and `FindInventoryItem`
+/// 19524 what compares the rejoined name against the inventory, so the run places
+/// the object and the recording holds `added 1`, the rezzed root named with the
+/// bytes `GetRezReadySceneObjects` 1277 copies out of the item, the item still in
+/// the prim, and `units 5` — the pin's own figure for the copy.
+///
+/// Ferroan's engine holds the same string as bytes and writes each unit in the
+/// three-byte form, so the copy arrives as six bytes where the pin holds four and
+/// `text_arg` (`frame/scene_rez_object.rs`) is where the two meet. A lossy read
+/// alone answers each of those six bytes with a replacement character of its
+/// own — `ED` is a three-byte lead only with a second byte in `80..=9F`, so
+/// every byte of the form is its own invalid part and not one per unit — and the
+/// shout the unfixed run spoke held `box` and six U+FFFD, measured. `checked`
+/// does not find the item, and the call takes 6472-6477's branch: the same
+/// refusal the `missing` test above reads for a name nobody holds, spoken for a
+/// name the prim does hold. **Where that fails is `rz_answer_one` and not the
+/// assertion below it** — a refusal returns before `World.RezObject`, so no job
+/// ever reaches the queue and the wait ends at its own bound with "the frame
+/// admitted no script-rez job". The assertions after it are the claim the fixed
+/// decode makes; the refusal's own text and pause are `missing`'s and `far`'s
+/// claims and are not restated here.
+///
+/// The recording's `source items` line is the tie that keeps the two sides from
+/// drifting: the rig's item carries [`RZ_PAIR_ITEM_NAME`] and the pin stored the
+/// same bytes, so a name changed on one side alone is red on that line before any
+/// lookup runs.
+#[test]
+fn the_name_copied_one_unit_at_a_time_rezzes_the_item_the_prim_holds() {
+    let recorded = rz_section("pair");
+    assert_eq!(
+        recorded.added, 1,
+        "the recording's pair section placed {} groups",
+        recorded.added
+    );
+    assert_eq!(
+        recorded.items,
+        vec![RZ_PAIR_ITEM_NAME.as_bytes().to_vec(), b"script1".to_vec()],
+        "the recording's pair section does not hold the item the rig stores under the same name"
+    );
+    assert!(
+        !recorded
+            .said
+            .iter()
+            .any(|(channel, _)| *channel == DEBUG_CHANNEL),
+        "the recording's pair section holds a shout, and a success branch of the six shouts nothing"
+    );
+
+    let frame = rz_frame_named(RZ_PAIR_ITEM_NAME);
+    let mut inbox = rz_inbox(&frame);
+    let (chats, chat_sink) = rz_chat_sink();
+    frame
+        .set_chat_sink(Some(chat_sink))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the scene-chat sink was not installed");
+    let (log, _ran, sink) = rz_sink();
+    let _thread = rz_start(&frame, RZ_PAIR_SOURCE, sink);
+
+    // The script's own two lines, the recording's and not retyped: the marker and
+    // the unit count. `llStringLength` counts UTF-16 units, so the pin's figure
+    // is five for four bytes, and a port that counted bytes or code points says
+    // four here — red on this line and not somewhere downstream of the rez.
+    rz_settled(&log, &rz_script_says(&recorded), "the pair rez");
+
+    let (job, answer, _) = rz_answer_one(
+        &frame,
+        &mut inbox,
+        rz_pin_asset("took-single"),
+        "the pair rez",
+    );
+
+    // The name as the wire carried it and as the script built it, beside the item
+    // it resolved to: the FIX's own claim is that six bytes in, the code point
+    // out, and that the item the copy names is the item the prim holds.
+    assert_eq!(
+        job.item.name, RZ_PAIR_ITEM_NAME,
+        "the job did not carry the item under the name the script copied"
+    );
+    assert_eq!(
+        job.item.id,
+        Uuid::from_u128(RZ_OBJECT_ITEM),
+        "the job resolved another item than the one the copy names"
+    );
+    assert_eq!(
+        job.position, RZ_AT,
+        "the job did not carry the position the recording rezzes at"
+    );
+    assert_eq!(job.parameter, 7, "the job did not carry the parameter");
+    assert!(
+        answer.rezzed(),
+        "the placement refused: {:?} / {:?}",
+        answer.refusal,
+        answer.error
+    );
+    assert_eq!(
+        answer.sleep_ms, 100,
+        "6496 sleeps 100 ms on success; the clock read of that pause is the landing test's and is not restated here"
+    );
+    rz_placed_one(&frame, answer.roots[0], "the pair rez");
+    assert!(inbox.try_recv().is_err(), "the queue holds a second job");
+
+    // The success branch shouts nothing, so the sink is still empty — which is
+    // also where an unfixed decode would leave its not-found line, read here
+    // after the reply and not on a poll, for the reason `rz_chats_settled`'s doc
+    // gives about a poll against an empty `want`.
+    let spoke = chats.lock().unwrap_or_else(|error| error.into_inner());
+    assert!(
+        spoke.is_empty(),
+        "the pair rez spoke {} lines to the scene chat: {:?}",
+        spoke.len(),
+        spoke.iter().map(rz_chat_line).collect::<Vec<_>>()
     );
 }
