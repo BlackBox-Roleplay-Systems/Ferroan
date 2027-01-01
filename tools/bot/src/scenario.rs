@@ -179,7 +179,7 @@ pub struct Harness {
     /// [`enter_prepared`] records each login reply's session; the grid
     /// harness's post-run settle reads the ledger to tell a presence row
     /// this run left behind from one an earlier run or another user left,
-    /// and to recover at most one lost C# region logout per user per run.
+    /// and to recover at most one leftover Presence row per user per run.
     /// A run shares one ledger across every bot run it makes.
     pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
     /// What a scripted-object set's scripts must say, from which object, and

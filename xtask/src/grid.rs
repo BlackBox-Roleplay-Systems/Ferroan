@@ -2019,7 +2019,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ferroan_bot::set_log_redaction_check(true, extra);
     }
     // Q808: one session ledger per invocation, shared by every bot run, so
-    // the post-run settles recover at most one lost C# region logout per
+    // the post-run settles recover at most one leftover Presence row per
     // user per run and the final summary counts every recovery.
     let ledger = std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
     let report = if let Some(executable) = ferrobot_binary {
@@ -3065,12 +3065,14 @@ fn run_bot(
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
     harness.home_ferroan = ferroan;
     // Q808: the run's shared ledger. The bot records every login session
-    // into it, and the post-run settles read it back so a lost C# region
-    // logout is cleared at most once per user per run.
+    // into it, and the post-run settles read it back so a leftover Presence
+    // row is cleared at most once per user per run.
     harness.login_sessions = std::sync::Arc::clone(&ledger);
     let settle = login_probe::SettleContext {
-        ferroan_region: ferroan,
         ledger: std::sync::Arc::clone(&harness.login_sessions),
+        // Q974: the run directory holds the capture the presence calls went
+        // through, so a settle that fails names them beside the state it saw.
+        directory: Some(directory.to_path_buf()),
     };
     // Q482c: the Ferroan side's home leg is triggered through the region's
     // remote console; the C# side's probe module fires it on its own settle.
