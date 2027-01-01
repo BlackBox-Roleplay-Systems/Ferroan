@@ -8,12 +8,15 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Test-only character read-out (Q511b). Off by default, as
-# `ferroan-scripting`'s `conformance` and `golden-fixtures` are: the carry
-# read-back `crates/ferroan-scene`'s local-teleport test reads a placed
-# character's momentum through, and an ordinary library consumer must not reach
-# it. This crate's own tests and `ferroan-scene`'s dev-dependency enable it;
-# the plain build exports no read-back.
+# Test-only character read-out (Q511b) and worker park (Q932 review FIX). Off
+# by default, as `ferroan-scripting`'s `conformance` and `golden-fixtures` are:
+# the carry read-back `crates/ferroan-scene`'s local-teleport test reads a placed
+# character's momentum through, the park `Physics::hold_worker` gives that
+# crate's refused-gate replay so a live worker's request queue can be filled and
+# a refused post driven through the real hand-off, and an ordinary library
+# consumer must not reach either. This crate's own tests and `ferroan-scene`'s
+# dev-dependency enable them; the plain build exports no read-back and no way to
+# park the thread.
 test-support = []
 
 # Single precision: `double-precision` stays off. `prebuilt` is required so

@@ -1062,6 +1062,66 @@ impl Physics {
         }
     }
 
+    /// Park the worker inside one heartbeat so another caller can fill the
+    /// request queue while it is held (Q932 review FIX).
+    ///
+    /// Test-only, behind this crate's `test-support` feature and on
+    /// `ferroan_scripting::ScriptThread::hold_worker`'s shape: an ordinary
+    /// library consumer reaches no way to park the thread. The worker answers on
+    /// `entered` once it is inside the heartbeat — between the camera-ray drain
+    /// and the step, the point a heartbeat's own `hold` has always parked it —
+    /// and then waits on `release`, so the caller that holds it must send on
+    /// `release` before the test ends: a worker left parked takes nothing off the
+    /// request queue, and the only way out without a token is the shutdown one
+    /// below.
+    ///
+    /// The parked heartbeat's own step answer is not kept. [`Physics::heartbeat`]
+    /// blocks its caller to read that answer and this one does not, so a caller
+    /// that parks the worker posts and carries on and the reply is dropped on the
+    /// worker's side, which is what a heartbeat the thread took and never
+    /// answered leaves too. The step still runs once the hold opens.
+    ///
+    /// A worker stopped while parked leaves the hold at once, and a dropped
+    /// `release` sender does not wedge it. The shutdown handshake's far ends are
+    /// not kept here — `saw_stop` has no reader and `proceed` no sender — so the
+    /// branch the heartbeat takes for a stopping worker reads a disconnected
+    /// channel and returns rather than waiting for a token no caller holds.
+    ///
+    /// # Errors
+    /// [`Refusal::Stopped`] when the post does not reach the thread. The
+    /// heartbeat path is one deep and a second heartbeat waits for the one
+    /// already waiting, so this is not [`Refusal::Full`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_worker(
+        &self,
+        entered: Sender<()>,
+        release: Receiver<()>,
+    ) -> Result<(), Refusal> {
+        let (saw_stop, no_reader) = mpsc::channel();
+        drop(no_reader);
+        let (no_sender, proceed) = mpsc::channel();
+        drop(no_sender);
+        let (reply, no_caller) = mpsc::channel();
+        drop(no_caller);
+        let job = Job::Heartbeat {
+            frame_seconds: f64::from(self.share.heartbeat_seconds),
+            hold: Some(Hold {
+                entered,
+                release,
+                saw_stop,
+                proceed,
+            }),
+            reply: HeldReply::new(Vec::new(), reply),
+            characters: None,
+        };
+        match self.share.post_heartbeat(job) {
+            Ok(()) => Ok(()),
+            // The refused job comes back boxed and nothing was stored: an empty
+            // held list has no work to reclaim, so the box is dropped.
+            Err((refusal, _)) => Err(refusal),
+        }
+    }
+
     /// The heartbeat passed to [`jolt_config::load`].
     pub fn heartbeat_seconds(&self) -> f32 {
         self.share.heartbeat_seconds
