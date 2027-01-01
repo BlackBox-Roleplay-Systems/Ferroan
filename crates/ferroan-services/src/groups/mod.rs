@@ -114,6 +114,7 @@ pub use change_notice::{
 pub use hg::{
     GroupsServiceHGConnector, HgError, HgGroupsHttp, HgGroupsService, HttpNoticeOrigin,
     NoticeOrigin, REPLY_BYTES as HG_REPLY_BYTES, REQUEST_BYTES as HG_REQUEST_BYTES,
+    UniversalUserIdentifier, parse_universal_user_identifier,
 };
 pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
@@ -127,7 +128,8 @@ pub use postgres::PgGroupsStore;
 pub use rules::{
     ALL_POWERS, ASSIGN_MEMBER, ASSIGN_MEMBER_LIMITED, CHANGE_ACTIONS, CHANGE_IDENTITY,
     CHANGE_OPTIONS, CREATE_ROLE, DELETE_ROLE, EJECT, GROUP_BAN_ACCESS, INVITE, JOIN_CHAT,
-    MEMBER_VISIBLE, REMOVE_MEMBER, ROLE_PROPERTIES, Rules, SEND_NOTICES, owner_role_of, powers_of,
+    MEMBER_VISIBLE, RECEIVE_NOTICES, REMOVE_MEMBER, ROLE_PROPERTIES, Rules, SEND_NOTICES,
+    owner_role_of, powers_of,
 };
 pub use service::{
     BanRecord, DEFAULT_EVERYONE_POWERS, FindHit, GroupRecord, GroupsError, GroupsService,

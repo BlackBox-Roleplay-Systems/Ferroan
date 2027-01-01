@@ -52,6 +52,12 @@
     <!-- The module this row ports. Its Scene, IClientAPI, packets and inventory
          types come from the projects above. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs" Link="InventoryTransferModule.cs" />
+    <!-- The shipped permissions rule a link case's create gate is answered by.
+         Compiled in the same way and for the same reason: `DefaultPermissionsModule`
+         is the pin's own class and every type it reads — `Scene`, `ScenePermissions`,
+         `IPermissionsModule`, `IUserAccountService`, Nini's `IConfigSource` — comes
+         from the projects above, so no new ProjectReference is needed. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs" Link="PermissionsModule.cs" />
     <PackageReference Include="nini-core" Version="0.9.2.16" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />

@@ -109,11 +109,11 @@
 //! sorted order.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
 use axum::body::Body;
@@ -124,14 +124,16 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine;
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use std::future::poll_fn;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
+    self, Kind, REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES, REMOTE_ADMIN_ALERT_COUNT,
+    REMOTE_ADMIN_REFUSED_BODY_DRAIN, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
+    drop_bound,
 };
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
@@ -194,6 +196,9 @@ const ADMIN_CREATE_USER_EMAIL: &str = "admin_create_user_email";
 /// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
 /// (146). P5.76a1 (Q694a), the first of the five user bodies.
 const ADMIN_EXISTS_USER: &str = "admin_exists_user";
+/// `XmlRpcUpdateUserAccountMethod` (1345–1459), registered as
+/// `admin_update_user` (147). P5.76a4 (Q694d), ported in [`crate::update_user`].
+const ADMIN_UPDATE_USER: &str = "admin_update_user";
 /// `XmlRpcShutdownMethod` (558–625), registered as `admin_shutdown` (131).
 /// P5.75c (Q692).
 const ADMIN_SHUTDOWN: &str = "admin_shutdown";
@@ -499,7 +504,11 @@ pub struct AdminServices {
     /// module registered (`Scene.cs` 713–720): `XmlRpcAuthenticateUserMethod`
     /// then throws its own `no authentication module loaded` (1560–1565) and
     /// `CreateUser` skips its password step without even a warning (2585).
-    pub auth: Option<crate::authentication::AuthClient>,
+    ///
+    /// The client behind it is [`crate::authentication::AuthClient`] and the
+    /// trait is [`crate::authentication::AuthenticationService`], which exists so
+    /// a test can see the two arguments `SetPassword` is called with (Q694d).
+    pub auth: Option<Arc<dyn crate::authentication::AuthenticationService>>,
     /// `[GridService] GridServerURI`, behind [`crate::grid::GridClient`], which
     /// posts `METHOD=get_region_by_position` for the home (1201–1202) and
     /// `METHOD=get_default_regions` when the home is zero (2599). The pin reads
@@ -520,6 +529,32 @@ pub struct AdminServices {
     /// is zero and the grid's default regions are empty, so Teleport Home has a
     /// region rather than none (2593–2595).
     pub region_id: Uuid,
+    /// The region this process runs, as the pin's `RegionInfo.RegionHandle`
+    /// (`Util.UIntsToLong(RegionLocX, RegionLocY)`, `IGridService.cs`
+    /// 496–498) and as [`crate::config::RegionConfig::handle`] computes it: the
+    /// two base coordinates each shifted left by eight and packed, one per 32-bit
+    /// half.
+    ///
+    /// `RegionGridServicesConnector.AddRegion` caches a `GridRegion` built from
+    /// the running scene's own `RegionInfo` at `RegionGridServiceConnector.cs`
+    /// 152–153, keyed by `RegionHandle & 0xffffff00ffffff00`
+    /// (`RegionInfoCache.cs` 121 and 136), and `GetRegionByPosition` consults
+    /// that cache at 263–265 **before** it asks the local service at 267 or the
+    /// remote one at 276–278. A home move to the region the request was made to
+    /// therefore never reaches a grid service at all, and the id written is the
+    /// running region's own. [`crate::update_user`] reads this field for exactly
+    /// that comparison (Q694d); the position half of the key is
+    /// `HANDLECOORDMASK = 0xffffff00` per coordinate (`RegionInfoCache.cs` 43
+    /// and 422–424), so a sub-region offset inside a 256 m region masks away and
+    /// still hits.
+    ///
+    /// The field carries the handle and not the two coordinates because the pin's
+    /// cache is keyed by the packed handle, and because
+    /// [`crate::config::RegionConfig::handle`] is already that packing: masking
+    /// it again is a no-op the comparison below performs anyway, so the two sides
+    /// of the test agree on one representation rather than on two that happen to
+    /// agree.
+    pub region_handle: u64,
     /// `[MapImageService]`, behind [`crate::map_upload::MapImageService`], which
     /// is the pin's `MapImageServiceModule`: `XmlRpcRefreshMap` (2336–2363)
     /// asks the scene for its `IMapImageUploadModule` and uploads through it,
@@ -527,6 +562,195 @@ pub struct AdminServices {
     /// module's `m_enabled` (124), and a listener built without services is a
     /// scene holding none.
     pub map_image: crate::map_upload::MapImageService,
+    /// The account-name cache the configured connector carries across requests
+    /// (Q694d): `RemoteUserAccountServiceConnector`'s `m_Cache`, which its
+    /// `Initialise` builds when the connector starts
+    /// (`RemoteUserAccountServiceConnector.cs` 79) and its by-name override
+    /// consults before every post (149–151). [`Self::account_named`] is the whole
+    /// of the override.
+    ///
+    /// An `Arc` and not the cache itself because [`AdminServices`] is `Clone` and
+    /// [`RemoteAdmin`] with it: the pin holds one connector for the scene, so two
+    /// clones of these services must share the one cache and not start a second
+    /// behind the listener's router.
+    pub accounts_cache: Arc<AccountNameCache>,
+}
+
+/// Entries [`AccountNameCache`] keeps (`remote-admin.account-cache-entries`).
+/// The pin caps nothing: its cache is an `ExpiringCacheOS` over a dictionary
+/// (`UserAccountCache.cs` 44–45), so it holds however many distinct names the
+/// region's remote admin looked up. Four thousand and ninety-six is the count
+/// `presence.cache-entries` and `griduser.cache-entries` keep.
+pub const ACCOUNT_CACHE_ENTRIES: usize = 4096;
+
+/// `UserAccountCache.CACHE_EXPIRATION_SECONDS` (38 at Pin10 `7dbaf74dd6`): the
+/// hour an entry for an account on this grid lives.
+pub const ACCOUNT_CACHE_LOCAL: Duration = Duration::from_secs(3600);
+
+/// `UserAccountCache.CACHE_ALIEN_EXPIRATION_SECONDS` (37): the two days an entry
+/// for an account off this grid lives.
+pub const ACCOUNT_CACHE_ALIEN: Duration = Duration::from_secs(172_800);
+
+/// One entry's principal and the instant it expires.
+struct AccountEntry {
+    principal: Uuid,
+    expires_at: Instant,
+}
+
+/// The name-keyed account cache the configured connector carries across requests
+/// (Q694d), reproducing `UserAccountCache`'s name half at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+///
+/// `Grid.ini` 19 ships `RemoteUserAccountServicesConnector`, whose by-name
+/// override (`RemoteUserAccountServiceConnector.cs` 145–158) reads
+/// `m_Cache.Get(firstName + " " + lastName)` at 149 and returns on a hit at
+/// 150–151 **without calling the base**, so a scoped lookup and a zero-scope
+/// lookup for one name make one post between them however far apart in time the
+/// two requests are. The cache writes under the account's own name —
+/// `UserAccountCache.Cache` stores at `account.Name.ToLowerInvariant()` (86 and
+/// 91), and `UserAccount.Name` is `FirstName + " " + LastName`
+/// (`IUserAccountService.cs` 102–105) — and reads it lowercased too (116). The
+/// scope is not part of the key and neither is the principal id.
+///
+/// Two of the pin's three lifetimes belong to this half and both are carried: an
+/// hour for an account whose `LocalToGrid` is true and two days for one that is
+/// not (37–39, 86–91). The third, `CACHE_NULL_EXPIRATION_SECONDS` (39), belongs to
+/// the UUID half and is **not** carried: a null reaches the name cache never, 154–155
+/// guarding the write on the account, and no body in this row looks an account up
+/// by id. A miss therefore posts every time, as at the pin.
+///
+/// The pin's sweep is a `Timer` the connector owns, firing every 300 000 ms
+/// (44–45). Ferroan starts no task per call and holds no worker of its own here,
+/// so expiry runs where the entries are read and written: every [`get`] and every
+/// [`put`] retains the entries that have not reached their own lifetime and drops
+/// the rest. What a caller observes is the same — an expired name reads as a miss
+/// and posts — and what differs is only how long a dead entry's bytes stay
+/// allocated, which [`ACCOUNT_CACHE_ENTRIES`] caps.
+#[derive(Default)]
+pub struct AccountNameCache {
+    entries: Mutex<HashMap<String, AccountEntry>>,
+}
+
+impl AccountNameCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `UserAccountCache.Get(string name, out inCache)` (112–124): the principal
+    /// under the name, mapped with `ToLowerInvariant` (116), or none when expired.
+    pub fn get(&self, name: &str) -> Option<Uuid> {
+        let mut entries = self.lock();
+        let now = Instant::now();
+        entries.retain(|_, entry| now < entry.expires_at);
+        entries
+            .get(ferroan_config::grid_info::to_lower_invariant(name).as_ref())
+            .map(|entry| entry.principal)
+    }
+
+    /// `UserAccountCache.Cache(UUID, UserAccount)` (76–95) for its name half: the
+    /// principal under the account's own name, `ttl` long, keyed with the same
+    /// `ToLowerInvariant` (86, 91) [`get`] reads with. Past [`ACCOUNT_CACHE_ENTRIES`]
+    /// the soonest-to-expire entry goes and this limit is reported; the evicted
+    /// name's next read posts again, the miss the pin answers once its own expired.
+    pub fn put(&self, name: &str, principal: Uuid, ttl: Duration) {
+        let key = ferroan_config::grid_info::to_lower_invariant(name).into_owned();
+        let mut entries = self.lock();
+        let now = Instant::now();
+        entries.retain(|_, entry| now < entry.expires_at);
+        if !entries.contains_key(&key)
+            && entries.len() >= ACCOUNT_CACHE_ENTRIES
+            && let Some(victim) = soonest_to_expire(&entries)
+        {
+            entries.remove(&victim);
+            let configured = u64::try_from(ACCOUNT_CACHE_ENTRIES).unwrap_or(u64::MAX);
+            drop_bound(
+                REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES,
+                Kind::Hard,
+                configured,
+                configured.saturating_add(1),
+                "remote-admin",
+            );
+        }
+        entries.insert(
+            key,
+            AccountEntry {
+                principal,
+                // `Instant + Duration` panics past the clock's own range. A two-day
+                // lifetime cannot reach it on a monotonic clock, and the fallback
+                // keeps the entry the shortest-lived one rather than panicking a
+                // request that is already being answered from the wire.
+                expires_at: now.checked_add(ttl).unwrap_or(now),
+            },
+        );
+    }
+
+    /// The lock, recovered from a poison rather than answered with a panic. Both
+    /// methods are synchronous and hold the guard across no `await`, so no panic
+    /// can leave it poisoned; the recovery keeps the crate's no-`unwrap` rule.
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, AccountEntry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The entry whose lifetime ends first, the one [`AccountNameCache::put`] drops
+/// past the cap; ties break on the key so the choice is the same every run.
+fn soonest_to_expire(entries: &HashMap<String, AccountEntry>) -> Option<String> {
+    entries
+        .iter()
+        .min_by(|(left_key, left), (right_key, right)| {
+            left.expires_at
+                .cmp(&right.expires_at)
+                .then_with(|| left_key.cmp(right_key))
+        })
+        .map(|(key, _)| key.clone())
+}
+
+impl AdminServices {
+    /// `RemoteUserAccountServiceConnector.GetUserAccount(scopeID, firstName,
+    /// lastName)` (145–158), the override `Grid.ini` 19 ships: the connector's
+    /// cache first and the base post only on a miss.
+    ///
+    /// A hit returns before [`crate::grid::account_row_by_name`] runs, so nothing
+    /// is posted — 150–151 — and the entry's lifetime is the pin's: an hour for an
+    /// account on this grid, two days for one off it
+    /// (`UserAccountCache.cs` 86–91). A miss posts and stores under the **reply's**
+    /// own name (153–155), so a service that answers a different name from the one
+    /// asked for keys the entry somewhere the next read never looks and the next
+    /// request posts again, exactly as the pin does. A null is not stored and the
+    /// caller reads it as the pin's null account.
+    ///
+    /// `scope` is the cell the base would post and the key does not carry, which is
+    /// why [`crate::update_user`]'s lookup at 1404 and the `ChangeUserPassword`
+    /// helper's at 2643 — made at the zero scope — agree on one principal from one
+    /// post.
+    pub async fn account_named(
+        &self,
+        scope: Uuid,
+        first: &str,
+        last: &str,
+    ) -> Result<Option<Uuid>, crate::grid::GridError> {
+        let asked = format!("{first} {last}"); // 149: raw, and `get` maps it as 116
+        // 149–151: the hit answers the interface call and the base is never called.
+        if let Some(principal) = self.accounts_cache.get(&asked) {
+            return Ok(Some(principal));
+        }
+        // 153–155: the base post, and the write guarded on the account being there.
+        let Some(row) =
+            crate::grid::account_row_by_name(&self.accounts_uri, scope, first, last).await?
+        else {
+            return Ok(None);
+        };
+        let ttl = if row.local_to_grid {
+            ACCOUNT_CACHE_LOCAL
+        } else {
+            ACCOUNT_CACHE_ALIEN
+        };
+        self.accounts_cache.put(&row.name_key(), row.principal, ttl);
+        Ok(Some(row.principal))
+    }
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
@@ -537,6 +761,113 @@ pub struct AdminServices {
 /// the declared `Content-Length` is past it. `XmlRpcRequestDeserializer` itself
 /// has no cap, so this bound is the pin's HTTP-layer one and nothing tighter.
 pub const MAX_REQUEST_BODY: usize = 250 * 1024 * 1024;
+
+/// The bound a crossing of an inbound body's size is reported under.
+///
+/// Two bounds read one body, and they are not the same bound: the message cap
+/// holds until the body has named its method and the admin cap holds after, so
+/// a refusal has to say which one was crossed or the readout names a bound the
+/// request never reached.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Leg {
+    /// [`crate::grid_instant_message::MAX_REQUEST_BODY`], reported under
+    /// `im.grid-inbound-body`.
+    Inbound,
+    /// [`MAX_REQUEST_BODY`], reported under `remote-admin.request-body`.
+    Admin,
+}
+
+impl Leg {
+    /// The bound's bytes.
+    fn bytes(self) -> usize {
+        match self {
+            Self::Inbound => crate::grid_instant_message::MAX_REQUEST_BODY,
+            Self::Admin => MAX_REQUEST_BODY,
+        }
+    }
+
+    /// Charge one crossing to this bound, with the size actually read.
+    pub(crate) fn refuse(self, observed: usize) {
+        match self {
+            Self::Inbound => crate::grid_instant_message::refuse_body(observed),
+            Self::Admin => refuse_body(observed),
+        }
+    }
+}
+
+/// The port a body arrives on, which fixes its bounds and the leg each reports
+/// a crossing under.
+///
+/// In the pin the two are one server and one dispatch
+/// (`BaseHttpServer.HandleXmlRpcRequests`), and one bound: `HttpRequest.cs` 15's
+/// `MAXCONTENTLENGTH` on the request as it arrives. Ferroan's region port also
+/// carries the message cap, because the only method it dispatches is the grid
+/// one and a body under that cap is the most it can use; the shared server
+/// carries the admin cap and reads the message cap first, because the bound that
+/// applies to the rest of a body is chosen by the name in its opening.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mount {
+    /// [`crate::grid_instant_message::root`], the region's own port.
+    Inbound,
+    /// [`root_with`], the shared server's XML-RPC dispatch.
+    Shared,
+}
+
+impl Mount {
+    /// The most the request's own frames may hold. A gzip stream is read through
+    /// this and no further however far it expands; [`Self::open_cap`] is the
+    /// bound on what it expands to and never passes it.
+    pub(crate) fn raw_cap(self) -> usize {
+        match self {
+            Self::Inbound => crate::grid_instant_message::MAX_REQUEST_BODY,
+            Self::Shared => MAX_REQUEST_BODY,
+        }
+    }
+
+    /// The leg a crossing of [`Self::raw_cap`] is reported under.
+    pub(crate) fn raw_leg(self) -> Leg {
+        match self {
+            Self::Inbound => Leg::Inbound,
+            Self::Shared => Leg::Admin,
+        }
+    }
+
+    /// The cap on the bytes a body reads as, counted after inflation, while its
+    /// method is not yet known.
+    fn open_cap(self) -> usize {
+        Leg::Inbound.bytes()
+    }
+
+    /// The cap and the leg that hold once the body has named its method: the
+    /// message cap for the grid one and the admin cap for the rest, never past
+    /// [`Self::raw_cap`].
+    fn named_cap(self, grid: bool) -> (usize, Leg) {
+        let leg = match (self, grid) {
+            (Self::Inbound, _) => Leg::Inbound,
+            (Self::Shared, true) => Leg::Inbound,
+            (Self::Shared, false) => Leg::Admin,
+        };
+        (leg.bytes().min(self.raw_cap()), leg)
+    }
+}
+
+/// Whether a [`Source`]'s head read the name the grid handler is registered under.
+///
+/// 1209-1213 looks the *parsed* name up, and [`xml::head`] reads the same name
+/// off the same bytes with the same reader [`MethodCall::parse`] uses, so the two
+/// agree on every body the head can read. The root's name is part of the test
+/// because the deserializer requires it: a `methodName` under another root is no
+/// method at all, and [`MethodCall::parse`] answers 404 for it rather than
+/// dispatching. A name the head has not read is `false`, which costs the routing
+/// and nothing more — the parse in [`RemoteAdmin::dispatch`] finds the name or
+/// answers as the pin answers.
+fn names_the_grid_method(head: &xml::Head) -> bool {
+    matches!(
+        head,
+        xml::Head::Method { root, text }
+            if root == "methodCall" && text == crate::grid_instant_message::METHOD
+    )
+}
 
 /// The password the shipped `RegionServerDefaults.ini` sets (1893).
 ///
@@ -720,6 +1051,20 @@ pub struct RemoteAdmin {
     /// the block (1879). The `Arc` carries the pin's single static lock
     /// across [`Clone`], which tokio's mutex is not.
     request_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The one name a region-wide module registers beside the admin names
+    /// (Q868). `MessageTransferModule.PostInitialise` 103-109 at Pin10
+    /// `7dbaf74dd6` puts `grid_instant_message` on the same handler dictionary
+    /// the admin plugin fills, and `BaseHttpServer` reaches that dictionary only
+    /// at `/` (639, 659) and only by the name in the body (1209-1213), so when
+    /// the admin listener is shared onto the region's port this slot is where the
+    /// name is answered — the module's own handler, not [`Self::invoke`], because
+    /// the pin's dictionary lookup at 1212 happens before `InvokeXmlRpcMethod`'s
+    /// password and address checks and a grid message carries neither. `None`
+    /// while the module is disabled or while no admin is shared onto this port,
+    /// in which case `crate::grid_instant_message::mount` is the layer carrying
+    /// the name and it reaches the not-found fault below as it reaches the pin's.
+    grid_instant_message:
+        Arc<tokio::sync::RwLock<Option<Arc<crate::grid_instant_message::Handler>>>>,
     /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
     /// the body's frame-gone branch — the one reply shape the pin never emits —
     /// is reachable by a capture without a public stop API no production path
@@ -749,9 +1094,19 @@ impl RemoteAdmin {
             services: None,
             startup: RestartStartup::default(),
             request_lock: Arc::new(tokio::sync::Mutex::new(())),
+            grid_instant_message: Arc::new(tokio::sync::RwLock::new(None)),
             #[cfg(test)]
             door_refused: false,
         })
+    }
+
+    /// Install the region-wide module's one name (Q868). Called once during
+    /// startup, before the listener is served; a second call replaces the first.
+    pub async fn set_grid_instant_message(
+        &self,
+        handler: Arc<crate::grid_instant_message::Handler>,
+    ) {
+        *self.grid_instant_message.write().await = Some(handler);
     }
 
     /// Attach what [`CREATE_REGION_METHOD`] runs on (P5.75, Q689). The listener
@@ -852,56 +1207,58 @@ impl RemoteAdmin {
     /// oneshot, and the wait runs on the caller's task (`Pending::wait`, never
     /// `blocking_wait`, which panics on a tokio worker).
     ///
-    /// `caller` is the address the pin compares against the list, which is
-    /// `remoteClient.Address.ToString()` (228). `gzip` is true when either
+    /// `caller` is the address the plugin compares against the list
+    /// (`remoteClient.Address.ToString()`, 228) with no script marker on it,
+    /// which is every caller but a script's own `llHTTPRequest` to this host's
+    /// address. The HTTP boundary reads that marker off the request and uses
+    /// [`Self::handle_caller`] for it. `gzip` is true when either
     /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158).
     pub async fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
-        // 1140–1153: an unreadable or empty body is 404 with no body and the
-        // connection closed.
-        if body.is_empty() {
-            return Reply::NotFound;
+        self.handle_caller(body, caller.into(), gzip).await
+    }
+
+    /// [`Self::handle`] for a caller the boundary classified from the request
+    /// headers, the way `BaseHttpServer.cs` 1219 and 1358 build one with
+    /// `ScriptRequestEndPoint.Of(request)` and hand it over as Param[1]: the
+    /// address the plugin compares against the list, and the script marker that
+    /// makes `ControlPlaneAccess.IsTrustedCaller` 216-219 refuse it for a
+    /// privileged dialog.
+    pub async fn handle_caller(&self, body: &[u8], caller: HttpCaller, gzip: bool) -> Reply {
+        // One frame for a whole body, which is what [`Source`] is for: the same
+        // read the listener makes a frame at a time, over bytes already in hand.
+        let mut source = Source::new(gzip, Mount::Shared);
+        let mut read = source.push(body);
+        if read.is_ok() {
+            read = source.finish();
         }
-        let plain;
-        let body: &[u8] = if gzip {
-            let mut decoder = GzDecoder::new(body);
-            let mut inflated = Vec::new();
-            // The reader stops one byte past the cap, so the buffer can never
-            // grow past it. Checking the length after `read_to_end` would admit
-            // a few hundred KiB of gzip that expands to gigabytes and allocate
-            // all of it first; the declared `Content-Length` check above says
-            // nothing about what the stream holds.
-            let mut bounded = (&mut decoder).take(MAX_REQUEST_BODY as u64 + 1);
-            // 1155–1163 wraps the stream when either header says gzip, and the
-            // catch at 1164–1173 covers only that construction, which reads nothing.
-            // A body that is not gzip therefore fails inside the deserialize
-            // block at 1176–1189, whose catch logs and leaves the request null,
-            // so the answer is the 404 set at 1137 and not a 400. `http.json`
-            // records both halves: a gzip body runs the method, and a body that
-            // is not gzip answers 404 with no body. The reason here is flate2's
-            // and not .NET's, which the pin logs instead.
-            if let Some(error) = bounded.read_to_end(&mut inflated).err() {
-                tracing::warn!(
-                    target: "ferroan::remote-admin",
-                    "Fail to decode XMLRPC request from {caller}: {error}"
-                );
-                return Reply::NotFound;
-            }
-            // One byte past the cap means the stream held more than the cap,
-            // and it is refused before it is parsed.
-            if inflated.len() > MAX_REQUEST_BODY {
-                refuse_body(inflated.len());
-                return Reply::TooLarge;
-            }
-            plain = inflated;
-            &plain
-        } else {
-            body
-        };
+        match read {
+            Ok(_) => self.handle_read(&source, caller).await,
+            Err(reply) => reply,
+        }
+    }
+
+    /// The dispatch once a [`Source`] has read the whole body.
+    ///
+    /// 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so a
+    /// name a region-wide module registered is answered by that module and by no
+    /// password or address check of the plugin's. The name is read here off the
+    /// [`Source`]'s head, which is what put this handler's cap on the body ahead
+    /// of its parameters, and read again by the parse in [`Self::dispatch`] for
+    /// every other name.
+    async fn handle_read(&self, source: &Source, caller: HttpCaller) -> Reply {
+        let body = source.body();
+        if names_the_grid_method(source.head())
+            && let Some(grid) = self.grid_instant_message.read().await.clone()
+        {
+            // The body is plain already: the source read the stream and the
+            // handler's own gzip leg belongs to a caller that holds raw frames.
+            return grid.reply(body, caller).await;
+        }
         self.dispatch(body, caller).await
     }
 
     /// The dispatch once the body is plain text.
-    async fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+    async fn dispatch(&self, body: &[u8], caller: HttpCaller) -> Reply {
         let request = match MethodCall::parse(body) {
             Ok(request) => request,
             Err(error) => {
@@ -917,7 +1274,8 @@ impl RemoteAdmin {
                 ferroan_diag::log_malformed("remote-admin", body, &error);
                 tracing::warn!(
                     target: "ferroan::remote-admin",
-                    "Fail to decode XMLRPC request from {caller}: {error}"
+                    "Fail to decode XMLRPC request from {}: {error}",
+                    caller.address
                 );
                 return Reply::NotFound;
             }
@@ -935,6 +1293,22 @@ impl RemoteAdmin {
         if name.trim().is_empty() {
             return Reply::NotFound;
         }
+        // 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so
+        // a name a region-wide module registered is answered by that module and
+        // by no password or address check of the plugin's.
+        //
+        // [`RemoteAdmin::handle_read`] reaches this name first, off the head the
+        // [`Source`] read while the body was still arriving, and that is the leg
+        // that put `im.grid-inbound-body` on the body ahead of its parameters.
+        // This arm is the same lookup on the name the parse produced, which is
+        // the pin's own order at 1201-1213 and what answers a body the head
+        // could not read. The body is plain here — the source read the stream —
+        // so the handler takes it as it is.
+        if name == crate::grid_instant_message::METHOD
+            && let Some(grid) = self.grid_instant_message.read().await.clone()
+        {
+            return grid.reply(body, caller).await;
+        }
         if !self.registered.contains(name) {
             // 1262–1269: nobody registered the name, so the server answers a
             // fault. The CORS header is added only inside the branch where a
@@ -948,7 +1322,7 @@ impl RemoteAdmin {
             };
         }
         Reply::Xml {
-            body: self.invoke(name, &request, caller).await,
+            body: self.invoke(name, &request, caller.address).await,
             cors: true,
         }
     }
@@ -1078,6 +1452,27 @@ impl RemoteAdmin {
                 }
             }
             ADMIN_EXISTS_USER => self.user_exists(members).await,
+            // Q694d's (P5.76a4), the pin's registration 147, ported in
+            // `crate::update_user`. Like the create body it takes no request lock:
+            // the lock at 1353 guards a scene this body does not hold here
+            // (docs/found/Q694b.md), and its checks and its catch push the same two
+            // pre-throw members into `thrown`.
+            ADMIN_UPDATE_USER => {
+                let mut thrown = Vec::new();
+                let rows = crate::update_user::admin_update_user(
+                    self.services.as_ref(),
+                    members,
+                    &mut thrown,
+                )
+                .await;
+                match rows {
+                    Ok(rows) => Ok(rows),
+                    Err(message) => Err(Throw {
+                        members: thrown,
+                        message,
+                    }),
+                }
+            }
             // Q692's two, the pin's registrations 131 and 133. They are methods
             // of this type rather than functions beside it because each reaches
             // the region and the process's own doors, and neither takes the
@@ -2957,7 +3352,10 @@ impl RemoteAdmin {
         let Some(frame) = frame else {
             return Ok(Vec::new());
         };
-        let rows = match frame.presence_rows() {
+        // No bound rides this read: the agent list is one frame round trip and
+        // no delivery follows it, so there is nothing for a slot to travel to
+        // (`im.grid-inflight` counts the grid message handler's, Q868).
+        let read = match frame.presence_rows(None) {
             Ok(pending) => pending.wait().await,
             Err(error) => {
                 tracing::warn!(
@@ -2967,8 +3365,8 @@ impl RemoteAdmin {
                 return Err(Throw::new(SCENE_NOT_RUNNING));
             }
         };
-        match rows {
-            Ok(rows) => Ok(rows),
+        match read {
+            Ok(read) => Ok(read.rows),
             Err(error) => {
                 tracing::warn!(
                     target: "ferroan::remote-admin",
@@ -4196,14 +4594,21 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
         );
         return Reply::NotFound.into_response();
     };
+    // `BaseHttpServer.cs` 1219 builds the caller out of the request and not out
+    // of the address alone, and the script marker is half of it.
+    let caller = HttpCaller::of(request.headers(), caller);
     // HttpRequest.cs 327-328 refuses on the declared Content-Length before any
     // handler runs, so that is the check first; the frame loop below then covers
-    // a body with no header at all, which a chunked request has.
-    if let Some(declared) = request
+    // a body with no header at all, which a chunked request has. The declared
+    // figure is kept because it is the whole of what the caller still owes a
+    // refusal has to read: [`drain_refused`] reads the rest of a refused body
+    // and this is how much of it there is.
+    let declared = request
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(declared) = declared
         && declared > MAX_REQUEST_BODY as u64
     {
         refuse_body(declared as usize);
@@ -4220,8 +4625,14 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
     // 1176-1189) and which this row logs instead of charging to a bound it did
     // not observe. The observed size below is the bytes read up to and including
     // the frame that crossed the bound, not the bound itself.
+    //
+    // [`Source`] is the reading, and it refuses a frame at a time: a body that
+    // has passed the bound it is under ends here and the rest of it is never
+    // *kept*, which is what puts the message cap on a grid call ahead of the
+    // parameters instead of after the whole body. It is still read, and thrown
+    // away, before the answer goes out — see [`drain_refused`].
     let mut body = request.into_body();
-    let mut collected: Vec<u8> = Vec::new();
+    let mut source = Source::new(gzip, Mount::Shared);
     loop {
         let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
         match next {
@@ -4229,7 +4640,8 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
             Some(Err(error)) => {
                 tracing::warn!(
                     target: "ferroan::remote-admin",
-                    "the request body from {caller} could not be read: {error}"
+                    "the request body from {} could not be read: {error}",
+                    caller.address
                 );
                 return Reply::NotFound.into_response();
             }
@@ -4239,16 +4651,708 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
                 let Ok(chunk) = frame.into_data() else {
                     continue;
                 };
-                let observed = collected.len().saturating_add(chunk.len());
-                if observed > MAX_REQUEST_BODY {
-                    refuse_body(observed);
-                    return Reply::TooLarge.into_response();
+                if let Err(reply) = source.push(&chunk) {
+                    // The refusal is decided; the caller's rest of the body is
+                    // read and discarded before the answer goes out, so that a
+                    // caller still writing reads an answer and not an abort.
+                    // The drain is charged on what the listener consumed — the
+                    // frame that crossed the cap included, which the source does
+                    // not retain — so an exhausted raw budget owes it no wait.
+                    let read = source.consumed_len();
+                    drain_refused(body, Mount::Shared, read, declared).await;
+                    return reply.into_response();
                 }
-                collected.extend_from_slice(&chunk);
             }
         }
     }
-    admin.handle(&collected, caller, gzip).await.into_response()
+    let read = source.finish();
+    if let Err(reply) = read {
+        return reply.into_response();
+    }
+    admin.handle_read(&source, caller).await.into_response()
+}
+
+/// How long the rest of an already-refused body is read and discarded for.
+///
+/// The pin never refuses a body mid-read, so it has no budget for the rest of
+/// one: a request is complete only once every byte it declared has arrived
+/// (`HttpRequestParser.cs` 54-70, `m_bodyBytesLeft == 0`), the bytes are buffered
+/// in a `MemoryStream` as they come (`HttpRequest.cs` 24 and 422-439, fed at
+/// `HttpClientContext.cs` 161-164), and the request is rewound and dispatched
+/// only then (`HttpClientContext.cs` 480-491), so
+/// `BaseHttpServer.HandleXmlRpcRequests` 1133-1189 always runs on a whole
+/// request and the caller has finished writing before an answer goes out.
+/// Ferroan refuses at the cap a body crosses, and a caller still writing then
+/// reads the close as an abort and loses the answer — `windows-latest` reports
+/// that out of the send as `WSAECONNABORTED` (10053), which is how the 413 of
+/// `a_gzip_body_past_the_bound_is_refused_while_it_inflates` was lost there
+/// twice while Linux finished the write first and read it.
+///
+/// The pin's nearest figure is `TimeoutRequestReceived`, 30 000 ms of silence
+/// over a request not yet received in full (`HttpClientContext.cs` 43, checked
+/// at `ContextTimeoutManager.cs` 279-283). This is shorter because the refusal
+/// the drain follows is Ferroan's and not the pin's, and a request already
+/// refused need not hold its task for the pin's whole body budget.
+const REFUSED_BODY_DRAIN: Duration = Duration::from_secs(5);
+
+/// Read and discard the rest of a body the listener has already refused.
+///
+/// Called once a refusal has been decided and before its answer goes out, so the
+/// caller's remaining bytes are read off the wire instead of being left for the
+/// close to reset. It ends on the earliest of four things: the body ending, every
+/// byte the request declared having been read, [`Mount::raw_cap`] leaving no
+/// more room — which ends it at once and not after a wait, the listener having
+/// consumed the frames that crossed the cap — or [`REFUSED_BODY_DRAIN`] running
+/// out.
+///
+/// Nothing here is kept. The discard is a read and not a buffer, so the bound
+/// the refusal crossed still bounds what the request retains and the drain adds
+/// no retention of its own — [`Mount::raw_cap`] is the ceiling on what it reads,
+/// less what the listener has already consumed.
+///
+/// `read` is [`Source::consumed_len`], the wire bytes the listener has consumed:
+/// the frames [`Source`] holds plus the frames its raw bound refused before they
+/// were copied, every byte counted exactly once. `declared` is what the request's
+/// own header said, which is the whole of what the caller still owes when it is
+/// there. A refusal decided on the declared `Content-Length` alone does not come
+/// from here: the pin throws on that header before a body byte is read
+/// (`HttpRequestParser.cs` 165-174, and `HttpRequest.cs` 327-328 for its 250 MiB)
+/// and leaves the body where it is, so this is for the refusals a body can cross
+/// *while* it is being read.
+pub(crate) async fn drain_refused(
+    mut body: Body,
+    mount: Mount,
+    read: usize,
+    declared: Option<u64>,
+) {
+    let room = mount.raw_cap().saturating_sub(read);
+    let target = declared
+        .and_then(|declared| usize::try_from(declared).ok())
+        .unwrap_or(room)
+        .min(room);
+    let mut discarded = 0_usize;
+    let started = Instant::now();
+    let stop = tokio::time::timeout(REFUSED_BODY_DRAIN, async {
+        loop {
+            if discarded >= target {
+                return true;
+            }
+            let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
+            match next {
+                // The body ended, or the transport ended it. There is nothing
+                // left to read either way, and a transport that has gone is not
+                // this bound's doing.
+                None | Some(Err(_)) => return false,
+                Some(Ok(frame)) => {
+                    // A frame carrying trailers holds no data, and the frames the
+                    // read loop skips are skipped here as well.
+                    let Ok(chunk) = frame.into_data() else {
+                        continue;
+                    };
+                    discarded = discarded.saturating_add(chunk.len());
+                }
+            }
+        }
+    })
+    .await;
+    match stop {
+        Err(_) => {
+            let observed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let configured = u64::try_from(REFUSED_BODY_DRAIN.as_millis()).unwrap_or(u64::MAX);
+            ferroan_diag::refuse(
+                REMOTE_ADMIN_REFUSED_BODY_DRAIN,
+                Kind::Hard,
+                configured,
+                observed,
+                "remote-admin",
+            );
+        }
+        // The cap left no room and the body was still open. Logged and not
+        // charged: the cap is the body bound's own and is already charged for
+        // the refusal that ended the read.
+        Ok(true) if target >= room && discarded > 0 => {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "a refused body held more than the {} bytes the cap left; {discarded} were \
+                 discarded and the rest left unread",
+                room
+            );
+        }
+        // Every declared byte read, the body ended, or the transport did.
+        Ok(_) => {}
+    }
+}
+
+/// The gzip members' identification bytes.
+///
+/// What the frames hold past a member that ended decides what comes next, and the
+/// two bytes RFC 1952 §2.3.1 puts at the head of every member are the whole of
+/// the question: another member, or bytes the pin's stream leaves unread.
+const GZ_MAGIC: [u8; 2] = [0x1f, 0x8b];
+
+/// The bytes one read of the stream takes at a time.
+///
+/// The reader is fed the frames as they arrive and read a chunk at a time, and
+/// the chunk is what keeps the buffer the bytes come into from growing past the
+/// cap by more than one read: a body is refused at the first byte past the cap
+/// and not at the first chunk boundary past it.
+const CHUNK: usize = 8 * 1024;
+
+/// One bounded read of an XML-RPC request body.
+///
+/// `BaseHttpServer.HandleXmlRpcRequests` 1155-1189 reads the stream whole inside
+/// the try whose catch answers 404, so the pin holds no state in which part of a
+/// body has been read and the rest has not: a decode failure anywhere ends the
+/// request and nothing read before it is dispatched. This is that reading, done
+/// a frame at a time, with the two bounds Ferroan puts in front of it.
+///
+/// One reader serves the whole request and every frame is fed to it once. The pin
+/// wraps the request stream at `BaseHttpServer.cs` 1161 and reads from the wrapper
+/// at 1181, so where the transport cut the body is not a fact the decoder can
+/// see; a reader that started over from a slice of the frames each time it ran
+/// would read the end of the slice as the end of the stream and answer the pin's
+/// 404 to a body the caller never sent.
+///
+/// The bound that holds while the body's method is not known is the message cap,
+/// because the bound that holds after is chosen by that name and the name is the
+/// last thing a body this size can be read for. [`xml::head`] reads it off the
+/// body's first [`Mount::open_cap`] bytes and nothing more — the same reader
+/// [`MethodCall::parse`] uses, over the same bytes, so a name it finds is a name
+/// the parse finds — and a comment, a CDATA section or a declaration's internal
+/// subset ahead of it is the reader's business and not a list of markers. A name
+/// that ends past the border is not read at all, whatever the frames hold behind
+/// it, and a frame that crosses the border is split at the border for the
+/// question, so the answer does not depend on where the transport cut the body.
+/// Once the name is known its own cap holds for the whole body: the message cap
+/// for `grid_instant_message` and the admin cap for the rest.
+///
+/// Every error of the source ends the request at once with the pin's answer. A
+/// gzip stream's checksum stands at the end of every member of it, so
+/// [`Source::finish`] does not hand a body over until the last member's has been
+/// checked, and only the real end of the body turns an unfinished stream into an
+/// error: frames that have not arrived yet are a wait and not a truncation.
+pub(crate) struct Source {
+    /// The port the body arrived on, which fixes both bounds.
+    mount: Mount,
+    /// The request's own frames and the reader over them.
+    frames: Frames,
+    /// The bound the body is read under, and what the head has read of it.
+    reading: Reading,
+    /// The wire bytes the raw bound refused before they were copied: frames the
+    /// listener consumed off the wire and the source does not retain. A frame
+    /// that crosses [`Mount::raw_cap`] is counted here once, so
+    /// [`Source::consumed_len`] is every wire byte the listener has consumed —
+    /// retained frames and refused frames alike, each exactly once — while
+    /// [`Source::raw_len`] remains what the source holds.
+    refused: usize,
+}
+
+impl Source {
+    /// A source for one request body. `gzip` is [`is_gzip`]'s answer on the
+    /// request's headers, and `mount` is the port the body arrived on.
+    pub(crate) fn new(gzip: bool, mount: Mount) -> Self {
+        Self {
+            mount,
+            frames: if gzip {
+                Frames::Gz(Box::new(Gz::new()))
+            } else {
+                Frames::Raw(Vec::new())
+            },
+            reading: Reading::new(mount),
+            refused: 0,
+        }
+    }
+
+    /// The bytes the body reads as: what the members decoded to for a gzip one
+    /// and the frames themselves for a raw one, which are the same bytes.
+    pub(crate) fn body(&self) -> &[u8] {
+        match &self.frames {
+            Frames::Raw(raw) => raw,
+            Frames::Gz(gz) => gz.body(),
+        }
+    }
+
+    /// What [`xml::head`] read of the body's first [`Mount::open_cap`] bytes.
+    pub(crate) fn head(&self) -> &xml::Head {
+        &self.reading.head
+    }
+
+    /// The frames' length, which is what the raw bound is charged on.
+    pub(crate) fn raw_len(&self) -> usize {
+        match &self.frames {
+            Frames::Raw(raw) => raw.len(),
+            Frames::Gz(gz) => gz.raw_len(),
+        }
+    }
+
+    /// The wire bytes the listener has consumed: the frames the source holds,
+    /// plus the frames the raw bound refused before they were copied. Every
+    /// byte that arrived is counted here exactly once, whichever of the two it
+    /// ended in, and this — and not [`Source::raw_len`] — is the figure a
+    /// drain of a refused body is charged on: the frame that crossed the cap
+    /// left the wire before the refusal was decided, and a budget computed
+    /// from what is retained alone leaves room to wait for data that has
+    /// already been read and refused.
+    pub(crate) fn consumed_len(&self) -> usize {
+        self.raw_len().saturating_add(self.refused)
+    }
+
+    /// Take one frame of the request body.
+    ///
+    /// `Err` ends the request with that reply and the rest of the body is never
+    /// read: the bound is applied to the frame that crossed it and not to the
+    /// body it belongs to, so a request that keeps sending past a bound is
+    /// refused and not collected.
+    ///
+    /// The raw bound is charged before the frame is copied and not after, so the
+    /// source never holds more than [`Mount::raw_cap`] for one request however
+    /// large the frame that crosses it is. Charged after, the frame went into the
+    /// frames first and the refusal came second, which bounds the buffer this
+    /// struct keeps and not the allocation the request makes: a chunked body
+    /// carries no declared `Content-Length` for the check ahead of the read to
+    /// refuse on, and the size of one frame is the transport's to decide and not
+    /// Ferroan's. The figure reported is the same either way, the bytes up to and
+    /// including the frame that crossed.
+    ///
+    /// The frame is fed to the reader once and read as far as it goes, so a body
+    /// whose name stands past the cap the reader is still under is named by the
+    /// frame that completes the prefix and read on under the cap that risen, and
+    /// one whose name stands past that cap too is refused for a name it never got
+    /// to carry. The two orders are not the same reading: applied first, the open
+    /// cap would charge a well-formed admin body that arrived whole in one frame
+    /// to `im.grid-inbound-body`'s 1 MiB, while the same body split across frames
+    /// was named and read under the admin's — and the pin reads either under
+    /// `HttpRequest.cs` 15's 250 MiB and dispatches it.
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), Reply> {
+        let observed = self.raw_len().saturating_add(chunk.len());
+        if observed > self.mount.raw_cap() {
+            // The frame left the wire and the listener consumed it, and the
+            // source does not retain it: count it once here, so that the figure
+            // a drain is charged on is every wire byte consumed — the refused
+            // frame included — and the exhausted raw budget owes no wait.
+            self.refused = self.refused.saturating_add(chunk.len());
+            self.mount.raw_leg().refuse(observed);
+            return Err(Reply::TooLarge);
+        }
+        let Source {
+            mount,
+            frames,
+            reading,
+            ..
+        } = self;
+        match frames {
+            Frames::Raw(raw) => {
+                raw.extend_from_slice(chunk);
+                reading.look(*mount, raw, false);
+                reading.apply(raw)
+            }
+            Frames::Gz(gz) => gz.push(chunk, *mount, reading),
+        }
+    }
+
+    /// The body has ended. `Err` ends the request with that reply.
+    ///
+    /// 1140–1153: an unreadable or empty body is 404 with no body, and the check
+    /// stands ahead of the stream's construction at 1155-1163, so an empty body
+    /// is never decoded.
+    ///
+    /// This is also the only point at which an unfinished gzip stream or document
+    /// is an error. Frames that have not arrived are a wait the reader answers by
+    /// returning, and the body's real end is what tells a stream that stopped short
+    /// from one that has not been read to yet.
+    pub(crate) fn finish(&mut self) -> Result<(), Reply> {
+        if self.raw_len() == 0 {
+            return Err(Reply::NotFound);
+        }
+        let Source {
+            mount,
+            frames,
+            reading,
+            ..
+        } = self;
+        match frames {
+            Frames::Raw(raw) => {
+                reading.look(*mount, raw, true);
+                reading.apply(raw)
+            }
+            Frames::Gz(gz) => gz.finish(*mount, reading),
+        }
+    }
+}
+/// The frames of one request body, in the order they arrived.
+///
+/// The gzip variant is boxed and the raw one is not. A [`GzDecoder`] is what
+/// makes [`Gz`] 256 bytes against the 24 of a [`Vec`], so unboxed this enum was
+/// 256 on every request however its body arrived, and a raw one paid for a
+/// decoder it never built. Measured on this tree `size_of::<Frames>()` is 256
+/// unboxed and 24 boxed, so the box takes no size at all; what it costs is one
+/// allocation per gzip body, against a body this same reader already charges
+/// twice — once on the frames under [`Mount::raw_cap`] and once on what they
+/// read as under [`Reading::cap`].
+///
+/// `clippy::large_enum_variant` is right about the pair, and its first answer is
+/// to stop carrying both, which is what `ferroan-scripting`'s `functions/rsa.rs`
+/// did; here that is not available. [`Source::new`] picks a variant from the
+/// request's headers before a body byte has arrived, so both arms stay reachable
+/// from [`Source::push`], [`Source::finish`] and [`Source::body`], and of what is
+/// left the box is the cheaper: `ferroan-scene`'s `EnvironmentCapsWrite` and
+/// `ferroan-client`'s `AsyncJob` boxed for the same reason.
+enum Frames {
+    /// The frames are the body: no header said `gzip`, so what they hold is what
+    /// the method is read off and what the cap is charged on.
+    Raw(Vec<u8>),
+    /// A header said `gzip` (1158) and the frames are a stream.
+    Gz(Box<Gz>),
+}
+
+/// The frames a gzip decoder reads, and where it has read to.
+///
+/// A [`GzDecoder`] treats the end of its reader as the end of the stream, so a
+/// reader that ran out of frames would close a stream that is only between frames
+/// and hand the parse a document that is whole on the wire. `WouldBlock` is the
+/// answer instead, and it is the one `flate2` supports for this: `GzDecoder::new`
+/// holds `GzState::Header` on it rather than latching an error,
+/// the gzip header parser keeps its byte count across calls and resumes from it,
+/// and `zio::read` asks its reader for bytes before it runs the inflate, so
+/// nothing is consumed twice and nothing is decoded twice. The alternative —
+/// `Interrupted` — is mapped to `Ok(0)` by `read_into` and would spin the header
+/// loop for ever.
+#[derive(Default)]
+struct Feed {
+    /// Every frame, in the order they arrived.
+    raw: Vec<u8>,
+    /// How far the decoder has read.
+    pos: usize,
+    /// Whether the body has ended. The end of the frames is the end of the stream
+    /// only once it has, and only that turns an unfinished stream into an error.
+    ended: bool,
+}
+
+impl Feed {
+    /// One frame, fed to the decoder once.
+    fn push(&mut self, chunk: &[u8]) {
+        self.raw.extend_from_slice(chunk);
+    }
+
+    /// The frames' length, which is what the raw bound is charged on.
+    fn raw_len(&self) -> usize {
+        self.raw.len()
+    }
+}
+
+impl Read for Feed {
+    /// Read the frames the decoder has not read to.
+    ///
+    /// `BufRead`'s own `read` is not used here: it answers `Ok(0)` when
+    /// `fill_buf` errors, which would tell the decoder the stream had ended when
+    /// all that is true is that no frame has arrived yet.
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if into.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.raw.len() {
+            return if self.ended {
+                Ok(0)
+            } else {
+                Err(no_frame_yet())
+            };
+        }
+        let taken = into.len().min(self.raw.len() - self.pos);
+        into[..taken].copy_from_slice(&self.raw[self.pos..self.pos + taken]);
+        self.pos += taken;
+        Ok(taken)
+    }
+}
+
+impl BufRead for Feed {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos >= self.raw.len() {
+            if self.ended {
+                Ok(&[])
+            } else {
+                Err(no_frame_yet())
+            }
+        } else {
+            Ok(&self.raw[self.pos..])
+        }
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.pos = (self.pos + amount).min(self.raw.len());
+    }
+}
+
+/// The wait a decoder gets when no frame has arrived and the body has not ended.
+fn no_frame_yet() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "no frame of the request body has arrived",
+    )
+}
+
+/// Whether a gzip decoder is running over the frames.
+enum Stream {
+    /// The decoder is live and reading.
+    Live(GzDecoder<Feed>),
+    /// No member is being decoded, and the frames are kept because the raw bound
+    /// is charged on the frames and not on what they decoded to. A member ended at
+    /// the end of the frames and the body has not: the frames that arrive next
+    /// begin another member or are bytes the pin's stream leaves unread.
+    Parked(Feed),
+}
+
+/// A gzip request body: one decoder over the frames, and what it has produced.
+struct Gz {
+    /// The decoder, or the frames it would be reading.
+    state: Stream,
+    /// What the members decoded to, in order, under one cap on the total.
+    plain: Vec<u8>,
+    /// The bytes one read fills.
+    scratch: Vec<u8>,
+    /// Whether the stream has ended: every member decoded, and the bytes the
+    /// frames hold past the last one are not gzip.
+    complete: bool,
+}
+
+impl Gz {
+    /// A reader for one gzip request body.
+    fn new() -> Self {
+        Self {
+            state: Stream::Live(GzDecoder::new(Feed::default())),
+            plain: Vec::new(),
+            scratch: vec![0; CHUNK],
+            complete: false,
+        }
+    }
+
+    /// The bytes that came out of the members.
+    fn body(&self) -> &[u8] {
+        &self.plain
+    }
+
+    /// The frames' length, which is what the raw bound is charged on.
+    fn raw_len(&self) -> usize {
+        match &self.state {
+            Stream::Live(decoder) => decoder.get_ref().raw_len(),
+            Stream::Parked(feed) => feed.raw_len(),
+        }
+    }
+
+    /// One frame, fed to the decoder once and read as far as it goes.
+    fn push(&mut self, chunk: &[u8], mount: Mount, reading: &mut Reading) -> Result<(), Reply> {
+        match &mut self.state {
+            Stream::Live(decoder) => decoder.get_mut().push(chunk),
+            Stream::Parked(feed) => feed.push(chunk),
+        }
+        self.drain(mount, reading, false)
+    }
+
+    /// The body has ended: the frames are the whole request and whatever the
+    /// decoder has not read is not coming.
+    fn finish(&mut self, mount: Mount, reading: &mut Reading) -> Result<(), Reply> {
+        match &mut self.state {
+            Stream::Live(decoder) => decoder.get_mut().ended = true,
+            Stream::Parked(feed) => feed.ended = true,
+        }
+        // A member that ended at the end of the frames is the end of the stream
+        // with it, and a member that did not is truncated. Which of the two it is
+        // is only knowable now that the body has really ended, and only the second
+        // is an error.
+        self.drain(mount, reading, true)?;
+        // The prefix is looked at once it is complete *or* the body has ended, and
+        // a body shorter than the prefix is only complete at its end.
+        reading.look(mount, &self.plain, true);
+        reading.apply(&self.plain)
+    }
+
+    /// Read the frames into the body up to the cap the name chose and one byte
+    /// past it, deciding what the frames hold past a member that ended as it goes.
+    fn drain(&mut self, mount: Mount, reading: &mut Reading, ended: bool) -> Result<(), Reply> {
+        loop {
+            self.settle();
+            if self.complete {
+                return Ok(());
+            }
+            // The name is read off the body's prefix before the cap is applied to
+            // the bytes past it and before another byte is decoded that the cap
+            // would not have held: the cap the body is read under is chosen by the
+            // name, and a body whose name stands past the cap it is still reading
+            // under is then named by the prefix and read on under the cap that
+            // risen. A body whose name stands past that one too is refused for a
+            // name it never got to carry.
+            reading.look(mount, &self.plain, ended);
+            reading.apply(&self.plain)?;
+            // One byte past the cap is what tells a body that crossed it from one
+            // that did not, so the read that fills that byte is the body's last.
+            let room = reading.cap + 1 - self.plain.len();
+            let read = match &mut self.state {
+                Stream::Live(decoder) => decoder.read(&mut self.scratch[..room.min(CHUNK)]),
+                // A member ended at the end of the frames and no frame has arrived
+                // to say what follows it. That is a wait and not a truncation.
+                Stream::Parked(_) => return Ok(()),
+            };
+            match read {
+                Ok(0) => {
+                    // One member ended and its trailer was checked on the read that
+                    // found its end: a damaged one answered `Err` and never reached
+                    // here. The frames go back for `settle` to decide what they hold
+                    // past the member, and the decoder that read them is dropped with
+                    // its state, because a member's own end is the end of that
+                    // member and not of the stream.
+                    let state = std::mem::replace(&mut self.state, Stream::Parked(Feed::default()));
+                    self.state = match state {
+                        Stream::Live(decoder) => Stream::Parked(decoder.into_inner()),
+                        parked => parked,
+                    };
+                }
+                Ok(count) => self.plain.extend_from_slice(&self.scratch[..count]),
+                // No more bytes in the frames so far: wait for the next frame.
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => {
+                    // 1155–1163 wraps the stream when either header says gzip, and
+                    // the catch at 1164–1173 covers only that construction, which
+                    // reads nothing. The decode itself happens inside the
+                    // deserialize block at 1176–1189, whose catch logs and leaves
+                    // the request null, so the answer is the 404 set at 1137 and not
+                    // a 400. `http.json` records both halves: a gzip body runs the
+                    // method, and a body that is not gzip answers 404 with no body.
+                    // The reason here is flate2's and not .NET's, which the pin logs
+                    // instead. An unfinished stream at the real end of the body is
+                    // the same answer and for the same reason: `flate2` answers
+                    // `UnexpectedEof` when it ran out of input and `InvalidInput`
+                    // when the input was corrupt, and both end the request.
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "Fail to decode XMLRPC request: {error}"
+                    );
+                    return Err(Reply::NotFound);
+                }
+            }
+        }
+    }
+
+    /// Decide what the frames hold past the member that ended.
+    ///
+    /// Bytes after the last member that are not gzip are left unread, which is
+    /// what the pin's stream does with them: measured on .NET 10 `GZipStream`, two
+    /// members followed by bytes that are not gzip decode to the two members and
+    /// answer no error, and a partial second header decodes the first member alone.
+    /// A member whose header is only partly here is not decided yet and waits for
+    /// the frames that complete it.
+    ///
+    /// One remainder is kept pending rather than decided: a lone `0x1f`, the first
+    /// of the two bytes RFC 1952 §2.3.1 puts at the head of every member, with
+    /// nothing of the pair behind it and the body still open. The second byte may
+    /// be in the frame that has not arrived, and a frame can end between them
+    /// because the transport cuts where it likes — the pin never faces the cut,
+    /// `BaseHttpServer.cs` 1161 wrapping the request stream once and 1181 reading
+    /// from the wrapper. Deciding it there ends the stream for a member that was
+    /// only beginning, and `Gz::drain` then answers at its `complete` arm for
+    /// every frame behind it, so the member is dropped whole and unread: the case
+    /// `a_frame_ending_on_a_lone_header_byte_reads_the_member_behind_it` builds,
+    /// with the method name in the member that is dropped, and the same cut over a
+    /// damaged second trailer reporting success over a member whose checksum was
+    /// never reached.
+    ///
+    /// At the real end of the body the pending byte is decided as every other
+    /// remainder is, and that is what .NET answers: measured on 10.0.14 and on
+    /// 10.0.15 alike, a member followed by a lone `0x1f` decodes to the member with
+    /// no error and a whole document followed by one decodes to the whole document,
+    /// so the stream ends with the member in front of the byte and the byte is left
+    /// unread with it. The measured run is `.scratch/gzprobe4/probe.cs`, built once
+    /// and run under `dotnet exec --fx-version` against both runtimes, whose eleven
+    /// rows are identical apart from the version line
+    /// (`.scratch/log/gzprobe4-10.0.14.txt`, `.scratch/log/gzprobe4-10.0.15.txt`).
+    fn settle(&mut self) {
+        let Stream::Parked(feed) = &mut self.state else {
+            return;
+        };
+        if feed.pos < feed.raw.len() {
+            let rest = &feed.raw[feed.pos..];
+            let another = rest.starts_with(&GZ_MAGIC);
+            // The one remainder that is not a decision: the pair's first byte and
+            // nothing of it behind, with frames still to come.
+            let pending = !another && rest.len() == 1 && rest[0] == GZ_MAGIC[0] && !feed.ended;
+            if another {
+                // Another member follows, and the decoder reads it from where the
+                // last one ended: the frames are the same whatever the framing was.
+                let feed = std::mem::take(feed);
+                self.state = Stream::Live(GzDecoder::new(feed));
+            } else if !pending {
+                self.complete = true;
+            }
+            return;
+        }
+        if feed.ended {
+            // The body ended at the end of a member: the stream ended with it and
+            // there is no member behind. A lone header byte left at the real end of
+            // the body is decided in the block above and not here, `pending` having
+            // gone false with `ended`, and lands on the same answer.
+            self.complete = true;
+        }
+    }
+}
+
+/// The bound a body is read under, and what the head has read of it.
+struct Reading {
+    /// The cap on the bytes the body reads as.
+    cap: usize,
+    /// The leg [`Self::cap`] reports a crossing under.
+    leg: Leg,
+    /// What [`xml::head`] read of the body's prefix.
+    head: xml::Head,
+    /// Whether the prefix has been looked at. It is looked at exactly once, and
+    /// only once it is complete or the body has ended, whatever the frames do.
+    examined: bool,
+}
+
+impl Reading {
+    fn new(mount: Mount) -> Self {
+        Self {
+            cap: mount.open_cap(),
+            leg: Leg::Inbound,
+            head: xml::Head::Open,
+            examined: false,
+        }
+    }
+
+    /// Read the method name off the body's prefix and take the cap it chooses.
+    ///
+    /// The prefix is the body's first [`Mount::open_cap`] bytes and it is looked at
+    /// exactly once, so a body whose name ends past the border is read under the
+    /// message cap whatever the frames behind the border hold, and a body whose
+    /// name ends inside it is read under the cap the name chose whatever the frames
+    /// are. A frame that crosses the border is split at the border for this
+    /// question, which is what makes the framings of one body answer alike.
+    fn look(&mut self, mount: Mount, body: &[u8], ended: bool) {
+        if self.examined {
+            return;
+        }
+        let prefix = body.len().min(mount.open_cap());
+        if !ended && prefix < mount.open_cap() {
+            // The prefix is not complete and the body has not ended: looking at what
+            // is here would read a name that is not yet the whole of one.
+            return;
+        }
+        self.examined = true;
+        let read = xml::head(&body[..prefix]);
+        if let xml::Head::Method { text, .. } = &read {
+            let (cap, leg) = mount.named_cap(text == crate::grid_instant_message::METHOD);
+            self.cap = cap;
+            self.leg = leg;
+        }
+        self.head = read;
+    }
+
+    /// Refuse a body that holds more than the cap the name chose.
+    fn apply(&self, body: &[u8]) -> Result<(), Reply> {
+        let observed = body.len();
+        if observed > self.cap {
+            self.leg.refuse(observed);
+            return Err(Reply::TooLarge);
+        }
+        Ok(())
+    }
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
@@ -4256,7 +5360,7 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
 /// header value, which is ordinal and case-sensitive: `GZIP` does not select
 /// the stream there and is refused by the deserializer, so it does not here.
 /// A header name is not case-sensitive and `HeaderMap` folds it.
-fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
     ["content-encoding", "x-content-encoding"]
         .iter()
         .any(|name| {
@@ -4267,16 +5371,65 @@ fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
         })
 }
 
+/// The caller an XML-RPC handler is to see: `ScriptRequestEndPoint.Of`
+/// (`ScriptRequestEndPoint.cs` 47-53), which wraps `request.RemoteIPEndPoint`
+/// in a `ScriptRequestEndPoint` when the request carries the script HTTP marker
+/// and leaves it alone when it does not. `BaseHttpServer.cs` 1219 and 1358
+/// build it for every method they dispatch and hand it over as Param[1], so a
+/// handler that asks whether a caller is trusted is asking about the marker and
+/// not only about the address.
+///
+/// The marker is what a script's `llHTTPRequest` to this host's own public
+/// address leaves behind: an address the host may trust, from a caller the host
+/// must not trust with a privileged dialog. `ControlPlaneAccess.IsTrustedCaller`
+/// 216-219 says so — `remote is not ScriptRequestEndPoint` ahead of
+/// `IsTrustedAddress` — and `AuthorizePrivilegedInstantMessage` 221-227 is the
+/// one method that asks, for dialogs 250 and 25. The same marker is refused
+/// outright on a control-plane endpoint (`ControlPlaneAccess.Authorize`
+/// 100-107), which is a different door and not this value's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpCaller {
+    /// `request.RemoteIPEndPoint.Address`: what the published set and loopback
+    /// are compared against.
+    pub address: IpAddr,
+    /// The request carried `ScriptRequestEndPoint.MarkerHeader` 40.
+    pub script: bool,
+}
+
+impl HttpCaller {
+    /// `ScriptRequestEndPoint.Of` for the two halves an HTTP boundary has. A
+    /// header name is not case-sensitive and `HeaderMap` folds it, as it does
+    /// for [`is_gzip`]; the value is the pin's test too, present or not and
+    /// never what it says.
+    pub fn of(headers: &axum::http::HeaderMap, address: IpAddr) -> Self {
+        Self {
+            address,
+            script: headers.contains_key("x-secondlife-shard"),
+        }
+    }
+}
+
+impl From<IpAddr> for HttpCaller {
+    /// A caller with no marker, which is every caller but a script's
+    /// `llHTTPRequest` to this host's own address.
+    fn from(address: IpAddr) -> Self {
+        Self {
+            address,
+            script: false,
+        }
+    }
+}
+
 /// One parsed `methodCall`.
-struct MethodCall {
-    method: String,
-    params: Vec<Value>,
+pub(crate) struct MethodCall {
+    pub(crate) method: String,
+    pub(crate) params: Vec<Value>,
 }
 
 impl MethodCall {
     /// `Nwc.XmlRpc.XmlRpcRequestDeserializer`, which `HandleXmlRpcRequests`
     /// runs over the body (1178–1181).
-    fn parse(body: &[u8]) -> Result<Self, String> {
+    pub(crate) fn parse(body: &[u8]) -> Result<Self, String> {
         let document = xml::parse_document(body).map_err(|error| error.to_string())?;
         if document.name != "methodCall" {
             return Err(format!("the root element is {}", sample(&document.name)));
@@ -4587,7 +5740,7 @@ impl Value {
 /// no cap. The prefix keeps the warning bounded and appends the text's full
 /// length, so the size of the request stays observable without its bytes in
 /// the record.
-fn sample(text: &str) -> String {
+pub(crate) fn sample(text: &str) -> String {
     const LIMIT: usize = 160;
     if text.len() <= LIMIT {
         return text.to_owned();
@@ -4699,7 +5852,7 @@ fn iso8601_exact(text: &str) -> Result<(), ()> {
 /// A `methodResponse` carrying one struct.
 ///
 /// Members go out in ordinal key order, for the reason the module doc gives.
-fn response(members: &[(String, Value)]) -> Vec<u8> {
+pub(crate) fn response(members: &[(String, Value)]) -> Vec<u8> {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct>",
     );
@@ -5537,7 +6690,7 @@ fn bounded_message(message: &str) -> String {
 /// A `methodResponse` carrying a fault, in the layout `http.json` records for
 /// "a method nobody registered": `faultCode` as an `i4` and `faultString` as a
 /// string, members in ordinal order.
-fn fault(code: i32, message: &str) -> Vec<u8> {
+pub(crate) fn fault(code: i32, message: &str) -> Vec<u8> {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><fault><value><struct>",
     );
@@ -5681,7 +6834,816 @@ fn sink_guard() -> tracing::subscriber::DefaultGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::{MethodCall, Value, double_number, reset_land_request_log, sample};
+    use super::{MethodCall, Mount, Reply, Value, double_number, reset_land_request_log, sample};
+
+    /// The head reads the name a document carries and not the body's every byte,
+    /// which is what [`super::Source`] routes on. Every row is a body the pin's
+    /// lookup at 1201-1213 answers on its *parsed* name, so the head has to agree
+    /// with that and not with a byte string: the first three rows are the grid
+    /// call the routing exists for, and the rest carry
+    /// `<methodName>grid_instant_message</methodName>` without naming the method
+    /// — escaped in a parameter, as a raw element inside one, in a CDATA section,
+    /// in a comment, in a declaration's internal subset — or name a method of
+    /// their own. A row routed that the pin would have answered itself hands that
+    /// body to a handler that does not know it.
+    ///
+    /// The fourth row is the one the byte scan this replaced got wrong: a comment
+    /// ahead of the name is markup the document holds bytes in, and the reader
+    /// skips it as it skips every other, so the name behind it is read.
+    #[test]
+    fn the_head_reads_the_name_a_document_carries() {
+        let element = "<methodName>grid_instant_message</methodName>";
+        let cases: [(&str, bool); 11] = [
+            (
+                "<methodCall><methodName>grid_instant_message</methodName><params><param>",
+                true,
+            ),
+            (
+                // A real grid call whose parameter text carries a comment: the
+                // name is the root's own child and the comment stands inside a
+                // parameter, so neither is in the way.
+                "<methodCall><methodName>grid_instant_message</methodName><params><param><value><string><!-- c -->",
+                true,
+            ),
+            (
+                // A comment, a CDATA section and a declaration's internal subset
+                // all ahead of the name.
+                &format!(
+                    "<!DOCTYPE methodCall [<!ENTITY e \"{element}\">]><!-- c --><methodCall><![CDATA[{element}]]><!-- c --><methodName>grid_instant_message</methodName>"
+                ),
+                true,
+            ),
+            (
+                "<methodCall><methodName> grid_instant_message </methodName><params>",
+                false,
+            ),
+            (
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct><member><name>message</name><value><string>",
+                false,
+            ),
+            (
+                // The element escaped inside a parameter.
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>&lt;methodName&gt;grid_instant_message&lt;/methodName&gt;",
+                false,
+            ),
+            (
+                // The element as a raw element inside a parameter, which is
+                // well-formed XML and no valid XML-RPC value. The head takes the
+                // root's first `methodName` child and this one is not it.
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct><member><name>x</name><value><methodName>grid_instant_message</methodName>",
+                false,
+            ),
+            (
+                // The same bytes unescaped, in a CDATA section inside a parameter.
+                &format!(
+                    "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string><![CDATA[{element}]]></string>"
+                ),
+                false,
+            ),
+            (
+                // The element in a comment ahead of the parameters.
+                &format!(
+                    "<methodCall><methodName>admin_broadcast</methodName><!-- {element} --><params>"
+                ),
+                false,
+            ),
+            (
+                // The element in a CDATA section and nowhere else: the root
+                // carries no `methodName` child at all, which is the pin's blank
+                // name at 1201-1203 and the parse's answer.
+                &format!("<methodCall><![CDATA[{element}]]></methodCall>"),
+                false,
+            ),
+            (
+                // The element as an entity's value in a declaration's internal
+                // subset, and the name the root carries is another one.
+                &format!(
+                    "<!DOCTYPE methodCall [<!ENTITY e \"{element}\">]><methodCall><methodName>admin_broadcast</methodName>"
+                ),
+                false,
+            ),
+        ];
+        for (body, routed) in cases {
+            let source = read(Mount::Shared, false, &[body.as_bytes()])
+                .unwrap_or_else(|reply| panic!("{body} answered {reply:?}"));
+            assert_eq!(
+                super::names_the_grid_method(source.head()),
+                routed,
+                "{body}"
+            );
+        }
+    }
+
+    /// A body that has not named its method by the message cap is refused under
+    /// that cap and not under the admin one, on either kind of body. The name
+    /// stands past the padding in both, so neither the comment nor the CDATA row
+    /// above reaches it: the cap is applied to what has arrived and not to the
+    /// document as a whole.
+    #[test]
+    fn a_body_that_has_not_named_its_method_is_refused_at_the_message_cap() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let tail = "<methodName>grid_instant_message</methodName><params/>";
+        for prefix in [
+            // The name behind a comment, which the old scan refused outright.
+            "<methodCall><!-- c -->",
+            // The name behind a CDATA section holding a name that is not one.
+            "<methodCall><![CDATA[<methodName>admin_broadcast</methodName>]]>",
+        ] {
+            // The body with the name where it belongs is read and routed.
+            let named = format!("{prefix}{tail}");
+            let source = read(Mount::Shared, false, &[named.as_bytes()])
+                .unwrap_or_else(|reply| panic!("{prefix} named: {reply:?}"));
+            assert!(super::names_the_grid_method(source.head()));
+            assert_eq!(source.body().len(), named.len());
+            // The same bytes with a message's worth of padding ahead of the name.
+            // The name is still in the body and the head would still read it, but
+            // the cap holds while the name is not known, so the frame that crosses
+            // the cap ends the request and the name behind it is never reached.
+            let past = format!("{prefix}{}{tail}", "x".repeat(inbound));
+            let refused = read(Mount::Shared, false, &[past.as_bytes()]).err();
+            assert_eq!(refused, Some(Reply::TooLarge), "{prefix} unnamed");
+            // The bytes read are the frame that crossed the cap and not the whole
+            // body, which is 1 MiB and the tail longer.
+            assert!(
+                past.len() > inbound + tail.len(),
+                "the body must be past the cap for the row to mean anything"
+            );
+        }
+    }
+
+    /// A raw body is refused at the message cap while its name is not known, and
+    /// not at the admin cap after the whole body has been collected. This is the
+    /// frame the old collect loop spent: it read up to 250 MiB before any bound
+    /// the name chose was applied.
+    #[test]
+    fn a_raw_body_is_refused_frame_by_frame_at_the_message_cap() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let head = b"<methodCall><params><param><value><string>".to_vec();
+        let mut source = super::Source::new(false, Mount::Shared);
+        // 4 KiB frames, so the refusal lands several frames inside the body and
+        // not on the first one.
+        let frame = vec![b'x'; 4096];
+        let mut pushed = 0;
+        let refused = loop {
+            if pushed == 0 {
+                if let Err(reply) = source.push(&head) {
+                    break reply;
+                }
+            } else if let Err(reply) = source.push(&frame) {
+                break reply;
+            }
+            pushed += 1;
+            if pushed > 4 * inbound / frame.len() + 8 {
+                panic!("the body was never refused");
+            }
+        };
+        assert_eq!(refused, Reply::TooLarge);
+        // The frames read are the ones up to and including the frame that crossed
+        // the cap, and no more: a body that keeps sending past a bound is refused
+        // and not collected.
+        assert!(source.body().len() <= inbound + frame.len());
+        assert!(source.body().len() > inbound.saturating_sub(frame.len()));
+    }
+
+    /// A frame larger than the mount's raw bound is refused before it is copied,
+    /// so the source holds none of it and the request allocates no more than the
+    /// bound says. A chunked body carries no declared `Content-Length` for the
+    /// check ahead of the read to refuse on, and the size of one frame is the
+    /// transport's to decide, so charging after the copy bounds the buffer and
+    /// not the allocation.
+    ///
+    /// The inbound mount is the one tried here: its raw bound is a megabyte,
+    /// where the shared mount's is 250 MiB and a frame past it is not a frame a
+    /// test should hold. [`Source::push`] charges the two alike.
+    #[test]
+    fn a_frame_past_the_raw_bound_is_refused_before_it_is_copied() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let frame = vec![b'x'; inbound * 2];
+        let mut source = super::Source::new(false, Mount::Inbound);
+        assert_eq!(source.push(&frame), Err(Reply::TooLarge));
+        assert!(
+            source.body().is_empty(),
+            "the frame went into the source before the bound refused it"
+        );
+        // The drain is charged on what the listener consumed and not on what
+        // the source holds: the refused frame left the wire and is counted once,
+        // so the raw budget it crossed is the budget the drain finds exhausted.
+        assert_eq!(source.raw_len(), 0);
+        assert_eq!(source.consumed_len(), frame.len());
+        // A frame that fits is taken, and the frame that crosses after it is
+        // refused whole: what the source holds is the frames already taken and
+        // not the one that ended the request.
+        let mut source = super::Source::new(false, Mount::Inbound);
+        assert_eq!(source.push(&frame[..inbound / 2]), Ok(()));
+        assert_eq!(source.body().len(), inbound / 2);
+        assert_eq!(source.push(&frame), Err(Reply::TooLarge));
+        assert_eq!(
+            source.body().len(),
+            inbound / 2,
+            "the frame that crossed the bound was copied into the source anyway"
+        );
+        assert_eq!(source.raw_len(), inbound / 2);
+        assert_eq!(source.consumed_len(), inbound / 2 + frame.len());
+    }
+
+    /// A gzip body's checksum stands at the end of the stream, so a document that
+    /// is whole behind a damaged trailer is refused and not dispatched. The pin
+    /// reads the stream inside the deserialize block at 1176-1189, whose catch
+    /// leaves the request null and answers the 404 set at 1137.
+    #[test]
+    fn a_damaged_checksum_behind_a_complete_document_is_refused() {
+        let body = grid_call(&spanning_message());
+        let stream = stream_of(&body);
+        // The trailer is the last eight bytes: CRC32 then the input size. One bit
+        // flipped in either is the damage, and both are tried because a decoder
+        // is entitled to notice one and not the other.
+        for at in [stream.len() - 8, stream.len() - 1] {
+            let mut damaged = stream.clone();
+            damaged[at] ^= 0x01;
+            assert_eq!(
+                read(Mount::Shared, true, &[&damaged]).err(),
+                Some(Reply::NotFound),
+                "a bit flipped at {at}"
+            );
+            assert_eq!(
+                read(Mount::Inbound, true, &[&damaged]).err(),
+                Some(Reply::NotFound),
+                "a bit flipped at {at}, on the region's port"
+            );
+        }
+        // The same body undamaged is read, and its checksum is sound.
+        let source = read(Mount::Shared, true, &[&stream]).unwrap();
+        assert_eq!(source.body(), body.as_bytes());
+        assert!(super::names_the_grid_method(source.head()));
+    }
+
+    /// Once the name is known its own cap holds for the whole body: the message
+    /// cap for the grid one and the admin cap for the rest. A gzip body past the
+    /// message cap is refused under the bound its name chose, which is the leg
+    /// that says which of the two it was.
+    #[test]
+    fn a_named_body_is_read_under_the_cap_its_name_chose() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let padding = "x".repeat(inbound + 4096);
+        for (name, grid) in [
+            (crate::grid_instant_message::METHOD, true),
+            ("admin_broadcast", false),
+        ] {
+            let body = format!(
+                "<methodCall><methodName>{name}</methodName><params><param><value><string>{padding}</string>"
+            );
+            let stream = stream_of(&body);
+            let read = read(Mount::Shared, true, &[&stream]);
+            if grid {
+                // The grid call keeps the message cap, so the padding past it is
+                // refused and the leg is the message one.
+                assert_eq!(read.err(), Some(Reply::TooLarge), "{name}");
+            } else {
+                // The admin call is read whole under the admin cap, and the head
+                // routes it to the parse and not to the handler.
+                let source = read.unwrap_or_else(|reply| panic!("{name}: {reply:?}"));
+                assert_eq!(source.body().len(), body.len());
+                assert!(!super::names_the_grid_method(source.head()));
+            }
+        }
+        // The region's port caps its frames at the message cap and holds there,
+        // so an admin body past it is refused on either mount's gzip leg.
+        let body = format!(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>{padding}</string>"
+        );
+        let stream = stream_of(&body);
+        assert_eq!(
+            read(Mount::Inbound, true, &[&stream]).err(),
+            Some(Reply::TooLarge)
+        );
+    }
+
+    /// A raw body's frames *are* the body, so its cap is charged on every frame
+    /// — and the head is read off the frame that crossed before that frame is
+    /// charged, on this encoding as on the compressed one. A well-formed admin
+    /// body arriving whole in one frame is named by that frame and read under the
+    /// admin's bound; charged first, the open cap refused it, and the very same
+    /// body split across frames was named at the first probe and read, so the
+    /// two framings of one body answered differently. The pin reads either under
+    /// `HttpRequest.cs` 15's 250 MiB and dispatches it.
+    #[test]
+    fn a_raw_admin_body_whole_in_one_frame_is_named_before_it_is_charged() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let body = format!(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>\
+             {}</string></value></param></params></methodCall>",
+            "x".repeat(inbound + 4096)
+        );
+        assert!(
+            body.len() > inbound,
+            "the body must be past the message cap for the row to mean anything"
+        );
+        let source = read(Mount::Shared, false, &[body.as_bytes()])
+            .unwrap_or_else(|reply| panic!("the whole body in one frame: {reply:?}"));
+        assert_eq!(source.body().len(), body.len(), "the body is read whole");
+        assert!(
+            !super::names_the_grid_method(source.head()),
+            "the head routed it to the admin's own dispatch"
+        );
+        // The same body in two frames, which the open cap named at the first
+        // probe: the two framings answer alike, and that is the claim.
+        let split = body.len() / 2;
+        let two = read(
+            Mount::Shared,
+            false,
+            &[&body.as_bytes()[..split], &body.as_bytes()[split..]],
+        )
+        .unwrap_or_else(|reply| panic!("the same body in two frames: {reply:?}"));
+        assert_eq!(two.body().len(), body.len());
+        // A body past the cap that names no method is still refused under the
+        // message cap: the name is what chooses the cap, and the absence of one
+        // leaves the open cap holding.
+        let unnamed = format!(
+            "<methodCall><params><param><value><string>{}</string></value></param></params></methodCall>",
+            "x".repeat(inbound + 4096)
+        );
+        assert_eq!(
+            read(Mount::Shared, false, &[unnamed.as_bytes()]).err(),
+            Some(Reply::TooLarge)
+        );
+    }
+
+    /// An empty body is the pin's 1140-1153 and not a decode, so it is never
+    /// handed to a stream: a gzip one that holds nothing answers 404 without
+    /// flate2 being asked about it.
+    #[test]
+    fn an_empty_body_is_refused_before_the_stream_is_built() {
+        for gzip in [false, true] {
+            assert_eq!(
+                read(Mount::Shared, gzip, &[b""]).err(),
+                Some(Reply::NotFound)
+            );
+            assert_eq!(
+                read(Mount::Inbound, gzip, &[b""]).err(),
+                Some(Reply::NotFound)
+            );
+        }
+    }
+
+    /// A gzip request that spans frames is read whole, and answers the same in
+    /// every framing. The reader this replaced started over from a slice of the
+    /// frames each time it ran, so the first frame shorter than the stream
+    /// itself ended the request: the slice holds no trailer, the end of the slice
+    /// reads as the end of the stream, and the 404 that answers is the pin's
+    /// answer to a body the caller never sent. The pin wraps the request stream
+    /// once (`BaseHttpServer.cs` 1161) and reads from the wrapper at 1181, so
+    /// where the transport cut the body is not a fact the decoder can see.
+    #[test]
+    fn a_gzip_request_reads_whatever_the_frames_are() {
+        let body = grid_call(&spanning_message());
+        let stream = stream_of(&body);
+        assert!(
+            stream.len() > 256,
+            "the stream must be longer than a frame for the framings to cut it"
+        );
+        for frames in framings(&stream, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), body.as_bytes());
+            assert!(
+                super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+        // The region's port runs the same reader over the same body.
+        for frames in framings(&stream, 0) {
+            let source = read_frames(Mount::Inbound, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), body.as_bytes());
+        }
+    }
+
+    /// A gzip stream is a sequence of members and the pin's stream reads all of
+    /// them, so a document a caller split across two members is one document.
+    /// The reader this replaced returned the end of the first member as the end
+    /// of the stream and handed the parse the first half of it.
+    ///
+    /// The framings are the whole stream's *and* the member boundary's, because
+    /// the two ask different questions: a framing that cuts inside a member tests
+    /// that the decoder survives the transport, and a framing that cuts at the
+    /// boundary tests what happens to the member behind it. `0` as the border
+    /// gives only the first, which is why this test's earlier run passed while a
+    /// frame ending on the lone `0x1f` of the next member's header dropped that
+    /// member whole.
+    #[test]
+    fn a_call_split_over_two_gzip_members_is_read_whole() {
+        let body = grid_call(&spanning_message());
+        let split = body.len() / 2;
+        let stream = members_of(&[&body[..split], &body[split..]]);
+        let boundary = stream_of(&body[..split]).len();
+        for frames in member_framings(&stream, boundary) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), body.as_bytes());
+            assert!(
+                super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+    }
+
+    /// The second member's trailer stands where the first one's stood, and a
+    /// damaged one refuses the body: the pin's stream checks each member's CRC as
+    /// it closes it, and the reader this replaced never reached the second member
+    /// to check it at all. The measured run is `.scratch/gzprobe3` — .NET 10's
+    /// `GZipStream` over two members with the second one's trailer damaged
+    /// answers `InvalidDataException`, while bytes after the last member that are
+    /// not gzip answer no error at all. `.scratch/gzprobe4` damages the byte this
+    /// test damages and not one near it, `Length - 8` flipped with `0x01`, and
+    /// answers the same on both runtimes it was run against.
+    #[test]
+    fn a_damaged_second_member_trailer_is_refused() {
+        let body = grid_call(&spanning_message());
+        let split = body.len() / 2;
+        let mut second = stream_of(&body[split..]);
+        // The trailer is the last eight bytes: CRC32 then the input size.
+        let at = second.len() - 8;
+        second[at] ^= 0x01;
+        let first = stream_of(&body[..split]);
+        let boundary = first.len();
+        let mut damaged = first.clone();
+        damaged.extend_from_slice(&second);
+        for frames in member_framings(&damaged, boundary) {
+            assert_eq!(
+                read_frames(Mount::Shared, true, &frames).err(),
+                Some(Reply::NotFound),
+                "in {} frames",
+                frames.len()
+            );
+            assert_eq!(
+                read_frames(Mount::Inbound, true, &frames).err(),
+                Some(Reply::NotFound),
+                "a bit flipped in the second trailer, on the region's port, in {} frames",
+                frames.len()
+            );
+        }
+        // The same two members undamaged are read, so it is the damage that
+        // refuses and not the second member.
+        let sound = members_of(&[&body[..split], &body[split..]]);
+        let source = read_frames(Mount::Shared, true, &[sound])
+            .unwrap_or_else(|reply| panic!("the same members undamaged: {reply:?}"));
+        assert_eq!(source.body(), body.as_bytes());
+    }
+
+    /// Two members whose first is the document's opening tag alone, so the method
+    /// name stands in the member behind a cut at the boundary and the head is a
+    /// witness of the drop and not only of a length that came out short.
+    ///
+    /// Returns the stream and the offset the second member starts at. RFC 1952
+    /// §2.3.1 puts `0x1f 0x8b` at the head of every member and a frame can end
+    /// between them, so a frame's last byte can be a lone `0x1f` — the whole of
+    /// what is there to decide on until the next frame arrives or the body ends.
+    /// The pin never faces the cut: `BaseHttpServer.cs` 1161 wraps the request
+    /// stream once and 1181 reads from the wrapper, so where the transport cut the
+    /// body is not a fact the decoder can see. The measured run is
+    /// `.scratch/gzprobe4/probe.cs` over this host's dotnet 10.0.14 and 10.0.15,
+    /// its output at `.scratch/log/gzprobe4-10.0.14.txt` and
+    /// `.scratch/log/gzprobe4-10.0.15.txt`.
+    fn members_under_a_lone_header_byte(body: &str) -> (Vec<u8>, usize) {
+        let head = "<methodCall>";
+        assert!(
+            body.starts_with(head),
+            "the document must open with the tag the first member carries"
+        );
+        let first = stream_of(head);
+        let second = stream_of(&body[head.len()..]);
+        let boundary = first.len();
+        let mut stream = first;
+        stream.extend_from_slice(&second);
+        assert!(
+            stream.len() > 2 * 256,
+            "the stream must be longer than two frames for the cut to fall inside one"
+        );
+        (stream, boundary)
+    }
+
+    /// A frame that ends on the lone `0x1f` of the next member's header reads the
+    /// member behind it.
+    ///
+    /// The member this drops carries the method name, so the witness is the head
+    /// reading no name and the body being half a document. The cut is stated as
+    /// bytes and not only as an offset: the first frame carries a whole member and
+    /// the lone byte that begins the next one's header, and the framing three
+    /// frames long puts that byte in a frame of its own.
+    #[test]
+    fn a_frame_ending_on_a_lone_header_byte_reads_the_member_behind_it() {
+        let body = grid_call(&spanning_message());
+        let (stream, boundary) = members_under_a_lone_header_byte(&body);
+        let cut_at = boundary + 1;
+        let mut frames = framings(&stream, 0);
+        frames.extend(framings(&stream, boundary));
+        // The cut itself, two frames and then three, the first of each ending on
+        // the lone byte.
+        frames.push(vec![stream[..cut_at].to_vec(), stream[cut_at..].to_vec()]);
+        frames.push(vec![
+            stream[..boundary].to_vec(),
+            vec![stream[boundary]],
+            stream[boundary + 1..].to_vec(),
+        ]);
+        for framing in &frames {
+            let count = framing.len();
+            let source = read_frames(Mount::Shared, true, framing)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {count} frames"));
+            assert_eq!(source.body(), body.as_bytes(), "in {count} frames");
+            assert!(
+                super::names_the_grid_method(source.head()),
+                "in {count} frames"
+            );
+            let inbound = read_frames(Mount::Inbound, true, framing)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {count} frames"));
+            assert_eq!(inbound.body(), body.as_bytes(), "in {count} frames");
+        }
+    }
+
+    /// The same cut with the second member's trailer damaged still refuses the
+    /// body: the member behind a lone header byte is read to its own end and its
+    /// checksum checked there, and a reader that stopped at the cut reported
+    /// success over a member it never decoded.
+    #[test]
+    fn a_frame_ending_on_a_lone_header_byte_still_checks_the_member_behind_it() {
+        let body = grid_call(&spanning_message());
+        let head = "<methodCall>";
+        let first = stream_of(head);
+        let boundary = first.len();
+        let mut second = stream_of(&body[head.len()..]);
+        // The trailer is the last eight bytes: CRC32 then the input size.
+        let at = second.len() - 8;
+        second[at] ^= 0x01;
+        let mut damaged = first.clone();
+        damaged.extend_from_slice(&second);
+        let cut_at = boundary + 1;
+        let frames = vec![
+            vec![damaged[..cut_at].to_vec(), damaged[cut_at..].to_vec()],
+            vec![first.clone(), vec![second[0]], second[1..].to_vec()],
+        ];
+        for framing in &frames {
+            let count = framing.len();
+            assert_eq!(
+                read_frames(Mount::Shared, true, framing).err(),
+                Some(Reply::NotFound),
+                "in {count} frames"
+            );
+            assert_eq!(
+                read_frames(Mount::Inbound, true, framing).err(),
+                Some(Reply::NotFound),
+                "a bit flipped in the second trailer, on the region's port, in {count} frames"
+            );
+        }
+        // The same two members undamaged are read, so it is the damage that
+        // refuses and not the cut.
+        let mut sound = first;
+        sound.extend_from_slice(&stream_of(&body[head.len()..]));
+        let source = read_frames(Mount::Shared, true, &[sound])
+            .unwrap_or_else(|reply| panic!("the same members undamaged: {reply:?}"));
+        assert_eq!(source.body(), body.as_bytes());
+    }
+
+    /// Bytes after the last member that are not gzip are left unread, which is
+    /// what the pin's stream does with them. The measured run is `.scratch/gzprobe3`
+    /// over .NET 10's `GZipStream`, and every row below is one of its rows: two
+    /// members followed by bytes that are not gzip decode to the two members and
+    /// answer no error, one member followed by them answers the one, and bytes that
+    /// are not gzip ahead of a gzip header stop the stream at the first of the two.
+    #[test]
+    fn bytes_past_the_last_member_are_left_unread() {
+        // The member in front of the garbage names an admin method and the one
+        // behind it names the grid one, so the head reading the first and not the
+        // second is the witness that the stream stopped where the pin's stops and
+        // not merely that the body came out the same length.
+        let first = format!(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>{}</string>",
+            spanning_message(),
+        );
+        let one = stream_of(&first);
+        let garbage = b"not gzip at all".to_vec();
+        // The pin's stream stops at bytes that are not gzip, so a second member
+        // behind them is never reached.
+        let mut stopped = one.clone();
+        stopped.extend_from_slice(&garbage);
+        stopped.extend_from_slice(&stream_of(&grid_call("hidden")));
+        for frames in framings(&stopped, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), first.as_bytes());
+            assert!(
+                !super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+        // The same bytes with the garbage behind the last member rather than ahead
+        // of another one: the member is read and the garbage is not.
+        let mut trailing = one.clone();
+        trailing.extend_from_slice(&garbage);
+        for frames in framings(&trailing, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), first.as_bytes());
+        }
+        // A member whose header is only partly here is a member that never
+        // finished, and at the real end of the body an unfinished stream is an
+        // error. .NET is lenient about it and answers the member behind it with no
+        // error; the pin answers 404 either way, because the leniency hands the
+        // deserializer a partial document whose catch logs and leaves the request
+        // null. The two differ only where a complete member's bytes are a whole
+        // document behind a truncated member, which `docs/found/Q868.md` records.
+        let mut partial = one.clone();
+        partial.extend_from_slice(&one[..4]);
+        assert_eq!(
+            read(Mount::Shared, true, &[&partial]).err(),
+            Some(Reply::NotFound),
+            "a member that never finished"
+        );
+    }
+
+    /// The method-name border is the first 1 MiB of the body and it is looked at
+    /// exactly once, whatever the frames are. A name that ends past it does not
+    /// choose the admin cap: the reader this replaced ran the head over everything
+    /// the frames held, so one frame carrying a name past the border was read
+    /// under the admin's 250 MiB and the same body in 256-byte frames was refused
+    /// at the message cap, and which of the two a caller got was a fact about the
+    /// transport's frame size and not about the body.
+    #[test]
+    fn a_name_past_the_method_border_does_not_choose_the_admin_cap() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        // A comment a megabyte and a bit long, and the name behind it.
+        let body = format!(
+            "<methodCall><!--{}--><methodName>admin_broadcast</methodName><params><param><value><string>{}</string>",
+            "x".repeat(inbound + 4096),
+            "y".repeat(4096),
+        );
+        let end = body
+            .find("<methodName>")
+            .unwrap_or_else(|| panic!("{body}"));
+        assert!(
+            end + "<methodName>admin_broadcast</methodName>".len() > inbound,
+            "the name must end past the border for the row to mean anything"
+        );
+        assert!(body.len() > inbound);
+        for frames in framings(body.as_bytes(), inbound) {
+            assert_eq!(
+                read_frames(Mount::Shared, false, &frames).err(),
+                Some(Reply::TooLarge),
+                "in {} frames",
+                frames.len()
+            );
+        }
+    }
+
+    /// The same border read the other way: a name that ends inside the first MiB
+    /// chooses the admin cap whatever the frames are. The reader this replaced
+    /// read the head only at a geometric schedule of raw lengths, so a frame that
+    /// crossed the message cap between two of them was refused at the message cap
+    /// with the name already inside the body and never read.
+    #[test]
+    fn a_name_inside_the_method_border_is_read_whatever_the_frames_are() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let body = format!(
+            "<methodCall><!--{}--><methodName>admin_broadcast</methodName><params><param><value><string>{}</string>",
+            "x".repeat(inbound - 4096),
+            "y".repeat(4096),
+        );
+        let end = body
+            .find("<methodName>")
+            .unwrap_or_else(|| panic!("{body}"));
+        assert!(
+            end + "<methodName>admin_broadcast</methodName>".len() < inbound,
+            "the name must end inside the border for the row to mean anything"
+        );
+        assert!(
+            body.len() > inbound,
+            "the body must be past the border for the row to mean anything"
+        );
+        for frames in framings(body.as_bytes(), inbound) {
+            let source = read_frames(Mount::Shared, false, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body().len(), body.len());
+            assert!(
+                !super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+        // The framing the schedule skipped: a first frame short of the name, and a
+        // second that carries the body past the cap before the next probe.
+        let short = inbound - 8192;
+        let source = read(
+            Mount::Shared,
+            false,
+            &[&body.as_bytes()[..short], &body.as_bytes()[short..]],
+        )
+        .unwrap_or_else(|reply| panic!("{short} bytes then the rest: {reply:?}"));
+        assert_eq!(source.body().len(), body.len());
+        // The same body on the compressed encoding, whose border is counted over
+        // the bytes that came out and not over the frames.
+        let stream = stream_of(&body);
+        for frames in framings(&stream, inbound) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body().len(), body.len());
+        }
+    }
+
+    /// Read a whole body through a [`super::Source`], one frame per slice.
+    fn read(mount: Mount, gzip: bool, frames: &[&[u8]]) -> Result<super::Source, Reply> {
+        let mut source = super::Source::new(gzip, mount);
+        for frame in frames {
+            source.push(frame)?;
+        }
+        source.finish()?;
+        Ok(source)
+    }
+
+    /// The same, over frames that are owned slices rather than borrowed ones.
+    fn read_frames(mount: Mount, gzip: bool, frames: &[Vec<u8>]) -> Result<super::Source, Reply> {
+        let slices: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        read(mount, gzip, &slices)
+    }
+
+    /// One body through the framings a reader must answer alike: the whole body
+    /// in one frame, the body in frames of 256 bytes, and the body split at
+    /// `border` one byte before it, at it and one byte after it.
+    fn framings(body: &[u8], border: usize) -> Vec<Vec<Vec<u8>>> {
+        let border = border.min(body.len());
+        let mut out = vec![vec![body.to_vec()]];
+        out.push(body.chunks(256).map(<[u8]>::to_vec).collect());
+        for at in [border.saturating_sub(1), border, border + 1] {
+            if (1..body.len()).contains(&at) {
+                out.push(vec![body[..at].to_vec(), body[at..].to_vec()]);
+            }
+        }
+        out
+    }
+
+    /// The framings of a stream of two or more members: every framing [`framings`]
+    /// gives for the whole stream, and the same three cuts taken at the member
+    /// boundary instead of at the border it was given.
+    ///
+    /// A stream's own framings cut inside members and test that the decoder
+    /// survives the transport; the boundary's cut tests what happens to the member
+    /// behind it, and `border = 0` never produces it because a member's header
+    /// stands at the stream's head and not at its border.
+    fn member_framings(stream: &[u8], boundary: usize) -> Vec<Vec<Vec<u8>>> {
+        let mut out = framings(stream, 0);
+        out.extend(framings(stream, boundary));
+        out
+    }
+
+    /// Two or more gzip members joined end to end, which is what a caller that
+    /// compresses in pieces puts on the wire.
+    fn members_of(parts: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in parts {
+            out.extend_from_slice(&stream_of(part));
+        }
+        out
+    }
+
+    /// A message that does not compress away: a thousand counter values in hex.
+    ///
+    /// A real grid call carries a struct of short members and gzips to under 256
+    /// bytes, which no framing of 256 can cut, so every framing a small body is
+    /// given collapses to the one it already answers with and the rows below pass
+    /// without testing anything. A stream that spans frames is the case they are
+    /// about, so the stream has to be longer than a frame.
+    fn spanning_message() -> String {
+        let mut out = String::new();
+        for value in 0..1024_u32 {
+            out.push_str(&format!("{value:08x}"));
+        }
+        out
+    }
+
+    /// `flate2::write::GzEncoder` over `body` at the default level, which is what
+    /// a .NET `GZipStream` and a viewer's `Content-Encoding: gzip` produce.
+    fn stream_of(body: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(body.as_bytes())
+            .expect("a buffer takes what it is given");
+        encoder.finish().expect("the encoder closes over a buffer")
+    }
+
+    /// A grid call of the shape `fixtures/` posts: one parameter struct with the
+    /// members the pin's cast at 267-383 reads.
+    fn grid_call(message: &str) -> String {
+        format!(
+            "<methodCall><methodName>grid_instant_message</methodName><params><param><value><struct>\
+             <member><name>from_agent_id</name><value><string>00000000-0000-0000-0000-000000000001</string></value></member>\
+             <member><name>to_agent_id</name><value><string>00000000-0000-0000-0000-000000000002</string></value></member>\
+             <member><name>im_session_id</name><value><integer>1</integer></value></member>\
+             <member><name>message</name><value><string>{message}</string></value></member>\
+             </struct></value></param></params></methodCall>"
+        )
+    }
 
     /// Every `<double>` text the oracle probes, compared against the value the
     /// pinned deserializer boxes for it: `ini.json`'s `double_probes` carry
@@ -10020,5 +11982,426 @@ mod p577a_rules {
         assert!(has_boolean(&reply, "accepted", true), "{reply}");
         assert!(has_boolean(&reply, "success", false), "{reply}");
         assert!(!file.exists(), "the null channel must not reach the writer");
+    }
+}
+
+/// Q694d, P5.76a4: the account name cache the configured connector carries, and
+/// the one bound this row adds to it.
+///
+/// The recording cannot reach it. Every replay builds a fresh
+/// [`AccountNameCache`] and looks up two or three names, so an eviction, the
+/// `drop_bound` report or the whole expiry sweep taken out of
+/// [`AccountNameCache::put`] and [`AccountNameCache::get`] would leave all 23
+/// recorded cases, the socket comparison and the production mount green. These
+/// four are what reddens that, and they are unit tests and not fixture tests
+/// because the cap is Ferroan's own: the pin's `ExpiringCacheOS` holds however
+/// many names the region looked up (`UserAccountCache.cs` 44–45) and records no
+/// eviction anywhere a fixture could read.
+#[cfg(test)]
+mod p576a4_rules {
+    use super::*;
+
+    /// The count `ferroan_diag::metrics()` carries for one limit id under one
+    /// action, the read `give_drive`'s and `response_drive`'s cap tests make.
+    ///
+    /// No serial lock is taken around the two reads the way the cap tests in
+    /// `ferroan-services` take one: this id is dropped from a single place,
+    /// [`AccountNameCache::put`], and the only test that fills the cache past its
+    /// cap is the one below, so nothing else in this binary can move the count
+    /// between them.
+    fn drop_count(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The entries the cache holds. A child module may read the private field, and
+    /// what is witnessed here is the count and not the internals: the cache is
+    /// bounded, so a full one stays full and the evicted name is replaced rather
+    /// than the map growing past the cap.
+    fn held(cache: &AccountNameCache) -> usize {
+        cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// A distinct principal per index, seeded out of the ranges the fixtures use.
+    fn principal(index: usize) -> Uuid {
+        Uuid::from_u128(0x694D_0000_0000_0000_0000_0000_0000_0000 | index as u128)
+    }
+
+    /// A distinct name per index. The cache keys on the lowercased name
+    /// (`UserAccountCache.cs` 86, 91, 116) and these are already lowercase, so the
+    /// key is the name as written.
+    fn name(index: usize) -> String {
+        format!("avatar {index:05}")
+    }
+
+    /// The figures `docs/limits/remote-admin.account-cache-entries.md` and
+    /// `crates/ferroan-region/entries/remote-admin.md` name are the figures the
+    /// code holds: the cap `presence.cache-entries` and `griduser.cache-entries`
+    /// keep, and the pin's own two name lifetimes,
+    /// `UserAccountCache.CACHE_EXPIRATION_SECONDS` 3600 (38) and
+    /// `CACHE_ALIEN_EXPIRATION_SECONDS` 172800 (37).
+    #[test]
+    fn the_documented_figures_are_the_ones_the_code_holds() {
+        assert_eq!(ACCOUNT_CACHE_ENTRIES, 4096);
+        assert_eq!(ACCOUNT_CACHE_LOCAL, Duration::from_secs(3600));
+        assert_eq!(ACCOUNT_CACHE_ALIEN, Duration::from_secs(172_800));
+    }
+
+    /// The key is the account's own name lowercased and read back lowercased, so
+    /// the scoped lookup at `RemoteAdminPlugin.cs` 1404 and the zero-scope one at
+    /// 2643 — which asks the same name through `ChangeUserPassword` — land on one
+    /// entry. `UserAccount.Name` spells the name `FirstName + " " + LastName`
+    /// (`IUserAccountService.cs` 102–105), one space, and nothing here
+    /// normalises a spelling the service did not answer.
+    #[test]
+    fn the_entry_is_keyed_on_the_lowercased_name_and_read_back_that_way() {
+        let cache = AccountNameCache::new();
+        let seeded = principal(7);
+        cache.put("Alpha Avatar", seeded, ACCOUNT_CACHE_LOCAL);
+        assert_eq!(cache.get("alpha avatar"), Some(seeded));
+        assert_eq!(cache.get("ALPHA AVATAR"), Some(seeded));
+        assert_eq!(
+            cache.get("alpha  avatar"),
+            None,
+            "one space, as `Name` spells it; a doubled space is another name"
+        );
+        assert_eq!(held(&cache), 1);
+    }
+
+    /// Expiry runs where the entries are read and written and not on the pin's
+    /// 300 s `Timer` (`UserAccountCache.cs` 44–45), because Ferroan starts no task
+    /// per call. What a caller observes is the pin's: an entry whose lifetime has
+    /// ended reads as a miss and the next request posts. A zero lifetime is the
+    /// one that has already ended, and both the read and the write sweep it.
+    #[test]
+    fn an_entry_whose_lifetime_ended_is_swept_by_the_next_read_and_write() {
+        let cache = AccountNameCache::new();
+        cache.put("gone avatar", principal(1), Duration::ZERO);
+        cache.put("staying avatar", principal(3), ACCOUNT_CACHE_ALIEN);
+        // The write's own retain has already swept the dead one: a lifetime that
+        // has ended does not survive the call that put it beside a living entry.
+        assert_eq!(held(&cache), 1);
+        assert_eq!(cache.get("gone avatar"), None);
+        assert_eq!(cache.get("staying avatar"), Some(principal(3)));
+        assert_eq!(held(&cache), 1, "the read leaves the living entry");
+        cache.put("also gone avatar", principal(2), Duration::ZERO);
+        assert_eq!(
+            held(&cache),
+            2,
+            "the entry just put is in beside the living one"
+        );
+        assert_eq!(cache.get("also gone avatar"), None);
+        assert_eq!(held(&cache), 1, "the next read swept the one just put");
+    }
+
+    /// `remote-admin.account-cache-entries`: past the cap the soonest-to-expire
+    /// entry goes, the drop is reported once, the cache stays at the cap and the
+    /// evicted name's next read posts again — which is the miss the pin answers
+    /// once its own entry expired.
+    ///
+    /// The entry that goes is neither the first nor the last one put: index 100
+    /// lives 30 s and every other name the hour `LocalToGrid` buys, so an
+    /// eviction taking the first inserted, the last inserted or the largest key
+    /// would drop a name this test still reads back.
+    #[test]
+    fn past_the_cap_the_soonest_entry_is_dropped_and_reported() {
+        let cache = AccountNameCache::new();
+        for index in 0..ACCOUNT_CACHE_ENTRIES {
+            let ttl = if index == 100 {
+                Duration::from_secs(30)
+            } else {
+                ACCOUNT_CACHE_LOCAL
+            };
+            cache.put(&name(index), principal(index), ttl);
+        }
+        assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES);
+        assert_eq!(
+            cache.get(&name(100)),
+            Some(principal(100)),
+            "4096 entries fit under the cap"
+        );
+
+        let before = drop_count(REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES);
+        cache.put(
+            &name(ACCOUNT_CACHE_ENTRIES),
+            principal(ACCOUNT_CACHE_ENTRIES),
+            ACCOUNT_CACHE_ALIEN,
+        );
+        assert_eq!(
+            drop_count(REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES),
+            before + 1,
+            "one entry past the cap dropped one and reported it"
+        );
+        assert_eq!(
+            cache.get(&name(100)),
+            None,
+            "the soonest-to-expire entry is the one that went"
+        );
+        assert_eq!(
+            cache.get(&name(0)),
+            Some(principal(0)),
+            "the first entry stays"
+        );
+        assert_eq!(
+            cache.get(&name(ACCOUNT_CACHE_ENTRIES - 1)),
+            Some(principal(ACCOUNT_CACHE_ENTRIES - 1)),
+            "the last entry stays"
+        );
+        assert_eq!(
+            cache.get(&name(ACCOUNT_CACHE_ENTRIES)),
+            Some(principal(ACCOUNT_CACHE_ENTRIES)),
+            "the new name is in"
+        );
+        assert_eq!(held(&cache), ACCOUNT_CACHE_ENTRIES, "the cap is a cap");
+    }
+
+    /// The row the stub answers, carrying the three cells `Program.cs`
+    /// 5380–5389 writes and `crate::grid::account_row_by_name` reads.
+    fn recorded_row(first: &str, last: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>{first}</FirstName><LastName>{last}</LastName></result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// A loopback accounts service answering every `getaccount` with one row and
+    /// holding the forms it was given, the stub `crate::grid`'s own account tests
+    /// stand up.
+    async fn accounts_stub(
+        reply: String,
+    ) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<String>>>) {
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&posts);
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move |body: String| {
+                seen.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(body);
+                let reply = reply.clone();
+                async move { (axum::http::StatusCode::OK, reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free loopback port");
+        let base = format!("http://{}", socket.local_addr().expect("the bound address"));
+        let serving =
+            tokio::spawn(async move { axum::serve(socket, app).await.expect("the stub served") });
+        (base, serving, posts)
+    }
+
+    /// The services `AdminServices::account_named` reads. Every client but the
+    /// account one stands on the same URI and is never reached: the override posts
+    /// to `accounts_uri` and touches nothing else.
+    fn body_services(base: &str, scope: Uuid) -> AdminServices {
+        AdminServices {
+            accounts_uri: base.to_owned(),
+            scope_id: scope,
+            grid_user: crate::grid::GridUserClient::new(base),
+            auth: None,
+            grid: crate::grid::GridClient::from_base(base),
+            inventory: None,
+            region_id: Uuid::nil(),
+            region_handle: 0,
+            map_image: crate::map_upload::MapImageService::off(),
+            accounts_cache: Arc::new(AccountNameCache::new()),
+        }
+    }
+
+    /// The entry is keyed on the **reply's** own name and not on the request's,
+    /// which is `UserAccountCache.Cache`'s key — `account.Name` spells
+    /// `FirstName + " " + LastName` (`IUserAccountService.cs` 102–105) and `Cache`
+    /// lowercases that spelling (`UserAccountCache.cs` 86 and 91) — and the reason
+    /// the oracle's row carries the two name cells beside the principal
+    /// (`Program.cs` 5369–5389).
+    ///
+    /// Every recorded case answers the name the request asked for, so a port that
+    /// stored under the requested name instead would leave all 23 replays, the
+    /// production mount and the four tests above green while diverging from the pin
+    /// whenever a service answers a different name: the pin's next read of the
+    /// requested pair misses and posts, and this one would answer from a cache the
+    /// pin never filled. The mismatched half is therefore the witness, and the
+    /// matching half is the control the fixture already carries.
+    #[tokio::test]
+    async fn the_entry_is_keyed_on_the_reply_s_name_and_a_different_one_costs_a_post() {
+        let scope = Uuid::from_u128(19);
+
+        // The control: the service answers the name the request asked for, so the
+        // second lookup of the pair — the one `ChangeUserPassword` makes at 2643 —
+        // is a hit and the two make one post between them.
+        let (base, serving, posts) = accounts_stub(recorded_row("Alpha", "Avatar", 1)).await;
+        let services = body_services(&base, scope);
+        let asked = Uuid::from_u128(1);
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the row"),
+            Some(asked)
+        );
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the hit"),
+            Some(asked)
+        );
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            1,
+            "one form for the two lookups"
+        );
+        assert_eq!(services.accounts_cache.get("alpha avatar"), Some(asked));
+        serving.abort();
+
+        // A service answering another name keys the entry somewhere the next read
+        // of the requested pair never looks, and the pin posts again.
+        let (base, serving, posts) = accounts_stub(recorded_row("Beta", "Body", 2)).await;
+        let services = body_services(&base, scope);
+        let answered = Uuid::from_u128(2);
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the row"),
+            Some(answered)
+        );
+        assert_eq!(
+            services
+                .account_named(scope, "Alpha", "Avatar")
+                .await
+                .expect("the miss"),
+            Some(answered)
+        );
+        assert_eq!(
+            posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len(),
+            2,
+            "the pin's cache holds `Beta Body`, so the requested pair posts again"
+        );
+        assert_eq!(services.accounts_cache.get("beta body"), Some(answered));
+        assert_eq!(
+            services.accounts_cache.get("alpha avatar"),
+            None,
+            "the requested name was never keyed"
+        );
+        serving.abort();
+    }
+
+    /// The instant the entry under one name expires, read off the private field
+    /// the way [`held`] reads the count, and keyed as [`put`] keys it.
+    fn expiry(cache: &AccountNameCache, name: &str) -> Option<Instant> {
+        let entries = cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key: &str = &ferroan_config::grid_info::to_lower_invariant(name);
+        entries.get(key).map(|entry| entry.expires_at)
+    }
+
+    /// A `getaccount` row carrying one `LocalToGrid` cell beside the three cells
+    /// the oracle's row carries, its text spelled as the wire spells it. The XML
+    /// reply parser makes every text cell a `Field::Str` (`ferroan-http`'s
+    /// `xml.rs` 689–705 produce no `Bool`), so the cell reaches
+    /// `reply_local_to_grid`'s string arm, which is the one the pin's
+    /// `Boolean.TryParse` reads.
+    fn row_with_cell(cell: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>Alpha</FirstName><LastName>Avatar</LastName>{cell}</result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// The entry's lifetime is the pin's and comes off the reply's own cell, which
+    /// no recorded case carries.
+    ///
+    /// `UserAccountCache.cs` 37–39 gives the two numbers, 3600 s and 172800 s, and
+    /// `Cache` 82–91 stores the hour under `account.LocalToGrid` and the two days
+    /// under its negation. The field is initialised `true` at
+    /// `IUserAccountService.cs` 93, so a reply carrying no such cell reads as a
+    /// local account exactly as the pin's dictionary constructor leaves it, and
+    /// 145–146's `Boolean.TryParse` writes `false` when the text is neither word —
+    /// the parse's own answer and not this port's, which is why the last case
+    /// below is a text that is neither.
+    ///
+    /// Every recorded case answers a row with no such cell, so the branch ran the
+    /// local arm in all 23 replays, the socket comparison, the production mount
+    /// and the five tests above, and a port that stored one lifetime for every
+    /// account would have left them green while the two-day arm went unwitnessed.
+    /// Each case here measures the stored entry against the clock the call started
+    /// on, so the expectation is the pin's number and not the code's, and the
+    /// 60 s of slack is the loopback post's own.
+    #[tokio::test]
+    async fn the_entry_lifetime_comes_from_the_reply_s_local_to_grid_cell() {
+        let scope = Uuid::from_u128(19);
+        let slack = Duration::from_secs(60);
+        for (cell, ttl, why) in [
+            ("", ACCOUNT_CACHE_LOCAL, "the field's own initialiser"),
+            (
+                "<LocalToGrid>True</LocalToGrid>",
+                ACCOUNT_CACHE_LOCAL,
+                "the cell spelled as the wire spells it",
+            ),
+            (
+                "<LocalToGrid>False</LocalToGrid>",
+                ACCOUNT_CACHE_ALIEN,
+                "the cell's negation",
+            ),
+            (
+                "<LocalToGrid>yes</LocalToGrid>",
+                ACCOUNT_CACHE_ALIEN,
+                "a text that is neither word, which the parse answers false",
+            ),
+        ] {
+            let (base, serving, posts) = accounts_stub(row_with_cell(cell, 3)).await;
+            let services = body_services(&base, scope);
+            let answered = Uuid::from_u128(3);
+            let started = Instant::now();
+            assert_eq!(
+                services
+                    .account_named(scope, "Alpha", "Avatar")
+                    .await
+                    .expect("the row"),
+                Some(answered),
+                "the principal the reply carries, {why}"
+            );
+            assert_eq!(
+                posts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .len(),
+                1,
+                "one post for the one lookup, {why}"
+            );
+            let Some(expires_at) = expiry(&services.accounts_cache, "Alpha Avatar") else {
+                panic!("the post stored an entry under the reply's own name, {why}");
+            };
+            let remaining = expires_at.saturating_duration_since(started);
+            // `put` stamps the entry after `started`, so what remains is the pin's
+            // number plus the post's own microseconds and the slack is that and
+            // nothing else. The two numbers the pin gives are 47 h apart, so a
+            // branch taking either one for the other is red by three orders of
+            // magnitude and not by the slack.
+            assert!(
+                remaining.abs_diff(ttl) <= slack,
+                "the entry lives {remaining:?} and not the pin's {ttl:?}, {why}"
+            );
+            serving.abort();
+        }
     }
 }

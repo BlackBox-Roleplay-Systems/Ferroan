@@ -116,6 +116,7 @@ use uuid::Uuid;
 use crate::config::{RegionConfig, ScriptEditors, StaffPermissions};
 use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient};
 use crate::library::{Library, LibraryItem};
+use crate::object_costs::deserialize_body;
 use crate::remote_asset::AssetClient;
 use crate::staff::StaffGate;
 
@@ -167,27 +168,53 @@ const MAX_AGENT_SAVES: usize = 8;
 /// longest target the engine table can name (`engine:InWorldz.Phlox`, 21 units),
 /// so no target a viewer sends to choose an engine reaches it.
 const MAX_SAVE_TARGET_UNITS: usize = 64;
-/// `AssetType.Notecard` and `AssetType.LSLText`, the two types the pin's
-/// agent-inventory savers carry (`UpdateItemAsset.cs` 21-49). The item's own
-/// `asset_type` is the number the pin compares against (`ItemAssetType`,
-/// 145-155) and the number `CreateAsset` stores (`InventoryAccessModule.cs`
-/// 412).
+/// The six `AssetType` numbers the pin's agent-inventory savers carry, in the
+/// order `UpdateItemAsset.cs` 21-49 binds them: `Notecard`, the anim-set,
+/// `LSLText`, `Settings`, `Material` and `Gesture`. The anim-set's 96 is
+/// `CustomInventoryType.AnimationSet` (`CustomTypes.cs` 36-40), the number the
+/// commented-out call at 28 would have passed as `atype`; no
+/// `OpenMetaverse.AssetType` member carries it, which is why 28 is commented
+/// out. The item's own `asset_type` is the number the pin compares against
+/// (`ItemAssetType`, 145-155) and the number `CreateAsset` stores
+/// (`InventoryAccessModule.cs` 412).
 const SAVE_ASSET_NOTECARD: i8 = 7;
 const SAVE_ASSET_LSL_TEXT: i8 = 10;
-/// The item's `InvType` for the two types above (`InventoryType.Notecard` and
-/// `InventoryType.LSL`), which the save's own switch reads
-/// (`InventoryAccessModule.cs` 339 and 350).
+const SAVE_ASSET_GESTURE: i8 = 21;
+const SAVE_ASSET_SETTINGS: i8 = 56;
+const SAVE_ASSET_MATERIAL: i8 = 57;
+/// The item's `InvType` for the five types above, which the save's own switch
+/// reads: `InventoryType.Notecard` and `InventoryType.LSL` at
+/// `InventoryAccessModule.cs` 339 and 350, `InventoryType.Gesture`,
+/// `InventoryType.Settings` and `InventoryType.Material` at 379, 390 and 401.
+/// The anim-set's own arm (361) is `(InventoryType)CustomInventoryType.AnimationSet`,
+/// 96 as well, and is unreachable: its cap's delegate is commented out
+/// (`UpdateItemAsset.cs` 26-29), so the module never runs for it. The switch
+/// has no default arm, so an item of any other type reaches 412 with no alert.
 const SAVE_INV_NOTECARD: i32 = 7;
 const SAVE_INV_LSL: i32 = 10;
-/// The four alerts `InventoryAccessModule.CapsUpdateInventoryItemAsset` sends
-/// the saving avatar (341-358): two refusals behind `m_bypassPermissions`, each
-/// `SendAgentAlertMessage(text, false)` before it answers `UUID.Zero`, and two
-/// `SendAlertMessage(text)` before 412 stores the asset. The switch's four
-/// other arms send alerts of their own and belong to the row's second part.
+const SAVE_INV_GESTURE: i32 = 20;
+const SAVE_INV_SETTINGS: i32 = 25;
+const SAVE_INV_MATERIAL: i32 = 26;
+/// The alerts `InventoryAccessModule.CapsUpdateInventoryItemAsset` sends the
+/// saving avatar. The notecard and the script each pair a refusal —
+/// `SendAgentAlertMessage(text, false)` before it answers `UUID.Zero` — with a
+/// `SendAlertMessage(text)` before 412 stores (341-358), and both refusals sit
+/// behind `CanEditNotecard` / `CanEditScript`, which read
+/// `m_bypassPermissions` (`PermissionsModule.cs` 1446 and 2086). The gesture
+/// and the settings arm read `item.CurrentPermissions` directly (381, 392), so
+/// no configuration admits them, and each pairs its refusal with its own
+/// success text (387, 398) — the gesture's lowercase. The material arm (401)
+/// reads the same bit, refuses with the **settings'** text copied (405) and
+/// sends no success alert at all (408 breaks). The anim-set arm's refusal (374)
+/// is unreachable, and its `{0}` placeholder is never filled.
 const SAVE_REFUSE_NOTECARD: &str = "Insufficient permissions to edit notecard";
 const SAVE_REFUSE_SCRIPT: &str = "Insufficient permissions to edit script";
 const SAVE_ALERT_NOTECARD: &str = "Notecard updated";
 const SAVE_ALERT_SCRIPT: &str = "Script updated";
+const SAVE_REFUSE_GESTURE: &str = "Insufficient permissions to edit gesture";
+const SAVE_ALERT_GESTURE: &str = "gesture updated";
+const SAVE_REFUSE_SETTING: &str = "Insufficient permissions to edit setting";
+const SAVE_ALERT_SETTING: &str = "Setting updated";
 const LSL_ON_LUAU: u32 = 0x0100_0000;
 const FLAGS_FETCH2: u32 = 0xff;
 const PERM_ALL: u32 = 0x8e000;
@@ -491,13 +518,31 @@ impl FetchCaps {
             // an agent-inventory name with `addToListener: true` and under a
             // second name with `false`. The pair shares one handler and so one
             // path, which the first registration has already put in the
-            // listener's simple-stream dictionary, so both names answer. This
-            // row dispatches the two agent-side names of the notecard and the
-            // script; the object-side and legacy names of those two handlers,
-            // and `UpdateScriptTask`/`UpdateScriptTaskInventory` (277-281),
-            // the compile-and-start saver, are the row's second part.
+            // listener's simple-stream dictionary, so both names answer. The
+            // six agent-side names below are every saver in the block except
+            // `UpdateScriptTask`/`UpdateScriptTaskInventory` (277-281), the
+            // compile-and-start saver, and the five object-side and legacy
+            // names of a handler already answered here. The arms follow the
+            // file's own order, which is the order the pin registers them.
             "UpdateNotecardAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_NOTECARD).await,
+            "UpdateAnimSetAgentInventory" => save_offer_unhandled(&exchange),
             "UpdateScriptAgent" => self.save_offer(&exchange, SAVE_ASSET_LSL_TEXT).await,
+            "UpdateSettingsAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_SETTINGS).await,
+            "UpdateMaterialAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_MATERIAL).await,
+            "UpdateGestureAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_GESTURE).await,
+            // `BunchOfCaps.RegisterInventoryServiceHandlers` 293-294 registers
+            // this one with a `SimpleStreamHandler` — no verb of its own — and
+            // outside the `ItemUpdatedCall is not null` gate at 249, so the
+            // handler checks the verb itself (1192-1196) and the body of the
+            // cap is `inventory_category_caps` (Q911).
+            "CreateInventoryCategory" => {
+                crate::inventory_category_caps::create_category(
+                    &exchange,
+                    self.frame.get(),
+                    self.inventory.as_ref(),
+                )
+                .await
+            }
             "" => self.complete(&exchange).await,
             _ => CapAnswer::miss(),
         }
@@ -1108,20 +1153,32 @@ impl FetchCaps {
             data: exchange.body.clone(),
             upload_attempts: 0,
         };
-        let stored = match &self.assets {
-            Some(client) => client.store(&asset).await.unwrap_or(false),
-            None => false,
+        // `BunchOfCaps.cs` 1103 calls `Store` and discards its answer, but the
+        // call is not without effect on what follows. `AssetServicesConnector.
+        // Store` assigns the reply into `asset.ID` at 372 when it differs from
+        // the one sent, and `AssetMetadata.ID`'s setter (`AssetBase.cs`
+        // 321-330) takes a value that parses as a UUID into **both** `m_id and
+        // `m_fullid`, which `FullID`'s getter (303-307) returns. Line 1110 then
+        // writes `item.AssetID = asset.FullID`, so the posted item names the id
+        // the service accepted and not the one `CreateAsset` drew. A reply that
+        // reaches no UUID — a refusal, an outage, a document the serializer's
+        // string reader throws on — leaves `FullID` on the drawn id, and this
+        // ends the upload before the charge either way.
+        let accepted = match &self.assets {
+            Some(client) => client.store(&asset).await.ok().flatten(),
+            None => None,
         };
-        if !stored {
+        let Some(accepted) = accepted else {
             return upload_failed(&pending, "asset store failed");
-        }
+        };
         let created = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs() as i32)
             .unwrap_or(0);
         let item = InvItem {
             id: pending.item_id,
-            asset_id: pending.asset_id,
+            // 1110's `asset.FullID` after the store, not `pending.asset_id`.
+            asset_id: accepted,
             folder: pending.folder,
             name: pending.name.clone(),
             description: pending.description.clone(),
@@ -1159,6 +1216,9 @@ impl FetchCaps {
             return upload_failed(&pending, "inventory item was not created");
         }
         let mut map = Llsd::new_map();
+        // 2511 answers the id `CreateAsset` drew and handed to the handler, not
+        // the `asset.FullID` 1110 wrote into the item: the two differ only when
+        // the service replaced the id, and this field keeps the drawn one.
         map.insert("new_asset", pending.asset_id.to_string());
         map.insert("new_inventory_item", pending.item_id);
         map.insert("state", "complete");
@@ -1192,34 +1252,18 @@ impl FetchCaps {
     }
 
     /// `UpdateInventoryItemAsset` (`UpdateItemAsset.cs` 51-139) at the offer,
-    /// for the two asset types the pin's agent-inventory savers carry.
+    /// for the five asset types the pin's agent-inventory savers carry.
     ///
     /// The pin reads `item_id`, `task_id` and, for `AssetType.LSLText`,
     /// `target` out of the LLSD map inside a `try`/`catch` that swallows
-    /// everything (57-61), runs the three gates below, mints the uploader path
-    /// and answers `LLSDAssetUploadResponse` with `state` "upload" (118-137).
+    /// everything (57-61), runs the three gates of [`save_request`], mints the
+    /// uploader path and answers `LLSDAssetUploadResponse` with `state` "upload"
+    /// (118-137).
     async fn save_offer(&self, exchange: &CapExchange, asset_type: i8) -> CapAnswer {
-        // `SimpleOSDMapHandler.Handle` (88-95) answers another method 404 itself
-        // and sets no type, so `HttpResponse` sends its default. The cap is
-        // registered for the life of the region, so this is the handler's own
-        // 404 and not the listener's no-handler branch.
-        if exchange.method != "POST" {
-            return save_plain(StatusCode::NOT_FOUND);
-        }
-        let Ok(body) = from_xml(&exchange.body) else {
-            // The body is deserialized before the delegate runs, and a body
-            // that will not deserialize answers a bare 400
-            // (`SimpleOSDMapHandler.Handle`). The delegate's own swallowed
-            // throw (57-71) leaves both ids at `UUID.Zero` and answers the
-            // zero-item refusal below, so a body that parses and names no
-            // usable item is a different case from one that does not parse.
-            return save_plain(StatusCode::BAD_REQUEST);
+        let body = match save_request(exchange) {
+            SaveRequest::Answered(answer) => return answer,
+            SaveRequest::Map(body) => body,
         };
-        // The handler casts the deserialized value to a map, and a value that
-        // is not one throws in the same place and answers the same bare 400.
-        if body.as_map().is_none() {
-            return save_plain(StatusCode::BAD_REQUEST);
-        }
         let item_id = body.get("item_id").as_uuid();
         let task_id = body.get("task_id").as_uuid();
         // 67-69 reads `target` for a script only — the cap's own asset type has
@@ -1549,26 +1593,28 @@ impl FetchCaps {
         // item's `InvType` and `AssetType` from what is already stored
         // (`XInventoryService.cs` 677-704).
         //
-        // The two arms this part serves check behind `m_bypassPermissions`
-        // (`PermissionsModule.cs` 1446 and 2086), which `permissions_bypass`
-        // carries, and between them send the saving avatar one of four alerts
-        // (341-358): a refusal `SendAgentAlertMessage(text, false)` before it
-        // answers `UUID.Zero` (341-345, 352-356), and an item whose permissions
-        // carry the bit `SendAlertMessage(text)` before 412 stores (347, 358).
-        // Both go to the avatar's own client, which the frame queues on its
-        // viewer circuit. The switch's four other arms — AnimationSet (361),
-        // Gesture (379), Settings (390) and Material (401) — belong to the row's
-        // second part and, like the pin's default, fall through with no alert.
+        // The five arms this row serves send the saving avatar one alert each,
+        // and between them ask two different questions, so they are not one
+        // guard. Every alert goes to the avatar's own client, which the frame
+        // queues on its viewer circuit.
         //
-        // The two arms do not ask the same question, so they are not one guard.
-        // The notecard's is `CanEditNotecard` (341), whose agent-inventory
-        // branch (1448-1471) reads nothing but the item's Modify and Copy bits.
-        // The script's is `CanEditScript` (352), which first applies the
-        // configured editor set (1426-1427) and then `CanViewScript` (1432),
-        // which opens with an administrator override (2089-2090) before the
-        // same two bits (2122-2124). One item can therefore receive the
-        // opposite decision under the two types, and an administrator can save
-        // a script whose bits refuse it.
+        // The notecard's and the script's refusals sit behind
+        // `m_bypassPermissions` (`PermissionsModule.cs` 1446 and 2086), which
+        // `permissions_bypass` carries. The notecard's is `CanEditNotecard`
+        // (341), whose agent-inventory branch (1448-1471) reads nothing but the
+        // item's Modify and Copy bits; the script's is `CanEditScript` (352),
+        // which first applies the configured editor set (1426-1427) and then
+        // `CanViewScript` (1432), which opens with an administrator override
+        // (2089-2090) before the same two bits (2122-2124). One item can
+        // therefore receive the opposite decision under the two types, and an
+        // administrator can save a script whose bits refuse it.
+        //
+        // The gesture's, the settings' and the material's arms ask neither
+        // question. Each reads `item.CurrentPermissions & PermissionMask.Modify`
+        // (381, 392, 403) and nothing else: no editor set, no administrator
+        // override and no bypass flag, so the three refuse on every
+        // configuration the two above can be admitted on, and the recording
+        // carries one bypassed case for each of them.
         match item.inv_type {
             SAVE_INV_NOTECARD if !self.permissions_bypass && !can_edit_item(&item) => {
                 self.alert(
@@ -1586,6 +1632,30 @@ impl FetchCaps {
                 );
                 return save_error("Failed to update inventory item asset", pending.item_id);
             }
+            SAVE_INV_GESTURE if item.current_permissions & PERM_MODIFY == 0 => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Dialog(SAVE_REFUSE_GESTURE.to_owned(), false),
+                );
+                return save_error("Failed to update inventory item asset", pending.item_id);
+            }
+            SAVE_INV_SETTINGS if item.current_permissions & PERM_MODIFY == 0 => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Dialog(SAVE_REFUSE_SETTING.to_owned(), false),
+                );
+                return save_error("Failed to update inventory item asset", pending.item_id);
+            }
+            // 403-406: the material arm reads the same bit and refuses with the
+            // settings' text copied, so one constant serves both arms and the
+            // recording tells them apart by the case's own `inv_type`.
+            SAVE_INV_MATERIAL if item.current_permissions & PERM_MODIFY == 0 => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Dialog(SAVE_REFUSE_SETTING.to_owned(), false),
+                );
+                return save_error("Failed to update inventory item asset", pending.item_id);
+            }
             SAVE_INV_NOTECARD => {
                 self.alert(
                     &pending.agent_id,
@@ -1598,6 +1668,23 @@ impl FetchCaps {
                     ViewerAlert::Chat(SAVE_ALERT_SCRIPT.to_owned()),
                 );
             }
+            SAVE_INV_GESTURE => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Chat(SAVE_ALERT_GESTURE.to_owned()),
+                );
+            }
+            SAVE_INV_SETTINGS => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Chat(SAVE_ALERT_SETTING.to_owned()),
+                );
+            }
+            // 401-409: the material arm breaks without sending anything, so it
+            // is the one admitted save the recording carries no text for. The
+            // anim-set arm (361-378) is not here: its cap's delegate is
+            // commented out (`UpdateItemAsset.cs` 26-29), so no upload ever
+            // reaches the module with an anim-set item.
             _ => {}
         }
         // 412-419: `CreateAsset` takes the item's own name and description,
@@ -1612,8 +1699,8 @@ impl FetchCaps {
         // (177-180), and `AssetServerPostHandler.cs` 106-112 serializes that
         // answer as a **200** carrying the zero as its `<string>`, setting no
         // status of its own on the path. `AssetClient::store` reads a completed
-        // exchange whose echo is not the id it sent as `Ok(false)`
-        // (`remote_asset.rs` 139-158), and 412-420 reads neither result: 416
+        // exchange whose reply reaches no UUID but the zero as `Ok(None)`
+        // (`remote_asset.rs` 134-148), and 412-420 reads neither result: 416
         // runs and **persists** 413's repoint. The item is therefore left
         // pointing at an asset nothing stored, and 419 answers the id that was
         // never stored to a viewer told the save completed.
@@ -1969,6 +2056,77 @@ impl Drop for StoringSave<'_> {
 /// The route both savers report their bounds under.
 const SAVE_ROUTE: &str = "save-asset";
 
+/// What [`save_request`] made of one request: the map the delegate reads, or
+/// the answer the handler gave before any delegate ran.
+enum SaveRequest {
+    Answered(CapAnswer),
+    Map(Llsd),
+}
+
+/// `SimpleOSDMapHandler.Handle` (88-119), the three gates every one of the
+/// block's seven savers passes before its own delegate runs.
+///
+/// Another method is answered 404 (91-95) and a body that will not deserialize,
+/// or that deserializes to no map, a bare 400 (96-110): the handler casts the
+/// deserialized value to a map, and a value that is not one throws in the same
+/// place. None of the three sets a content type, so `HttpResponse` sends its
+/// default (`HttpResponse.cs` 10, read at 262). The cap is registered for the
+/// life of the region, so a 404 here is the handler's own and not the
+/// listener's no-handler branch.
+///
+/// The deserialization at 99 is `OSDParser.Deserialize(httpRequest.InputStream)`
+/// and not an XML read: the stream overload at libopenmetaverse `a3596616`
+/// `StructuredData.cs` 2429-2460 sniffs the first fifteen bytes and picks XML,
+/// notation, binary or JSON, and every one of the seven savers is behind it.
+/// [`deserialize_body`] is that dispatch already ported for the build window's
+/// three cost caps, and the sniff table both read is
+/// `fixtures/region-write/cases/sniff.txt`. Reading XML alone here answered a
+/// bare 400 to a JSON `{}` the pin casts to an empty map and takes through to
+/// the delegate, whose nil item id is the refusal that goes out as a 200
+/// (`UpdateItemAsset.cs` 73-80) — Q880's first ground.
+///
+/// The gates run ahead of every delegate, including the anim-set's, which is
+/// why [`save_offer_unhandled`] passes through them and answers nothing else.
+fn save_request(exchange: &CapExchange) -> SaveRequest {
+    if exchange.method != "POST" {
+        return SaveRequest::Answered(save_plain(StatusCode::NOT_FOUND));
+    }
+    // The body is deserialized before the delegate runs. A delegate's own
+    // swallowed throw (`UpdateItemAsset.cs` 57-71) leaves both ids at
+    // `UUID.Zero` and answers the zero-item refusal, so a body that parses and
+    // names no usable item is a different case from one that does not parse.
+    // The route is the cap's own name, which is what the JSON arm's two
+    // bounds report under (`region.cap-json-bytes`, `region.cap-json-depth`).
+    let Some(body) = deserialize_body(&exchange.name, &exchange.body) else {
+        return SaveRequest::Answered(save_plain(StatusCode::BAD_REQUEST));
+    };
+    // The handler casts the deserialized value to a map, and a value that is
+    // not one throws in the same place and answers the same bare 400.
+    if body.as_map().is_none() {
+        return SaveRequest::Answered(save_plain(StatusCode::BAD_REQUEST));
+    }
+    SaveRequest::Map(body)
+}
+
+/// `UpdateAnimSetItemAsset` (`UpdateItemAsset.cs` 26-29), whose whole body is
+/// one commented-out call to `UpdateInventoryItemAsset` with
+/// `CustomInventoryType.AnimationSet`.
+///
+/// The cap is registered and answered — 257 puts its path on the listener with
+/// `addToListener: true`, and 258's partner is commented out, so the anim-set is
+/// the one saver in the block with a single name — but its delegate reads no
+/// field, mints no uploader path, stores no asset and writes no item. What a
+/// viewer sees is therefore the handler's own three gates and a bare 200 with no
+/// body behind them, which [`save_plain`] answers, and the module's anim-set arm
+/// (`InventoryAccessModule.cs` 361-378) is unreachable for the same reason. Its
+/// refusal at 374 — whose `{0}` placeholder is never filled — is never sent.
+fn save_offer_unhandled(exchange: &CapExchange) -> CapAnswer {
+    match save_request(exchange) {
+        SaveRequest::Answered(answer) => answer,
+        SaveRequest::Map(_) => save_plain(StatusCode::OK),
+    }
+}
+
 /// `LLSDAssetUploadError` on its own (`LLSDAssetUploadResponse.cs` 33-37):
 /// `message` and `identifier`, both always written because neither field is
 /// ever null. The offer's refusals and the save's one answer this class
@@ -2100,7 +2258,19 @@ fn mesh_fee_data() -> Llsd {
     data
 }
 
-fn truncate_utf16(text: &str, units: usize) -> String {
+/// A cut counted in UTF-16 code units, the measure C#'s `Substring(0, units)`
+/// counts in, so an astral character counts twice. The two differ at the
+/// boundary and not inside it. .NET takes the `units`-th unit whatever it holds
+/// and so splits a surrogate pair, leaving a lone surrogate its UTF-8 encoder
+/// writes as U+FFFD (`Encoding.UTF8.GetBytes`'s fallback); this keeps only the
+/// whole characters that fit, so the same name comes back one unit shorter and
+/// with no replacement character. Two readers share the helper: the upload and
+/// save caps' name and description, and `inventory_category_caps`' folder name
+/// at `BunchOfCaps.cs` 1245-1246, which cuts to 63 (Q911). The boundary stands
+/// as it is for that reason: moving the helper would move those two caps'
+/// behaviour, which is not Q911's to move, so `docs/found/Q911.md` records the
+/// divergence and the test that names it.
+pub(crate) fn truncate_utf16(text: &str, units: usize) -> String {
     let mut count = 0;
     let mut end = 0;
     for ch in text.chars() {
@@ -3488,9 +3658,7 @@ mod tests {
                         log_assets.lock().unwrap().push("asset".to_owned());
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -3643,9 +3811,7 @@ mod tests {
                         recorded.lock().unwrap().push(format!("{creator} {id}"));
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -3804,9 +3970,7 @@ mod tests {
                         }
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -4157,9 +4321,7 @@ mod tests {
                     }
                     (
                         StatusCode::OK,
-                        format!(
-                            "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                        ),
+                        crate::remote_asset::serializer_document(&id.to_string()),
                     )
                 }
             }),
@@ -4482,9 +4644,7 @@ mod tests {
                             .push(format!("{name} {kind} {id} desc={description}"));
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&id.to_string()),
                         )
                     }
                 }),
@@ -4603,6 +4763,193 @@ mod tests {
                 body.contains("Name=cloth") && body.contains("Description=synthetic")
             }),
             "inventory item should keep the offer description, saw {items:?}"
+        );
+        caps_task.abort();
+        assets_task.abort();
+    }
+
+    /// Q911 finding 2, on an upload the money module charged.
+    ///
+    /// `BunchOfCaps.cs` 1103 discards `Store`'s answer, but the call is not
+    /// without effect on what follows: `AssetServicesConnector.Store` assigns a
+    /// differing reply into `asset.ID` at 372, `AssetMetadata.ID`'s setter
+    /// (`AssetBase.cs` 321-330) takes a value that parses as a UUID into
+    /// `m_fullid`, and 1110 writes `item.AssetID = asset.FullID`. So the posted
+    /// item names the id the service **accepted**. The reply's `new_asset` is a
+    /// different field: 2511 answers `newAssetID.ToString()`, the id
+    /// `CreateAsset` drew and handed to the handler, and it keeps the drawn one
+    /// when the service replaced it.
+    ///
+    /// Before this fix the success condition took any returned UUID and the item
+    /// was written from `pending.asset_id`, so a charged upload posted an item
+    /// naming an asset the service never took — the review's own probe saw the
+    /// drawn id posted with the charge taken and the reply answered complete.
+    #[tokio::test]
+    async fn a_replaced_asset_id_reaches_the_item_of_a_charged_upload() {
+        let agent = Uuid::from_u128(9);
+        // What the store was asked for, and the valid UUID of its own it
+        // answered instead.
+        let exchange = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Uuid)>::new()));
+        let recorded = Arc::clone(&exchange);
+        let items = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded_items = Arc::clone(&items);
+        let assets = axum::Router::new()
+            .route(
+                "/assets/",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        let text = String::from_utf8_lossy(&body);
+                        let drawn = text
+                            .split("<ID>")
+                            .nth(1)
+                            .and_then(|rest| rest.split("</ID>").next())
+                            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+                            .unwrap_or_default();
+                        // 368's `newID != asset.ID` true and 372's assignment:
+                        // a UUID that parses and is not the one sent. XOR with a
+                        // non-zero value keeps the answer different from any id
+                        // the region could have drawn, and from the nil UUID a
+                        // version 4 never is.
+                        let accepted = Uuid::from_u128(drawn.as_u128() ^ 0x911);
+                        recorded.lock().unwrap().push((drawn, accepted));
+                        (
+                            StatusCode::OK,
+                            crate::remote_asset::serializer_document(&accepted.to_string()),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/xinventory",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let recorded_items = Arc::clone(&recorded_items);
+                    async move {
+                        recorded_items
+                            .lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&body).into_owned());
+                        r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"#
+                    }
+                }),
+            );
+        let asset_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let asset_base = format!("http://{}", asset_listener.local_addr().unwrap());
+        let assets_task = tokio::spawn(async move {
+            axum::serve(asset_listener, assets).await.unwrap();
+        });
+        let caps_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let money: Arc<dyn UploadMoney> = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            calls: Arc::clone(&calls),
+        });
+        let caps = Arc::new(FetchCaps {
+            inventory: crate::inventory::InventoryClient::new(&asset_base, http.clone()),
+            assets: crate::remote_asset::AssetClient::new(&asset_base, http.clone()),
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            save: Mutex::new(Vec::new()),
+            permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            script_engine_choice: true,
+            gate: std::sync::OnceLock::new(),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
+            money: Some(money),
+            public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
+        });
+        let mut grants = ferroan_client::CapGrantSet::default();
+        grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
+        let registry = ferroan_client::CapsRegistry::with_grants(
+            &format!("{caps_base}/"),
+            grants,
+            Some(caps.service()),
+        )
+        .unwrap();
+        caps.bind_uploader_routes(registry.uploader_routes());
+        let seed = "/CAPS/000000000000000000000000000000090000/";
+        registry.register_agent(seed, agent).unwrap();
+        let app = registry.router();
+        let caps_task = tokio::spawn(async move { axum::serve(caps_listener, app).await.unwrap() });
+
+        let cap = seed_cap(&http, &caps_base, seed).await;
+        let offer = post_llsd(&http, &cap, &offer_body("cloth")).await;
+        assert_eq!(offer.get("state").as_str(), "upload");
+        assert_eq!(offer.get("upload_price").as_i32(), 7, "the offer priced it");
+        let uploader = offer.get("uploader").as_str().to_owned();
+
+        let (status, bytes) = post_bytes(&http, &uploader, b"cloth-bytes").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+        let complete = from_xml(&bytes).unwrap();
+        assert_eq!(complete.get("state").as_str(), "complete");
+
+        let swaps = exchange.lock().unwrap().clone();
+        assert_eq!(swaps.len(), 1, "one store per upload");
+        let (drawn, accepted) = swaps[0];
+        assert_ne!(drawn, accepted, "the service answered a UUID of its own");
+
+        // 591 then 593: the charge is taken after the stored bytes and before
+        // the item add, so a charged upload has charged.
+        let taken: Vec<String> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("charge "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            taken.len(),
+            1,
+            "ApplyUploadCharge runs once, saw {:?}",
+            calls.lock().unwrap()
+        );
+        assert_eq!(
+            taken[0],
+            format!("charge {agent} 7 Asset upload"),
+            "the charge the offer priced"
+        );
+
+        // 1110's `asset.FullID` after the store: the accepted id, and not the
+        // one `CreateAsset` drew.
+        let posted = items.lock().unwrap().clone();
+        assert_eq!(posted.len(), 1, "one item add per upload");
+        assert_eq!(
+            Uuid::parse_str(&form_field(&posted[0], "AssetID")).ok(),
+            Some(accepted),
+            "the item names the asset the service accepted"
+        );
+        assert_eq!(
+            form_field(&posted[0], "Name"),
+            "cloth",
+            "and its own name from the offer"
+        );
+
+        // 2511's `new_asset` is a different field and keeps the drawn id.
+        assert_eq!(
+            complete.get("new_asset").as_uuid(),
+            drawn,
+            "2511 answers the id CreateAsset drew and handed to the handler"
+        );
+        assert_eq!(
+            complete.get("new_inventory_item").as_uuid(),
+            Uuid::parse_str(&form_field(&posted[0], "ID")).unwrap_or_default(),
+            "453 answers the item that was posted"
         );
         caps_task.abort();
         assets_task.abort();
@@ -4910,12 +5257,12 @@ mod tests {
         /// refusal, so a further read fails the way the pin's service would.
         answers: std::sync::Mutex<Vec<SaveAnswer>>,
         /// What the asset service does with a stored document. Only `Admits`
-        /// echoes back the id the region sent; `Refuses` answers as
-        /// `AssetService.Store` does when the database could not take it, with
-        /// an id of its own, and both read as `Ok(false)` from
-        /// `AssetClient::store` (`remote_asset.rs` 139-158), while `Fails`
-        /// answers the status the pin's fault leaves behind HTTP and reads as
-        /// that client's `Err`.
+        /// echoes back the id the region sent, which reads as `Ok(Some(id))`
+        /// from `AssetClient::store` (`remote_asset.rs` 119-132); `Refuses`
+        /// answers as `AssetService.Store` does when the database could not
+        /// take it, with that zero as an id of its own, which reads as
+        /// `Ok(None)` (134-148), while `Fails` answers the status the pin's
+        /// fault leaves behind HTTP and reads as that client's `Err`.
         store: AssetStore,
         /// What `UPDATEITEM` does with the write: `Admits` and `Refuses` answer
         /// `True` and `False`, which `check_return` reports as `Ok`, and
@@ -5033,8 +5380,41 @@ mod tests {
         }
     }
 
-    /// A saver rig: the real capability listener carrying the two names the
-    /// pin registers (`BunchOfCaps.cs` 253 and 261, both `addToListener:
+    /// The six cap paths one seed exchange answers, in the order
+    /// `BunchOfCaps.RegisterInventoryServiceHandlers` (240-300) registers them:
+    /// the notecard saver (253), the anim-set name (257), the script saver
+    /// (261), and the three Q929 adds — settings (265), material (269) and
+    /// gesture (273).
+    struct SavePaths {
+        notecard: String,
+        anim_set: String,
+        script: String,
+        settings: String,
+        material: String,
+        gesture: String,
+    }
+
+    impl SavePaths {
+        /// The path a recorded case's own cap name maps to. A name the seed
+        /// exchange did not answer stops the test rather than resolving to one
+        /// of the six by accident, which is what the two-way choice this
+        /// replaced did to the four caps Q929 added.
+        fn path(&self, cap: &str) -> &str {
+            match cap {
+                "UpdateNotecardAgentInventory" => &self.notecard,
+                "UpdateAnimSetAgentInventory" => &self.anim_set,
+                "UpdateScriptAgent" => &self.script,
+                "UpdateSettingsAgentInventory" => &self.settings,
+                "UpdateMaterialAgentInventory" => &self.material,
+                "UpdateGestureAgentInventory" => &self.gesture,
+                other => panic!("the recording POSTs to a cap the seed never answered: {other}"),
+            }
+        }
+    }
+
+    /// A saver rig: the real capability listener carrying the six names the
+    /// pin registers for the agent's own inventory (`BunchOfCaps.cs` 253, 257,
+    /// 261, 265, 269 and 273, all `addToListener:
     /// true`), and the inventory and asset services behind it.
     struct SaveRig {
         caps: Arc<FetchCaps>,
@@ -5057,29 +5437,50 @@ mod tests {
     }
 
     impl SaveRig {
-        /// The two cap paths a viewer's seed exchange answers.
-        async fn names(&self, http: &reqwest::Client) -> (String, String) {
+        /// The six cap paths a viewer's seed exchange answers.
+        async fn names(&self, http: &reqwest::Client) -> SavePaths {
             let (status, bytes) = post_bytes_type(
                 http,
                 &format!("{}{}", self.base, self.seed),
                 "application/llsd+xml",
                 &to_xml(&{
                     let mut names = Llsd::new_array();
-                    names.push("UpdateScriptAgent");
-                    names.push("UpdateNotecardAgentInventory");
+                    for name in [
+                        "UpdateNotecardAgentInventory",
+                        "UpdateAnimSetAgentInventory",
+                        "UpdateScriptAgent",
+                        "UpdateSettingsAgentInventory",
+                        "UpdateMaterialAgentInventory",
+                        "UpdateGestureAgentInventory",
+                    ] {
+                        names.push(name);
+                    }
                     names
                 }),
             )
             .await;
             assert_eq!(status, 200);
             let reply = from_xml(&bytes).unwrap();
-            (
-                reply.get("UpdateScriptAgent").as_str().to_owned(),
-                reply
-                    .get("UpdateNotecardAgentInventory")
-                    .as_str()
-                    .to_owned(),
-            )
+            let path = |cap: &str| -> String {
+                // `Llsd::get` answers `Undef` for a key the reply does not hold
+                // and `as_str` answers empty for anything but a string or a URI,
+                // so a cap the seed left out would otherwise resolve to an empty
+                // path and POST to the rig's own base URL.
+                let found = reply.get(cap).as_str();
+                assert!(
+                    !found.is_empty(),
+                    "the seed exchange answered no path for {cap}"
+                );
+                found.to_owned()
+            };
+            SavePaths {
+                notecard: path("UpdateNotecardAgentInventory"),
+                anim_set: path("UpdateAnimSetAgentInventory"),
+                script: path("UpdateScriptAgent"),
+                settings: path("UpdateSettingsAgentInventory"),
+                material: path("UpdateMaterialAgentInventory"),
+                gesture: path("UpdateGestureAgentInventory"),
+            }
         }
 
         /// How many uploaders are waiting for a completion: the pin's
@@ -5233,13 +5634,15 @@ mod tests {
     enum AssetStore {
         /// `AssetService.Store` (`AssetService.cs` 170-189) takes the document
         /// and the service echoes back the id that was sent, so
-        /// `AssetClient::store` answers `Ok(true)` (`remote_asset.rs` 139-158).
+        /// `AssetClient::store` answers `Ok(Some(id))` of that id
+        /// (`remote_asset.rs` 119-132).
         Admits,
         /// The database could not take the document and `Store` answers
-        /// `UUID.Zero` (177-180) — a normal reply carrying an id of its own,
-        /// which `AssetClient::store` reads as a store that did not take the
-        /// asset because the echoed id is not the one it sent. The reply is a
-        /// **200**: `AssetServerPostHandler.cs` 106-112 serializes `Store`'s
+        /// `UUID.Zero` (177-180) — a normal reply carrying that zero as its
+        /// `<string>`, which parses as a UUID and is the zero, so
+        /// `AssetClient::store` answers `Ok(None)` (`remote_asset.rs`
+        /// 134-148) and the asset stays on the id that was sent. The reply is
+        /// a **200**: `AssetServerPostHandler.cs` 106-112 serializes `Store`'s
         /// answer and sets no status of its own on that path.
         Refuses,
         /// Nothing answers the request at all, which is what a throw inside
@@ -5435,10 +5838,9 @@ mod tests {
                 axum::routing::post(move |request: axum::extract::Request| {
                     let mock = asset_mock;
                     async move {
-                        let bytes =
-                            axum::body::to_bytes(request.into_body(), 32 * 1024 * 1024)
-                                .await
-                                .unwrap();
+                        let bytes = axum::body::to_bytes(request.into_body(), 32 * 1024 * 1024)
+                            .await
+                            .unwrap();
                         mock.record("/assets/", bytes.to_vec());
                         let sent = ferroan_services::decode_asset(&bytes)
                             .map(|decoded| decoded.asset.id)
@@ -5471,9 +5873,7 @@ mod tests {
                         };
                         (
                             StatusCode::OK,
-                            format!(
-                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{echoed}</string>"
-                            ),
+                            crate::remote_asset::serializer_document(&echoed.to_string()),
                         )
                     }
                 }),
@@ -5575,12 +5975,21 @@ mod tests {
         caps.bind_frame(Arc::clone(&frame));
         let gate = save_gate();
         caps.bind_staff(gate.clone());
+        // The six saver names the pin registers (`BunchOfCaps.cs` 253, 257, 261,
+        // 265, 269 and 273), in its own order. A rig that granted only the two
+        // Q857 built would answer a seed with two paths and send every case on
+        // one of the four caps Q929 added to whichever of those two it picked.
         let mut grants = ferroan_client::CapGrantSet::default();
-        grants.grant("UpdateScriptAgent", ferroan_client::CapTarget::Local);
-        grants.grant(
+        for name in [
             "UpdateNotecardAgentInventory",
-            ferroan_client::CapTarget::Local,
-        );
+            "UpdateAnimSetAgentInventory",
+            "UpdateScriptAgent",
+            "UpdateSettingsAgentInventory",
+            "UpdateMaterialAgentInventory",
+            "UpdateGestureAgentInventory",
+        ] {
+            grants.grant(name, ferroan_client::CapTarget::Local);
+        }
         let registry = ferroan_client::CapsRegistry::with_grants(
             &format!("{caps_base}/"),
             grants,
@@ -5681,12 +6090,15 @@ mod tests {
     async fn a_saved_notecard_stores_its_asset_and_repoints_the_item() {
         let rig = save_rig(vec![SaveItem::Notecard, SaveItem::Notecard]).await;
         let http = save_http();
-        let (script, notecard) = rig.names(&http).await;
-        assert_ne!(script, notecard, "each name gets its own path (166-169)");
+        let paths = rig.names(&http).await;
+        assert_ne!(
+            paths.script, paths.notecard,
+            "each name gets its own path (166-169)"
+        );
 
         let offer = post_llsd(
             &http,
-            &notecard,
+            &paths.notecard,
             &save_request(save_item_id(), Uuid::nil(), ""),
         )
         .await;
@@ -5811,10 +6223,10 @@ mod tests {
     async fn a_saved_script_stores_an_lsl_text_asset() {
         let rig = save_rig(vec![SaveItem::Script, SaveItem::Script]).await;
         let http = save_http();
-        let (script, _notecard) = rig.names(&http).await;
+        let paths = rig.names(&http).await;
         let offer = post_llsd(
             &http,
-            &script,
+            &paths.script,
             &save_request(save_item_id(), Uuid::nil(), "mono"),
         )
         .await;
@@ -6215,6 +6627,119 @@ mod tests {
                 rig.mock.paths().is_empty(),
                 "{why}: the delegate never ran, so the item was never read"
             );
+        }
+    }
+
+    /// The four encodings `OSDParser.Deserialize(httpRequest.InputStream)`
+    /// dispatches on, each spelling the same offer and all reaching the
+    /// delegate (Q880). The offer read XML alone, so headered notation,
+    /// headered binary and LLSD JSON were a bare 400 where the pin casts the
+    /// value to a map and takes it through to the offer. The routing is
+    /// `fixtures/region-write/cases/sniff.txt`, which records the pin answering
+    /// `parsed=Map` to each of the three and to the XML control beside them.
+    ///
+    /// The binary arm is spliced and not written by `to_binary_framed`, whose
+    /// header is the **unspaced** `<?llsd/binary?>` the pin's own serializer
+    /// emits and which names no arm on either side; `binary-framed` in that
+    /// table is the row recording it, and `binary-spaced-header` the one
+    /// parsing.
+    #[tokio::test]
+    async fn a_save_offer_in_any_of_the_four_encodings_reaches_the_delegate() {
+        let item = save_item_id();
+        let mut offer = Llsd::new_map();
+        offer.insert("item_id", item);
+        let mut binary = b"<? llsd/binary ?>\n".to_vec();
+        binary.extend_from_slice(&ferroan_llsd::to_binary(&offer));
+        let bodies = [
+            ("xml", to_xml(&offer)),
+            (
+                "notation",
+                ferroan_llsd::to_notation_full(&offer).into_bytes(),
+            ),
+            ("binary", binary),
+            // The fourth arm reads what a viewer sends and this crate writes no
+            // JSON, so the body is spelled the way `object_costs`' own four
+            // encoding rows spell theirs: the dashed uuid in quotes.
+            ("json", format!("{{\"item_id\":\"{item}\"}}").into_bytes()),
+        ];
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        for (name, body) in bodies {
+            let rig = save_rig(vec![SaveItem::Notecard]).await;
+            let path =
+                offered_save_request(&rig, "UpdateNotecardAgentInventory", Some(loopback), body)
+                    .await;
+            assert!(
+                !path.is_empty(),
+                "{name}: the offer named an uploader behind its own base"
+            );
+            assert!(
+                !rig.caps.save.lock().unwrap().is_empty(),
+                "{name}: and the path it named is waiting"
+            );
+        }
+    }
+
+    /// A JSON body the sniff frames no reader for is read by LitJson, and `{}`
+    /// is the map the handler casts at `SimpleOSDMapHandler.cs` 99: the offer
+    /// runs, reads no item id, and its own refusal — `failed to recode request`
+    /// against `UUID.Zero` (`UpdateItemAsset.cs` 57-61, 73-80) — goes out as a
+    /// 200. An XML-only reader answers the same body a bare 400, which is Q880's
+    /// first ground; `sniff json-empty-object` is the pin's half of it.
+    ///
+    /// A JSON value that is not a map answers the same bare 400 from two
+    /// routes, and the table names both. `sniff json-list` parses to an
+    /// Array, so the cast at 99 throws on it; `sniff json-bare-string`
+    /// raises a `JsonException` inside `Deserialize`, so the cast never
+    /// runs. Both land in the handler's `catch` at 101-105, which sets no
+    /// body, and that is the 400 both readers give.
+    #[tokio::test]
+    async fn a_json_offer_that_is_a_map_is_read_and_one_that_is_not_is_refused() {
+        let rig = save_rig(vec![SaveItem::Notecard]).await;
+        for body in [r#"{"a": 1}"#.to_owned(), "{}".to_owned()] {
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "UpdateNotecardAgentInventory",
+                    "/seed",
+                    body.clone().into_bytes(),
+                    None,
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{body}");
+            let reply = from_xml(&answer.body).unwrap();
+            assert_eq!(
+                reply.get("message").as_str(),
+                "failed to recode request",
+                "{body}"
+            );
+            assert_eq!(
+                reply.get("identifier").as_uuid(),
+                Uuid::nil(),
+                "{body}: every offer refusal carries UUID.Zero (77, 89, 98, 111)"
+            );
+            assert!(
+                rig.caps.save.lock().unwrap().is_empty(),
+                "{body}: no path waits behind a refusal"
+            );
+            assert!(
+                rig.mock.paths().is_empty(),
+                "{body}: the item is never read, because the refusal precedes the read"
+            );
+        }
+        for body in ["[]".to_owned(), "\"a string\"".to_owned()] {
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "UpdateNotecardAgentInventory",
+                    "/seed",
+                    body.clone().into_bytes(),
+                    None,
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(answer.body.is_empty(), "{body}: no body of its own");
         }
     }
 
@@ -7551,12 +8076,39 @@ mod tests {
             serde_json::from_str(&document).expect("the fixture is json");
         let section = &fixture["saved_item_asset"];
         let cases = section["cases"].as_array().expect("the recording");
-        assert!(cases.len() >= 38, "every recorded case is replayed");
+        assert!(cases.len() >= 56, "every recorded case is replayed");
         let bound = section["max_data_size"].as_u64().expect("a bound") as usize;
         assert_eq!(
             bound, MAX_SAVE_BODY,
             "the pin's `MaxDataSize` (UpdateItemAsset.cs 131) is the bound"
         );
+        // The ten type numbers the save sends, read off the recording rather
+        // than typed here. Neither enum is in the pin's tree — the two custom
+        // members are `CustomTypes.cs` 30-40 and the rest come from the viewer's
+        // own tables the oracle's assemblies carry — so the recording is the
+        // only place in the tree where a Rust constant can be checked against a
+        // number the pin actually sent. The anim-set pair (96 and 96) has no
+        // constant of its own to check: `UpdateAnimSetItemAsset` is one
+        // commented-out call (`UpdateItemAsset.cs` 26-29), so the anim-set case
+        // witnesses the cap answering nothing rather than a type.
+        for (rust, key) in [
+            (SAVE_ASSET_NOTECARD as i64, "asset_type_notecard"),
+            (SAVE_ASSET_LSL_TEXT as i64, "asset_type_lsl_text"),
+            (SAVE_ASSET_GESTURE as i64, "asset_type_gesture"),
+            (SAVE_ASSET_SETTINGS as i64, "asset_type_settings"),
+            (SAVE_ASSET_MATERIAL as i64, "asset_type_material"),
+            (SAVE_INV_NOTECARD as i64, "inventory_type_notecard"),
+            (SAVE_INV_LSL as i64, "inventory_type_lsl"),
+            (SAVE_INV_GESTURE as i64, "inventory_type_gesture"),
+            (SAVE_INV_SETTINGS as i64, "inventory_type_settings"),
+            (SAVE_INV_MATERIAL as i64, "inventory_type_material"),
+        ] {
+            assert_eq!(
+                rust,
+                section["constants"][key].as_i64().expect("a recorded type"),
+                "{key}: the number Ferroan sends is the number the pin's enum holds"
+            );
+        }
 
         let http = save_http();
         let served = save_rig(Vec::new()).await;
@@ -7762,11 +8314,7 @@ mod tests {
 
             // ---- the offer ----
             let cap = case["cap"].as_str().expect("a cap name");
-            let path = if cap == "UpdateScriptAgent" {
-                &paths.0
-            } else {
-                &paths.1
-            };
+            let path = paths.path(cap);
             let before = rig.waiting();
             let tasks = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
             let request = case["request"].as_str().expect("the request");
@@ -7837,59 +8385,67 @@ mod tests {
             }
 
             // ---- the upload ----
-            let Some(url) = named_uploader(&body) else {
-                continue;
-            };
-            let len = case["body_len"].as_u64().expect("a length") as usize;
-            let payload = recorded_body(len);
-            assert_eq!(payload.len(), len, "{name}: the body's length");
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&payload)),
-                case["body_sha256"].as_str().expect("a digest"),
-                "{name}: the bytes the pin was sent"
-            );
-            let (status, body, wire) = if case["upload_method"].as_str().unwrap() == "GET" {
-                get_and_type(&http, &url).await
-            } else {
-                post_and_type(&http, &url, "application/octet-stream", &payload).await
-            };
-            assert_eq!(
-                wire.as_deref(),
-                Some("text/html;charset=UTF-8"),
-                "{name}: the upload's reply on the wire. `SimpleBinaryHandler.Handle` \
-                 sets no type either, and the listener's no-handler branch answers \
-                 the same default, so every reply on these two routes carries it"
-            );
-            assert_eq!(
-                status,
-                case["upload_status"].as_u64().expect("a status") as u16,
-                "{name}: the upload's status"
-            );
-            match case["upload_body"].as_str() {
-                // A refusal the handler itself answers — a method mismatch, a
-                // body of no bytes, one past `MaxDataSize` — carries no body at
-                // all. `at-the-bound` and `one-byte-over-the-bound` are the two
-                // sides of 10,000,000 (`UpdateItemAsset.cs` 131,
-                // `SimpleBinaryHandler.cs` 103-107): the listener reads a save
-                // uploader's body past that bound, because the pin carries the
-                // limit on the handler rather than on the transport, so the
-                // handler is what answers the 413 and what stores the bytes at
-                // the bound.
-                None => assert!(
-                    body.is_empty(),
-                    "{name}: the transport's refusal carries no body"
-                ),
-                Some(recorded) => {
-                    // A completion compares with its fresh asset id in the
-                    // recording's place; a refusal compares as it stands, which
-                    // is how `absent-presence` now compares too.
-                    match pinned_reply(&body, NEW_ASSET_FIELD, NEW_ASSET_LITERAL, None) {
-                        Some(mine) => assert_eq!(mine, recorded, "{name}: the completion"),
-                        None => assert_eq!(
-                            String::from_utf8_lossy(&body),
-                            recorded,
-                            "{name}: the refusal the upload answered"
-                        ),
+            // A case whose offer wrote no uploader path has no upload to run: a
+            // refusal at the offer, or a cap whose delegate answers nothing at
+            // all, which is the anim-set's shape. The outcome comparisons below
+            // run for it as well, because for such a case they are the whole of
+            // what was witnessed — the item standing as it was seeded, no asset
+            // document and no write — and for the anim-set that is the witness
+            // that a delegate which is one commented-out call
+            // (`UpdateItemAsset.cs` 26-29) wrote nothing either.
+            let uploader = named_uploader(&body);
+            if let Some(url) = uploader.as_deref() {
+                let len = case["body_len"].as_u64().expect("a length") as usize;
+                let payload = recorded_body(len);
+                assert_eq!(payload.len(), len, "{name}: the body's length");
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(&payload)),
+                    case["body_sha256"].as_str().expect("a digest"),
+                    "{name}: the bytes the pin was sent"
+                );
+                let (status, body, wire) = if case["upload_method"].as_str().unwrap() == "GET" {
+                    get_and_type(&http, url).await
+                } else {
+                    post_and_type(&http, url, "application/octet-stream", &payload).await
+                };
+                assert_eq!(
+                    wire.as_deref(),
+                    Some("text/html;charset=UTF-8"),
+                    "{name}: the upload's reply on the wire. `SimpleBinaryHandler.Handle` \
+                     sets no type either, and the listener's no-handler branch answers \
+                     the same default, so every reply on these two routes carries it"
+                );
+                assert_eq!(
+                    status,
+                    case["upload_status"].as_u64().expect("a status") as u16,
+                    "{name}: the upload's status"
+                );
+                match case["upload_body"].as_str() {
+                    // A refusal the handler itself answers — a method mismatch, a
+                    // body of no bytes, one past `MaxDataSize` — carries no body at
+                    // all. `at-the-bound` and `one-byte-over-the-bound` are the two
+                    // sides of 10,000,000 (`UpdateItemAsset.cs` 131,
+                    // `SimpleBinaryHandler.cs` 103-107): the listener reads a save
+                    // uploader's body past that bound, because the pin carries the
+                    // limit on the handler rather than on the transport, so the
+                    // handler is what answers the 413 and what stores the bytes at
+                    // the bound.
+                    None => assert!(
+                        body.is_empty(),
+                        "{name}: the transport's refusal carries no body"
+                    ),
+                    Some(recorded) => {
+                        // A completion compares with its fresh asset id in the
+                        // recording's place; a refusal compares as it stands, which
+                        // is how `absent-presence` now compares too.
+                        match pinned_reply(&body, NEW_ASSET_FIELD, NEW_ASSET_LITERAL, None) {
+                            Some(mine) => assert_eq!(mine, recorded, "{name}: the completion"),
+                            None => assert_eq!(
+                                String::from_utf8_lossy(&body),
+                                recorded,
+                                "{name}: the refusal the upload answered"
+                            ),
+                        }
                     }
                 }
             }
@@ -7898,9 +8454,10 @@ mod tests {
             // 341-358: `SendAgentAlertMessage(text, false)` on a permission
             // refusal, before the zero it answers, and `SendAlertMessage(text)`
             // on an item whose permissions carry the bit, before 412 stores.
-            // The recording carries both lists in order, and the ten cases that
-            // refuse at the offer carry no alerts block at all: the module never
-            // runs for them.
+            // The recording carries both lists in order for every case, including
+            // the ones that refuse at the offer and the one whose delegate is
+            // commented out: all of them recorded empty, which is the witness that
+            // the module never ran for them rather than that nothing was read.
             if let Some(recorded) = case.get("alerts") {
                 let queued = rig.alerts().await;
                 let chat: Vec<String> = queued
@@ -8106,15 +8663,33 @@ mod tests {
                         "{name}: and left the flags where they were"
                     );
                 }
-                (None, 0) => assert!(
-                    writes.is_empty(),
-                    "{name}: nothing stored, so nothing written"
-                ),
+                (None, 0) => {
+                    assert!(
+                        writes.is_empty(),
+                        "{name}: nothing stored, so nothing written"
+                    );
+                    // And the item is the item it was seeded as. Every refusal the
+                    // module answers runs before 412, and the anim-set's delegate
+                    // never runs at all, so no `UpdateItem` reached the service and
+                    // the read-back is the row the seed put there. This is the
+                    // field that tells a case which answered nothing from one that
+                    // answered nothing *after* writing.
+                    assert_eq!(
+                        case["item_after"], case["item"],
+                        "{name}: no upload ran, so the item stands as it was seeded"
+                    );
+                }
                 (.., count) => panic!("{name}: {count} asset documents for one save"),
             }
 
             // ---- whether the upload left an uploader behind ----
-            if let Some(recorded) = case.get("uploader_kept").and_then(|kept| kept.as_bool()) {
+            // Only a case that reached an uploader can answer this: the recording
+            // reads it off the listener after `process` ran, and a case with no
+            // uploader path has no `process` to run.
+            if let (Some(url), Some(recorded)) = (
+                uploader.as_deref(),
+                case.get("uploader_kept").and_then(|kept| kept.as_bool()),
+            ) {
                 // `process`'s first act is `Stop()`, which removes the handler,
                 // so a body that reached it leaves no uploader behind; the
                 // transport's own 400 and 413 are answered before it and leave
@@ -8126,7 +8701,7 @@ mod tests {
                 // unowned path with 200 and no body, as
                 // `BaseHttpServer.HandleRequest` does.
                 let routes = rig.mock.paths().len();
-                post_bytes(&http, &url, b"the saved bytes").await;
+                post_bytes(&http, url, b"the saved bytes").await;
                 assert_eq!(
                     rig.mock.paths().len() > routes,
                     recorded,

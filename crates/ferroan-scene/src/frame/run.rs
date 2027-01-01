@@ -338,6 +338,46 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 log::error!("ferroan-scene: the stored torque did not reach the new body: {error}");
             }
         }
+        // Q889's review FIX 2: the spins the omega rule owed to the roots this
+        // synchronization has just placed as dynamic. The pin needs no pass of
+        // its own, because its flag rule turns the actor physical **inside** the
+        // rule (`SceneObjectPart.cs` 5004 over 2541, `JoltPrim.IsPhysical`
+        // 1368-1400 and its `RecreateBody` at 1399) and the omega rule that runs
+        // after it in the same call (`LSLSystemAPI.cs` 8068) writes
+        // `actor.RotationalVelocity` (`SceneObjectPart.cs` 1118) onto a body that
+        // is already dynamic. Here the record the rule read held the static body,
+        // and the placement above replaced it — the retained motion going with
+        // the entry `sync_prims` removes — so the spin the script wrote would be
+        // lost. Sending it here is the pin's order: the body holds the spin before
+        // the step runs, and before the ray, water and inertia passes below the
+        // hand-off reads the bodies.
+        //
+        // The roots are the ones this call placed: `placed_roots` holds every root
+        // whose record it wrote, and the keep, re-cook and buoyancy branches left
+        // out are bodies an earlier sync vouched for, which an earlier sync would
+        // have sent the owed spin to already. The dynamic test is the root's own
+        // prim's flag, as the re-push above reads it. A root the worker refused
+        // keeps its owed value — nothing was sent, and `reconcile_placed` has
+        // taken its claim back — and a vehicle root is not skipped here, unlike
+        // the re-push above: the pin's 1115-1119 gates the actor write on the
+        // actor, its physical state and the root test and on nothing else, and
+        // the vehicle test at 5143 belongs to `AddToPhysics`' force pair alone.
+        for root in &placed_roots {
+            let dynamic = scene
+                .physics_placed
+                .get(root)
+                .and_then(|prims| prims.iter().find(|prim| prim.local == *root))
+                .is_some_and(|prim| prim.physical);
+            if !dynamic {
+                continue;
+            }
+            let Some(omega) = scene.objects.take_owed_spin(*root) else {
+                continue;
+            };
+            if let Err(error) = physics.set_scene_prim_angular(*root, omega) {
+                log::error!("ferroan-scene: the owed spin did not reach the new body: {error}");
+            }
+        }
     }
 }
 
@@ -600,7 +640,7 @@ pub(super) fn run(
     };
     let mut next = Instant::now() + frame_wait();
     loop {
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut(), &physics);
         hand_to_physics(&physics, &mut scene);
         // Q841: the scripts of whatever left the scene on this pass end here,
         // on the frame that carried it, before the tick and behind no wait.
@@ -664,7 +704,7 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         // A call sees every post its caller made before it.
-        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut(), &physics);
         hand_to_physics(&physics, &mut scene);
         // Q841, as above: a delete, a take, a return, a crossing or an
         // attachment detach answered on this request ends its scripts on this
@@ -867,10 +907,17 @@ pub(super) fn pump_http_response(scene: &mut Scene) {
 /// the frame, and send the minimap dots on every 50th. Returns the count.
 pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
     scene.schedule_rez_follow_ups(false);
-    // Q153c: the stand-in steps every presence that holds no character seat. A
-    // seat is the pose owner's other half, so the two writers cannot meet on one
-    // presence however the owner was resolved.
-    step_avatars(&mut scene.presences, map.as_deref(), &scene.characters);
+    // Q153c: the stand-in steps every presence the character leg does not own.
+    // The pose owner is the first half of that and a seat the second, so the two
+    // writers cannot meet on one presence however the owner was resolved — and a
+    // characters region owns its avatars from the arrival, before any seat
+    // exists (Q910 FIX 3).
+    step_avatars(
+        scene.pose_owner,
+        &mut scene.presences,
+        map.as_deref(),
+        &scene.characters,
+    );
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
     scene.send_animation_packs();
@@ -879,6 +926,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // the entry leg reads the stamp the pin's handler reads before it writes
     // it (`LandManagementModule.cs` 459-464).
     scene.ban_enforcement_movement(map.as_deref());
+    // Q721's review FIX 5: re-offer the `experience_permissions_denied` posts the
+    // script thread's shared command queue refused while it was full, before the
+    // parcel pass can add another. The pin has no counterpart - its `PostEvent`
+    // (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded queue
+    // and cannot refuse - so the list is Ferroan's own bounded state and the tick
+    // is where it drains.
+    scene.experience_denials_due();
     // `EventManagerOnClientMovement` after the avatar has moved. A teleport
     // only stores the new position; this is the send on the next tick.
     note_parcel_crossings(scene);

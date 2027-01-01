@@ -438,6 +438,30 @@ pub struct ControlPost {
     pub changed: i32,
 }
 
+/// The two arguments an `experience_permissions_denied` post carries (Q721,
+/// P5.52a): the granter the frame names and the reason it gives. The pin's
+/// `EndExperienceGrant` builds them as `new Object[] { agent.ToString(),
+/// reason }` (`ExperienceModule.cs` 712-715 at Pin10 `7dbaf74dd6`) and the
+/// handler declares the same two in the same order
+/// (`event experience_permissions_denied( key agent_id, integer reason )`,
+/// builtins.txt 1650 at SLua a02d459a, the pin's own signature table the same,
+/// `SupportedEventList.cs` 342-347's `{VarType.Key, VarType.Integer}`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExperienceDeniedPost {
+    /// The granter's key: the 16 bytes the engine interns as a key — the
+    /// hyphenated text's bytes in order, the way `parse_uuid_str` assembles
+    /// them (`llsl.cpp` 810-905); a frame-side producer takes
+    /// `Uuid::as_bytes()`, the same order, and the pin's `agent.ToString()`
+    /// parses back to those bytes.
+    pub agent: [u8; 16],
+    /// The reason: 4 `XP_ERROR_NOT_PERMITTED` where the avatar blocked the
+    /// Experience and 17 `XP_ERROR_NOT_PERMITTED_LAND` where it entered a
+    /// parcel that does not allow it (`ExperienceModule.cs` 704 at Pin10).
+    /// The pin hard-codes the two integers there rather than naming them from
+    /// `Shared.Api.Runtime`, and the frame writes one of the two.
+    pub reason: i32,
+}
+
 /// The nine object events a touch or a collision post carries (Q272, P4.20).
 /// Phlox raises them from three doors: the region's grab path posts
 /// `touch_start`, `touch` (a grab update, which the scheduler may fold) and
@@ -613,6 +637,77 @@ pub struct ObjectTouchPart {
     pub local_id: u32,
     /// The part's LSL items in inventory order.
     pub items: Vec<Uuid>,
+}
+
+/// The two linkset parts one collision event routes through (Q928,
+/// P4.20d3d): the destination the physics update named, and the group's root
+/// beside it.
+///
+/// The pin's `SendCollisionEvent` (`SceneObjectPart.cs` 2937-2961 at Pin10
+/// `7dbaf74dd6`) walks the same two parts as `ProcessObjectGrab`, and by a
+/// rule of its own that is **not** the touch route's. The destination's own
+/// `ScriptEvents & ev` is tested first (2942), and only inside that branch is
+/// its `PassCollisions` read (2948): a destination carrying no handler for
+/// the event is asked past without the flag being read at all, and the root
+/// then takes the event on `rootID != LocalId && (root.ScriptEvents & ev) != 0`
+/// (2954) with no pass rule beside it. The touch walk inverts the two — there
+/// the root takes the post when the touched part did not handle it *or* the
+/// part carries `llPassTouches` — so this is a second route and not a reuse
+/// of the first.
+///
+/// Each part carries the detect records built for it, because the two
+/// differ: `CreateColliderArgs` (2903-2933) asks the part it is handed of
+/// every collider and stamps every record's link number with the link number
+/// of the part the update named — `CreateDetObject`'s `linkNumber = LinkNum`
+/// (2860, 2877, 2899) is an instance field, and the instance is `this` for
+/// both calls. So the root's event carries the child's link number, which is
+/// the pin's own quirk and the one thing that tells the two arrays apart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectCollisionRoute {
+    /// The destination part's local id: the part the physics update named,
+    /// `this` of `SendCollisionEvent`. The gate never reads it — the mask
+    /// test reads the held sessions' subscriptions — and the local id only
+    /// says which part the readouts and the root comparison name.
+    pub dest: u32,
+    /// Whether the destination carries `llPassCollisions`, the pin's
+    /// `PassCollisions`. Read at 2948 and only inside the destination's own
+    /// mask branch: a destination with no handler for the event reaches the
+    /// root without it.
+    pub pass_collisions: bool,
+    /// The destination's LSL items in inventory order, the order the pin's
+    /// `DrainPrimLane` hands the one `EventParams` to every item
+    /// (`PhloxEngine.cs` 2036-2044 at Pin10).
+    pub items: Vec<Uuid>,
+    /// The detect records `CreateColliderArgs(this, colliders)` built for the
+    /// destination: every collider the update named, resolved through the
+    /// scene and asked of the destination's own stored filter. The pin posts
+    /// only when the array it built is not empty (2945), and this carries
+    /// that answer.
+    pub detect: DetectVars,
+    /// The group's root and the records `CreateColliderArgs(root, colliders)`
+    /// built for it, or `None` when the destination is the root — the pin's
+    /// `rootID != LocalId` (2954) — or when the store resolves no root beside
+    /// it. The pin's root is never null next to a part it resolved, so this
+    /// is the frame's own silence for a state its store does not produce.
+    pub root: Option<ObjectCollisionRoot>,
+}
+
+/// The root part of a collision route: the pin's `ParentGroup.RootPart`
+/// beside the destination in `SendCollisionEvent` (`SceneObjectPart.cs`
+/// 2952-2959 at Pin10 `7dbaf74dd6`). Its own `PassCollisions` is never read:
+/// the pin's root branch tests the root's `ScriptEvents` and nothing else, so
+/// a root that passes its collisions through does not carry a second event
+/// anywhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectCollisionRoot {
+    /// The root's local id, for the readouts that name it and for the
+    /// destination comparison the pin gates on (2954).
+    pub local_id: u32,
+    /// The root's LSL items in inventory order.
+    pub items: Vec<Uuid>,
+    /// The records built for the root, asked of the root's own stored filter
+    /// and stamped with the destination's link number as above.
+    pub detect: DetectVars,
 }
 
 /// The detect records one touch or collision post may carry (Q272).
@@ -1368,6 +1463,22 @@ pub enum SessionPost {
     /// `FindEventHandler` question at admission, ahead of the depth cap, where
     /// `PhloxExecutionScheduler.cs` 1811-1813 asks it inside `PostEvent`.
     Sensor(SensorPost),
+    /// An `experience_permissions_denied` event, with the granter's key and the
+    /// reason its handler reads (Q721, P5.52a): the frame posts one for each
+    /// item whose grant may no longer stand, as the pin's `EndExperienceGrant`
+    /// posts it through every script module it holds
+    /// (`foreach (var e in m_ScriptModules) e.PostScriptEvent(item.ItemID,
+    /// "experience_permissions_denied", new Object[] { agent.ToString(),
+    /// reason })`, `ExperienceModule.cs` 710-716 at Pin10 `7dbaf74dd6`). The
+    /// post goes to the one item whose grant ended and not to the prim's lane:
+    /// the pin's `PostScriptEvent` takes an item id and the walk carries that
+    /// item's, so the loop is over the pin's module list and not over every prim
+    /// the walking avatar owns. The key is the granter 675 and 683 matched
+    /// `item.PermsGranter` against, and the granter need not own the item. A
+    /// script whose state has no `experience_permissions_denied` handler drops
+    /// the event at delivery, as the pin's `FindEventHandler` does, and the pin
+    /// posts it whatever the script declares.
+    ExperiencePermissionsDenied(ExperienceDeniedPost),
 }
 
 impl SessionPost {
@@ -1375,7 +1486,8 @@ impl SessionPost {
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
     /// a `link_message`, an `email`, an `object_rez`, an `attach`, a
-    /// `linkset_data`, a target event and a sensor event ordinary ones — the pin keeps past
+    /// `linkset_data`, a target event, a sensor event and an
+    /// `experience_permissions_denied` ordinary ones — the pin keeps past
     /// the depth limit only
     /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
     /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
@@ -1401,7 +1513,8 @@ impl SessionPost {
             | Self::Damage(_)
             | Self::RunTimePermissions(_)
             | Self::Target(_)
-            | Self::Sensor(_) => Posted::Ordinary,
+            | Self::Sensor(_)
+            | Self::ExperiencePermissionsDenied(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -1454,6 +1567,8 @@ enum PostPayload {
     Target(TargetPost),
     /// A sensor event's count and detect records (Q845).
     Sensor(SensorPost),
+    /// An `experience_permissions_denied` event's granter and reason (Q721).
+    ExperiencePermissionsDenied(ExperienceDeniedPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -1496,6 +1611,9 @@ pub enum PostRef<'a> {
     Target(&'a TargetPost),
     /// A sensor event, with its count and its detect records (Q845).
     Sensor(&'a SensorPost),
+    /// An `experience_permissions_denied` event, with the granter's key and the
+    /// reason (Q721).
+    ExperiencePermissionsDenied(&'a ExperienceDeniedPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -1601,6 +1719,9 @@ impl PostedQueue {
             }
             Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
             Some(Some(PostPayload::Sensor(sensor))) => Some(PostRef::Sensor(sensor)),
+            Some(Some(PostPayload::ExperiencePermissionsDenied(post))) => {
+                Some(PostRef::ExperiencePermissionsDenied(post))
+            }
             None => None,
         }
     }
@@ -1646,6 +1767,9 @@ impl PostedQueue {
             SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
             SessionPost::Target(target) => Some(PostPayload::Target(target)),
             SessionPost::Sensor(sensor) => Some(PostPayload::Sensor(sensor)),
+            SessionPost::ExperiencePermissionsDenied(post) => {
+                Some(PostPayload::ExperiencePermissionsDenied(post))
+            }
         };
         self.payloads.push_back(payload);
         true
@@ -1680,6 +1804,9 @@ impl PostedQueue {
             }
             Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
             Some(PostPayload::Sensor(sensor)) => Some(SessionPost::Sensor(sensor)),
+            Some(PostPayload::ExperiencePermissionsDenied(post)) => {
+                Some(SessionPost::ExperiencePermissionsDenied(post))
+            }
         }
     }
 
@@ -1772,7 +1899,10 @@ impl PostedQueue {
     /// own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24 and 25 of
     /// `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and `NOT_AT_TARGET` at 45
     /// and 46), `SENSOR` and `NO_SENSOR` for a sensor event (Q845, the pin's
-    /// own enum members at 51 and 44 of `SupportedEventList.cs`), as the
+    /// own enum members at 51 and 44 of `SupportedEventList.cs`) and
+    /// `EXPERIENCE_PERMISSIONS_DENIED` for an `experience_permissions_denied`
+    /// event (Q721, the pin's own enum member at 62 of
+    /// `SupportedEventList.cs`), as the
     /// harness's `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
@@ -1794,6 +1924,7 @@ impl PostedQueue {
             Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
             Some(PostPayload::Target(target)) => target.event.name(),
             Some(PostPayload::Sensor(sensor)) => sensor.event.name(),
+            Some(PostPayload::ExperiencePermissionsDenied(_)) => "EXPERIENCE_PERMISSIONS_DENIED",
         })
     }
 }

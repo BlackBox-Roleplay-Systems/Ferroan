@@ -386,10 +386,29 @@ impl Scene {
         let Some(thread) = self.script_thread() else {
             return;
         };
-        if let Err(error) = thread.queue_region_set_enabled(item_id, running) {
-            tracing::warn!(
-                "[PHLOX ENGINE]: ChangeEnabledStatus({item_id}, {running}) refused: {error:?}"
-            );
+        match thread.queue_region_set_enabled(item_id, running) {
+            Ok(()) => {
+                // Q509a: the pin records the request under the same lock as the
+                // enqueue (`PhloxExecutionScheduler.cs` 774-783,
+                // `m_PendingEnable[itemId] = (enable, seq)`), so a
+                // `llGetScriptState` made by the caller that asked answers the
+                // state it asked for — and `llResetOtherScript`'s gate, which
+                // reads that same call (`LSLSystemAPI.cs` 2851), ignores a
+                // script the caller just stopped. The thread holds the request
+                // in its own channel until `ProcessEnableDisable` takes it up,
+                // which is after this call answers, so the published copy is
+                // what the frame's read sees until the apply republishes the
+                // applied figure. A refusal publishes nothing: the pin's
+                // enqueue cannot fail and a dropped request leaves no entry.
+                if let Some(runtime) = &self.script_runtime {
+                    runtime.publish_pending_running(SessionId::Item(item_id), running);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "[PHLOX ENGINE]: ChangeEnabledStatus({item_id}, {running}) refused: {error:?}"
+                );
+            }
         }
     }
 
@@ -463,7 +482,14 @@ impl Scene {
         }
     }
 
-    fn script_thread(&self) -> Option<Arc<ferroan_scripting::ScriptThread>> {
+    /// The scene's script thread, or `None` where no region frame drives one.
+    ///
+    /// `pub(super)` since Q509a (P4.G12.12b): [`Self::scene_reset_other_script`]
+    /// in `frame/scene_script_state.rs` reaches the queued reset door,
+    /// [`ferroan_scripting::ScriptThread::queue_region_reset`], through this same
+    /// accessor for the item a name resolved to, so the row adds no second door
+    /// and this one keeps its one body.
+    pub(super) fn script_thread(&self) -> Option<Arc<ferroan_scripting::ScriptThread>> {
         self.script_clock.thread.clone()
     }
 
@@ -549,8 +575,11 @@ impl Scene {
     /// ordinary resident who owns a modifiable object with a copyable,
     /// modifiable script is therefore refused under `gods`, and an
     /// administrator is not. The sibling key `allowed_script_creators`
-    /// (175–176) and the `GrantLSL` compile gate (185–194) are read nowhere in
-    /// the workspace and stay unapplied, recorded at
+    /// (175–176) is read, but by the inventory side's gate and not by this one:
+    /// it moves `m_allowedScriptCreators`, which only `CanCreateUserInventory`
+    /// (2478–2488) tests, and that is the create's and the link's gate in
+    /// `ferroan-region` (Q911 finding 2). The `GrantLSL` compile gate (185–194)
+    /// is read nowhere in the workspace and stays unapplied, recorded at
     /// [docs/found/Q846.md](../../../../docs/found/Q846.md).
     fn allows_script_edit(&self, agent: Uuid, local_id: u32, item_id: Uuid) -> bool {
         let groups = self.login_groups(agent);

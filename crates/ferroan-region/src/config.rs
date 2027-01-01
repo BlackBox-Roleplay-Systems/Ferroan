@@ -128,6 +128,90 @@ impl RegionViewDistances {
     }
 }
 
+/// The two `[Messaging]` sections' gates at Pin10 `7dbaf74dd6`, read on their
+/// own keys and folded into the one state the handler runs on.
+///
+/// `MessageTransferModule.Initialise` (70-88) decides whether the region holds
+/// a transfer module at all: the section absent leaves it enabled and the key
+/// at its field initial, and the section present must name
+/// `MessageTransferModule` — or be absent, whose `GetString` default is that
+/// same name — and only then is `MessageKey` read. `InstantMessageModule`'s
+/// own `Initialise` (54-64) reads a **different key of the same section** and
+/// decides whether the text subscriber is subscribed: its `m_enabled` starts
+/// false (46), so the section absent is the case that reaches 63 without a key
+/// and a section naming another handler returns at 60 before it.
+///
+/// The two are independent in both directions. `RegionLoaded` (81-96) is what
+/// folds them: it asks the scene for an `IMessageTransferModule`, which only an
+/// enabled transfer module registered (`AddRegion` 90-101), logs "No message
+/// transfer module, IM will not work!" when there is none, and then unsubscribes
+/// itself and clears its scenes. So a text subscriber runs only while both
+/// gates pass, and [`Messaging::text_subscriber`] carries that folded state.
+/// `lure_module_enabled` reads the same section under the transfer module's two
+/// keys and answers a different question from them, so the three are not shared.
+fn messaging_settings(config: &Config) -> Messaging {
+    let section = config.section_names().any(|name| name == "Messaging");
+    if !section {
+        return Messaging {
+            enabled: true,
+            message_key: String::new(),
+            text_subscriber: true,
+        };
+    }
+    let enabled = matches!(
+        config.get("Messaging", "MessageTransferModule"),
+        None | Some("MessageTransferModule")
+    );
+    let message_key = if enabled {
+        config
+            .get("Messaging", "MessageKey")
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    // `InstantMessageModule.Initialise` 55-61: the section is present here, so
+    // the key is read and must name `InstantMessageModule` or be absent, whose
+    // `GetString` default is that same name.
+    let subscribed = matches!(
+        config.get("Messaging", "InstantMessageModule"),
+        None | Some("InstantMessageModule")
+    );
+    Messaging {
+        // `RegionLoaded` 81-96 unsubscribes the text subscriber when no transfer
+        // module is registered, so the folded state is the conjunction.
+        text_subscriber: enabled && subscribed,
+        enabled,
+        message_key,
+    }
+}
+
+/// The `[Messaging]` keys Q868 reads, from two modules that read them
+/// independently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Messaging {
+    /// `MessageTransferModule.Initialise` 74-80: the section absent, or
+    /// `MessageTransferModule` absent or naming `MessageTransferModule`. The
+    /// section present and naming anything else returns without setting
+    /// `m_enabled`, and then `AddRegion` (90-101) registers no module interface
+    /// and `PostInitialise` (103-109) registers no `grid_instant_message`
+    /// handler.
+    pub enabled: bool,
+    /// `Initialise` 82: `cnf.GetString("MessageKey", string.Empty)`, read only
+    /// inside the branch that leaves the module enabled, and empty whenever the
+    /// section is absent. The inbound handler compares a request's
+    /// `message_key` member against it (`MessageTransferModule.cs` 253-264).
+    pub message_key: String,
+    /// `InstantMessageModule.Initialise` 54-64's own gate, folded with
+    /// [`Self::enabled`] by that module's `RegionLoaded` 81-96, which drops the
+    /// subscription when no `IMessageTransferModule` is registered. True means
+    /// the text subscriber is subscribed and an incoming message reaches a
+    /// viewer; false means the transfer handler stays registered and answers the
+    /// caller while no packet goes out, because the subscriber that would send
+    /// one is not subscribed.
+    pub text_subscriber: bool,
+}
+
 /// Resolved public settings. Deliberately no Debug: region_secret is private.
 #[derive(Clone)]
 pub struct RegionConfig {
@@ -184,6 +268,26 @@ pub struct RegionConfig {
     /// (305) gates the web images the module fetches for a classifieds or a pick
     /// snapshot and nothing on this path fetches one, so it is not read here.
     pub profiles: crate::profiles::ProfilesClient,
+    /// The region's friends connector (Q914): `FriendsModule`'s
+    /// `m_FriendsService`, read from the three keys `[Modules] FriendsModule`,
+    /// `[Friends] Connector` and `[FriendsService] FriendsServerURI` by
+    /// [`FriendsClient::from_config`](crate::friends::FriendsClient::from_config).
+    /// The module is off, with no error, when no `[Modules]` section is present or
+    /// its key names another class (`FriendsModule.cs` 152-166). A connector that
+    /// *was* selected and cannot initialize — no `[Friends] Connector`, one whose
+    /// assembly-and-class pair `ServerUtils.LoadPlugin` (186-224) cannot resolve
+    /// to something Ferroan loads, no `[FriendsService]` section, or an empty URI
+    /// in it — is a
+    /// configuration error and stops the region, which is the pin's `Connector
+    /// load error` at 187-190 reached after `FriendsServicesConnector.Initialise`
+    /// throws (65-69 and 74-78) or `LoadPlugin` returns null. A Ferroan region
+    /// with the module off starts and answers the pin's null service on every
+    /// door, which
+    /// [`registered`](crate::friends::FriendsClient::registered) is; the one shape
+    /// the pin starts and this build cannot is a standalone ini's local
+    /// `OpenSim.Services.FriendsService.dll` (`Standalone.ini` 94-95), and
+    /// `docs/found/Q914.md` records it.
+    pub friends: crate::friends::FriendsClient,
     /// `Scene.m_generateMaptiles` (P5.59, Q675): `[Map]` then `[Startup]`
     /// `GenerateMaptiles`, `Scene.cs` 1085–1089, default true, and the
     /// condition `RegisterRegionWithGrid` (2401–2426) puts in front of the tile
@@ -286,6 +390,36 @@ pub struct RegionConfig {
     /// section and neither key, so a stock region answers. The hypergrid
     /// handler is Q37e's.
     pub lure_module: bool,
+    /// `[Messaging]` as `MessageTransferModule.Initialise`
+    /// (`MessageTransferModule.cs` 70-88 at Pin10 `7dbaf74dd6`) reads it, and
+    /// the gate Q868 installs the region's `grid_instant_message` handler
+    /// under: `PostInitialise` (103-109) registers the method only while the
+    /// module is enabled.
+    pub messaging: Messaging,
+    /// `[Messaging] InstantMessageModule` (Q943): whether the region serves a
+    /// viewer's private messages, typing indicators and object mail.
+    /// `InstantMessageModule.Initialise` (`InstantMessageModule.cs` 54-64) reads
+    /// `config.Configs["Messaging"].GetString("InstantMessageModule",
+    /// "InstantMessageModule")` and returns without setting `m_enabled` when the
+    /// value is not the module's own name, so `RegionLoaded` (76-79) returns
+    /// before the subscription at 95 and `OnClientConnect` (110-112) never
+    /// registers `OnInstantMessage`. The whole check sits inside
+    /// `if (config.Configs["Messaging"] != null)` (56), so an operator with no
+    /// `[Messaging]` section at all leaves the module **on** — the opposite of
+    /// [`Self::lure_module`], whose section check is the module's own and not a
+    /// guard around it. The shipped `RegionServerDefaults.ini` carries the
+    /// section with the key set to the module's name, so a stock region answers.
+    ///
+    ///
+    /// Q868 reads this same key a second time, folded with the transfer
+    /// module's gate into [`Messaging::text_subscriber`], which decides whether
+    /// an instant message arriving **from another region** reaches a viewer.
+    /// This one stays unfolded because it decides a different thing: whether
+    /// the region builds the module a viewer's own packets are dispatched to at
+    /// all, which is what `OnClientConnect` (110-112) registers the handler
+    /// through. Neither fold is the other's question, so neither field carries
+    /// the other's answer.
+    pub instant_message_module: bool,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -317,6 +451,22 @@ pub struct RegionConfig {
     /// the rule names one, so the field is the rule's own truth and not a copy
     /// of the enum.
     pub script_editors_admins_only: bool,
+    /// `PermissionsModule.m_allowedScriptCreators` (96), which the
+    /// `allowed_script_creators` key moves (175-176) and
+    /// `CanCreateObjectInventory` tests against `UserSet.Administrators`
+    /// (2463-2467). True is that value: an LSL item may not be put into an
+    /// object's inventory at all, and the gate refuses an administrator along
+    /// with every ordinary owner, which is the defect
+    /// [can-create-object-inventory-refuses-administrators](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records and this row reproduces rather than repairs. The key's other
+    /// reader is Q912's link leg, through `CanCreateUserInventory` (2482-2485),
+    /// whose 2484 spares an administrator; the shipped key is commented out with
+    /// `all` as its documented default (`RegionServerDefaults.ini` 590-594), so
+    /// a stock region admits every owner. As with
+    /// `script_editors_admins_only` the pin's enum holds two values
+    /// (70-74) and the rule names one, so the field is the rule's own truth and
+    /// not a copy of the enum.
+    pub script_creators_admins_only: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -360,6 +510,11 @@ pub struct RegionConfig {
     pub script_engine_choice: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
+    /// `[Modules] UserManagementModule` (Q920, row P6.46), which decides whether
+    /// the region has a picker at all and whether the hypergrid module's
+    /// `AddAdditionalUsers` is the third pass. [`UserManagementModule::read`]
+    /// carries the four shapes and the two C# details behind them.
+    pub user_management: UserManagementModule,
     /// `[AuthenticationService] AuthenticationServerURI`, the section and key
     /// `AuthenticationServicesConnector.Initialise` reads (61-81) and the one
     /// `GridCommon.ini.example` 176-180 ships pointed at
@@ -560,6 +715,21 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `[SimulatorFeatures]`: the two booleans
+    /// `SimulatorFeaturesModule.Initialise` reads at Pin10 `7dbaf74dd6`
+    /// (`SimulatorFeaturesModule.cs` 78–89, Q918). The default is the shipped
+    /// region — `RegionServerDefaults.ini` carries no `[SimulatorFeatures]`
+    /// section — so both keep the pin's field initialisers (67 and 69) and the
+    /// document the capability answers carries no `ExportSupported` key. A
+    /// value that is not `true` or `false` stops startup, as the pin's
+    /// `GetBoolean` throwing `ArgumentException` out of `Initialise` does, and
+    /// nothing catches that throw before the region's load ends.
+    ///
+    /// Only `ExportSupported` is read. The section's other key, `ScriptSyntax`
+    /// (84), belongs to the script-syntax leg — `ReadScriptSyntax` (450–493)
+    /// and the `LSLSyntax` cap (241–245) — which is the phase 6 plan's question
+    /// 11, so a region that sets it gets the same answer as one that does not.
+    pub simulator_features: ferroan_scene::features::SimulatorFeaturesConfig,
     /// `[Estates]`: the estate handler's registration (Q663). The default is
     /// the shipped region — `RegionServerDefaults.ini` carries no `[Estates]`
     /// section — so the module is on with the port and token the absent
@@ -1129,6 +1299,7 @@ impl RegionConfig {
         let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
         let lure_module = lure_module_enabled(server);
+        let instant_message_module = instant_message_module_enabled(server);
         let prim_limits_module = prim_limits_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1168,6 +1339,7 @@ impl RegionConfig {
         let script_engine_choice = boolean_or(server, "Startup", "ScriptEngineChoice", true)?;
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
+        let user_management = UserManagementModule::read(server);
         // The pin's base connector throws on a missing section or on an absent
         // or empty URI (AuthenticationServicesConnector.cs 63-68 and 73-77),
         // and the module that loads it answers only the first itself: it logs
@@ -1214,10 +1386,13 @@ impl RegionConfig {
             allow_region_restart_from_client,
             dwell_module,
             lure_module,
+            messaging: messaging_settings(server),
+            instant_message_module,
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
             script_editors_admins_only: script_editors_admins_only(server),
+            script_creators_admins_only: script_creators_admins_only(server),
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
@@ -1226,12 +1401,14 @@ impl RegionConfig {
             script_editors,
             script_engine_choice,
             user_account_server_uri,
+            user_management,
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             group_chat: crate::group_chat::Gate::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
             profiles: crate::profiles::ProfilesClient::from_config(server)?,
+            friends: crate::friends::FriendsClient::from_config(server)?,
             generate_maptiles,
             map_image: crate::map_upload::MapImageService::from_config(server)?,
             experience: crate::experience::ExperienceClient::off(),
@@ -1288,6 +1465,7 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            simulator_features: simulator_features_config(server)?,
             estates: estates_config(server)?,
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
@@ -1370,6 +1548,9 @@ impl RegionConfig {
             // `serve_agent` overwrites this from the accepted login.
             teleport_flags: 0,
             crossing_flags: 0,
+            // `serve_agent` overwrites this from the grid's active membership
+            // once it has resolved the agent's memberships (Q762).
+            active_group: Uuid::nil(),
             avatar: None,
             teleport: None,
             source_hop: None,
@@ -1404,6 +1585,21 @@ pub fn prioritization_scheme_differs(scheme: Option<&str>) -> bool {
 const PRESENCE_MODULE_CLASS: &str =
     "OpenSim.Region.CoreModules.Avatar.InstantMessage.PresenceModule";
 
+/// The full type names [`caps_policy`](crate::caps_policy) compares the two
+/// build-window module selectors against: `PluginRegistration.cs` 39 and 50 in
+/// `Source/OpenSim.Region.ClientStack.LindenCaps` register the ids
+/// `BunchOfCapsModule` and `MeshUploadFlagModule`, whose `PluginDescriptor`
+/// types are the two classes below, and `CheckModuleEnabled` 279 compares a
+/// selector's class part against `node.Type.ToString()`, which for a plain
+/// class is its namespace-qualified name. Each declares one class of its simple
+/// name (`BunchOfCaps/BunchOfCapsModule.cs` 36 and 61,
+/// `MeshUploadFlagModule.cs` 39 and 44), so these are the only spellings that
+/// match. Q919.
+pub(crate) const BUNCH_OF_CAPS_MODULE_CLASS: &str =
+    "OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsModule";
+pub(crate) const MESH_UPLOAD_FLAG_MODULE_CLASS: &str =
+    "OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule";
+
 /// Whether `[Modules] Setup_<id>` loads the module it names, answered as
 /// `RegionModulesControllerPlugin.cs`'s `CheckModuleEnabled` (256-284) answers
 /// it for every region module the plugin discovered, a shared module included.
@@ -1424,7 +1620,14 @@ const PRESENCE_MODULE_CLASS: &str =
 /// and for a class that is not the module's. Every other `Setup_` read in this
 /// crate still reads only the word, the review naming this one setting alone;
 /// [Q862](../../../docs/found/Q862.md) records that.
-fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
+///
+/// `pub(crate)` because Q919's fifth finding found the same gap in the two
+/// build-window module selectors, which
+/// [`caps_policy`](crate::caps_policy) reads through this rule and through
+/// [`BUNCH_OF_CAPS_MODULE_CLASS`] and [`MESH_UPLOAD_FLAG_MODULE_CLASS`] rather
+/// than through a second spelling of it. The remaining word-only reads —
+/// `scene_commands_module` at 1279 above — are settings no review has named.
+pub(crate) fn setup_module_enabled(value: Option<&str>, module_class: &str) -> bool {
     match value {
         // 263: an absent key answers the empty default, and a key present and
         // empty leaves `moduleString` empty. Both load the module.
@@ -1918,6 +2121,26 @@ fn money_config(
     config.price_group_create = economy_int(server, "PriceGroupCreate", -1)?;
     config.sell_enabled = boolean_or(server, "Economy", "SellEnabled", true)?;
     Ok(config)
+}
+
+/// `[SimulatorFeatures]`, as `SimulatorFeaturesModule.Initialise` reads it at
+/// Pin10 `7dbaf74dd6` (`SimulatorFeaturesModule.cs` 78–89, Q918). The section
+/// absent leaves both fields on the pin's initialisers (67 and 69), which is
+/// what the shipped region does: the only `SimulatorFeatures` the resolved
+/// shipped config carries is the `[ClientStack.LindenCaps]` key
+/// `Cap_SimulatorFeatures`, set to the empty string, and that key has no reader
+/// anywhere in the pin's source (Q918).
+///
+/// The pin's own guard is `if (config != null)`, so a section that is present
+/// but empty answers the field initialisers too, and [`boolean_or`] gives the
+/// same answer for a key that is not there. `ScriptSyntax` (84) is not read;
+/// the field's own doc says why.
+fn simulator_features_config(
+    server: &Config,
+) -> Result<ferroan_scene::features::SimulatorFeaturesConfig, RegionConfigError> {
+    Ok(ferroan_scene::features::SimulatorFeaturesConfig {
+        export_supported: boolean_or(server, "SimulatorFeatures", "ExportSupported", false)?,
+    })
 }
 
 /// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
@@ -3345,6 +3568,95 @@ impl StaffPermissions {
     }
 }
 
+/// Which user-management module `[Modules] UserManagementModule` selects, and
+/// whether it selects one at all (Q920, row P6.46).
+///
+/// The pin has two modules and one key. Each reads it in its own `Initialise`
+/// and turns itself on only when the value equals **its own** `Name`:
+/// `UserManagementModule.cs` 97-104 against `Name` at 111-114
+/// (`"BasicUserManagementModule"`), and `HGUserManagementModule.cs` 46-55
+/// against 57-60 (`"HGUserManagementModule"`). Both are at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Two details decide the four
+/// answers below and both were measured over the pinned stack rather than
+/// reasoned about:
+///
+/// * the two defaults differ. The base module passes its own `Name` as the
+///   default at 97, so an **absent key enables it**; the hypergrid module passes
+///   `null` at 48, so the same absent key leaves it off. `Standalone.ini`'s
+///   `[Modules]` block (7-33) carries no `UserManagementModule` key at all, and
+///   that is the shipped standalone region's answer: the base module, on.
+/// * an absent **section** is a throw, not a default. `Configs["Modules"]`
+///   answers null for a section the file does not hold — Nini 0.9.2.16's
+///   `IniConfigSource`, the source the pin loads with (`ServerBase.cs` 536,
+///   `Util.cs` 2302) — and 97 dereferences it with no null test, so `Initialise`
+///   throws a `NullReferenceException`. `DotNetCorePluginLoader.cs` 169-194
+///   catches every exception per plugin, logs "Failed to load registered plugin"
+///   and moves on, so the module never reaches `m_Enabled = true` at 100 and the
+///   region starts without it.
+///
+/// The value itself arrives unquoted: Nini strips a value's surrounding double
+/// quotes, measured over the pinned `nini-core` 0.9.2.16 package, and
+/// `ferroan-config`'s reader does the same (`crates/ferroan-config/src/parse.rs`
+/// 400-434, the quote consumed at 409-415 and not stored), so the two shipped
+/// hypergrid configurations that spell the key `"HGUserManagementModule"`
+/// (`StandaloneHypergrid.ini` 28, `GridHypergrid.ini` 32) name the module on
+/// both sides. The comparison is ordinal, as C#'s `==` on strings is, so a value
+/// in another case selects nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserManagementModule {
+    /// No `[Modules]` section, so both modules throw in `Initialise` and neither
+    /// is ever enabled.
+    NoSection,
+    /// The base module: the key absent, which its own default at 97 reads as its
+    /// `Name`, or the key naming it. [`Self::hypergrid`] is false, so
+    /// `AddAdditionalUsers` (321) is the empty base method (262-264).
+    Basic,
+    /// The hypergrid module, which enables itself and leaves the base one off, so
+    /// `AddAdditionalUsers` is `HGUserManagementModule.cs` 64-156.
+    Hypergrid,
+    /// The key names neither module — `Disabled`, or any other value — so both
+    /// stay off and nothing subscribes `OnAvatarPickerRequest` (194).
+    Disabled,
+}
+
+impl UserManagementModule {
+    /// Whether any module is enabled, and so whether `AddRegion` (121-136) adds
+    /// the scene and subscribes `OnNewClient` (133) and `EventManager_OnNewClient`
+    /// (190-195) subscribes `OnAvatarPickerRequest` (194). False here means the
+    /// region has **no subscriber** for a (26): no service call, no name-cache
+    /// scan and no (28), which is what the review of 30 December observed on a
+    /// local UDP probe against `[Modules] UserManagementModule=Disabled`.
+    pub fn enabled(self) -> bool {
+        !matches!(self, Self::NoSection | Self::Disabled)
+    }
+
+    /// Whether the enabled module is the hypergrid one, and so whether
+    /// `AddAdditionalUsers` (321) is the override at
+    /// `HGUserManagementModule.cs` 64-156 and not the empty base at
+    /// `UserManagementModule.cs` 262-264.
+    pub fn hypergrid(self) -> bool {
+        matches!(self, Self::Hypergrid)
+    }
+
+    /// `[Modules] UserManagementModule`, read the way the two modules read it.
+    pub(crate) fn read(config: &Config) -> Self {
+        // 97 dereferences `Configs["Modules"]` with no null test, and Nini
+        // answers null for a section the file does not hold, so the section's
+        // absence is its own answer and not the base module's default.
+        if !config.section_names().any(|name| name == "Modules") {
+            return Self::NoSection;
+        }
+        match config.get("Modules", "UserManagementModule") {
+            // 97 with 113: the base module's default is its own name, so an
+            // absent key enables it, and 48 with 59: the hypergrid module's
+            // default is null, so the same key leaves it off.
+            None | Some("BasicUserManagementModule") => Self::Basic,
+            Some("HGUserManagementModule") => Self::Hypergrid,
+            Some(_) => Self::Disabled,
+        }
+    }
+}
+
 /// Who may save a script: `PermissionsModule.UserSet` (70-74), the two values
 /// `allowed_script_editors` names, and all the region needs of it, because
 /// `CanEditScript` (1426) tests nothing but `== UserSet.Administrators`. The
@@ -3548,14 +3860,32 @@ fn dwell_module_enabled(config: &Config) -> bool {
 /// each module that implements `IMessageTransferModule`, read by their own
 /// `Initialise` and each disabling itself when the key names the other or a
 /// third module (`MessageTransferModule.cs` 74-77, `HGMessageTransferModule.cs`
-/// 65-77). The value also lives in `hg_arrival.rs` for the arrival's transfer
-/// gate, which is narrower — it needs the grid send, not merely a registered
-/// interface — so the two are not shared.
-const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// 65-77). [`crate::offline_message`] reads this list, because the addon's
+/// `RegionLoaded` (98-110) asks the scene for the interface and stays off only
+/// when nothing registered one — the same question the lure gate above answers,
+/// and not the one `Messaging::enabled` answers, because that key asks whether
+/// *one* module is on. `hg_arrival.rs` holds its own narrower pair for the
+/// arrival's transfer gate, which needs the grid send and not merely a
+/// registered interface.
+pub(crate) const TRANSFER_MODULES: [&str; 2] = ["MessageTransferModule", "HGMessageTransferModule"];
+/// `[Messaging] MessageTransferModule`'s selecting value for the hypergrid
+/// module: `HGMessageTransferModule.Name` (`HGMessageTransferModule.cs`
+/// 115-118), the second of `TRANSFER_MODULES`. [`crate::instant_message_door`]'s
+/// offline arm compares the key against this once at construction, because the
+/// hypergrid module's `SendInstantMessage` (125-204) decides the recipient's
+/// grid at 173 and raises the undeliverable event at 199-200 only after a
+/// failed send to a local-grid user — so under that selection the arm leaves
+/// the store untouched while the routing outcome is unknown (Q869's
+/// review-fix round).
+pub(crate) const HG_TRANSFER_MODULE: &str = "HGMessageTransferModule";
 /// `[Messaging] LureModule`'s selecting value for the local module:
 /// `LureModule.Name` (125-128). `HGLureModule`'s `Initialise` (55-64) reads the
 /// same key with an empty default, so the two never select together.
 const LURE_MODULE: &str = "LureModule";
+/// `[Messaging] InstantMessageModule`'s selecting value for this module:
+/// `InstantMessageModule.Name` (123-126), which is also the `GetString` default
+/// at 58-60, so an absent key selects it and any other value does not.
+const INSTANT_MESSAGE_MODULE: &str = "InstantMessageModule";
 
 /// The `[Messaging]` section's two keys, as `LureModule` reads them: the
 /// section must exist, `LureModule` must be absent or `LureModule`
@@ -3580,6 +3910,28 @@ fn lure_module_enabled(config: &Config) -> bool {
         None => true,
         Some(text) => TRANSFER_MODULES.contains(&text),
     }
+}
+
+/// `[Messaging] InstantMessageModule`'s selecting value: the module's own name,
+/// which is `InstantMessageModule.Name` (123-126) and the `GetString` default at
+/// 58-60. `Initialise` (54-64) leaves `m_enabled` false when the key names
+/// anything else, and `RegionLoaded` (76-79) then returns before the client
+/// subscription at 95, so `OnClientConnect` (110-112) never registers
+/// `OnInstantMessage` and no viewer packet reaches the module.
+///
+/// The section check is the opposite of [`lure_module_enabled`]'s: here it is the
+/// pin's own guard around the whole selection (56), so a region with no
+/// `[Messaging]` section keeps the module, and only a section that names another
+/// module turns it off. An empty value is the empty string and not the
+/// `GetString` default, as the lure module's key reads.
+fn instant_message_module_enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == "Messaging") {
+        return true;
+    }
+    matches!(
+        config.get("Messaging", "InstantMessageModule"),
+        None | Some(INSTANT_MESSAGE_MODULE)
+    )
 }
 
 /// `PrimLimitsModule.Initialise` (56-68) over the controller's own gate
@@ -3658,6 +4010,45 @@ fn script_editors_admins_only(config: &Config) -> bool {
     let raw = config
         .get("Permissions", "allowed_script_editors")
         .or_else(|| config.get("Startup", "allowed_script_editors"));
+    raw.is_some_and(user_set_is_administrators)
+}
+
+/// `PermissionsModule.m_allowedScriptCreators`'s one question the region asks
+/// of it: `CanCreateObjectInventory` (2463-2467) compares the field against
+/// `UserSet.Administrators` and nowhere else, so a text the parse throws on
+/// (596-604, which keeps the default at 96) and a text that parses to `All` both
+/// leave an LSL item admitted.
+///
+/// The key is `allowed_script_creators` (175-176), read by the same
+/// `ParseUserSetConfigSetting` (583-610) over the same two sections as
+/// `allowed_script_editors`, so the walk is the one above documents and the
+/// answer to the same question is [`user_set_is_administrators`]'s. The four
+/// forms that reach the value 1 are measured there and recorded in
+/// `fixtures/permissions/script-editors.json`, and that recording covers this
+/// key with it: the pin reads both through one function and one enum, and
+/// `the_script_editors_key_reads_the_pins_alias_and_its_two_sections` reads the
+/// table back through that conversion while
+/// `the_script_creators_key_reads_the_pins_alias_and_its_two_sections` reads the
+/// walk back through this one. What the pin's *gate* answers for the two keys is
+/// a different question and is recorded separately, by the permissions oracle
+/// into the same fixture, because 1426 and 2465 do not answer it the same way.
+///
+/// What differs between the two keys is the gate, not the parse. 1426 exempts an
+/// administrator from `m_allowedScriptEditors` and 2465 does not exempt one from
+/// `m_allowedScriptCreators`, so a region that sets both keys to `gods` admits
+/// an operator to the script checkbox and refuses them a new script. That is
+/// [can-create-object-inventory-refuses-administrators](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md),
+/// and the scene ports it as the pin has it rather than as its sibling has it.
+///
+/// The field's other reader is Q912's link leg: `Scene.Inventory.cs` 1812 asks
+/// `Permissions.CanCreateUserInventory`, which is this module's 2478-2488 behind
+/// the facade at `Scene.Permissions.cs` 1185-1197, and whose 2484 spares an
+/// administrator. The same key therefore admits an operator to the link and
+/// refuses them the new script.
+fn script_creators_admins_only(config: &Config) -> bool {
+    let raw = config
+        .get("Permissions", "allowed_script_creators")
+        .or_else(|| config.get("Startup", "allowed_script_creators"));
     raw.is_some_and(user_set_is_administrators)
 }
 
@@ -4419,12 +4810,39 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
+    /// The region's server ini, with the two sections the friends module reads
+    /// and no `[Modules]` section of its own.
+    ///
+    /// `[Friends] Connector` and `[FriendsService] FriendsServerURI` are here
+    /// because `FriendsModule.Initialise` (152-166) enables the module on the
+    /// `[Modules]` section's presence and the key inside it, and `InitModule`
+    /// (168-192) throws when the connector it names cannot load — so a case that
+    /// merges a `[Modules]` fragment onto this ini is a region that selected the
+    /// module and has to name what it loaded, exactly as `Standalone.ini` 7, 91
+    /// and 94-95 do together. Nothing connects: the connector stores its endpoint
+    /// and the doors are the only readers, and no case below opens one. A case
+    /// that merges no `[Modules]` leaves the module off with these two sections
+    /// unread, as the pin's `Initialise` leaves it.
     fn server() -> Config {
-        Config::parse("[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n").unwrap()
+        Config::parse("[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n[Friends]\nConnector=OpenSim.Services.Connectors.dll:FriendsServicesConnector\n[FriendsService]\nFriendsServerURI=http://127.0.0.1:8003\n").unwrap()
     }
 
     fn regions() -> Config {
         Config::parse("[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n").unwrap()
+    }
+
+    /// [`server`] with `extra` merged over it, which is how the module-gate cases
+    /// below put a `[Modules]`, `[Dwell]`, `[Messaging]` or `[Startup]` fragment
+    /// onto a region ini that already names the friends connector that fragment's
+    /// `[Modules]` section selects. An empty `extra` leaves [`server`] alone.
+    fn server_with(extra: &str) -> Config {
+        let mut config = server();
+        if !extra.is_empty() {
+            config
+                .merge(&Config::parse(extra).unwrap())
+                .unwrap_or_else(|error| panic!("the fragment did not parse: {error}"));
+        }
+        config
     }
 
     /// A server ini carrying `[Map] GenerateMaptiles=false` and whatever the
@@ -5394,15 +5812,7 @@ mod tests {
     #[test]
     fn the_dwell_module_follows_the_dwell_section() {
         let read = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
+            RegionConfig::from_configs(&server_with(text), &regions())
                 .unwrap()
                 .dwell_module
         };
@@ -5437,15 +5847,7 @@ mod tests {
     #[test]
     fn the_lure_module_follows_the_messaging_section() {
         let read = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
+            RegionConfig::from_configs(&server_with(text), &regions())
                 .unwrap()
                 .lure_module
         };
@@ -5497,6 +5899,59 @@ mod tests {
         ));
     }
 
+    /// Q943: the `[Messaging]` verdict `InstantMessageModule.Initialise`
+    /// (`InstantMessageModule.cs` 54-64 at Pin10 `7dbaf74dd6`) reaches — on with
+    /// no section at all, because the whole selection sits inside the pin's own
+    /// `if (config.Configs["Messaging"] != null)` at 56; on with the section and
+    /// the key absent, since 58-60's `GetString` default is the module's own
+    /// name; on with the key set to that name; and off with any other value,
+    /// which leaves `m_enabled` false so `RegionLoaded` (76-79) returns before
+    /// the subscription at 95. The shipped `RegionServerDefaults.ini` carries the
+    /// section with the key set, so a stock region answers.
+    #[test]
+    fn the_instant_message_module_follows_the_messaging_section() {
+        let read = |text: &str| {
+            RegionConfig::from_configs(&server_with(text), &regions())
+                .unwrap()
+                .instant_message_module
+        };
+        // No section: 56's guard is false and 64 sets `m_enabled` (LureModule's
+        // reader answers the other way for the same section, which is why the
+        // two are not one function).
+        assert!(read(""));
+        // The section with the key absent reads the `GetString` default at 59.
+        assert!(read("[Messaging]\n"));
+        assert!(read("[Messaging]\n    ;; nothing set\n"));
+        // The shipped ini's own line.
+        assert!(read(
+            "[Messaging]\n    InstantMessageModule = InstantMessageModule\n"
+        ));
+        assert!(read("[Messaging]\n    LureModule = LureModule\n"));
+        // An operator selecting another module: 60-62's comparison fails, 64 is
+        // never reached and the module stays disabled.
+        assert!(!read(
+            "[Messaging]\n    InstantMessageModule = SampleInstantMessageModule\n"
+        ));
+        // An empty value is the empty string and not the `GetString` default.
+        assert!(!read("[Messaging]\n    InstantMessageModule =\n"));
+        // The lure module's own name is not this module's name.
+        assert!(!read(
+            "[Messaging]\n    InstantMessageModule = LureModule\n"
+        ));
+        // Both keys live in their own section: a `[Startup]` or `[Modules]`
+        // copy does not answer for them, as `config.Configs["Messaging"]` reads.
+        assert!(read(
+            "[Startup]\n    InstantMessageModule = SampleInstantMessageModule\n"
+        ));
+        assert!(read(
+            "[Modules]\n    InstantMessageModule = SampleInstantMessageModule\n"
+        ));
+        assert!(!read(
+            "[Messaging]\n    InstantMessageModule = SampleInstantMessageModule\n\
+             LureModule = LureModule\n"
+        ));
+    }
+
     /// Q851: the `permissionmodules` verdict `PrimLimitsModule.Initialise`
     /// (`PrimLimitsModule.cs` 56-68 at Pin10) reaches, over the controller's own
     /// gate — on when the list names the module and `[Modules]` has not disabled
@@ -5515,17 +5970,7 @@ mod tests {
     /// [`StaffPermissions::read`] (2859-2861) already walks for the same name.
     #[test]
     fn the_prim_limits_module_follows_the_permission_modules_key() {
-        let load = |text: &str| {
-            let server = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n{text}"
-            ))
-            .unwrap();
-            RegionConfig::from_configs(&server, &regions())
-        };
+        let load = |text: &str| RegionConfig::from_configs(&server_with(text), &regions());
         let read = |text: &str| load(text).unwrap().prim_limits_module;
         // No key at all: the `GetString` default, which names no PrimLimitsModule.
         assert!(!read(""));
@@ -5657,6 +6102,32 @@ mod tests {
         server.set("Startup", "LegacySitOffsets", "True");
         assert!(read(&server).unwrap().legacy_sit_offsets);
         server.set("Startup", "LegacySitOffsets", "maybe");
+        assert!(read(&server).is_err());
+    }
+
+    /// `[SimulatorFeatures] ExportSupported` reads false unless the ini says
+    /// true — the field initialiser at `SimulatorFeaturesModule.cs` 68, read at
+    /// 83 — and the section's other key `ScriptSyntax` (84) moves nothing,
+    /// because the leg it belongs to is not here. The shipped ini's
+    /// `[ClientStack.LindenCaps]` key `Cap_SimulatorFeatures` also moves
+    /// nothing: the pin's module reads no such key, and the oracle's
+    /// `script-syntax-false` row records the same 1301 bytes as its
+    /// no-section row. A value Nini's `GetBoolean` refuses stops startup as the
+    /// pin's `ArgumentException` out of `Initialise` does.
+    #[test]
+    fn export_supported_reads_its_own_section_and_no_cap_key() {
+        let mut server = server();
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ScriptSyntax", "True");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "True");
+        assert!(read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "false");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("ClientStack.LindenCaps", "Cap_SimulatorFeatures", "");
+        assert!(!read(&server).unwrap().simulator_features.export_supported);
+        server.set("SimulatorFeatures", "ExportSupported", "maybe");
         assert!(read(&server).is_err());
     }
 
@@ -8205,6 +8676,110 @@ mod tests {
         }
     }
 
+    /// Q920 finding 1, row P6.46: which user-management module
+    /// `[Modules] UserManagementModule` selects, and whether it selects one at all.
+    ///
+    /// Four answers, each read off the pinned C# rather than guessed. An absent
+    /// **section** is its own answer and not the base module's default, because Nini
+    /// answers null for a section the file does not hold and
+    /// `UserManagementModule.cs` 97 dereferences it with no null test — the
+    /// `NullReferenceException` TB427 records — which
+    /// `DotNetCorePluginLoader.cs` 169-194 catches per plugin, so neither module
+    /// reaches `m_Enabled = true` at 100 and the region starts without a picker. An
+    /// absent **key** inside a present section enables the base module and only it,
+    /// because 97 passes the module's own `Name` (111-114) as the default while
+    /// `HGUserManagementModule.cs` 48 passes `null` against its own `Name` (57-60).
+    /// A value naming neither leaves both off, and the comparison is ordinal as
+    /// C#'s `==` on strings is, so a value in another case selects nothing.
+    ///
+    /// The quoted row is the two shipped hypergrid configurations:
+    /// `StandaloneHypergrid.ini` 28 and `GridHypergrid.ini` 32 both spell the key
+    /// `"HGUserManagementModule"`, and Nini 0.9.2.16 strips a value's surrounding
+    /// double quotes — measured over the pinned `nini-core` package — so the value
+    /// arrives unquoted on both sides. `ferroan-config` does the same
+    /// (`crates/ferroan-config/src/parse.rs` 400-434, the quote consumed at
+    /// 409-415), and a reading that kept it would answer `Disabled` for the
+    /// configuration the pin ships.
+    #[test]
+    fn the_user_management_module_key_selects_the_module_or_none() {
+        let selected = |modules: &str| {
+            let extra = if modules.is_empty() {
+                String::new()
+            } else {
+                format!("[Modules]\n{modules}\n")
+            };
+            let config = RegionConfig::from_configs(&server_with(&extra), &regions())
+                .expect("a configuration the pin reads");
+            (config.user_management, config.user_management.enabled())
+        };
+
+        // No `[Modules]` section: both modules throw in `Initialise`.
+        assert_eq!(
+            selected(""),
+            (UserManagementModule::NoSection, false),
+            "97 dereferences Configs[\"Modules\"] with no null test"
+        );
+        // A section carrying other keys and not this one, which is the shipped
+        // standalone region's `[Modules]` block (`Standalone.ini` 7-33).
+        assert_eq!(
+            selected(
+                "Setup_SceneCommandsModule = SceneCommandsModule\n\
+                      Setup_TreePopulatorModule = TreePopulatorModule"
+            ),
+            (UserManagementModule::Basic, true),
+            "97's own-Name default enables the base module when the key is absent"
+        );
+        // The key naming a module, and the same value as both shipped
+        // hypergrid configurations spell it.
+        for (value, want) in [
+            (
+                "BasicUserManagementModule",
+                (UserManagementModule::Basic, true),
+            ),
+            (
+                "HGUserManagementModule",
+                (UserManagementModule::Hypergrid, true),
+            ),
+            (
+                "\"HGUserManagementModule\"",
+                (UserManagementModule::Hypergrid, true),
+            ),
+        ] {
+            assert_eq!(
+                selected(&format!("UserManagementModule = {value}")),
+                want,
+                "{value}"
+            );
+        }
+        // A value naming neither module. The compare is `==` on strings and not a
+        // `Contains` or a case-folded one, so the fully qualified name — the
+        // mistake an operator's old ini makes, and the shape
+        // `RegionModulesControllerPlugin.cs` 271-279 has to strip a port and a
+        // namespace from — selects nothing here, as it does there.
+        for value in [
+            "Disabled",
+            "disabled",
+            "HGUSERMANAGEMENTMODULE",
+            "BasicUserManagement",
+            "OpenSim.Region.CoreModules.Framework.UserManagement.UserManagementModule",
+        ] {
+            assert_eq!(
+                selected(&format!("UserManagementModule = {value}")),
+                (UserManagementModule::Disabled, false),
+                "{value} names neither module's Name"
+            );
+        }
+        // The key present and empty. Nini answers `""` and not the default, so
+        // `"" == Name` is false at 98 and at 49 and both modules stay off; a
+        // reading that treated an empty value as an absent key would enable the
+        // base module here and put a (28) on the wire the pin leaves silent.
+        assert_eq!(
+            selected("UserManagementModule ="),
+            (UserManagementModule::Disabled, false),
+            "an empty value is present, and 97's default answers only for an absent key"
+        );
+    }
+
     /// `CheckModuleEnabled`'s split at 271-277 walked directly, where a config
     /// pass cannot reach it: C#'s `Split('/', 2)` leaves its second part holding
     /// every later slash, so a value with two slashes compares the whole tail and
@@ -8477,6 +9052,129 @@ mod tests {
         );
     }
 
+    /// `allowed_script_creators` read the way its sibling is read: the two
+    /// sections (175-176 over 587-588), the `gods` alias (590-593), the numeric
+    /// form of the value and the comma-separated name list, and the default an
+    /// absent or unreadable key leaves (96, 596-604).
+    ///
+    /// The grammar is the sibling's and is measured once, in
+    /// `the_script_editors_key_reads_the_pins_alias_and_its_two_sections`. What
+    /// is new here is the **key**, and the one way this test could pass without
+    /// reading anything is a config that ignores it; the `automatic_gods` block
+    /// near the end is the answer to that, as it is in the sibling's.
+    #[test]
+    fn the_script_creators_key_reads_the_pins_alias_and_its_two_sections() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            !config.script_creators_admins_only,
+            "the pin's initializer is UserSet.All (96)"
+        );
+
+        for value in [
+            "gods",
+            "GODS",
+            "administrators",
+            "Administrators",
+            " administrators ",
+            "1",
+            "01",
+            "+1",
+            "All, Administrators",
+            "all, administrators",
+        ] {
+            let mut permissions = server();
+            permissions.set("Permissions", "allowed_script_creators", value);
+            assert!(
+                RegionConfig::from_configs(&permissions, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "{value:?} is UserSet.Administrators to the parse at 598"
+            );
+
+            let mut startup = server();
+            startup.set("Startup", "allowed_script_creators", value);
+            assert!(
+                RegionConfig::from_configs(&startup, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "[Startup] carries the key too (587-588)"
+            );
+        }
+
+        for value in [
+            "all",
+            "All",
+            "everyone",
+            "maybe",
+            " gods ",
+            "",
+            "0",
+            "2",
+            "-1",
+            "1.0",
+            "0x1",
+            "All, All",
+            "All, Maybe",
+            "1, 1",
+            "All,",
+        ] {
+            let mut server = server();
+            server.set("Permissions", "allowed_script_creators", value);
+            assert!(
+                !RegionConfig::from_configs(&server, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "{value:?} is not UserSet.Administrators"
+            );
+        }
+
+        // The later section overwrites, in both directions.
+        let mut both = server();
+        both.set("Startup", "allowed_script_creators", "gods");
+        both.set("Permissions", "allowed_script_creators", "all");
+        assert!(
+            !RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+        both.set("Permissions", "allowed_script_creators", "gods");
+        both.set("Startup", "allowed_script_creators", "all");
+        assert!(
+            RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+
+        // An unreadable value keeps the default and startup goes on (596-604),
+        // and the sibling boolean key refuses the same word, so the `false`
+        // above is a parse and not a region that never read the section.
+        let mut refused = server();
+        refused.set("Permissions", "allowed_script_creators", "maybe");
+        refused.set("Permissions", "automatic_gods", "maybe");
+        assert!(
+            RegionConfig::from_configs(&refused, &regions()).is_err(),
+            "the sibling boolean key still refuses, so the answer below is not vacuous"
+        );
+        refused.set("Permissions", "automatic_gods", "false");
+        assert!(
+            !RegionConfig::from_configs(&refused, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+
+        // One function, two keys: an admins-only text on the creators key leaves
+        // the editors key at its default. That split is what makes the scene's
+        // refusal at 2465 a question about this key and not about 1426's.
+        let mut split = server();
+        split.set("Permissions", "allowed_script_creators", "gods");
+        let split = RegionConfig::from_configs(&split, &regions()).unwrap();
+        assert!(split.script_creators_admins_only);
+        assert!(
+            !split.script_editors_admins_only,
+            "2465 reads the creators key and 1426 the editors key"
+        );
+    }
+
     /// The recorded parse read back through this file's conversion: every text
     /// of `fixtures/permissions/script-editors.json` the pin's own
     /// `CanEditScript` (1421-1433) was asked about.
@@ -8628,6 +9326,236 @@ mod tests {
              against: exactly the two admins-only texts refuse the ordinary owner \
              while 1426's second clause spares the estate owner, and `All` refuses \
              nobody: rows {estate_rows:?}, refused {estate_refused:?}"
+        );
+    }
+
+    /// The recorded creators key read back through this file's conversion: every
+    /// row of `fixtures/permissions/script-creators.json`, each of which puts one
+    /// text of `[Permissions] allowed_script_creators` to the pin's own
+    /// `CanCreateObjectInventory` (`PermissionsModule.cs` 2445–2470 at Pin10) over
+    /// an owner of a modifiable, unlocked prim. `tools/permissions-oracle`
+    /// compiles the pinned module in and reaches the door through the facade at
+    /// `Scene.Permissions.cs` 1086–1098, so the answers are the module's.
+    ///
+    /// The comparison is against `lsl_owner`, and it is an equivalence and not a
+    /// restatement: that prim is its owner's, unlocked and carrying Modify, so
+    /// 2459–2461 admits on every row — through the owner's word for an ordinary
+    /// owner and through the administrator arm at 943–950 for the four estate
+    /// rows — which leaves 2463–2467 as the only arm that can refuse. The object
+    /// door's answer therefore inverts with the key on all fifteen enforcing rows,
+    /// and a conversion that read the wrong section, missed the `gods` alias at
+    /// 592–593, or narrowed the parse to the two words Q846's first row matched
+    /// is red on at least one.
+    ///
+    /// The sixteenth row is the bypass. `serverside_object_permissions` false makes
+    /// `m_bypassPermissions` true (158) and 2448 returns before 2450 and before
+    /// 2463, so the recording says nothing about the key there; what it does say is
+    /// that all six questions answer alike, and that this file's reading of the
+    /// row's text is the reading of the same text on the enforcing row that carries
+    /// it — the two keys are independent in the region as they are in the pin.
+    ///
+    /// The last assertion is the one Q897's FIX turns on, and it measures the
+    /// disagreement the bug file records rather than restating it:
+    /// `CanCreateUserInventory` (2478–2488) adds `&& !IsAdministrator(userID)` at
+    /// 2484 where 2465 has no such term, so the three admins-only estate rows
+    /// record an object door that refuses beside a user door that admits, while
+    /// the eleven rows whose asker is nobody 619–633 makes nothing answer alike at
+    /// both doors. `all-estate-owner-admin` is the fourth estate row and carries
+    /// `All`, which leaves both doors open for everybody.
+    #[test]
+    fn the_script_creators_key_matches_the_recorded_module() {
+        #[derive(serde::Deserialize)]
+        struct Recording {
+            revision: String,
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: Input,
+            settings: Settings,
+            expected: Expected,
+        }
+        #[derive(serde::Deserialize)]
+        struct Input {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Settings {
+            /// A null writes no key at all, which is the `defaultValue.ToString()`
+            /// path at 587–588 and the module's own initializer at 96.
+            allowed_script_creators: Option<String>,
+            serverside_object_permissions: bool,
+            region_owner_is_god: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Expected {
+            /// 2680's question, asked of the prim's owner.
+            lsl_owner: bool,
+            lsl_stranger: bool,
+            lsl_unknown_object: bool,
+            lsl_no_modify_owner: bool,
+            notecard_owner: bool,
+            /// The sibling door at 2478–2488, asked of the same owner.
+            user_inventory_owner: bool,
+        }
+
+        let recording: Recording = serde_json::from_str(include_str!(
+            "../../../fixtures/permissions/script-creators.json"
+        ))
+        .expect("the permissions recording is committed");
+        assert_eq!(
+            recording.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording stands at the pin REFERENCES.md names"
+        );
+        assert!(
+            recording.cases.len() >= 2,
+            "a table of one case witnesses nothing"
+        );
+
+        let read = |case: &Case| {
+            let mut server = server();
+            if let Some(value) = &case.settings.allowed_script_creators {
+                server.set("Permissions", "allowed_script_creators", value);
+            }
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        };
+
+        let mut refused = Vec::new();
+        let mut admitted = Vec::new();
+        let mut disagree = Vec::new();
+        let mut bypassed = Vec::new();
+        for case in &recording.cases {
+            let name = case.input.name.as_str();
+            let parsed = read(case);
+            if !case.settings.serverside_object_permissions {
+                // 2448's arm answers every question with the bypass value, so the
+                // row witnesses the order and not the key.
+                assert!(
+                    case.expected.lsl_owner
+                        && case.expected.lsl_stranger
+                        && case.expected.lsl_unknown_object
+                        && case.expected.lsl_no_modify_owner
+                        && case.expected.notecard_owner
+                        && case.expected.user_inventory_owner,
+                    "{name}: 2448 returns the bypass value before 2450 and before \
+                     2463, so no question below it may differ"
+                );
+                let twin = recording
+                    .cases
+                    .iter()
+                    .find(|other| {
+                        other.settings.serverside_object_permissions
+                            && other.settings.allowed_script_creators
+                                == case.settings.allowed_script_creators
+                    })
+                    .unwrap_or_else(|| panic!("no enforcing row carries the bypass row's text"));
+                assert_eq!(
+                    parsed,
+                    read(twin),
+                    "{}: `serverside_object_permissions` sets the region's mode and \
+                     not this key, so the text reads the same on the enforcing row \
+                     ({}) that carries it",
+                    name,
+                    twin.input.name
+                );
+                bypassed.push(name);
+                continue;
+            }
+            assert_eq!(
+                parsed,
+                !case.expected.lsl_owner,
+                "{:?} ({}): the pin's object door answered {} for the owner of a \
+                 modifiable prim and this reads the key as {}",
+                case.settings.allowed_script_creators,
+                name,
+                if case.expected.lsl_owner {
+                    "admitted"
+                } else {
+                    "refused"
+                },
+                if parsed { "Administrators" } else { "All" }
+            );
+            if case.settings.region_owner_is_god {
+                // 622–623 makes the estate owner an administrator. 2484 exempts an
+                // administrator at the user's door and 2465 exempts nobody at the
+                // object's, so the user's door admits on every estate row and the
+                // two part company on exactly the admins-only ones.
+                assert!(
+                    case.expected.user_inventory_owner,
+                    "{name}: 2484's `!IsAdministrator` spares the estate owner at the \
+                     user's door whatever the key reads as"
+                );
+                if !case.expected.lsl_owner {
+                    disagree.push(name);
+                }
+            } else {
+                assert_eq!(
+                    case.expected.user_inventory_owner, case.expected.lsl_owner,
+                    "{name}: the asker is nobody 619–633 makes an administrator, so \
+                     2484's exemption does not reach them and the two doors open on \
+                     the same key over the same item type and answer alike"
+                );
+            }
+            if parsed {
+                refused.push(name);
+            } else {
+                admitted.push(name);
+            }
+        }
+        assert!(
+            refused.contains(&"gods")
+                && refused.contains(&"administrators")
+                && refused.contains(&"numeric-one")
+                && refused.contains(&"comma-all-administrators"),
+            "the recording refuses neither the alias, the name, the numeric form the \
+             review names nor the comma-separated list, so it witnesses nothing of \
+             any of them: refused {refused:?}"
+        );
+        assert!(
+            admitted.contains(&"all") && admitted.contains(&"key-absent"),
+            "the pin's initializer (96) and `UserSet.All` both have to admit, or a \
+             gate that refused every text would pass the comparison above: admitted \
+             {admitted:?}"
+        );
+        assert!(
+            refused.len() + admitted.len() + bypassed.len() == recording.cases.len(),
+            "every row has to land in one of the three groups: refused {refused:?}, \
+             admitted {admitted:?}, bypassed {bypassed:?}"
+        );
+        for name in [
+            "gods-estate-owner-admin",
+            "administrators-estate-owner-admin",
+            "numeric-one-estate-owner-admin",
+        ] {
+            assert!(
+                refused.contains(&name),
+                "{name}: an admins-only text refuses the object's door at 2465 for an \
+                 administrator exactly as it does an ordinary owner, which is the \
+                 defect the bug file records"
+            );
+        }
+        disagree.sort_unstable();
+        assert!(
+            disagree
+                == [
+                    "administrators-estate-owner-admin",
+                    "gods-estate-owner-admin",
+                    "numeric-one-estate-owner-admin",
+                ],
+            "the two doors part company on exactly the three admins-only estate rows \
+             and nowhere else: {disagree:?}"
+        );
+        assert!(
+            admitted.contains(&"all-estate-owner-admin"),
+            "`all-estate-owner-admin` carries `All`, which leaves 2465 and 2484 alike \
+             open for everybody, so the row witnesses the spare clause alone"
+        );
+        assert!(
+            bypassed == ["bypass-gods"],
+            "one row sets `serverside_object_permissions` false, so the bypass arm at \
+             2448 is witnessed once and not assumed: {bypassed:?}"
         );
     }
 
@@ -10567,5 +11495,145 @@ mod tests {
             "smtpAddrPerHour" => f64::from(config.smtp_addr_per_hour),
             other => panic!("the fixture records no {other} cap"),
         }
+    }
+
+    /// One `[Messaging]` section's worth of configuration, read the way the
+    /// region reads it. An empty `messaging` leaves the section out entirely.
+    fn messaging_from(messaging: &str) -> Messaging {
+        let mut text = String::from(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        );
+        if !messaging.is_empty() {
+            text.push_str("[Messaging]\n");
+            text.push_str(messaging);
+            text.push('\n');
+        }
+        RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+            .expect("a configuration the pin reads")
+            .messaging
+    }
+
+    /// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
+    /// module's `m_Enabled` starts **false** (50), so the section absent is the
+    /// one case that reaches 85 without a key: `if (cnf != null)` at 75 is
+    /// skipped and the log line and the flag both run. A section present takes
+    /// `GetString`'s default for `MessageTransferModule` (77), which is the same
+    /// name, and so reads `MessageKey` at 82; a section naming another handler
+    /// returns at 79 before either, and the key stays at its field initial of
+    /// `string.Empty` (51) even when the file carries one.
+    #[test]
+    fn the_messaging_section_gates_the_module_and_only_then_reads_the_key() {
+        let read = messaging_from;
+        // The shipped region: no `[Messaging]` section at all, so the module is
+        // on and holds no key, which is what makes 253-264's guard not run.
+        assert_eq!(
+            read(""),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+            }
+        );
+        // The section present and empty: 77's default passes and 82 reads an
+        // absent key as `string.Empty`, so this is the same shape as no section
+        // at all and not the shape a disabled module has.
+        let empty_section = read("\n");
+        assert_eq!(
+            empty_section,
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+            }
+        );
+        assert_eq!(empty_section, read(""));
+        // The key absent and the name at its default: enabled, and no key.
+        assert_eq!(
+            read("MessageTransferModule=MessageTransferModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: true,
+            }
+        );
+        // Both keys: the shape a grid that checks its regions sends.
+        assert_eq!(
+            read("MessageTransferModule=MessageTransferModule\nMessageKey=secret\n"),
+            Messaging {
+                enabled: true,
+                message_key: "secret".to_owned(),
+                text_subscriber: true,
+            }
+        );
+        // A section naming another handler: 79 returns before 82, so the module
+        // is off and a key the file carries is not read.
+        assert_eq!(
+            read("MessageTransferModule=OtherTransferModule\nMessageKey=secret\n"),
+            Messaging {
+                enabled: false,
+                message_key: String::new(),
+                text_subscriber: false,
+            }
+        );
+    }
+
+    /// `InstantMessageModule.Initialise` (54-64 at Pin10 `7dbaf74dd6`) reads its
+    /// **own** key of the same section, and the two choices are independent in
+    /// both directions. Its `m_enabled` starts false (46), so the section absent
+    /// is the case that reaches 63 without a key; a section present takes
+    /// `GetString`'s default (58-59), which is the same name.
+    ///
+    /// The folded `text_subscriber` is what the handler runs on, because
+    /// `RegionLoaded` 81-96 drops the subscription when the scene holds no
+    /// `IMessageTransferModule` — which only an enabled transfer module
+    /// registered — so the fourth case below is off through the fold and not
+    /// through its own key.
+    #[test]
+    fn the_text_subscriber_gate_is_read_on_its_own_key_and_folded_with_the_transfer_one() {
+        // Neither key: both modules on, the subscriber subscribed.
+        assert!(messaging_from("\n").text_subscriber);
+        // The text module's own key naming another handler: 60 returns, so the
+        // transfer module still registers its name and answers the caller while
+        // the subscriber that would send a packet is not subscribed.
+        assert_eq!(
+            messaging_from("InstantMessageModule=OtherInstantMessageModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: false,
+            }
+        );
+        // The key at its default beside a transfer key: the same shape as above
+        // and not the one a disabled transfer module has.
+        assert!(
+            messaging_from("MessageTransferModule=MessageTransferModule\nInstantMessageModule=InstantMessageModule\n")
+                .text_subscriber
+        );
+        // The transfer module off: its `AddRegion` 90-101 registers no module
+        // interface, so `InstantMessageModule.RegionLoaded` 82-95 finds none,
+        // logs "No message transfer module, IM will not work!" and unsubscribes
+        // even though its own key passed.
+        assert!(!messaging_from("MessageTransferModule=OtherTransferModule\nInstantMessageModule=InstantMessageModule\n").text_subscriber);
+        // Both off.
+        assert!(
+            !messaging_from("MessageTransferModule=Other\nInstantMessageModule=Other\n")
+                .text_subscriber
+        );
+        // A key the text module reads does not reach the transfer module's key:
+        // `MessageKey` is read only inside the branch that leaves the transfer
+        // module enabled (82), and the text module reads neither.
+        assert_eq!(
+            messaging_from("InstantMessageModule=InstantMessageModule\nMessageKey=secret\n")
+                .message_key,
+            "secret"
+        );
+        assert_eq!(
+            messaging_from("MessageTransferModule=Other\nMessageKey=secret\n").message_key,
+            String::new()
+        );
     }
 }

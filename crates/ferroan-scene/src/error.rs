@@ -26,6 +26,21 @@ pub enum TerrainError {
     /// from elsewhere is still refused there, under the same limit id.
     #[error("link message text exceeds the byte cap")]
     LinkMessageText,
+    /// A collision event's collider list is longer than
+    /// `COLLIDER_LIST_CAP` in `frame::scene_collision_detect`, 32,768 ids —
+    /// the contact ring's own ceiling, which is the most one struck part's
+    /// delivered set can name. Refused at the door
+    /// `TerrainFrame::collision_events` before the detect array is reserved,
+    /// on the same reasoning as [`TerrainError::LinkMessageText`]:
+    /// `CreateColliderArgs` reserves the array to the list's full length and
+    /// walks it twice, once for the struck part and once for its root, and the
+    /// only cap downstream, `script.object-post-detect`, refuses at the script
+    /// thread once every record has been built. It reports on
+    /// `physics.collider-list`, and the two caps are not the same bound — the
+    /// script thread counts records after the filter has dropped colliders,
+    /// this counts the ids the list names (Q928).
+    #[error("collision event's collider list exceeds the cap")]
+    ColliderList,
     #[error("terrain revision {0} is not Variable2D (22) or Variable2DGzip (23)")]
     Revision(i32),
     #[error("terrain blob is truncated or not gzip")]
@@ -209,6 +224,23 @@ pub enum TerrainError {
     /// [`TerrainError::Stopped`] and [`TerrainError::Thread`] instead.
     #[error("script thread did not answer the read-back: {0}")]
     ScriptThread(#[from] ferroan_scripting::ScheduleError),
+    /// The physics engine's thread would not answer a read the frame thread made
+    /// on the region's behalf: it has stopped, or its request queue is full
+    /// ([`ferroan_physics::Refusal`], reported through `physics.request-queue`).
+    /// The pin has no such state — `SceneObjectPart` holds `m_part.PhysActor` as
+    /// a field beside the part, so `PhysicsCost` (1881-1904) answers whatever the
+    /// actor holds and the capability replies 200 with numbers — so this is a
+    /// Ferroan failure with no counterpart at the reference, and it is carried
+    /// out to the caller rather than answered with the null actor's cost. The
+    /// three states are kept apart: `None` from an engine read is the pin's null
+    /// actor and still costs the 0.1 at 1897-1898, while a refusal says nothing
+    /// about the part and answers nothing (Q919). The same split is
+    /// [`TerrainError::ScriptThread`]'s for the script thread's reads, and the
+    /// script door's own wording — "the worker did not answer" — is what
+    /// `crate::frame::scene_velocity_mass::worker_silence` gives the same state
+    /// on a script call.
+    #[error("physics engine did not answer the read: {0}")]
+    Physics(#[from] ferroan_physics::NativeError),
     /// The region ini's simulator environment could not be read: a
     /// `[Chat]` distance Nini's `GetInt` cannot convert. The pin's
     /// `PhloxEngine.Initialise` throws there (`PhloxEngine.cs` 279-285),

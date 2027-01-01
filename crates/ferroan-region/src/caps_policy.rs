@@ -49,6 +49,11 @@ use ferroan_config::Config;
 use crate::config::RegionConfigError;
 
 const SECTION: &str = "ClientStack.LindenCaps";
+/// The two `[Modules]` keys the build window's two modules are loaded under.
+/// `RegionModulesControllerPlugin.cs` 259 builds the key as `"Setup_" +
+/// node.ID`, and `PluginRegistration.cs` 39 and 50 give the two ids.
+const BUNCH_OF_CAPS_SELECTOR: &str = "Setup_BunchOfCapsModule";
+const MESH_UPLOAD_FLAG_SELECTOR: &str = "Setup_MeshUploadFlagModule";
 
 /// The names a region grants, in the order the pin's modules register them.
 ///
@@ -71,22 +76,36 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // path, and the recording's `registration` reads that path in the
     // listener's simple-stream dictionary for all sixteen `SimpleOSDMapHandler`
     // names, and not for `NewFileAgentInventory`, which `Caps.RegisterHandler`
-    // (244-246) adds as an ordinary stream handler. The two names a viewer is
-    // given for the types this
-    // part serves are granted here, unconditionally, in the same group as the
-    // inventory upload: the whole block sits behind `ItemUpdatedCall is not
-    // null` (249), and the constructor sets that delegate from
-    // `m_Scene.CapsUpdateItemAsset` (155) with nothing the configuration can
-    // turn off. `NewFileAgentInventory` (244-246) was granted above as the
-    // upload path this row followed; of the other fourteen,
-    // `UpdateNotecardAgentInventory`'s partner (254) is marked "// a object inv"
-    // and `UpdateScriptAgentInventory` (262) "//legacy", and the gesture,
-    // settings, material and anim-set pairs serve types this row does not;
-    // `UpdateScriptTask` and `UpdateScriptTaskInventory` (277-281) are the
-    // compile-and-start saver. All belong to the row's second part.
-    // `docs/found/Q857.md` records the split.
+    // (244-246) adds as an ordinary stream handler. The whole block sits behind
+    // `ItemUpdatedCall is not null` (249), and the constructor sets that
+    // delegate from `m_Scene.CapsUpdateItemAsset` (155) with nothing the
+    // configuration can turn off. Of the seventeen names it registers, the
+    // seven that save an item in the agent's own inventory are granted here,
+    // unconditionally, in the same group as the inventory upload, and an eighth
+    // is granted a little below for a reason that is not saving an item. The
+    // other nine belong elsewhere: the five object-inventory and legacy partners
+    // (254, 262, 266, 270, 274) share a handler and a path with a name granted
+    // above, `UpdateScriptTask` and `UpdateScriptTaskInventory` (280-281) are
+    // the compile-and-start saver behind `TaskScriptUpdatedCall` (277) on a
+    // handler no granted name shares, and `SetScriptEngine` and
+    // `CopyInventoryFromNotecard` (286-291) save nothing.
+    // `docs/found/Q857.md` records the first two of the seven; Q929 adds the
+    // gesture, settings, material and anim-set names, and Q911 adds the
+    // category, which saves a folder.
     grants.grant("UpdateNotecardAgentInventory", CapTarget::Local);
+    grants.grant("UpdateAnimSetAgentInventory", CapTarget::Local);
     grants.grant("UpdateScriptAgent", CapTarget::Local);
+    grants.grant("UpdateSettingsAgentInventory", CapTarget::Local);
+    grants.grant("UpdateMaterialAgentInventory", CapTarget::Local);
+    grants.grant("UpdateGestureAgentInventory", CapTarget::Local);
+    // `CreateInventoryCategory` (Q911) is the third registration in the same
+    // method to sit outside that gate: 293-294 binds it to a
+    // `SimpleStreamHandler` over the module's new-cap path with no verb and no
+    // configuration key of its own, so the grant is unconditional and the
+    // handler checks the verb itself (`BunchOfCaps.cs` 1192-1196). The body is
+    // `inventory_category_caps`; `CopyInventoryFromNotecard` (290-291), the
+    // registration beside it, stays ungranted as the row above says.
+    crate::inventory_category_caps::grant(&mut grants);
     // LandManagementModule.EventManagerOnRegisterCaps registers
     // RemoteParcelRequest and ParcelPropertiesUpdate on every agent's cap
     // set, independent of the client-stack section below, so both are
@@ -98,6 +117,41 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
     // unconditional group and before the section check below.
     grants.grant("DispatchRegionInfo", CapTarget::Local);
+    // The build window's three capabilities are registered by the same
+    // `RegisterRegionServiceHandlers` (BunchOfCaps.cs 192-199 at Pin10) and in
+    // the same group as DispatchRegionInfo: each is a `SimpleOSDMapHandler` at
+    // a random path per agent, with no `[ClientStack.LindenCaps]` switch in
+    // front of it. `GetObjectPhysicsData` and `GetObjectCost` read `object_ids`;
+    // `ResourceCostSelected` reads `selected_roots` or `selected_prims`. Q919.
+    //
+    // The group is **not** unconditional, and the switch is the module selector
+    // rather than a cap setting: `PluginRegistration.cs` 39 registers
+    // `BunchOfCapsModule` as a non-shared region module, and
+    // `RegionModulesControllerPlugin.cs` 116 asks `CheckModuleEnabled` (256-284)
+    // before it adds the module at all, so `[Modules] Setup_BunchOfCapsModule =
+    // disabled` leaves the module uninitialized and every name it would have
+    // registered ungranted. Q919's fifth finding measured all four names still
+    // granted under that setting. The selector is read through
+    // [`crate::config::setup_module_enabled`], the pin's own rule and the one
+    // the presence gate already uses, so `Disabled` and a class that is not the
+    // module's suppress the names too.
+    //
+    // Only the three names this row owns are suppressed. `BunchOfCapsModule`
+    // also registers the upload path, the two agent-inventory savers and
+    // `DispatchRegionInfo`, which earlier rows grant from their own measurements
+    // and which a row may not withdraw from under another row's selector; the
+    // narrowing is recorded in `docs/found/Q919.md`.
+    if crate::config::setup_module_enabled(
+        config.get("Modules", BUNCH_OF_CAPS_SELECTOR),
+        crate::config::BUNCH_OF_CAPS_MODULE_CLASS,
+    ) {
+        grants.grant(crate::object_costs::PHYSICS_DATA_CAP, CapTarget::Local);
+        grants.grant(crate::object_costs::OBJECT_COST_CAP, CapTarget::Local);
+        grants.grant(
+            crate::object_costs::RESOURCE_COST_SELECTED_CAP,
+            CapTarget::Local,
+        );
+    }
     // WorldMapModule.OnRegisterCaps registers MapLayer on every agent's cap set
     // at a random path (`WorldMapModule.cs` 272), in the same unconditional
     // group: it is the module's own event, not a `[ClientStack.LindenCaps]`
@@ -106,10 +160,50 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // this row's, and Q645's block worker is ungated for the same reason.
     // docs/found/Q646.md records the divergence.
     grants.grant(crate::world_map::MAP_LAYER_CAP, CapTarget::Local);
+    // SimulatorFeaturesModule.RegisterCaps (232-246) registers SimulatorFeatures
+    // on every agent's cap set at a random path, on the region's own event and
+    // with no configuration test: the `[ClientStack.LindenCaps]` key
+    // `Cap_SimulatorFeatures` the shipped defaults carry (`RegionServerDefaults.ini`
+    // 965, set to the empty string) has no reader anywhere in the pin's source,
+    // and the module's own `Initialise` (78-89) reads `[SimulatorFeatures]` for
+    // two booleans that reach the feature map and not the grant. So the name is
+    // unconditional here too, in the same group as MapLayer, and the seed omits
+    // it unless the client lists it.
+    grants.grant(
+        crate::simulator_features::SIMULATOR_FEATURES_CAP,
+        CapTarget::Local,
+    );
     // MoapModule registers both names on the region's own event, not through
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
     crate::object_media::grant(&mut grants, config)?;
+    // MeshUploadFlagModule registers its one name on the region's own event
+    // too (MeshUploadFlagModule.cs 73-80 and 109-119 at Pin10), so the grant
+    // sits with the media grant's rather than under the section check below.
+    // Its gate differs from the media module's in the default: `Enabled` starts
+    // true in the constructor (55-58), `Initialise` returns without touching it
+    // when `[Mesh]` is absent (62-66), and a `[Mesh]` section without the key
+    // leaves it on because `GetBoolean` is handed `Enabled` as its default
+    // (69). The pin's shipped configuration carries `[Mesh] AllowMeshUpload =
+    // true` (RegionServerDefaults.ini 1139-1143), so a stock region grants the
+    // name. Q919.
+    //
+    // The module selector stands in front of that read, as it stands in front of
+    // the build window's three names above: `PluginRegistration.cs` 50 registers
+    // `MeshUploadFlagModule`, and a disabled module is skipped at
+    // `RegionModulesControllerPlugin.cs` 267 **before** `Initialise` runs, so
+    // `[Mesh] AllowMeshUpload` is never read for it and its uncaught Nini
+    // `ArgumentException` never reaches the start. Checking the selector first
+    // is therefore not only the grant's rule but the order the pin reads them
+    // in: a region configured `Setup_MeshUploadFlagModule = disabled` with a
+    // malformed `[Mesh]` section starts here where the pin starts it, and does
+    // not grant the name either way. Q919's fifth finding.
+    if crate::config::setup_module_enabled(
+        config.get("Modules", MESH_UPLOAD_FLAG_SELECTOR),
+        crate::config::MESH_UPLOAD_FLAG_MODULE_CLASS,
+    ) {
+        crate::mesh_upload_flag::grant(&mut grants, config)?;
+    }
     // ExperienceModule registers its fourteen caps from RegionLoaded's
     // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
     // on the region's own event and independent of the `[ClientStack.LindenCaps]`
@@ -128,6 +222,24 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // own comment says so beside the key — and the pin registers the two names
     // together or not at all.
     crate::environment_caps::grant(&mut grants, config);
+    // BunchOfCaps.OnRegisterCaps (207-211) registers GroupMemberData on every
+    // agent's cap set behind `ConfigOptions.AllowCapGroupMemberData`, and that
+    // flag's field initialiser (BunchOfCapsModule.cs 53) is `true`.
+    // RegionLoaded's section block (137-152) reads `Cap_GroupMemberData` with a
+    // `"localhost"` default and only ever *overwrites* the flag with
+    // `!string.IsNullOrEmpty(url)` (143-144), so the cap is on when the section
+    // is missing entirely and on when the section is there and the key is not —
+    // which is every case but a key configured to the empty string. It belongs
+    // above the section check below for that reason, and it is granted `Local`
+    // whatever the value is: 209-210 registers on `GetNewCapPath()` and the URL
+    // the section carries is never read, so an external value turns nothing into
+    // a proxy and turns nothing off. `RegionServerDefaults.ini` 941 ships
+    // `Cap_GroupMemberData = "localhost"` in the section at 913, so a stock
+    // region grants it.
+    let group_member_data = cap_setting(config, "Cap_GroupMemberData", "localhost");
+    if !group_member_data.is_empty() {
+        grants.grant(crate::group_member_data::CAP_NAME, CapTarget::Local);
+    }
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }
@@ -246,30 +358,85 @@ mod tests {
         assert!(grants.contains("RemoteParcelRequest"));
         assert!(grants.contains("ParcelPropertiesUpdate"));
         assert!(grants.contains("DispatchRegionInfo"));
+        // BunchOfCaps' flag is a field initialiser of `true`, so the group panel's
+        // cap is here too and not behind the section (Q762).
+        assert!(grants.contains(crate::group_member_data::CAP_NAME));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
     }
 
-    /// `BunchOfCaps.RegisterInventoryServiceHandlers` 250-275 registers six
-    /// agent-inventory savers, one per asset type, each under a name a viewer
-    /// is given and a second name of the same handler. This row serves the
-    /// notecard and the script, so those two agent names are granted and the
-    /// rest of the block is not: the anim-set, settings, material and gesture
-    /// savers belong to later parts of the row, and `UpdateScriptTask` /
-    /// `UpdateScriptTaskInventory` (277-281) are the compile-and-start saver
-    /// behind `TaskScriptUpdatedCall`, which is the second part.
-    /// `docs/found/Q857.md` records the split.
+    /// `SimulatorFeaturesModule.RegisterCaps` (232–246) registers the name on
+    /// every agent's cap set at a path minted from `UUID.Random()`, on the
+    /// region's own `OnRegisterCaps` event and with no configuration test, so
+    /// the grant is unconditional and sits above the `[ClientStack.LindenCaps]`
+    /// section check like `MapLayer`'s.
+    ///
+    /// The shipped defaults carry a `[ClientStack.LindenCaps]` key
+    /// `Cap_SimulatorFeatures` (`RegionServerDefaults.ini` 965, set to the empty
+    /// string) and it is **not** the switch: no reader of that key exists
+    /// anywhere in the pin's own `Source` or `Tests`, and the module's own
+    /// `Initialise` (78–89) reads `[SimulatorFeatures]`, a different section,
+    /// for two booleans that reach the feature map and not the grant. This is
+    /// the wiring test for that: dropping the grant call, or moving it below
+    /// the section check, fails here rather than passing every other test.
     #[test]
-    fn the_two_agent_inventory_savers_this_row_serves_are_granted() {
+    fn the_simulator_features_name_is_unconditional() {
+        let name = crate::simulator_features::SIMULATOR_FEATURES_CAP;
+        for text in [
+            "[Startup]\n",
+            "[Startup]\n[ClientStack.LindenCaps]\n",
+            "[Startup]\n[ClientStack.LindenCaps]\nCap_SimulatorFeatures = \n",
+            "[SimulatorFeatures]\nExportSupported = true\n",
+        ] {
+            let granted = grants(text);
+            assert!(
+                granted.contains(name),
+                "{name} missing from {text:?}, and the pin registers it with no \
+                 configuration test"
+            );
+        }
+        // And it is granted as a local name, so the seed mints a path for it
+        // when the client lists it and the request comes back to this region
+        // rather than to a URL the configuration chose.
         let grants = grants("[Startup]\n");
+        assert_eq!(
+            grants
+                .iter()
+                .find(|(found, _)| *found == name)
+                .map(|(_, target)| target),
+            Some(&CapTarget::Local),
+            "{name} must be a local grant"
+        );
+    }
+
+    /// `BunchOfCaps.RegisterInventoryServiceHandlers` 250-275 registers seven
+    /// agent-inventory savers, one per asset type, each under a name a viewer
+    /// is given and, except for the anim-set, a second name of the same handler:
+    /// 258 comments `UpdateAnimSetTaskInventory` out, so the block's six pairs
+    /// are five pairs and one single name. All seven are granted here and no
+    /// partner is: `UpdateNotecardTaskInventory`, `UpdateScriptAgentInventory`,
+    /// `UpdateSettingsTaskInventory`, `UpdateMaterialTaskInventory` and
+    /// `UpdateGestureTaskInventory` share a handler and a path with a granted
+    /// name (254, 262, 266, 270, 274), and `UpdateScriptTask` /
+    /// `UpdateScriptTaskInventory` (277-281) are the compile-and-start saver
+    /// behind `TaskScriptUpdatedCall`. `docs/found/Q857.md` records the two
+    /// Q857 granted; Q929 grants the other five names of the four new types.
+    #[test]
+    fn the_seven_agent_inventory_savers_are_granted_and_the_partners_are_not() {
+        let grants = grants("[Startup]\n");
+        assert!(grants.contains("NewFileAgentInventory"));
         assert!(grants.contains("UpdateNotecardAgentInventory"));
+        assert!(grants.contains("UpdateAnimSetAgentInventory"));
         assert!(grants.contains("UpdateScriptAgent"));
+        assert!(grants.contains("UpdateSettingsAgentInventory"));
+        assert!(grants.contains("UpdateMaterialAgentInventory"));
+        assert!(grants.contains("UpdateGestureAgentInventory"));
         assert!(!grants.contains("UpdateNotecardTaskInventory"));
-        assert!(!grants.contains("UpdateAnimSetAgentInventory"));
+        assert!(!grants.contains("UpdateAnimSetTaskInventory"));
         assert!(!grants.contains("UpdateScriptAgentInventory"));
-        assert!(!grants.contains("UpdateSettingsAgentInventory"));
-        assert!(!grants.contains("UpdateMaterialAgentInventory"));
-        assert!(!grants.contains("UpdateGestureAgentInventory"));
+        assert!(!grants.contains("UpdateSettingsTaskInventory"));
+        assert!(!grants.contains("UpdateMaterialTaskInventory"));
+        assert!(!grants.contains("UpdateGestureTaskInventory"));
         assert!(!grants.contains("UpdateScriptTask"));
         assert!(!grants.contains("UpdateScriptTaskInventory"));
     }
@@ -575,6 +742,69 @@ Cap_GetAsset = localhost
         );
     }
 
+    fn group_member_data_target(text: &str) -> Option<CapTarget> {
+        grants(text)
+            .iter()
+            .find(|(name, _)| *name == crate::group_member_data::CAP_NAME)
+            .map(|(_, target)| target.clone())
+    }
+
+    /// `BunchOfCaps.OnRegisterCaps` 207-211 for each `Cap_GroupMemberData`
+    /// value. Two shapes decide the grant and both are the module's rather than
+    /// the section's: `AllowCapGroupMemberData` is a field initialiser of `true`
+    /// (BunchOfCapsModule.cs 53) that the section block only overwrites
+    /// (143-144), so a region with no `[ClientStack.LindenCaps]` section at all
+    /// still grants the cap; and the overwrite tests non-emptiness alone, so
+    /// `"false"` and `"0"` grant where `Cap_EstateAccess` above refuses them.
+    /// The value is never a URL at the registration either — 209-210 registers
+    /// on `GetNewCapPath()` — so an external value grants the local handler and
+    /// not an `External` target. The first case is the wiring test: moving the
+    /// grant below the section check at [`cap_grants`] fails it alone.
+    #[test]
+    fn group_member_data_grants_follow_the_pinned_flag() {
+        assert_eq!(
+            group_member_data_target("[Startup]\n"),
+            Some(CapTarget::Local),
+            "no section at all leaves the field initialiser's true"
+        );
+        for text in [
+            "[ClientStack.LindenCaps]\n",
+            "[ClientStack.LindenCaps]\nCap_GetTexture = localhost\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = \"localhost\"\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = localhost\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = \"false\"\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = \"0\"\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = http://groups.example/caps\n",
+        ] {
+            assert_eq!(
+                group_member_data_target(text),
+                Some(CapTarget::Local),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            group_member_data_target("[ClientStack.LindenCaps]\nCap_GroupMemberData =\n"),
+            None,
+            "the empty value 143-144 reads as off"
+        );
+        assert_eq!(
+            group_member_data_target("[ClientStack.LindenCaps]\nCap_GroupMemberData = \"\"\n"),
+            None,
+            "the empty value quoted, as RegionServerDefaults.ini writes it"
+        );
+        // The other four flags the same block reads at 140-151 are not this
+        // item's, and none of them is granted here.
+        let grants = grants("[ClientStack.LindenCaps]\n");
+        for name in [
+            "HomeLocation",
+            "GroupAPIv1",
+            "LandResources",
+            "AttachmentResources",
+        ] {
+            assert!(!grants.contains(name), "{name}");
+        }
+    }
+
     /// `RegisterCaps` at the pin for each `Cap_UploadBakedTexture` value
     /// (`fixtures/viewer-bakes/cases.json`, `upload.registration`).
     #[test]
@@ -606,11 +836,15 @@ Cap_GetAsset = localhost
 
     /// The seventeen names `BunchOfCaps.RegisterInventoryServiceHandlers`
     /// registers at the pin (`fixtures/viewer-bakes/cases.json`,
-    /// `saved_item_asset.registration`), and of those the three the shipped
-    /// configuration grants: the upload path this row followed, and the two
-    /// savers this row adds.
+    /// `saved_item_asset.registration`), and of those the eight the shipped
+    /// configuration grants: the upload path Q857 followed, the two savers it
+    /// added, the four Q929 adds for the gesture, the environment settings,
+    /// the material and the anim-set, and the `CreateInventoryCategory` Q911
+    /// grants though it saves a folder and not an item. The nine that no
+    /// shipped configuration asks for stay ungranted, the assertion below
+    /// naming how many.
     #[test]
-    fn the_saved_item_registration_seventeen_names_and_three_granted() {
+    fn the_saved_item_registration_seventeen_names_and_eight_granted() {
         let document: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -627,11 +861,13 @@ Cap_GetAsset = localhost
         let mut granted = Vec::new();
         for row in rows {
             let name = row["name"].as_str().unwrap();
-            // The sixteen `SimpleOSDMapHandler` names all have their path in the
+            // Every name but `NewFileAgentInventory` has its path in the
             // listener's simple-stream dictionary, `addToListener: false`
-            // suppressing only the duplicate entry; `NewFileAgentInventory` goes
+            // suppressing only the duplicate entry of a pair; that one goes
             // through `Caps.RegisterHandler` (244-246), whose indexer adds an
-            // ordinary stream handler, and so is not in that dictionary.
+            // ordinary stream handler, and so is not in that dictionary. The
+            // sixteen are the block's fifteen `SimpleOSDMapHandler` names plus
+            // `CreateInventoryCategory` (293-294), a `SimpleStreamHandler`.
             assert_eq!(
                 row["listener_has_path"].as_bool().unwrap(),
                 name != "NewFileAgentInventory",
@@ -646,10 +882,18 @@ Cap_GetAsset = localhost
             vec![
                 "NewFileAgentInventory",
                 "UpdateNotecardAgentInventory",
-                "UpdateScriptAgent"
+                "UpdateAnimSetAgentInventory",
+                "UpdateScriptAgent",
+                "UpdateSettingsAgentInventory",
+                "UpdateMaterialAgentInventory",
+                "UpdateGestureAgentInventory",
+                "CreateInventoryCategory"
             ],
-            "in the pin's own order: the upload path granted before this row, \
-             then the two savers it adds, and none of the other fourteen"
+            "in the pin's own registration order, which is not the order the \
+             items were added in: by provenance the upload path granted \
+             before this row, the two savers Q857 adds, the four Q929 adds \
+             and the category Q911 grants last at 293-294, and none of the \
+             other nine"
         );
     }
 
@@ -676,6 +920,122 @@ Cap_GetAsset = localhost
             baked_target("[ClientStack.LindenCaps]\nCap_UploadBakedTexture = \" localhost\"\n"),
             Some(CapTarget::External(" localhost".to_owned()))
         );
+    }
+
+    /// Q919's fifth finding, on the pin's own rule. `PluginRegistration.cs` 39
+    /// and 50 register the two modules as non-shared region modules and
+    /// `RegionModulesControllerPlugin.cs` 116 asks `CheckModuleEnabled` (256-284)
+    /// before adding either, so a `disabled` selector leaves the module
+    /// uninitialized and the names it would have registered ungranted.
+    ///
+    /// Each setting suppresses **only** the names its own module owns: the three
+    /// build-window capabilities belong to `BunchOfCapsModule` and the mesh flag
+    /// to `MeshUploadFlagModule`, and neither withdrawal reaches the other's
+    /// names or the earlier rows' names in the same unconditional group. The
+    /// selector takes the pin's whole rule through
+    /// [`crate::config::setup_module_enabled`], so `Disabled` — which is not the
+    /// one word — and a class that is not the module's suppress the names too,
+    /// while an empty class and the module's own full type name do not.
+    #[test]
+    fn a_disabled_build_window_module_suppresses_only_its_own_names() {
+        const BUNCH_CLASS: &str = "OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsModule";
+        const MESH_CLASS: &str = "OpenSim.Region.ClientStack.LindenCaps.MeshUploadFlagModule";
+        /// The four names Q919 adds, in the order the policy grants them.
+        const ALL: [&str; 4] = [
+            crate::object_costs::PHYSICS_DATA_CAP,
+            crate::object_costs::OBJECT_COST_CAP,
+            crate::object_costs::RESOURCE_COST_SELECTED_CAP,
+            crate::mesh_upload_flag::MESH_UPLOAD_FLAG_CAP,
+        ];
+
+        let stock = grants("[Startup]\n");
+        for name in ALL {
+            assert!(stock.contains(name), "{name} missing from a stock region");
+        }
+
+        // The review's two measurements, each on its own: all four names stayed
+        // granted under both settings, which is the finding.
+        for (text, withdrawn) in [
+            ("[Modules]\nSetup_BunchOfCapsModule = disabled\n", &ALL[..3]),
+            (
+                "[Modules]\nSetup_MeshUploadFlagModule = disabled\n",
+                &ALL[3..],
+            ),
+        ] {
+            let granted = grants(text);
+            for name in ALL {
+                assert_eq!(
+                    granted.contains(name),
+                    !withdrawn.contains(&name),
+                    "{name} under {text:?}: the pin leaves the module \
+                     uninitialized, so its names are ungranted"
+                );
+            }
+            // The names another module or an earlier row registers stay
+            // granted: this withdrawal is Q919's and no wider.
+            for name in ["NewFileAgentInventory", "DispatchRegionInfo"] {
+                assert!(granted.contains(name), "{name} under {text:?}");
+            }
+        }
+
+        // The pin's whole selector rule and not only the one word: `Disabled`
+        // is not `disabled`, so it falls to the class branch at 271-280, which
+        // refuses it as a class that is not the module's. An empty class and the
+        // module's own full type name load it; any other class does not.
+        for (value, loaded) in [
+            ("disabled".to_owned(), false),
+            ("Disabled".to_owned(), false),
+            ("9000/".to_owned(), true),
+            ("9000/SomeOther.Module".to_owned(), false),
+            (format!("9000/{BUNCH_CLASS}"), true),
+            (BUNCH_CLASS.to_owned(), true),
+        ] {
+            let text = format!("[Modules]\nSetup_BunchOfCapsModule = {value}\n");
+            assert_eq!(
+                grants(&text).contains(crate::object_costs::OBJECT_COST_CAP),
+                loaded,
+                "Setup_BunchOfCapsModule = {value:?}"
+            );
+        }
+        for (value, loaded) in [
+            ("disabled".to_owned(), false),
+            ("Disabled".to_owned(), false),
+            (format!("9000/{MESH_CLASS}"), true),
+            (MESH_CLASS.to_owned(), true),
+            (
+                "OpenSim.Region.ClientStack.LindenCaps.OtherModule".to_owned(),
+                false,
+            ),
+        ] {
+            let text = format!("[Modules]\nSetup_MeshUploadFlagModule = {value}\n");
+            assert_eq!(
+                grants(&text).contains(ALL[3]),
+                loaded,
+                "Setup_MeshUploadFlagModule = {value:?}"
+            );
+        }
+    }
+
+    /// The selector is read **before** the disabled module's configuration,
+    /// because the pin skips the module at `RegionModulesControllerPlugin.cs`
+    /// 267 and `MeshUploadFlagModule.Initialise` never runs. A malformed
+    /// `[Mesh] AllowMeshUpload` is the Nini `ArgumentException` the pin's own
+    /// uncaught throw makes end startup (`fixtures/viewer-bakes/cases.json`,
+    /// `mesh_upload_flag`'s `yes` configuration, which the oracle's README
+    /// records as refused by Nini and caught by no `try` in the controller); a
+    /// region that does not load the module must not read that value at all, so
+    /// it starts here and grants nothing.
+    #[test]
+    fn a_disabled_mesh_module_does_not_read_the_mesh_section() {
+        let text = "[Modules]\nSetup_MeshUploadFlagModule = disabled\n\
+                    [Mesh]\nAllowMeshUpload = yes\n";
+        let granted = cap_grants(&Config::parse(text).unwrap())
+            .unwrap_or_else(|error| panic!("a disabled module reads no [Mesh]: {error}"));
+        assert!(!granted.contains(crate::mesh_upload_flag::MESH_UPLOAD_FLAG_CAP));
+        // The control: the same `[Mesh]` section under a module that loads is
+        // the pin's start-ending throw, and the grant policy reports it.
+        let loaded = "[Startup]\n[Mesh]\nAllowMeshUpload = yes\n";
+        assert!(cap_grants(&Config::parse(loaded).unwrap()).is_err());
     }
 
     #[test]

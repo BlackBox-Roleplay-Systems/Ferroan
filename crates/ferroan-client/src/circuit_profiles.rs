@@ -94,9 +94,10 @@
 //! overlapping. The second call is not made until the first has answered, so an
 //! older service response cannot land after a newer one and leave the region's
 //! cache holding the stale list for every viewer after it. That is the pin's own
-//! order and not a Ferroan invention — its engine runs one job at a time — and
-//! [`super::GroupRequests`] still diverges from it, spawning a task per request as
-//! Q758 wrote them.
+//! order and not a Ferroan invention — its engine runs one job at a time.
+//! [`super::GroupRequests`] diverged from it until Q759's first FIX, which moved
+//! the seven group requests onto one worker per circuit as well, in the order the
+//! viewer posted them.
 //!
 //! That engine is **shared with Q862's presence method**, and not merely shared in
 //! the pin's sense of the two being registered on one queue: `client.generic-requests`
@@ -132,9 +133,11 @@ use super::*;
 
 use crate::entity_feed::agent_alert;
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, PickInfoReply,
-    avatar_classified_reply, avatar_picks_reply, pick_info_reply,
+    AgentAlertMessage, AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply,
+    ClassifiedInfoReply, PickInfoReply, avatar_classified_reply, avatar_picks_reply,
+    classified_info_reply, pick_info_reply,
 };
+use ferroan_protocol::string_to_bytes_utils_within;
 
 /// `LLUDPServer.MTU` (`LLUDPServer.cs` 238), the number
 /// `SendAvatarPicksReply` divides by when it works out how wide each pick name
@@ -158,8 +161,9 @@ const PICK_NAME_CAP: usize = 128;
 /// UtilsConversions.cs` (1976-1987 and 1990-2001) and TB354 captured the shape at
 /// a second call site — so Ferroan cuts the field to the width the template gives
 /// it, a `Variable 1` one-byte length and its NUL, and reports the cut under
-/// `client.profile-text-bytes`. The two fields that reach it are the (42) `Name`
-/// (4430) and the (184) `SimName` (4537). `string_to_bytes` in
+/// `client.profile-text-bytes`. Five fields reach it: the (42) `Name` (4430),
+/// the (184) `SimName` (4537) and, from Q921, the (44) `Name` (4332), `SimName`
+/// (4337) and `ParcelName` (4339). `string_to_bytes` in
 /// `crates/ferroan-scene/src/region_info.rs` and `sim_name_field` in
 /// `crates/ferroan-scene/src/parcels/info.rs` are the same cut in
 /// the other crates, each under its own id; this one carries the client's
@@ -177,6 +181,21 @@ const PROFILE_TEXT_MAX: usize = 255;
 /// `udp.datagram` refuses it, as every variable-block packet in this crate is —
 /// so the two bounds compose and at most one of them decides what goes out.
 const MAX_CLASSIFIEDS_ROWS: usize = 255;
+/// The (44) `Desc` field's own width, Q921. `ClassifiedInfoReply`'s
+/// `Data.Desc` is `Variable 2` in `message_template.msg` (921-947), so
+/// `Writer::var2` writes a little-endian u16 length and the field carries at
+/// most 65535 bytes whatever the array behind it holds — the same shape as
+/// [`super::circuit_user_info::USER_INFO_EMAIL_MAX`] and for the same reason.
+/// `SendClassifiedInfoReply` writes it through the one-argument
+/// `Utils.StringToBytes(description)` (`LLClientView.cs` 4333 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which caps nothing.
+const CLASSIFIED_DESC_MAX: usize = 65535;
+/// `SendClassifiedInfoReply`'s maturity test (`LLClientView.cs` 4317 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): the bits its `// if none`
+/// comment reads for a classified carrying no maturity bit at all.
+const CLASSIFIED_MATURITY_MASK: u8 = 0x4e;
+/// The bit 4318 adds when the mask above finds none, the pin's own `// pg`.
+const CLASSIFIED_MATURITY_PG: u8 = 0x04;
 
 /// The four methods `UserProfileModule.OnNewClient` registers
 /// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10
@@ -204,50 +223,149 @@ fn pick_name_width(npicks: usize) -> usize {
     ((MTU - 128) / npicks - 1).min(PICK_NAME_CAP)
 }
 
-/// The (42) `Name` (4430) and the (184) `SimName` (4537): the one-argument
+/// The content of one uncapped profile field: the text up to its first U+0000,
+/// cut to [`PROFILE_TEXT_MAX`] less one on a character boundary, and the flag
+/// saying whether either of those happened.
+///
+/// The NUL the pin's one-argument overload leaves on the end is appended by each
+/// caller and not here, because [`profile_bytes`]'s field arrives with one already
+/// on it and reading it back off would report a cut that never happened.
+fn cut_profile_content(text: &str) -> (Vec<u8>, bool) {
+    let room = PROFILE_TEXT_MAX - 1;
+    let mut out = Vec::new();
+    let mut changed = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            changed = true;
+            break;
+        }
+        let mut buf = [0_u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            changed = true;
+            break;
+        }
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    (out, changed)
+}
+
+/// The cut's one readout, shared by the two fields' doors so that a limit id has
+/// one shape and one route whatever wrote through it.
+fn report_profile_text(observed: usize) {
+    ferroan_diag::hit(&ferroan_diag::Hit {
+        id: ferroan_diag::CLIENT_PROFILE_TEXT_BYTES,
+        kind: ferroan_diag::Kind::Hard,
+        configured: PROFILE_TEXT_MAX as u64,
+        observed: u64::try_from(observed).unwrap_or(u64::MAX),
+        action: ferroan_diag::Action::Truncate,
+        route: "profiles",
+        agent_id: None,
+    });
+}
+
+/// The NUL the pin's one-argument overload leaves on the end of every field it
+/// writes, and no NUL on an empty one.
+fn terminated(mut out: Vec<u8>) -> Vec<u8> {
+    if !out.is_empty() {
+        out.push(0);
+    }
+    out
+}
+
+/// The (42) `Name` (4430), the (184) `SimName` (4537) and the (44) `Name`
+/// (4332), `SimName` (4337) and `ParcelName` (4339): the one-argument
 /// `Utils.StringToBytes(str)`, which has no cap, cut to the field's own width and
 /// reported.
 ///
 /// A field that holds no U+0000 and no more than 254 bytes of UTF-8 encodes
 /// exactly as the pin does; a longer one loses its tail on a character boundary,
 /// and a NUL ends the text where the pin's `CleanString` would end it.
-fn profile_text(text: &str) -> Vec<u8> {
+///
+/// The (172)'s three texts (`WantToText` 13430, `SkillsText` 13432 and
+/// `LanguagesText` 13433) and the (171)'s `CharterMember` (3389) go through the
+/// same overload and are written through [`profile_bytes`] and
+/// [`super::circuit_avatar_properties`], which is why this is `pub(super)`.
+pub(super) fn profile_text(text: &str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
-    let room = PROFILE_TEXT_MAX - 1;
-    let mut out = Vec::new();
-    let mut cut = false;
-    let mut stopped_at_nul = false;
-    for ch in text.chars() {
-        if ch == '\0' {
-            stopped_at_nul = true;
-            break;
-        }
-        let mut buf = [0_u8; 4];
-        let encoded = ch.encode_utf8(&mut buf);
-        if out.len() + encoded.len() > room {
-            cut = true;
-            break;
-        }
-        out.extend_from_slice(encoded.as_bytes());
+    let (out, cut) = cut_profile_content(text);
+    if cut {
+        report_profile_text(text.len());
     }
-    if cut || stopped_at_nul {
+    terminated(out)
+}
+
+/// The (44) `Desc` (4333), Q921: the one of `SendClassifiedInfoReply`'s four
+/// texts whose field is not `Variable 1`, and the one that needs a bound of its
+/// own rather than [`profile_text`]'s.
+///
+/// The rule is [`ferroan_protocol::string_to_bytes_utils_within`]'s, the same one
+/// [`super::circuit_user_info::user_info_email`] states for the (400)'s `EMail`:
+/// both are `Variable 2` fields written through the one-argument overload that
+/// caps nothing, and both take their text from a profile service. So is the
+/// reason for the cut — `Writer::var2` writes `min(len, 65535)` as the count and
+/// then that many bytes, so the array the pin allocates is as long as the
+/// description the profile service answered and the count cannot hold it past
+/// 65535. Ferroan narrows the array to that width before allocating it and
+/// reports the narrowing under `client.classified-desc-bytes`
+/// ([docs/limits/client.classified-desc-bytes.md](../../../../docs/limits/client.classified-desc-bytes.md)),
+/// and the wire is the same either way, so the bound's observable effect is the
+/// capped allocation and its own readout and not a different packet.
+///
+/// The cut is on a byte boundary and not a character one, as
+/// [`ferroan_protocol::string_to_bytes_utils_within`] makes it: a `Variable 2`
+/// count is exact, so no multi-byte sequence is ever split in a way the reader
+/// cannot see, which is not true of the 254-byte `Variable 1` fields
+/// [`profile_text`] cuts on a boundary.
+fn classified_desc(text: &str) -> Vec<u8> {
+    // The array the pin would allocate is `count + 1` (1984), and a text whose
+    // count is zero allocates nothing at all (1982-1983) — an empty description
+    // and one of a single U+0000 — so neither is a cut and neither is reported.
+    // A description whose first code unit is a U+0000 *does* allocate that array,
+    // seven zero bytes for `"\0after"`, and is cut and reported like any other.
+    let count = ferroan_protocol::string_to_bytes_count(text);
+    if count + 1 > CLASSIFIED_DESC_MAX {
         ferroan_diag::hit(&ferroan_diag::Hit {
-            id: ferroan_diag::CLIENT_PROFILE_TEXT_BYTES,
+            id: ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES,
             kind: ferroan_diag::Kind::Hard,
-            configured: PROFILE_TEXT_MAX as u64,
+            configured: CLASSIFIED_DESC_MAX as u64,
             observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
             action: ferroan_diag::Action::Truncate,
             route: "profiles",
             agent_id: None,
         });
     }
-    if out.is_empty() {
-        return Vec::new();
+    string_to_bytes_utils_within(text, CLASSIFIED_DESC_MAX)
+}
+
+/// `SendAvatarProperties`'s `CharterMember` (3389): the one field of the two
+/// profile replies the pin hands on as a `Byte[]` and not a string, built by its
+/// caller through the uncapped one-argument overload — `UserProfileModule.cs` 130
+/// from the account service's `UserTitle`, and 1651 from the NPC arm's literal —
+/// and so cut by nothing there either.
+///
+/// The array already carries the terminator the overload appended, so this reads
+/// the content off its end, cuts it to the width [`profile_text`] cuts to and puts
+/// the terminator back. An array of [`PROFILE_TEXT_MAX`] bytes or fewer — 254 of
+/// text and the NUL, which is every title the account service holds in practice —
+/// goes through byte for byte, which is what Q885's bot's 26-byte literal is and
+/// why that recording is unchanged by the bound.
+///
+/// A NUL anywhere in the content ends the text where the pin's `CleanString`
+/// would end it, and the lossy read is the no-panic form of the fact that the
+/// content came out of a `&str`; it changes nothing while that holds.
+pub(super) fn profile_bytes(bytes: &[u8]) -> Vec<u8> {
+    let content = match bytes.last() {
+        Some(&0) => &bytes[..bytes.len() - 1],
+        _ => bytes,
+    };
+    if content.len() < PROFILE_TEXT_MAX {
+        return bytes.to_vec();
     }
-    out.push(0);
-    out
+    report_profile_text(bytes.len());
+    terminated(cut_profile_content(&String::from_utf8_lossy(content)).0)
 }
 
 impl State {
@@ -331,12 +449,12 @@ impl State {
         self.enqueue_profile_job(call)
     }
 
-    /// The one admission both halves go through, since the pin puts all eight on
+    /// The one admission all three go through, since the pin puts every one of
     /// one engine and counts them against one another: a circuit may have
-    /// [`MAX_PROFILE_REQUESTS`] of the reads and the writes **together** out at
+    /// [`MAX_PROFILE_REQUESTS`] of the reads, the writes and the (399) **together** out at
     /// once, and [`MAX_GENERIC_REQUESTS`] of Q862's presence jobs out beside
     /// them, each under its own id, and the queue is deep enough for both.
-    fn enqueue_profile_job(&mut self, call: SceneCall) -> Result<(), CircuitError> {
+    pub(super) fn enqueue_profile_job(&mut self, call: SceneCall) -> Result<(), CircuitError> {
         // The engine and its queue are created together with the login scene, so
         // a circuit without one has no bridges and no count, and this is the
         // whole of the test for both.
@@ -563,6 +681,70 @@ impl State {
         Ok(())
     }
 
+    /// `LLClientView.SendClassifiedInfoReply` (4314-4345), Q921: one (44)
+    /// carrying the viewer's own `AgentID` (4323) and the record's cells in the
+    /// order the pin passes them (4326-4342).
+    ///
+    /// Three of the four texts are `Variable 1` and go through [`profile_text`]
+    /// — `Name` (4332), `SimName` (4337) and `ParcelName` (4339) — and the
+    /// fourth, `Desc` (4333), is `Variable 2` and goes through
+    /// [`classified_desc`]. All four reach the one-argument
+    /// `Utils.StringToBytes`, which caps nothing at the pin.
+    ///
+    /// The maturity rule runs before any field is written (4316-4318) and is
+    /// here and not on the region side because both of the module's sends
+    /// (`UserProfileModule.cs` 640-643 and 682-684) reach this one sender and
+    /// the rule is a property of the packet and not of the record.
+    ///
+    /// The five `int` model fields are the pin's `(uint)` casts, at 642 and
+    /// 683 for four of them and at 4326-4342's own parameter list for the
+    /// fifth: `creationDate`, `expirationDate`, `category` and `parentEstate`
+    /// are parameters the sender already receives as `uint`, and `price` is an
+    /// `int` it writes as one (`PriceForListing` is `S32`). An unchecked
+    /// `int` to `uint` conversion is the same wrap in both languages, so a
+    /// negative date lands on the same large count here as there.
+    ///
+    /// `PosGlobal` is the `double` the region already widened from the `float`
+    /// `Vector3.TryParse` produced (4338's `new Vector3d(globalPos)`), so no
+    /// parse runs here and neither does a refusal: 638 and 681's `if` have
+    /// already answered nothing when the text would not parse.
+    pub(super) fn send_classified_info_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        info: SceneClassifiedInfo,
+    ) -> Result<(), CircuitError> {
+        let flags = if info.classified_flags & CLASSIFIED_MATURITY_MASK == 0 {
+            info.classified_flags | CLASSIFIED_MATURITY_PG
+        } else {
+            info.classified_flags
+        };
+        let mut reply = ClassifiedInfoReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.data = classified_info_reply::Data {
+            classified_id: info.classified_id,
+            creator_id: info.creator_id,
+            creation_date: info.creation_date as u32,
+            expiration_date: info.expiration_date as u32,
+            category: info.category as u32,
+            name: profile_text(&info.name),
+            desc: classified_desc(&info.description),
+            parcel_id: info.parcel_id,
+            parent_estate: info.parent_estate as u32,
+            snapshot_id: info.snapshot_id,
+            sim_name: profile_text(&info.sim_name),
+            pos_global: glam::DVec3::from(info.global_pos),
+            parcel_name: profile_text(&info.parcel_name),
+            classified_flags: flags,
+            price_for_listing: info.price,
+        };
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): the alert the profile
     /// writes raise, on the service's `false` return and on two guards that are
     /// not on one — the note write's root-NPC test at `UserProfileModule.cs`
@@ -605,6 +787,10 @@ impl State {
 /// `[UserProfiles] ProfileServiceURL`, an unparseable argument and a pick whose
 /// position does not parse all send nothing at all.
 ///
+/// Q921 reads two answers this table did not carry before: the (174)'s refreshed
+/// page and the (43)'s one classified record, both of which the region reaches
+/// through [`State::request_profile_write`] and therefore land here.
+///
 /// [`super::spawn_async_engine`] calls it, since the one worker now carries Q862's
 /// presence jobs beside these eight and the mapping is this row's half of that
 /// worker's two arms.
@@ -620,7 +806,24 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
         Ok(SceneReply::Notes { target, notes }) => Some(ProfileRequest::Notes { target, notes }),
         Ok(SceneReply::Picks { target, picks }) => Some(ProfileRequest::Picks { target, picks }),
         Ok(SceneReply::PickInfo(info)) => Some(ProfileRequest::PickInfo(info)),
+        Ok(SceneReply::ClassifiedInfo(info)) => Some(ProfileRequest::ClassifiedInfo(info)),
         Ok(SceneReply::Alert { message, modal }) => Some(ProfileRequest::Alert { message, modal }),
+        Ok(SceneReply::UserInfo {
+            im_via_email,
+            visible,
+            email,
+        }) => Some(ProfileRequest::UserInfo {
+            im_via_email,
+            visible,
+            email,
+        }),
+        // Q921: the (174) `AvatarPropertiesUpdate`'s job ends with the (169) the
+        // pin re-enters at 1785, so its answer is the refreshed page and not one of
+        // the four reads' replies. Nothing else on this route produces an
+        // `AvatarProfile`: the (169) itself is posted by
+        // [`super::State::request_avatar_properties`], which reads its own answer
+        // through `npc_avatar_answer` and never reaches this table.
+        Ok(SceneReply::AvatarProfile(profile)) => Some(ProfileRequest::AvatarProfile(profile)),
         _ => None,
     }
 }
@@ -638,7 +841,11 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
 // [`super::AsyncJob::Profile`]; what stays here is this row's own half — the
 // table lookup, [`State::request_profile`]'s and [`State::request_profile_write`]'s
 // shared admission in `enqueue_profile_job`, and [`answer_profile`], which since
-// Q861 maps the eight methods' replies and not the four reads' alone.
+// Q861 maps the eight methods' replies and not the four reads' alone, and which
+// Q921 added two more to: the (174) `AvatarPropertiesUpdate`'s job ends with the
+// (169) the pin re-enters at 1785, so its answer is a page and not one of the
+// four replies, and the (43) `ClassifiedInfoRequest` answers one classified's
+// record, which is neither a list nor a page.
 
 #[cfg(test)]
 mod tests {
@@ -651,7 +858,8 @@ mod tests {
     use crate::circuit::CircuitServer;
     use ferroan_protocol::msgs::{
         AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, LogoutRequest,
-        PickInfoReply, RegionHandshake, UseCircuitCode, generic_message,
+        PickInfoReply, RegionHandshake, UseCircuitCode, UserInfoReply, UserInfoRequest,
+        generic_message,
     };
     use ferroan_protocol::{MsgId, build_packet, parse_packet};
     use tokio::net::UdpSocket;
@@ -1305,6 +1513,231 @@ mod tests {
         );
     }
 
+    /// [`ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES`] is the one bound this item
+    /// adds with no recording behind it — the (44) has no oracle command of its
+    /// own at this pin and the byte-level `SendClassifiedInfoReply` row is
+    /// pending — so the cut, the fill and the readout are witnessed here and
+    /// nowhere else, and without this probe the row would be a claim.
+    ///
+    /// The two U+0000 rows below are the ones the rule turned on. The (44)'s
+    /// `Desc` and the (400)'s `EMail` go through the same
+    /// [`ferroan_protocol::string_to_bytes_utils_within`], and
+    /// `circuit_user_info.rs`'s fifteen recorded rows bind that function for the
+    /// `EMail`; these two shapes are what binds it for the `Desc`, where no
+    /// recording reaches.
+    #[test]
+    fn the_classified_description_is_cut_at_the_width_and_reported() {
+        let _serial = lock_bounds();
+        let id = ferroan_diag::CLIENT_CLASSIFIED_DESC_BYTES;
+
+        // Nothing below the width is a cut, and the pin's own bytes come back:
+        // an empty description and one of a single U+0000 both allocate nothing
+        // (1982-1983), and `"short"` is the text with the terminator 1986 puts at
+        // `[count]`.
+        let before = limit_hits(id, "truncate");
+        assert_eq!(classified_desc(""), Vec::<u8>::new(), "an empty text");
+        assert_eq!(
+            classified_desc("\0"),
+            Vec::<u8>::new(),
+            "one NUL counts zero"
+        );
+        assert_eq!(classified_desc("short"), b"short\0", "the text and its NUL");
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before,
+            "a description the pin writes whole reports nothing"
+        );
+
+        // The two shapes the two rules part on. `"\0after"` counts six and
+        // allocates seven — all of them zeros, since the copy 2050-2052 stops at
+        // the text's first NUL and 1986's terminator is the seventh byte — where
+        // the earlier reading answered the empty array. `"abc\0"` counts three
+        // and allocates four, where the earlier reading sized from the whole
+        // length and put down a fifth zero.
+        assert_eq!(
+            classified_desc("\0after"),
+            vec![0u8; 7],
+            "a leading U+0000 allocates the array and fills it with zeros"
+        );
+        assert_eq!(
+            classified_desc("abc\0"),
+            b"abc\0",
+            "a trailing U+0000 is counted one less than the text's length"
+        );
+        assert_eq!(
+            classified_desc("ab\0cd"),
+            b"ab\0\0\0\0",
+            "an embedded U+0000 ends the copy and the rest is the array's zeros"
+        );
+
+        // Above the width: the array is cut to the width the declaration gives,
+        // the cut is the fill and not a garbled tail, and the readout carries the
+        // text's whole length and not the array's. The ring is read here and not
+        // at the end of the test because `ferroan-diag` logs one line per id per
+        // minute and counts the rest, so this first hit is the one whose line is
+        // guaranteed to be there.
+        let long = "d".repeat(CLASSIFIED_DESC_MAX + 1);
+        let before = limit_hits(id, "truncate");
+        let cut = classified_desc(&long);
+        assert_eq!(
+            cut.len(),
+            CLASSIFIED_DESC_MAX,
+            "cut at the width the field's declaration gives it"
+        );
+        assert!(
+            cut.iter().all(|&byte| byte == b'd'),
+            "and the cut is the fill and not a garbled tail"
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "the cut reports once"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(&format!(
+                "limit {id} hard truncate configured={CLASSIFIED_DESC_MAX} \
+                 observed={} route=profiles",
+                long.len()
+            )),
+            "the readout did not carry the text's whole length against the \
+             bound: {report}"
+        );
+
+        // The boundary, which is where the trailing U+0000 earns its place: 65535
+        // bytes carrying none allocate 65536 and are reported, the same length
+        // whose last byte is a U+0000 counts 65534, allocates exactly the width
+        // and reports nothing, and 65536 bytes ending in one are reported.
+        let before = limit_hits(id, "truncate");
+        assert_eq!(
+            classified_desc(&"x".repeat(CLASSIFIED_DESC_MAX)).len(),
+            CLASSIFIED_DESC_MAX
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "a text of the width and no U+0000 allocates one byte more"
+        );
+        let before = limit_hits(id, "truncate");
+        let whole = classified_desc(&format!("{}\0", "e".repeat(CLASSIFIED_DESC_MAX - 1)));
+        assert_eq!(whole.len(), CLASSIFIED_DESC_MAX, "count + 1 is the width");
+        assert_eq!(
+            whole[CLASSIFIED_DESC_MAX - 1],
+            0,
+            "and the terminator is the array's last byte"
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before,
+            "the trailing U+0000 is what keeps it under the bound"
+        );
+        let before = limit_hits(id, "truncate");
+        classified_desc(&format!("{}\0", "e".repeat(CLASSIFIED_DESC_MAX)));
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "one byte more, ending in a U+0000, is over it"
+        );
+    }
+
+    /// [`profile_bytes`]'s three shapes, over arrays the pinned assembly itself
+    /// allocated.
+    ///
+    /// Every array this door is handed comes out of `Utils.StringToBytes(str)`, the
+    /// uncapped one-argument overload, and `fixtures/region-write/cases/
+    /// stringtobytes.txt` records that function's own output at Pin10 — so the
+    /// arrays below are rows read out of the recording and not bytes written to
+    /// suit the cut. `CharterMember` (3389) is the field they stand for:
+    /// `UserProfileModule.cs` 130 turns the account service's `UserTitle` through
+    /// that overload, which `crates/ferroan-region/src/avatar_properties.rs` 680
+    /// ports as `string_to_bytes_uncapped`, and 668 and 868 turn the two literals
+    /// through it too.
+    ///
+    /// What decides is the byte read off the end and not the array's length:
+    /// `two-fifty-four` is 255 bytes — 254 letters and the terminator — and goes
+    /// through byte for byte, where `two-fifty-five` is 256 and is cut to 255.
+    /// Both are recorded rows and the one byte between them is the whole of the
+    /// boundary, which is why this door needs a probe of its own and
+    /// [`profile_text`]'s does not answer for it: a `&str` has no terminator to
+    /// read off the end, so the two doors part on the one shape.
+    ///
+    /// The readout's `observed` number is not witnessed here, and the reason is the
+    /// id's sharing rather than the shape. `ferroan-diag` logs one line per id per
+    /// minute — `take_log`'s slot — and two sibling probes on
+    /// `client.profile-text-bytes`, `a_one_argument_field_is_cut_to_the_template_and_reported`
+    /// and `the_one_argument_cut_matches_the_recorded_overload_row_by_row`, run in
+    /// this same binary inside the same minute, so whichever of the three wins the
+    /// slot is the only one whose line reaches the ring. The counters are not
+    /// throttled and are what this file can witness; that the number is the array's
+    /// whole length and not the content's is the claim
+    /// `docs/limits/client.profile-text-bytes.md` carries, and it is stated there.
+    #[test]
+    fn the_charter_member_array_is_cut_at_the_width_and_reported() {
+        let _serial = lock_bounds();
+        let id = ferroan_diag::CLIENT_PROFILE_TEXT_BYTES;
+
+        // At or under the width: the array the pin allocated is the array that goes
+        // out, and nothing reports. The last of the five is the width itself, which
+        // is the shape every real `UserTitle` has and the one Q885's 26-byte NPC
+        // literal is a smaller case of.
+        let before = limit_hits(id, "truncate");
+        for (row, input) in [
+            ("empty", ""),
+            ("ascii", "Estate Name"),
+            ("trailing-nul", "ab\0"),
+            ("utf8", "éü"),
+            ("two-fifty-four", &"x".repeat(PROFILE_TEXT_MAX - 1)),
+        ] {
+            let recorded = stringtobytes_case(row, input);
+            assert_eq!(
+                profile_bytes(&recorded),
+                recorded,
+                "{row}: the array the pin allocated goes through unchanged"
+            );
+        }
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before,
+            "an array the overload already terminated reports nothing"
+        );
+
+        // One past it. The content read off the end is the whole 255, so the cut
+        // runs, the array comes back as 254 letters under the terminator the
+        // template gives, and the report fires once.
+        let at_width = stringtobytes_case("two-fifty-four", &"x".repeat(PROFILE_TEXT_MAX - 1));
+        let over = stringtobytes_case("two-fifty-five", &"x".repeat(PROFILE_TEXT_MAX));
+        let before = limit_hits(id, "truncate");
+        let cut = profile_bytes(&over);
+        assert_eq!(cut, at_width, "cut to the width the declaration gives");
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "the cut reports once"
+        );
+
+        // The same 255 bytes with the terminator taken off the end: the content
+        // read off the end is now the whole array, so this one is cut where the row
+        // above went through, and the two together are the witness that the end and
+        // not the length decides. No producer at the pin hands this door such an
+        // array — the overload always appends the terminator, and the one Ferroan
+        // producer that can leave it off is `avatar_properties.rs` 682's
+        // middle-nibble byte, which is one byte and never reaches the cut — so the
+        // arm is defensive, and a defensive arm is worth more witnessed than left to
+        // be found by whoever first hands it something.
+        let bare = b"x".repeat(PROFILE_TEXT_MAX);
+        let before = limit_hits(id, "truncate");
+        assert_eq!(
+            profile_bytes(&bare),
+            at_width,
+            "the byte read off the end decides, not the array's length"
+        );
+        assert_eq!(
+            limit_hits(id, "truncate"),
+            before + 1,
+            "and it reports the same way"
+        );
+    }
+
     /// Yields until `condition` holds or `budget` has gone by, and says which. The
     /// crate's bound probes wait the same way, and the second form — waiting for
     /// something *not* to happen — is the one a per-request spawn would fail.
@@ -1321,8 +1754,9 @@ mod tests {
 
     /// A ninth request past the depth is refused and reported, and the eight the
     /// circuit already has out keep their places. The worker's scene answer never
-    /// resolves, so the place it holds is held for the whole probe and the queue
-    /// behind it fills to its own bound.
+    /// resolves, so the place it holds is held for the whole probe and the eight
+    /// behind it fill **this row's** bound and not the queue's, which Q920 widened
+    /// to the three rows' caps added and which the eight here never fill.
     #[tokio::test]
     // The ninth request's refusal moves the process-global
     // `client.profile-requests` counter that every bound test in the crate reads,
@@ -1354,17 +1788,18 @@ mod tests {
         // the queue and would follow it anywhere.
         assert_eq!(MAX_PROFILE_REQUESTS, 8, "the limits row's bound");
         assert_eq!(MAX_GENERIC_REQUESTS, 8, "the sibling row's bound");
+        assert_eq!(MAX_AVATAR_PICKERS, 4, "Q920's row on the same queue");
         assert_eq!(
-            ASYNC_QUEUE, 16,
-            "the one queue holds both rows' caps, and this row's eight of them"
+            ASYNC_QUEUE, 20,
+            "the one queue holds all three rows' caps, and this row's eight of them"
         );
 
         let before = limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop");
         state
             .request_profile("avatarpicksrequest".to_owned(), Vec::new())
             .unwrap();
-        // The worker takes the first and holds it, so the seven behind it fill the
-        // queue's own bound and the ninth meets it.
+        // The worker takes the first and holds it, so the seven behind it fill
+        // this row's own bound and the ninth meets it.
         let took_one = || started.load(Ordering::Acquire) > 0;
         assert!(
             within(Duration::from_secs(5), took_one).await,
@@ -2010,6 +2445,165 @@ mod tests {
         logout.agent_data.agent_id = agent;
         logout.agent_data.session_id = expect.session_id;
         send(&sock, addr, 8, &logout, true).await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// The whole door for Q921's (399), from the packet to what leaves: a
+    /// `UserInfoRequest` on a live circuit comes back as the (400) the region's
+    /// answer names, and the scene is handed `SceneCall::UserInfoRequest` twice
+    /// and nothing else.
+    ///
+    /// This is the leg `four_profile_writes_leave_what_the_module_leaves` runs
+    /// for Q861's four, over the one profile id whose handler reads neither of
+    /// the packet's two fields — `HandleUserInfoRequest` (`LLClientView.cs`
+    /// 9544-9554) takes `Packet _` and passes the client alone — so the packet's
+    /// bytes witness nothing and only the door's own routing can. It is the
+    /// crate's one test that reaches the decode arm in `circuit.rs` and
+    /// `State::request_user_info` together: the four writes above post through
+    /// `request_profile_write` and this posts through the other, so deleting
+    /// either arm leaves the rest of the crate's suite green.
+    ///
+    /// Sent **twice**, for two reasons. The pin raises `OnUserInfoRequest` on
+    /// every one and the module answers every one (1515-1533), so a circuit that
+    /// answered the first and dropped the second would pass a test that sent one;
+    /// and the second leg is what witnesses the profile count is given back, since
+    /// a job that never settled would still hold a slot of
+    /// `MAX_PROFILE_REQUESTS` and the count is what
+    /// `State::enqueue_profile_job` refuses on. The two answers differ in **both**
+    /// of the booleans and not in one, so a reply that swapped `IMViaEMail` with
+    /// `visible` reddens here; and the (400) then carries both literals 4461
+    /// derives — `Utils.StringToBytes` appends its terminator, so `"hidden\0"` at
+    /// seven bytes and `"default\0"` at eight — and the email 1532's third field
+    /// put through 4463's overload.
+    #[tokio::test]
+    async fn a_user_info_request_leaves_as_the_user_info_reply_the_region_answers() {
+        let server = CircuitServer::bind().await.unwrap();
+        let agent = Uuid::from_u128(0x06);
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorded = Arc::clone(&calls);
+        // Which request this is, so the two (400)s differ and the order they
+        // leave in is the order the two packets arrived in.
+        let turn = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&turn);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            recorded
+                .lock()
+                .expect("the calls")
+                .push(render_profile_call(&call));
+            let nth = counted.fetch_add(1, Ordering::AcqRel);
+            let result: crate::circuit::SceneResult = match &call {
+                // The profile service's answer, which a test scene stands in for:
+                // 1530-1532 hands `SendUserInfoReply` the deserialized model's
+                // three fields and no id, so the (400)'s `AgentID` is 4457's
+                // `m_agentId` and not anything this sent.
+                SceneCall::UserInfoRequest => Ok(SceneReply::UserInfo {
+                    im_via_email: nth == 0,
+                    visible: nth == 1,
+                    email: format!("profile{nth}@example.test"),
+                }),
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let expect = expect(agent);
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(expect, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(
+            &sock,
+            addr,
+            1,
+            &use_circuit(agent, expect.session_id, expect.circuit_code),
+            true,
+        )
+        .await;
+        let mut buf = [0u8; 4096];
+        let mut seen = false;
+        let mut sequences: Vec<u32> = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) && !seen {
+            seen = recv(&sock, &mut buf, Duration::from_millis(100))
+                .await
+                .is_some_and(|packet| packet.id == RegionHandshake::ID);
+        }
+        assert!(seen, "the handshake never arrived");
+
+        let mut request = UserInfoRequest::default();
+        request.agent_data.agent_id = agent;
+        request.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 2, &request, true).await;
+        let first =
+            collect::<UserInfoReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences).await;
+        assert_eq!(
+            first.len(),
+            1,
+            "the first (399) earned one (400): {first:?}"
+        );
+        assert_eq!(
+            first[0].agent_data.agent_id, agent,
+            "4457 writes `m_agentId`, the circuit's own agent and not a field of \
+             the packet: the (399) carries no target to answer about"
+        );
+        assert!(
+            first[0].user_data.im_via_e_mail,
+            "the first answer's `IMViaEMail`, off 1530's model"
+        );
+        assert_eq!(
+            first[0].user_data.directory_visibility,
+            b"hidden\0".to_vec(),
+            "4461's `visible ? \"default\" : \"hidden\"` put through the \
+             one-argument `Utils.StringToBytes`, which appends the terminator: the \
+             six-byte text and a seventh byte, under a `Variable 1` count of seven"
+        );
+
+        send(&sock, addr, 3, &request, true).await;
+        let second =
+            collect::<UserInfoReply>(&sock, &mut buf, Duration::from_secs(1), &mut sequences).await;
+        assert_eq!(
+            second.len(),
+            1,
+            "the second (399) earned one (400) of its own, so no job held a slot \
+             the first left: {second:?}"
+        );
+        assert!(
+            !second[0].user_data.im_via_e_mail,
+            "the second answer's `IMViaEMail` differs, so the two replies are the \
+             two requests' and not one packet twice"
+        );
+        assert_eq!(
+            second[0].user_data.directory_visibility,
+            b"default\0".to_vec(),
+            "4461's other literal, eight bytes under the same `Variable 1` count \
+             field, so the two legs differ in `visible` and not only in the bool"
+        );
+        assert_eq!(
+            (
+                &first[0].user_data.e_mail[..],
+                &second[0].user_data.e_mail[..]
+            ),
+            (
+                &b"profile0@example.test\0"[..],
+                &b"profile1@example.test\0"[..]
+            ),
+            "1532's third field, through 4463's `Utils.StringToBytes(email)`, whose \
+             array is the text and its terminator: the answer each request was \
+             handed and not one request's twice"
+        );
+
+        let logged = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            logged,
+            vec!["UserInfoRequest".to_owned(), "UserInfoRequest".to_owned()],
+            "the two packets reached the scene as the one call each decodes to, \
+             in order, and no other call between them"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent;
+        logout.agent_data.session_id = expect.session_id;
+        send(&sock, addr, 4, &logout, true).await;
         task.await.unwrap().unwrap();
     }
 

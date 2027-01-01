@@ -81,7 +81,7 @@ use tokio::sync::Notify;
 use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
-use crate::avatars::{AvatarPacket, AvatarPackets};
+use crate::avatars::{AvatarPacket, AvatarPackets, PacketCategory};
 use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
@@ -574,6 +574,20 @@ pub struct ViewerFeed {
     /// [`MAX_TERRAIN_PATCHES`] the newest is refused and reported
     /// (`region.terrain-patches`), as `AvatarPackets::push` does.
     terrain_patches: Mutex<VecDeque<TerrainLayer>>,
+}
+
+/// Names the feed and nothing behind it (Q912).
+///
+/// Every field is a mutex or an `Arc` another thread is draining, so a derived
+/// impl would have to lock a queue this feed's own circuit may be holding to
+/// print it. The value of a `Debug` here is that a job carrying a circuit can be
+/// printed at all — an admitted edit's job names the viewer its answer rides
+/// (`crate::inventory_ops::UpdateJob::circuit` and its two siblings) — and the
+/// queues are not what such a line is for.
+impl std::fmt::Debug for ViewerFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ViewerFeed")
+    }
 }
 
 /// The bound on one viewer's waiting terrain patches: a 256 m region holds
@@ -1085,6 +1099,33 @@ impl ViewerFeed {
         }
     }
 
+    /// Queue a whole reply under one hold of the feed, or none of it, and answer
+    /// with whether it was queued.
+    ///
+    /// [`Self::send_avatar_packet`] is the one-packet door: it refuses one packet
+    /// past [`crate::MAX_AVATAR_PACKETS`] and tells nobody, because a caller
+    /// sending one packet has nothing to lose but that packet. A reply whose
+    /// header and chunks go through it one at a time can land its header and lose
+    /// its chunks, which is a viewer told an asset is 601 bytes and handed nothing
+    /// — and for a transfer answer nothing ever comes to take the loss back, the
+    /// pin's family having no resend. This is the door for a reply that is one
+    /// message: the room is measured for the whole of it
+    /// ([`AvatarPackets::push_all`]) and the wake is given once.
+    ///
+    /// The kill side-effect of [`Self::send_avatar_packet`] is not here. A reply
+    /// carries no kill, and a caller that needs one sends it through the
+    /// one-packet door first.
+    ///
+    /// It answers nothing, as [`Self::send_avatar_packet`] does: a refusal is
+    /// reported by `region.avatar-packets` with the observed figure, and every
+    /// other refusal in the transfer family is the pin's own bare `return`, so
+    /// there is nothing left for the caller to do with the answer.
+    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) {
+        if self.packets().push_all(packets) {
+            self.wake.notify_one();
+        }
+    }
+
     /// `SendObjectPropertiesFamilyData` for the root local id.
     pub(crate) fn enqueue_family(&self, local_id: u32, request_flags: u32) {
         self.properties().enqueue_family(local_id, request_flags);
@@ -1152,10 +1193,53 @@ impl ViewerFeed {
         }
     }
 
-    /// The oldest `max` waiting avatar packets, in the order the frame sent
-    /// them. The rest stay for the next pass.
+    /// The oldest `max` waiting avatar packets, the task category's first, then
+    /// the land category's, then the asset's. The rest stay for the next pass.
+    ///
+    /// Three categories were never one order — the pin writes each packet
+    /// straight onto the outbox of its own category — so this hands over the
+    /// feed in [`PacketCategory::ALL`]'s order and not in the order the frame
+    /// sent them. A caller that wants one category and the others left where
+    /// they are wants [`Self::take_avatar_packets_on`].
     pub fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket> {
         self.packets().take(max)
+    }
+
+    /// The oldest `max` waiting avatar packets of one category, in the order the
+    /// frame sent them. The other two categories stay in their own queues.
+    ///
+    /// This is the door a circuit serves a category from: it asks one at a time
+    /// and in [`PacketCategory::ALL`]'s order, so a transfer answer's chunks
+    /// filling the asset queue cannot reach past a health update waiting behind
+    /// them (`docs/found/Q939.md`).
+    pub fn take_avatar_packets_on(
+        &self,
+        category: PacketCategory,
+        max: usize,
+    ) -> Vec<AvatarPacket> {
+        self.packets().take_on(category, max)
+    }
+
+    /// Bytes of transfer answer this viewer's feed still carries, the figure
+    /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) bounds
+    /// (Q939). It comes down as [`Self::take_avatar_packets`] gives the chunks
+    /// back, so what it measures is what is **outstanding** on this circuit and
+    /// not what the session has spent: a viewer who opens a notecard, has it
+    /// taken and opens another is charged only for the run still waiting.
+    pub fn transfer_outstanding(&self) -> usize {
+        self.packets().transfer_outstanding()
+    }
+
+    /// Slots this viewer's feed holds, which `region.avatar-packets` counts.
+    ///
+    /// Test-only, for the same reason [`AvatarPackets::queued`] is: a test that
+    /// **stages** a queue to one slot below the bound has to know the staging
+    /// took every slot it claimed. Nothing in the feed's own path reads the
+    /// figure — [`Self::send_avatar_packet`] asks the queue, and the queue
+    /// refuses.
+    #[cfg(test)]
+    pub fn packet_count(&self) -> usize {
+        self.packets().queued()
     }
 
     /// `SendEntityUpdate` for an avatar's terse flags. A full queue refuses
@@ -2433,6 +2517,11 @@ mod tests {
     /// waiting terse update.
     #[test]
     fn an_undrained_feed_refuses_past_its_bound_and_reports_it() {
+        // The lock is here because this test fires `region.avatar-packets` and
+        // `frame/tests/asset_transfer_replay.rs` measures that id's counter as a
+        // delta around one of its own answers: without it the two race and the
+        // delta is wrong.
+        let _lock = crate::parcels::limits_lock();
         let feed = ViewerFeed::new(AvatarBoard::default());
         feed.offer_terse(1, 7);
         for id in 0..crate::avatars::MAX_AVATAR_PACKETS as u32 {

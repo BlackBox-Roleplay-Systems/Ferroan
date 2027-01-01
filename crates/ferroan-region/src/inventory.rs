@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use ferroan_diag::{self, INVENTORY_CONTENT_ROWS, INVENTORY_REPLY, Kind};
 use ferroan_http::{
-    Field, FieldMap, build_query_string, parse_xml_response, parse_xml_response_stream,
+    Field, FieldMap, build_query_string, parse_xml_response, parse_xml_response_stream, url_encode,
 };
 use uuid::Uuid;
 
@@ -244,33 +244,60 @@ impl InventoryClient {
 
     /// `GetFolderForType` (`XInventoryServicesConnector.cs` 190–199): the
     /// principal's folder of a type, or `Ok(None)` when the service has none.
+    /// The connector catches nothing in 190–199, so a body the reader cannot
+    /// parse is [`Decode::Throwing`] here and answers `Err` rather than the
+    /// empty map a refusal reads: `Scene.AddInventoryItem` (614–672) has no
+    /// `try` either, and 628–629's lookup therefore ends that method and the
+    /// packet behind it (Q912 FIX 2).
+    ///
+    /// `Ok(None)` is the *empty document* and one thing only. The service builds
+    /// its reply from a dictionary it fills only when the service answered a
+    /// folder (`XInventoryInConnector.cs` 296–310), so a principal with no folder
+    /// of that type is answered `<ServerResponse />` with no `RESULT`, [`check_return`]
+    /// reads that as false at 134 and the connector returns null. A reply that
+    /// passes `CheckReturn` and names no folder is a different state and not this
+    /// one: 198 indexes `ret["folder"]` rather than looking it up, so it throws
+    /// `KeyNotFoundException`, and a value that is not a dictionary throws
+    /// `InvalidCastException` on the same line. Neither is caught between there
+    /// and the caller, so both are the [`InventoryError::Reply`] below and not a
+    /// folder to fall through to (Q912 FIX 2).
     pub async fn folder_for_type(
         &self,
         principal: Uuid,
         type_code: i32,
     ) -> Result<Option<InvFolder>, InventoryError> {
         let body = format!("METHOD=GETFOLDERFORTYPE&PRINCIPAL={principal}&TYPE={type_code}");
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
-        Ok(match reply.get("folder") {
-            Some(Field::Map(map)) => Some(build_folder(map)),
-            _ => None,
-        })
+        match reply.get("folder") {
+            Some(Field::Map(map)) => Ok(Some(build_folder(map))),
+            _ => Err(InventoryError::Reply),
+        }
     }
 
-    /// `GetRootFolder` (180–188): the principal's root folder.
+    /// `GetRootFolder` (180–188): the principal's root folder. The connector
+    /// catches nothing in 180–188, so this is [`Decode::Throwing`] for the same
+    /// reason [`Self::folder_for_type`] is, and 639's root lookup lets the throw
+    /// end the add as the type lookup at 628–629 ends it.
+    ///
+    /// The same two answers as [`Self::folder_for_type`] and for the same reason:
+    /// the empty document is `Ok(None)`, and a success whose `folder` 187 indexes
+    /// is missing or is not a dictionary the [`InventoryError::Reply`] the pin's
+    /// `KeyNotFoundException` and `InvalidCastException` raise there (Q912
+    /// FIX 2). `HandleGetRootFolder` (`XInventoryInConnector.cs` 280–294) fills
+    /// its dictionary the same way 296–310 does.
     pub async fn root_folder(&self, principal: Uuid) -> Result<Option<InvFolder>, InventoryError> {
         let body = format!("METHOD=GETROOTFOLDER&PRINCIPAL={principal}");
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
         }
-        Ok(match reply.get("folder") {
-            Some(Field::Map(map)) => Some(build_folder(map)),
-            _ => None,
-        })
+        match reply.get("folder") {
+            Some(Field::Map(map)) => Ok(Some(build_folder(map))),
+            _ => Err(InventoryError::Reply),
+        }
     }
 
     /// `GetFolderContent` (`XInventoryServicesConnector.cs` 201–236): the
@@ -333,6 +360,17 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// `AddItem` (`XInventoryServicesConnector.cs` 413–445): the twenty-two
+    /// fields the pin builds, and `CheckReturn` of the service's `RESULT`. The
+    /// connector catches nothing in 413–445 — `MakePostDicRequest`'s `catch` at
+    /// 844–848 logs and rethrows at 847 — so a body the reader cannot parse
+    /// is [`Decode::Throwing`] here and answers `Err` and not the empty map a
+    /// refusal reads as (Q912 FIX 2). The distinction is the whole of it: the
+    /// pin's `Scene.AddInventoryItem` (614–672) has no `try` either, so a throw
+    /// from 616's add ends the method and the packet behind it, while a `false`
+    /// from the same add falls through to the 625–650 fallback folder and a
+    /// **second** add at 652. Folding the two is what let a malformed reply
+    /// write an item twice where the pin wrote it never.
     pub async fn add_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -365,7 +403,7 @@ impl InventoryClient {
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", item.experience_id.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -385,6 +423,26 @@ impl InventoryClient {
     /// (`Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs`
     /// 422–440), whose two service calls the pin discards. The service side of
     /// the verb has been served since Q73; this is the client half.
+    ///
+    /// A third difference is Q912 FIX 2 and not the pin's: the connector's
+    /// `UpdateItem` (448–485) catches nothing, so a body the reader cannot parse
+    /// is [`Decode::Throwing`] here and answers `Err`. `Scene.UpdateInventoryItem`
+    /// (1016–1166) has no `try` either, so 1141's throw ends the method and the
+    /// blocks behind it in the packet are not written, where the empty map read
+    /// as `CheckReturn`'s `false` only logged and let the next block run.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' and
+    /// [`delete_folders`]' do, because the pin's `UpdateItem` (448–485) catches
+    /// nothing and what it reaches rethrows at 847: a body the reader cannot
+    /// parse **under a declared length** escapes as an exception. What the escape
+    /// costs differs by caller, and each caller knows it. `GesturesModule`'s two
+    /// arms (82–110) catch nothing either, and neither does the handler loop that
+    /// raises them (`LLClientView.cs` 11514, 11530), so at the pin a thrown
+    /// update ends the packet and the blocks behind it go unwalked —
+    /// [`crate::gesture_save::perform_gesture`]'s `Err` arm ends the walk the
+    /// same way (Q929). A reply that names no length never reaches the reader:
+    /// the gate at 838 answers the empty dictionary at 862, [`check_return`] reads
+    /// it as the refusal the module discards at 90 and 105, and the walk goes on.
     pub async fn update_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -417,7 +475,7 @@ impl InventoryClient {
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", item.experience_id.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -497,13 +555,13 @@ impl InventoryClient {
     /// count, so at most 255. The answer is the service's `RESULT`, which the
     /// pin discards except for the warning at 1692.
     ///
-    /// The reply goes through [`Decode::Throwing`], because this is the one
-    /// call whose pin site catches nothing: a body the reader cannot parse
-    /// throws inside the connector and reaches `Scene.MoveInventoryItem`, so
-    /// 1691 exits and the read-backs at 1694 never run. An empty map would
-    /// read as `RESULT False` through [`check_return`] and take the refusal
-    /// road instead, sending both rows for a move that never landed (Q854's
-    /// independent review).
+    /// The reply goes through [`Decode::Throwing`], because this is the first
+    /// call whose pin site catches nothing ([`Decode`] lists the nine): a body
+    /// the reader cannot parse throws inside the connector and reaches
+    /// `Scene.MoveInventoryItem`, so 1691 exits and the read-backs at 1694
+    /// never run. An empty map would read as `RESULT False` through
+    /// [`check_return`] and take the refusal road instead, sending both rows
+    /// for a move that never landed (Q854's independent review).
     pub async fn move_items(
         &self,
         principal: Uuid,
@@ -525,11 +583,26 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// `MoveFolder` (`XInventoryServicesConnector.cs` 368–375): the parent the
+    /// `MoveFolder` (`XInventoryServicesConnector.cs` 368–373): the parent the
     /// folder moves under, the folder's id, and the principal as its owner.
     /// The pin writes this one by string interpolation rather than the
     /// dictionary form, which for a uuid's hex and hyphens encodes to the same
-    /// bytes; the answer is the service's `RESULT`, which the pin discards.
+    /// bytes; the answer is the service's `RESULT`, which the pin discards
+    /// apart from the two log lines its caller spends it on.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`update_folder`]'s and
+    /// [`move_items`]' do: the pin's site (370–371) catches nothing,
+    /// `MakePostDicRequest` tests the length at 838, hands the stream to the
+    /// throwing overload at 841, catches at 844, logs at 846 and rethrows at
+    /// 847 — and `Scene.PacketHandlers.HandleMoveInventoryFolder`
+    /// (`Scene.PacketHandlers.cs` 681–696) has no `try` of its own, so a body
+    /// the reader cannot parse escapes the per-block raise loop
+    /// (`LLClientView.cs` 10404–10408) and the blocks behind it are neither read
+    /// nor moved (Q911 finding 4). An `Ok(false)` is the other answer and the
+    /// walk carries on past it: 687's `if` spends a false on 688's `LogWarning`
+    /// and a true on 690's debug, and neither stops the loop — which is the
+    /// pin's behaviour this keeps, and the reason the two answers have to stay
+    /// two.
     pub async fn move_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -540,21 +613,88 @@ impl InventoryClient {
         put("ID", folder.id.to_string());
         put("PRINCIPAL", folder.owner.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
-    /// Every call but the move and the folder delete: the reply is decoded as
-    /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
+    /// `UpdateFolder` (`XInventoryServicesConnector.cs` 360–366): the query
+    /// the connector writes by string interpolation, in the pin's own order
+    /// and encoding — `METHOD`, `ParentID`, `Type`, `Version`, `Name`,
+    /// `Owner`, `ID`, with `Name` alone through [`url_encode`], which is
+    /// `HttpUtility.UrlEncode` byte for byte. A uuid's hex and hyphens and an
+    /// integer's digits are all url-safe, so the six terms that are not
+    /// `Name` build to the same bytes the dictionary form would, and this
+    /// body is built by interpolation anyway because one term differs: an
+    /// empty `Name` still writes `Name=` at the pin, while
+    /// [`build_query_string`] writes a bare key with no `=` and no value for
+    /// an empty term (Q911).
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' and
+    /// [`delete_folders`]' do: the pin's site (362) catches nothing,
+    /// `MakePostDicRequest` rethrows what it catches at 844–848, and
+    /// `Scene.PacketHandlers.HandleUpdateInventoryFolder`
+    /// (`Scene.PacketHandlers.cs` 666–678) has no `try` of its own, so a
+    /// body the reader cannot parse escapes the per-raise walk and the raises
+    /// behind it are never attempted. The caller builds the row this sends —
+    /// `GetFolder` at 666, then `Name`, `Type` and `ParentID` written at
+    /// 669–671 — and spends the answer on the `LogError` at 674–676.
+    pub async fn update_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let body = format!(
+            "METHOD=UPDATEFOLDER&ParentID={}&Type={}&Version={}&Name={}&Owner={}&ID={}",
+            folder.parent_id,
+            folder.type_code,
+            folder.version,
+            url_encode(&folder.name),
+            folder.owner,
+            folder.id
+        );
+        let reply = self.post_raw_stream(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `PurgeFolder` (`XInventoryServicesConnector.cs` 406–411): the query is
+    /// the interpolation `METHOD=PURGEFOLDER&ID=` over the folder's id and
+    /// nothing else — no principal, no owner, no encoding, because a uuid's
+    /// hex and hyphens are url-safe. The pin's caller is
+    /// `PurgeFolderAsync` (`Scene.PacketHandlers.cs` 720–735), which the
+    /// purge handler's `FireAndForget` (709–712) runs on the thread pool
+    /// inside its own `try`: a body the reader cannot parse throws inside
+    /// `MakePostDicRequest`, which rethrows at 844–848, and the `catch` at
+    /// 731–734 logs the exception line — so this decodes strictly
+    /// ([`Decode::Throwing`]) and an `Err` here is that line, while `Ok(false)`
+    /// is the `LogWarning` at 729 and `Ok(true)` the debug at 727.
+    pub async fn purge_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let body = format!("METHOD=PURGEFOLDER&ID={}", folder.id);
+        let reply = self.post_raw_stream(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// Every call but the nine [`post_raw_stream`] names: the reply is decoded
+    /// as the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
     /// cannot parse answers the empty map and [`check_return`] reads it as a
-    /// refusal. See [`Decode`] for which sites that matches.
+    /// refusal. See [`Decode`] for which sites that matches. The nine are named
+    /// there and not re-listed here: this line named five, and the four Q912
+    /// FIX 2 added — [`folder_for_type`], [`root_folder`], [`add_item`] and
+    /// [`update_item`] — left it short.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// The two requests whose pin site catches nothing, [`move_items`] and
-    /// [`delete_folders`], which keep a body the reader cannot parse as a
-    /// failure instead of as a refusal.
+    /// The nine requests whose pin site catches nothing — [`move_items`] and
+    /// [`delete_folders`] (Q854, Q855), [`update_folder`] and [`purge_folder`]
+    /// (Q911), [`move_folder`] (Q911, on the reading finding 4 made: the port
+    /// gave it the decoder beside it, and one malformed reply moved every folder
+    /// in the packet), and [`folder_for_type`], [`root_folder`],
+    /// [`add_item`] and [`update_item`] (Q912 FIX 2) — which keep a body the
+    /// reader cannot parse as a failure instead of as a refusal. Q912 FIX 2
+    /// added its four: each names a connector method with no `try` in it, and
+    /// each is reached from a scene method with no `try` in it either, so the
+    /// throw the pin lets escape ends the packet rather than reading as one
+    /// block's refusal. [`move_folder`] is the same shape and was reached the
+    /// same way: `MoveFolder` (368–373) catches nothing,
+    /// `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs` 681–696) catches
+    /// nothing over it, and the raise loop at `LLClientView.cs` 10404–10408
+    /// carries no `try` either.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -650,13 +790,50 @@ impl InventoryClient {
 /// the same road without a fixture: the connector form reaches `MakeRequest`
 /// (697–703) and so the same `MakePostDicRequest`, and `Scene.RemoveInventoryFolder`
 /// (1871–1875) catches nothing, so the throw escapes as it does for the move.
-/// That one asks for [`Decode::Throwing`] on the reading. `DeleteItems`
+/// That one asks for [`Decode::Throwing`] on the reading, and so does
+/// `UpdateItem` (448–485) as of Q929: the connector form reaches
+/// `MakePostDicRequest`, `UpdateItem` catches nothing, and neither do
+/// `GesturesModule`'s two arms (82–110) or the handler loop that raises them
+/// (`LLClientView.cs` 11512–11517, 11528–11532), so a thrown update ends the
+/// packet and the blocks behind it go unwalked. `DeleteItems`
 /// (516–534) is the same shape and its scene caller (1862) catches nothing
 /// either, but it keeps the empty map: three shipped Ferroan doors reach it and
 /// all three log and carry on for either answer, so what a switch would move is
 /// their log line and nothing else, which belongs with those doors and not with
-/// the removals. The rest keep the string overload's empty map, unchanged, and
-/// whether any of their pin sites lets a throw escape is not answered here.
+/// the removals.
+///
+/// Q912 FIX 2 read the remaining four and all four now ask for
+/// [`Decode::Throwing`], each because the connector method catches nothing and
+/// the scene method that calls it catches nothing either: `GetRootFolder`
+/// (180–188) at `Scene.AddInventoryItem`'s 639, `GetFolderForType` (190–199) at
+/// 628–629, `AddItem` (413–445) at 616 and 652, and `UpdateItem` (448–485) at
+/// `Scene.UpdateInventoryItem`'s (1016–1166) 1141.
+///
+/// Q911 finding 4 read the ninth. `MoveFolder` (368–373) catches nothing at its
+/// own site, `HandleMoveInventoryFolder` (`Scene.PacketHandlers.cs` 681–696)
+/// catches nothing over it, and the raise loop at `LLClientView.cs`
+/// 10404–10408 carries no `try` either, so the throw escapes the walk and the
+/// blocks behind it are neither read nor moved. `move_folder` read its reply
+/// through the swallowing decoder and answered the empty map as 688's refusal —
+/// which the walk carries on past — so one malformed reply moved every folder in
+/// the packet instead of stopping at the one before it. A service that answers
+/// `false` is still 688's warning and the walk still carries on: the two answers
+/// are two because the pin's are, and the fold this removes is the one that made
+/// an undecodable document look like the second.
+///
+/// The distinction those four carry is not a log line. `AddItem` answering
+/// `false` falls through to 625's fallback folder and a **second** add at 652, so
+/// folding a throw into the `false` wrote an item twice where the pin wrote it
+/// never. `UpdateItem` answering `false` only logged at 1141 and let the packet's
+/// next block run, where the pin's throw ended the method there and left the
+/// blocks behind it unwritten.
+///
+/// `GetFolder` (630–648) is the other site these three handlers reach and it
+/// joins `GetItem` on the string overload: it catches at 641–645 and answers
+/// null, the same nothing its caller sends for a folder nobody holds. That is
+/// also why [`Decode::Throwing`]'s four do not make the parent read at 680 throw
+/// — a failing parent read is the pin's `parent is not null` false at 684, and
+/// the alert simply has no " under " clause.
 #[derive(Clone, Copy)]
 enum Decode {
     /// `ParseXmlResponse(string)` (509-526): an undecodable document is an
@@ -1006,5 +1183,376 @@ mod tests {
             "the two lists count together"
         );
         assert_eq!(count(), before + 3, "each refusal reports");
+    }
+
+    /// The recording `query-build-sweep.json` is: one `BuildQueryString` call over
+    /// a value carrying every character U+0000..U+007F, whose `built` is
+    /// `System.Web.HttpUtility.UrlEncode`'s whole answer for that value. The pin
+    /// encodes each term of the query with it (`ServerUtils.cs` 367, 374 and
+    /// 393–395 and the scalar arm below them, at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and `cargo xtask http` wrote
+    /// the row from that C#. `crates/ferroan-http`'s
+    /// `every_http_fixture_matches_serverutils` already re-drives the row through
+    /// the port; what no test re-drives is the one term
+    /// `XInventoryServicesConnector.UpdateFolder` (360–366) encodes at 363 and the
+    /// five it leaves bare, which is what the two tests below do.
+    const ENCODE_SWEEP: &str = include_str!("../../../fixtures/http/query-build-sweep.json");
+
+    /// The non-ASCII character the sweep does not reach, in a row of its own:
+    /// `query-unicode.json` parses `n=%C3%A9` and rebuilds it as `n=%c3%a9`, so
+    /// its value is one character and its answer is the whole term.
+    const UNICODE_ROW: &str = include_str!("../../../fixtures/http/query-unicode.json");
+
+    /// The two-character row that pins the second of the two: `query-bmp-raw.json`
+    /// answers `éü` with `%c3%a9%c3%bc`, which reads as the first row's `é` and
+    /// then `ü` only once the first is known.
+    const BMP_RAW_ROW: &str = include_str!("../../../fixtures/http/query-bmp-raw.json");
+
+    /// The row that says which verb the pin's body is: `BuildQueryString` answers
+    /// an empty term with a bare key, where the pin's interpolation writes `Name=`.
+    const EMPTY_VALUE_ROW: &str =
+        include_str!("../../../fixtures/http/query-build-empty-value.json");
+
+    /// The other .NET encoder, recorded beside this one: `fixtures/webutil-encoding`
+    /// is `System.Net.WebUtility`'s answers on the same runtime, and the two
+    /// differ in the hex case ([docs/found/Q33f.md](../../../../docs/found/Q33f.md)).
+    const WEBCUTIL_ROW: &str = include_str!("../../../fixtures/webutil-encoding/encoding.json");
+
+    /// One answer per character of an ASCII value, read out of one recorded row.
+    ///
+    /// The scan reads the recording's own shape and assumes nothing of the encoder
+    /// beyond it: `%` and two hex digits is one escaped byte, and any other single
+    /// byte is itself. It is checked against the row rather than trusted — every
+    /// character of the value is consumed, every byte of that value's `built` is
+    /// consumed with it, a one-byte answer is either that character or `+` for a
+    /// space, and a three-byte answer starts with `%` and carries two hex digits —
+    /// so a misreading runs out on one side or the other and reddens here instead
+    /// of composing a wrong expectation in the tests below.
+    fn scanned_row(value: &str, built: &str) -> Vec<(char, String)> {
+        let mut answers = Vec::new();
+        let mut rest = built;
+        // A `for` and not `while let Some(..) = source.next()`, which clippy is
+        // right about — and the assertion that shape carried after the loop,
+        // `source.next().is_none()`, is dropped rather than translated, because it
+        // could not fire in either dress: a loop that consumes an iterator to
+        // exhaustion leaves nothing behind to ask, so it read as a check on the
+        // value being fully scanned while witnessing nothing at all. The property
+        // it meant to state has a real witness one caller up, where the answers
+        // land in a `BTreeMap` keyed by the character: there a scan that answered
+        // two characters into one entry collapses them and
+        // `answers.len() == value.chars().count()` reddens, which a `Vec` inside
+        // this function cannot show because one push per character makes the
+        // length structural. What can still move here is the other side, `rest`,
+        // and it is asserted below.
+        for character in value.chars() {
+            let hex = rest.len() >= 3
+                && rest.as_bytes()[1].is_ascii_hexdigit()
+                && rest.as_bytes()[2].is_ascii_hexdigit();
+            let width = if rest.starts_with('%') && hex {
+                3
+            } else {
+                rest.chars()
+                    .next()
+                    .expect("the row's built ran out before its value did")
+                    .len_utf8()
+            };
+            let answer = rest[..width].to_owned();
+            rest = &rest[width..];
+            if answer.chars().count() == 1 {
+                assert!(
+                    answer.starts_with(character) || (character == ' ' && answer == "+"),
+                    "the row answers {character:?} as {answer:?}"
+                );
+            } else {
+                assert!(
+                    answer.starts_with('%') && answer.len() == 3,
+                    "the row answers {character:?} as {answer:?}"
+                );
+            }
+            answers.push((character, answer));
+        }
+        assert!(
+            rest.is_empty(),
+            "the row's built carries {rest:?} past the scan"
+        );
+        answers
+    }
+
+    /// Every character the recording answers, and the two it answers in a row of
+    /// their own.
+    fn recorded_escapes() -> std::collections::BTreeMap<char, String> {
+        let mut answers = std::collections::BTreeMap::new();
+
+        let sweep: serde_json::Value =
+            serde_json::from_str(ENCODE_SWEEP).expect("the sweep parses");
+        assert_eq!(sweep["kind"].as_str(), Some("query-build"));
+        let value = sweep["input"]["s"]["v"]
+            .as_str()
+            .expect("the sweep's value");
+        assert_eq!(
+            value.chars().count(),
+            0x80,
+            "the sweep carries every character below U+0080"
+        );
+        let built = sweep["built"]
+            .as_str()
+            .expect("the sweep's built")
+            .strip_prefix("s=")
+            .expect("the sweep's one term");
+        for (character, answer) in scanned_row(value, built) {
+            assert!(
+                answers.insert(character, answer).is_none(),
+                "the sweep answers {character:?} twice"
+            );
+        }
+        assert_eq!(
+            answers.len(),
+            value.chars().count(),
+            "every character answered"
+        );
+
+        // `é`, alone in its row, so the answer is the whole term and not a scan.
+        let unicode: serde_json::Value =
+            serde_json::from_str(UNICODE_ROW).expect("the unicode row parses");
+        assert_eq!(unicode["kind"].as_str(), Some("query-parse"));
+        let alone = unicode["parsed"]["n"]["v"]
+            .as_str()
+            .expect("the row's value");
+        let mut characters = alone.chars();
+        let accented = characters.next().expect("the row carries a value");
+        assert!(
+            characters.next().is_none(),
+            "the row's value is {alone:?}, which is not one character"
+        );
+        let accented_answer = unicode["built"]
+            .as_str()
+            .expect("the row's built")
+            .strip_prefix("n=")
+            .expect("the row's one term")
+            .to_owned();
+        assert!(
+            answers.insert(accented, accented_answer.clone()).is_none(),
+            "U+{:04X} is answered twice",
+            accented as u32
+        );
+
+        // The other .NET encoder writes the same character in upper-case hex, and
+        // the pin's `UPDATEFOLDER` takes the lower-case one at 363. The two are
+        // told apart by the recordings and not by a note about them, so a port
+        // that reached for `WebUtility`'s spelling — the pair
+        // `crates/ferroan-services/src/groups/change_notice.rs` carries — writes a
+        // body the test below refuses.
+        let web: serde_json::Value =
+            serde_json::from_str(WEBCUTIL_ROW).expect("the webutil recording parses");
+        assert_eq!(web["pin"].as_str(), Some(ferroan_diag::TRANQUILLITY_PIN));
+        let web_answer = web["encode"]
+            .as_array()
+            .expect("the recording's cases")
+            .iter()
+            .find(|case| case["input"].as_str() == Some("é"))
+            .and_then(|case| case["output"].as_str())
+            .expect("the webutil recording answers é")
+            .to_owned();
+        assert_ne!(
+            web_answer, accented_answer,
+            "the two encoders agree on U+{:04X}, so the body test no longer says which one the pin uses",
+            accented as u32
+        );
+
+        // `ü`, after `é`: the two-character row leads with the answer the one-character
+        // row pins, and what follows is the second character's.
+        let bmp: serde_json::Value = serde_json::from_str(BMP_RAW_ROW).expect("the bmp row parses");
+        let pair = bmp["parsed"]["n"]["v"].as_str().expect("the row's value");
+        let pair_built = bmp["built"]
+            .as_str()
+            .expect("the row's built")
+            .strip_prefix("n=")
+            .expect("the row's one term");
+        assert!(
+            pair.starts_with(accented) && pair_built.starts_with(&accented_answer),
+            "the two-character row does not lead with the character the one-character row answers alone: {pair:?} -> {pair_built:?}"
+        );
+        let mut characters = pair.chars();
+        characters.next();
+        let second = characters.next().expect("the row carries two characters");
+        assert!(
+            characters.next().is_none(),
+            "the row carries more than {pair:?}"
+        );
+        answers.insert(second, pair_built[accented_answer.len()..].to_owned());
+
+        answers
+    }
+
+    /// A folder name's spelling, assembled from the recording and refusing any
+    /// character no recorded row answers.
+    fn recorded_name_escape(name: &str) -> String {
+        let answers = recorded_escapes();
+        let mut out = String::new();
+        for character in name.chars() {
+            match answers.get(&character) {
+                Some(answer) => out.push_str(answer),
+                None => panic!(
+                    "U+{:04X} in {name:?} is answered by no recorded row",
+                    character as u32
+                ),
+            }
+        }
+        out
+    }
+
+    /// A loopback `xinventory` stub: every body posted to it is recorded, and
+    /// every reply is the `True` the pin's `CheckReturn` reads as success.
+    async fn stub_inventory_service() -> (std::sync::Arc<Mutex<Vec<String>>>, InventoryClient) {
+        let recorded: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = std::sync::Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = std::sync::Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<ServerResponse><RESULT>True</RESULT></ServerResponse>",
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let client = InventoryClient::new(&base, http).expect("the stub names an endpoint");
+        (recorded, client)
+    }
+
+    /// `UpdateFolder`'s body over a real socket: the name's space, `&`, `=` and
+    /// its non-ASCII character spelled as the recording spells them, and the six
+    /// terms around them left bare.
+    ///
+    /// Expectation source: the four `fixtures/http` rows named above, written by
+    /// `cargo xtask http` from `ServerUtils.cs` at Pin10, which encodes each term
+    /// of the query with `System.Web.HttpUtility.UrlEncode` — the encoder the
+    /// pin's `UpdateFolder` calls on the name alone at 363. Nothing here is
+    /// transcribed: [`recorded_name_escape`] refuses a character no recorded row
+    /// answers, so a name the recording does not cover reddens here rather than
+    /// being spelled by hand.
+    ///
+    /// The mutation this reddens is deleting the call. The raw name puts a space,
+    /// an `&` and an `=` into the body, which both the whole-body comparison and
+    /// the two term counts refuse. Swapping the verb for [`build_query_string`] is
+    /// *not* what this reddens: every other term is a uuid's hex and hyphens or an
+    /// integer's digits, all url-safe, so the dictionary builder writes the same
+    /// bytes here — the empty-name test below is the one that says which verb the
+    /// pin's body came from.
+    #[tokio::test]
+    async fn the_update_folder_body_encodes_the_folder_name_alone() {
+        let (recorded, client) = stub_inventory_service().await;
+        let parent = Uuid::parse_str("00000000-0000-4000-8000-000000000010").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let id = Uuid::parse_str("00000000-0000-4000-8000-000000000011").unwrap();
+        let name = "Big Region & Co = Café";
+        let folder = InvFolder {
+            id,
+            parent_id: parent,
+            name: name.to_owned(),
+            type_code: 4,
+            version: 7,
+            owner,
+        };
+
+        assert!(
+            client
+                .update_folder(&folder)
+                .await
+                .expect("the stub answers")
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=UPDATEFOLDER&ParentID={parent}&Type=4&Version=7&Name={}&Owner={owner}&ID={id}",
+                recorded_name_escape(name)
+            ),
+            "the pin's seven terms in its own order, the name encoded and the rest bare"
+        );
+        assert_eq!(
+            bodies[0].matches('&').count(),
+            6,
+            "no `&` escaped from the name into a separator: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            bodies[0].matches('=').count(),
+            7,
+            "no `=` escaped from the name into a separator: {}",
+            bodies[0]
+        );
+    }
+
+    /// An empty name still writes the term: `Name=`, and not the bare `Name` the
+    /// dictionary builder writes for an empty term.
+    ///
+    /// This is the verb's witness, and the reason the pin's body is an
+    /// interpolation at all. `fixtures/http/query-build-empty-value.json` records
+    /// `BuildQueryString` answering `a` — a bare key, no `=` and no value — for an
+    /// empty term, while the pin interpolates `&Name={HttpUtility.UrlEncode(folder.Name)}&`
+    /// at 363 and so writes `Name=` for the same empty name. A port that built
+    /// this body with [`build_query_string`] writes the first and reddens here;
+    /// the test above cannot tell the two verbs apart.
+    #[tokio::test]
+    async fn an_empty_folder_name_still_writes_the_term() {
+        let (recorded, client) = stub_inventory_service().await;
+        let parent = Uuid::parse_str("00000000-0000-4000-8000-000000000010").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let id = Uuid::parse_str("00000000-0000-4000-8000-000000000011").unwrap();
+        let folder = InvFolder {
+            id,
+            parent_id: parent,
+            name: String::new(),
+            type_code: 4,
+            version: 1,
+            owner,
+        };
+
+        assert!(
+            client
+                .update_folder(&folder)
+                .await
+                .expect("the stub answers")
+        );
+
+        let bodies = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(bodies.len(), 1, "one request, recorded once");
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=UPDATEFOLDER&ParentID={parent}&Type=4&Version=1&Name=&Owner={owner}&ID={id}"
+            ),
+            "the interpolation writes the term an empty name leaves empty"
+        );
+        assert!(
+            !bodies[0].contains("&Name&"),
+            "the bare key the dictionary builder writes for an empty term: {}",
+            bodies[0]
+        );
+        let row: serde_json::Value =
+            serde_json::from_str(EMPTY_VALUE_ROW).expect("the empty-value row parses");
+        assert_eq!(
+            row["built"].as_str(),
+            Some("a"),
+            "the recording's bare key, which this body must not be"
+        );
     }
 }

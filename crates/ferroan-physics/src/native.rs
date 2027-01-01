@@ -110,7 +110,7 @@ mod shapes;
 
 pub use shapes::{CompoundChild, ShapeId, ShapeStore};
 
-pub use avatar::SceneCharacterState;
+pub use avatar::{SceneCharacterState, StepRecord};
 
 use std::cell::Cell;
 use std::error::Error;
@@ -919,8 +919,10 @@ struct HeldPrim {
     /// dynamic, and for a part that has none.
     body_mass: f32,
     /// The welded children in link order (`_linkChildren`). Each left
-    /// `prims` when it was welded and has no body of its own.
-    children: Vec<WeldedChild>,
+    /// `prims` when it was welded and has no body of its own. The list rides
+    /// with a position index by child local id ([`LinkChildren`]), so a read
+    /// that names one child is a hash hit and not a scan from the head.
+    children: LinkChildren,
     /// A dynamic body created asleep and woken at the top of the next
     /// `advance` (`RegisterPendingActivation`, `JoltPrim.cs` 632–640).
     pending: bool,
@@ -1293,6 +1295,83 @@ struct WeldedChild {
     /// (`JoltPrim.cs` 294–304), so it rides with the child beside its
     /// [`CookFacts`], which carries the child's `_hullCount`.
     shape_none: bool,
+}
+
+/// One root's welded children: the list in link order, which every iteration
+/// and the compound build read, plus a position index by child local id,
+/// which every read that names one child uses.
+///
+/// The index is what keeps a selected root's pricing linear in its children
+/// instead of quadratic: [`RegionScene::prim_hull_count`] answers one child's
+/// count per call, and a scan from the head of the list made the *i*-th child
+/// cost *i* comparisons — 49,995,000 of them for one root id at the documented
+/// 10 000-part linkset limit
+/// ([region.build-cost-ids](../../../docs/limits/region.build-cost-ids.md)).
+/// A local enters the list only through the drain's `prims.remove`, so no two
+/// children share a local and the first position a push writes is the one the
+/// `find` it replaced would have returned; `remove` repairs the positions the
+/// list's own shift leaves stale. Both travel with the list through the
+/// drain's take and write-back, so the index and the list can never drift.
+#[derive(Default)]
+struct LinkChildren {
+    list: Vec<WeldedChild>,
+    at: std::collections::HashMap<u32, usize>,
+}
+
+impl LinkChildren {
+    fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, WeldedChild> {
+        self.list.iter()
+    }
+
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, WeldedChild> {
+        self.list.iter_mut()
+    }
+
+    fn as_slice(&self) -> &[WeldedChild] {
+        &self.list
+    }
+
+    /// The child with this local id, or `None` when the list holds none.
+    fn get(&self, local: u32) -> Option<&WeldedChild> {
+        let index = *self.at.get(&local)?;
+        self.list.get(index)
+    }
+
+    /// The mutable child with this local id, or `None` when the list holds
+    /// none.
+    fn get_mut(&mut self, local: u32) -> Option<&mut WeldedChild> {
+        let index = *self.at.get(&local)?;
+        self.list.get_mut(index)
+    }
+
+    /// Appends a child and records its position. The first position of a
+    /// duplicated local wins, as the `find` this replaced did.
+    fn push(&mut self, child: WeldedChild) {
+        self.at.entry(child.local).or_insert(self.list.len());
+        self.list.push(child);
+    }
+
+    /// Removes the child with this local id, or `None` when the list holds
+    /// none, and moves every position after it down by the one the list's own
+    /// removal shifts.
+    fn remove(&mut self, local: u32) -> Option<WeldedChild> {
+        let index = self.at.remove(&local)?;
+        let child = self.list.remove(index);
+        for position in self.at.values_mut() {
+            if *position > index {
+                *position -= 1;
+            }
+        }
+        Some(child)
+    }
 }
 
 /// A root a link or a delink marked since the last drain, with the children
@@ -1837,6 +1916,20 @@ pub struct ScenePrimState {
     pub body: bool,
     /// `IsWeldedChild`: the part is a sub-shape of its root's compound.
     pub welded: bool,
+    /// `IsPhysical` (`JoltPrim.cs` 1368-1370, Pin10 `7dbaf74dd6`): the actor's
+    /// `_isPhysical`, which is the part's `PrimFlags.Physics` bit from the
+    /// descriptor it was placed with (229) and which a toggle writes (1371-1400,
+    /// mirrored onto the descriptor by `set_prim_physical`).
+    ///
+    /// It gates **one** read and no other, and a consumer that takes the pose and
+    /// the motion out of one readout has to carry the bit to apply the right rule
+    /// to each. `SceneObjectPart.GroupPosition` (882) and `RotationOffset` (1007)
+    /// take the actor's whenever `PhysActor != null` and say nothing about
+    /// physicality; `Velocity` (1055) takes `actor.Velocity` **only** while
+    /// `actor.IsPhysical` and answers the part's own `m_velocity` otherwise - a
+    /// non-physical prim keeps the velocity it was stored with, and the actor's
+    /// copy is the zero its setter writes on the way out (1387).
+    pub physical: bool,
     /// `_position`, in region coordinates.
     pub position: [f32; 3],
     /// `_orientation`, XYZW: the prim rotation, a cylinder's axis correction
@@ -3195,6 +3288,18 @@ pub(crate) struct RegionScene {
     /// shorter than the heartbeat (3116). 1 while the region does not
     /// substep — the single-step path (2818) never writes it.
     push_force_scale: f32,
+    /// Q909's second FIX: whether [`Self::advance`] captures each step it runs
+    /// for the per-step record. Set by [`Self::set_step_record`] before every
+    /// advance, so it never outlives the heartbeat that asked for it.
+    step_record: bool,
+    /// The steps the last recording advance captured, in step order. Emptied by
+    /// [`Self::take_step_records`] and by the top of every advance, and bounded
+    /// by the two bounds the record already lives under — `physics.steps-per-frame`
+    /// (`substep.rs` 30, hard, 16) and `physics.scene-characters`
+    /// (`docs/limits/physics.scene-characters.md`, hard, 256) — so at most 4096
+    /// readouts and, on a heartbeat that records one step, nothing at all: the
+    /// capture skips the last step, whose readout is the drain's.
+    step_records: Vec<StepRecord>,
     deterministic: bool,
     calls: Vec<String>,
 }
@@ -3333,6 +3438,8 @@ impl RegionScene {
             // `0.0909f` is the field's literal, not `float(1/11)`.
             last_time_step: 0.0909,
             push_force_scale: 1.0,
+            step_record: false,
+            step_records: Vec::new(),
             deterministic: created.deterministic,
             calls: Vec::new(),
         };
@@ -3605,6 +3712,11 @@ impl RegionScene {
         dt: f32,
         collision_steps: i32,
     ) -> Result<(), NativeError> {
+        // The record's buffer holds this advance's steps and nothing before
+        // them. An advance that failed answered its heartbeat a refusal, so
+        // nothing took what it captured, and the next advance must not number
+        // its own steps after those.
+        self.step_records.clear();
         self.drain_dirty_linksets();
         self.activate_more();
         // Q195 (P3.75): the moving supports take the poses their parts last
@@ -3613,7 +3725,7 @@ impl RegionScene {
         // step that consumes the moves (`JoltScene.cs` 2806–2834): the pin's
         // `timeStep` at rate 0, `n * dt` on the substepping path (3119).
         self.step_supports(steps as f32 * dt);
-        for _ in 0..steps {
+        for index in 0..steps {
             // `Simulate`'s order (`JoltScene.cs` 2818–2822, Pin9): the
             // script forces arm and apply once per heartbeat, after the drains
             // and before the backend step, so the provider runs in every
@@ -3621,6 +3733,15 @@ impl RegionScene {
             // body before `Update2` accumulates it.
             self.step_script_forces(dt);
             self.update(dt, collision_steps)?;
+            // Q909's second FIX: a heartbeat that runs more than one backend
+            // step records each of them but the last, which is the one
+            // `SimulateSubsteps` gives the character buffer and therefore the one
+            // the drain reports (`JoltScene.cs` 3288 and 3300 at Pin10). The
+            // last step's readout is taken after this returns, so capturing it
+            // here too would write one character twice under two numbers.
+            if self.step_record && index + 1 < steps {
+                self.capture_step_record(index);
+            }
         }
         Ok(())
     }
@@ -4671,7 +4792,7 @@ impl RegionScene {
             .get_mut(&root)
             .map(|held| std::mem::take(&mut held.children))
             .unwrap_or_default();
-        for child in &mut children {
+        for child in children.iter_mut() {
             let (position, prim_rotation) = linked_pose(&root_part, child.offset, child.relative);
             child.part.position = position;
             child.part.prim_rotation = prim_rotation;
@@ -4824,7 +4945,7 @@ impl RegionScene {
         // is the root's and its mass factor is within `OwnDensityMargin` of one
         // (378–380). The recorded case differs in density; a concave part that
         // weighs less than its cells' volume differs in the factor.
-        for child in &mut children {
+        for child in children.iter_mut() {
             // SAFETY:
             // Ownership: each re-cook destroys that child's own shape exactly once,
             // and the new one becomes the `WeldedChild`'s, whose `remove_prim` and
@@ -4892,14 +5013,16 @@ impl RegionScene {
                     root_shape,
                     JOLT_SHAPE_DENSITY * mass_factor(root_shape, root_part.mass_volume),
                 );
-                for child in &children {
+                for child in children.iter() {
                     set_shape_density(
                         child.shape,
                         JOLT_SHAPE_DENSITY * child.part.density / root_part.density
                             * mass_factor(child.shape, child.part.mass_volume),
                     );
                 }
-                let Some(compound) = build_compound(root, root_shape, &root_part, &children) else {
+                let Some(compound) =
+                    build_compound(root, root_shape, &root_part, children.as_slice())
+                else {
                     if let Some(held) = self.prims.get_mut(&root) {
                         held.children = children;
                     }
@@ -4966,7 +5089,7 @@ impl RegionScene {
                             // shape, not the compound.
                             let mut linkset_mass =
                                 own_volume(root_shape, root_part.mass_volume) * root_part.density;
-                            for child in &children {
+                            for child in children.iter() {
                                 linkset_mass += own_volume(child.shape, child.part.mass_volume)
                                     * child.part.density;
                             }
@@ -4993,7 +5116,7 @@ impl RegionScene {
         };
         let Ok((id, compound, body_mass)) = rebuilt else {
             // No body: the root's entry and its children leave the scene.
-            for child in &children {
+            for child in children.iter() {
                 self.linked_to.remove(&child.local);
             }
             if let Some(mut held) = self.prims.remove(&root) {
@@ -5020,7 +5143,7 @@ impl RegionScene {
         {
             let mut users = vec![root];
             let mut materials = vec![(root_part.friction, root_part.restitution)];
-            for child in &children {
+            for child in children.iter() {
                 users.push(child.local);
                 materials.push((child.part.friction, child.part.restitution));
             }
@@ -5402,7 +5525,7 @@ impl RegionScene {
                             axis: axis_correction,
                             compound: std::ptr::null_mut(),
                             body_mass,
-                            children: Vec::new(),
+                            children: LinkChildren::default(),
                             pending: prim.dynamics.is_some(),
                             weld,
                             // A placed part's body is born at rest, and the
@@ -5776,7 +5899,7 @@ impl RegionScene {
                     JPH_Shape_Destroy(shape);
                     return Err(NativeError::Bounds);
                 };
-                let Some(child) = held.children.iter_mut().find(|c| c.local == prim.local) else {
+                let Some(child) = held.children.get_mut(prim.local) else {
                     JPH_Shape_Destroy(shape);
                     return Err(NativeError::Bounds);
                 };
@@ -6118,7 +6241,7 @@ impl RegionScene {
             }
         } else if let Some(root) = self.linked_to.get(&local).copied()
             && let Some(held) = self.prims.get_mut(&root)
-            && let Some(child) = held.children.iter_mut().find(|c| c.local == local)
+            && let Some(child) = held.children.get_mut(local)
         {
             child.actor.sim_density = clamped;
             child.part.density = physical;
@@ -6244,7 +6367,7 @@ impl RegionScene {
                 let Some(held) = self.prims.get_mut(&root) else {
                     return PrimSet::Missing;
                 };
-                let Some(child) = held.children.iter_mut().find(|c| c.local == local) else {
+                let Some(child) = held.children.get_mut(local) else {
                     return PrimSet::Missing;
                 };
                 child.actor.gravity_modifier = clamped;
@@ -6363,7 +6486,7 @@ impl RegionScene {
                 let Some(held) = self.prims.get_mut(&root) else {
                     return PrimSet::Missing;
                 };
-                let Some(child) = held.children.iter_mut().find(|c| c.local == local) else {
+                let Some(child) = held.children.get_mut(local) else {
                     return PrimSet::Missing;
                 };
                 child.actor.buoyancy = clamped;
@@ -6551,7 +6674,7 @@ impl RegionScene {
                 let placed = self
                     .prims
                     .get(&root)
-                    .and_then(|held| held.children.iter().find(|c| c.local == local));
+                    .and_then(|held| held.children.get(local));
                 let Some(child) = placed else {
                     return PrimSet::Missing;
                 };
@@ -6582,7 +6705,7 @@ impl RegionScene {
             .linked_to
             .get(&local)
             .and_then(|root| self.prims.get_mut(root))
-            && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+            && let Some(child) = held.children.get_mut(local)
         {
             child.actor.friction = friction;
             child.actor.restitution = restitution;
@@ -6680,10 +6803,7 @@ impl RegionScene {
         }
         let root = self.linked_to.get(&local)?;
         let held = self.prims.get(root)?;
-        held.children
-            .iter()
-            .find(|child| child.local == local)
-            .map(|child| child.actor)
+        held.children.get(local).map(|child| child.actor)
     }
 
     /// What the recording replay reads back for one placed part
@@ -6700,7 +6820,7 @@ impl RegionScene {
         } else {
             let root = *self.linked_to.get(&local)?;
             let held = self.prims.get(&root)?;
-            let child = held.children.iter().find(|c| c.local == local)?;
+            let child = held.children.get(local)?;
             (root, child.actor, None)
         };
         let id = self.prims.get(&root)?.id;
@@ -8007,6 +8127,31 @@ impl RegionScene {
         }
     }
 
+    /// `JoltPrim.HullCount` (`JoltPrim.cs` 264–267) for one placed part **or a
+    /// welded child of one**, and `None` for an id the scene does not hold.
+    ///
+    /// Welding takes a child out of `prims` and retains its [`CookFacts`] under
+    /// its root's `children` (`WeldedChild.cook`), which is where the pin keeps
+    /// the child's actor too: `RebuildCompoundNow` welds it into the root's
+    /// compound at `JoltPrim.cs` 2395–2405 without releasing the child's
+    /// `JoltPrim`, so `ComplexityCount` (273) still answers the child's own
+    /// `_hullCount` and `PhysicsCost` (276) reports it — `SceneObjectPart.cs`
+    /// 1893 reads that actor for a part of a welded linkset exactly as it reads
+    /// one for a lone part. [`Self::prim_body_state`] cannot answer this read:
+    /// it reads a **body**, and a welded child has none.
+    ///
+    /// The count is raw. The `none` zero at 273 is not applied here, because the
+    /// shape type that zero reads is the part's own and a caller that has the
+    /// local id has the part beside it; [`Self::object_complexity`] applies it.
+    pub(crate) fn prim_hull_count(&self, local: u32) -> Option<u32> {
+        if let Some(held) = self.prims.get(&local) {
+            return Some(held.cook.hulls);
+        }
+        let root = self.linked_to.get(&local)?;
+        let held = self.prims.get(root)?;
+        held.children.get(local).map(|child| child.cook.hulls)
+    }
+
     /// The mass one placed part's built body holds, read back from the backend
     /// ([`body_mass`]), or `None` for an id that is not placed and for a body
     /// that is not dynamic. This is the live-body counterpart of the pin's
@@ -8068,7 +8213,7 @@ impl RegionScene {
             law.clear_parts(held.id);
         }
         self.retire_wants(held.id);
-        for child in &held.children {
+        for child in held.children.iter() {
             self.linked_to.remove(&child.local);
         }
         let _guard = system_lock();
@@ -8132,10 +8277,9 @@ impl RegionScene {
         let Some(held) = self.prims.get_mut(&root) else {
             return false;
         };
-        let Some(index) = held.children.iter().position(|child| child.local == local) else {
+        let Some(child) = held.children.remove(local) else {
             return false;
         };
-        let child = held.children.remove(index);
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the child left its root's list, so this is the one
@@ -8282,7 +8426,7 @@ impl RegionScene {
         ) = match self.prims.get(&root) {
             Some(held) => match self.current_part(held) {
                 Some(root_part) => {
-                    let Some(child) = held.children.iter().find(|c| c.local == local) else {
+                    let Some(child) = held.children.get(local) else {
                         return false;
                     };
                     (
@@ -8379,7 +8523,7 @@ impl RegionScene {
         };
         self.note_sensor_created(moved.layer);
         if let Some(held) = self.prims.get_mut(&root) {
-            held.children.retain(|child| child.local != local);
+            held.children.remove(local);
         }
         self.linked_to.remove(&local);
         place.center = position;
@@ -8401,7 +8545,7 @@ impl RegionScene {
                 axis: moved.axis,
                 compound: std::ptr::null_mut(),
                 body_mass: mass,
-                children: Vec::new(),
+                children: LinkChildren::default(),
                 // Asleep until the drain wakes it, as a created body is.
                 pending: true,
                 weld: Some(moved),
@@ -8492,7 +8636,7 @@ impl RegionScene {
                 }
             }
         }
-        for child in &held.children {
+        for child in held.children.iter() {
             total += i64::from(complexity_count(child.cook.hulls, child.shape_none));
         }
         Some(total)
@@ -8614,7 +8758,7 @@ impl RegionScene {
         }
         if let Some(root) = self.linked_to.get(&local).copied() {
             if let Some(held) = self.prims.get_mut(&root)
-                && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+                && let Some(child) = held.children.get_mut(local)
             {
                 child.part.angular = angular;
             }
@@ -8678,7 +8822,7 @@ impl RegionScene {
         }
         if let Some(root) = self.linked_to.get(&local).copied() {
             if let Some(held) = self.prims.get_mut(&root)
-                && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+                && let Some(child) = held.children.get_mut(local)
             {
                 child.part.linear = linear;
             }
@@ -8743,7 +8887,7 @@ impl RegionScene {
             if !held.shape.is_null() {
                 JPH_Shape_Destroy(held.shape);
             }
-            for child in &held.children {
+            for child in held.children.iter() {
                 if !child.shape.is_null() {
                     JPH_Shape_Destroy(child.shape);
                 }
@@ -9372,8 +9516,8 @@ impl RegionScene {
                 // (`SceneObjectPart` of the child) and tells the struck part.
                 subscribed: root
                     .children
-                    .iter()
-                    .any(|child| child.local == *id && child.prim.wants_contact_events),
+                    .get(*id)
+                    .is_some_and(|child| child.prim.wants_contact_events),
                 volume_detect: root.prim.sensor,
                 physical: root.prim.physical,
             });
@@ -9693,12 +9837,20 @@ impl RegionScene {
         unsafe {
             if let Some(root) = self.linked_to.get(&local).copied() {
                 let held = self.prims.get(&root)?;
-                let child = held.children.iter().find(|child| child.local == local)?;
+                let child = held.children.get(local)?;
                 let part = self.current_part(held)?;
                 let (position, rotation) = linked_pose(&part, child.offset, child.relative);
                 return Some(ScenePrimState {
                     body: false,
                     welded: true,
+                    // The root's bit, and the child's by construction: a group is
+                    // physical or it is not, because `scene_prim` writes every
+                    // member from the root's `PrimFlags.Physics` and the weld
+                    // takes the child out of `prims` without touching the root's
+                    // descriptor. A child has no actor of its own to ask
+                    // (`JoltPrim.cs` 183's `IsPhysicalBody` is per part, and a
+                    // welded part's body is its root's compound).
+                    physical: held.prim.physical,
                     position,
                     rotation,
                     velocity: child.part.linear,
@@ -9799,7 +9951,7 @@ impl RegionScene {
                     // (`vehicle_math::div_scalar`).
                     let mut sum = crate::vehicle_math::mul(center, own);
                     let mut total = own;
-                    for child in &held.children {
+                    for child in held.children.iter() {
                         let (place, turn) = linked_pose(&part, child.offset, child.relative);
                         let mass = own_mass(child.shape, &child.part);
                         let child_center = own_center(child.shape, place, child.part.axis, turn);
@@ -9820,6 +9972,11 @@ impl RegionScene {
             Some(ScenePrimState {
                 body: true,
                 welded: false,
+                // The placed descriptor's own bit, which is the actor's
+                // `_isPhysical` (229) and which a toggle mirrors back onto it
+                // (`set_prim_physical`), so this stays the actor's answer across
+                // an `llSetStatus(STATUS_PHYSICS)` and not the store's.
+                physical: held.prim.physical,
                 position,
                 rotation,
                 velocity: linear,
@@ -9877,7 +10034,7 @@ impl RegionScene {
         unsafe {
             let shape = if let Some(root) = self.linked_to.get(&local).copied() {
                 let held = self.prims.get(&root)?;
-                let child = held.children.iter().find(|child| child.local == local)?;
+                let child = held.children.get(local)?;
                 child.shape
             } else {
                 let held = self.prims.get(&local)?;
@@ -11699,7 +11856,7 @@ impl RegionScene {
         // Not in `prims`: a welded child, whose kind the weld moved with it.
         let root = self.linked_to.get(&local).copied()?;
         let held = self.prims.get(&root)?;
-        let child = held.children.iter().find(|child| child.local == local)?;
+        let child = held.children.get(local)?;
         (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
             body: held.id,
             kind: child.kind,
@@ -11748,7 +11905,7 @@ impl RegionScene {
         if held.id == INVALID_BODY {
             return None;
         }
-        let child = held.children.iter().find(|child| child.local == local)?;
+        let child = held.children.get(local)?;
         let part = self.current_part(held)?;
         let (position, rotation) = linked_pose(&part, child.offset, child.relative);
         // SAFETY: as above, for the child's own shape, which the weld moved
@@ -11969,7 +12126,7 @@ impl Drop for RegionScene {
                 if !held.shape.is_null() {
                     JPH_Shape_Destroy(held.shape);
                 }
-                for child in &held.children {
+                for child in held.children.iter() {
                     if !child.shape.is_null() {
                         JPH_Shape_Destroy(child.shape);
                     }
@@ -26891,6 +27048,110 @@ mod tests {
         });
     }
 
+    /// The welded-record index across a delink and a re-weld: every read that
+    /// names one child answers that child's own record. The index is what
+    /// `prim_hull_count` and the per-child setters use, so a position the
+    /// removal left stale would answer one child through another's record —
+    /// the delinked head's departure shifts every position behind it down by
+    /// one, and the re-weld appends at the end. The hull counts alone cannot
+    /// tell the children apart (every analytic box cooks to one), so the
+    /// witnesses are the stored actor fields a setter writes per child.
+    #[test]
+    fn the_welded_record_index_follows_a_delink_and_a_reweld() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = |local: u32, link: u32, position: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.0,
+                rotation_axis_locks: 0,
+                wants_contact_events: false,
+            };
+            let root = 7400;
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(root, root, [128.0, 128.0, 45.0])]),
+                1
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(7401, root, [130.0, 128.0, 45.0])]),
+                1
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(7402, root, [132.0, 128.0, 45.0])]),
+                1
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[prim(7403, root, [134.0, 128.0, 45.0])]),
+                1
+            );
+            scene.drain_dirty_links();
+            for local in [7401, 7402, 7403] {
+                assert!(
+                    !scene.prims.contains_key(&local),
+                    "the child welded into its root"
+                );
+                assert_eq!(
+                    scene.prim_hull_count(local),
+                    Some(1),
+                    "the welded child's own hull count"
+                );
+            }
+            // Each child's setter writes its own record.
+            assert_eq!(scene.set_prim_buoyancy(7401, 0.1), PrimSet::Applied);
+            assert_eq!(scene.set_prim_buoyancy(7402, 0.2), PrimSet::Applied);
+            assert_eq!(scene.set_prim_buoyancy(7403, 0.3), PrimSet::Applied);
+            let buoyancy = |scene: &RegionScene, local: u32| {
+                scene.stored_actor(local).map(|actor| actor.buoyancy)
+            };
+            assert_eq!(buoyancy(scene, 7401), Some(0.1));
+            assert_eq!(buoyancy(scene, 7402), Some(0.2));
+            assert_eq!(buoyancy(scene, 7403), Some(0.3));
+            // The delink of the head shifts every position behind it down by
+            // one; the shifted children still answer their own records.
+            assert!(scene.delink_prim(7401));
+            assert!(
+                scene.prims.contains_key(&7401),
+                "the delinked part is a part again"
+            );
+            assert_eq!(scene.set_prim_buoyancy(7402, 0.25), PrimSet::Applied);
+            assert_eq!(buoyancy(scene, 7402), Some(0.25));
+            assert_eq!(
+                buoyancy(scene, 7403),
+                Some(0.3),
+                "the tail's record was not the one the write landed on"
+            );
+            // The re-weld appends the part at the end of the list.
+            assert!(scene.link_prim(7401, root));
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&7401),
+                "the re-welded child left prims"
+            );
+            assert_eq!(scene.prim_hull_count(7401), Some(1));
+            assert_eq!(scene.set_prim_buoyancy(7401, 0.15), PrimSet::Applied);
+            assert_eq!(buoyancy(scene, 7401), Some(0.15));
+            assert_eq!(buoyancy(scene, 7402), Some(0.25));
+            assert_eq!(buoyancy(scene, 7403), Some(0.3));
+            Ok(())
+        });
+    }
+
     /// The body destroy's clear of the script-force attachment. Every destroy
     /// this scene runs drops the body's step providers, and the destroy also
     /// clears the owning prim's `script.attachment`/`attached_body`
@@ -35629,6 +35890,41 @@ mod tests {
                     .find(|group| group.tail == tail)
                     .expect("the typed group")
                     .types[index] = tokens[2].to_owned();
+            } else if let Some(rest) = line.strip_prefix("fomega ") {
+                // Q889's spin lines (P4.G8.4a). The parse reads every word and
+                // checks the shape; the figures are compared by
+                // `the_physical_root_spin_matches_the_recording` out of the
+                // recording's own block, as the toggle witness reads its case's
+                // shape line, so nothing folds here.
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                assert_eq!(
+                    tokens.len(),
+                    20,
+                    "fomega {rest:?} is a tail, a part, a label, four vectors and a body bit"
+                );
+                hex(tokens[0]);
+                // The first vector is the value the entry point handed over and
+                // carries no name of its own; the three after it do.
+                for word in &tokens[3..=5] {
+                    hex(word);
+                }
+                for (index, key) in [(6, "cache"), (10, "part"), (14, "actor")] {
+                    assert_eq!(tokens[index], key, "fomega {rest:?}");
+                    for offset in 1..=3 {
+                        hex(tokens[index + offset]);
+                    }
+                }
+                assert_eq!(tokens[18], "body", "fomega {rest:?}");
+                assert!(
+                    matches!(tokens[19], "0" | "1"),
+                    "fomega {rest:?} names no body bit"
+                );
+            } else if let Some(rest) = line.strip_prefix("fstep ") {
+                // The step Q889's case drives, and what the engine answered.
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                for key in ["dt", "returned"] {
+                    hex(tokens[at(&tokens, key) + 1]);
+                }
             } else if line.starts_with("fscale ") || line.starts_with("fphysactor ") {
                 // The scale does not move the count, and the re-cook re-cooks
                 // the shape the placement cooks; neither folds.
@@ -35722,6 +36018,7 @@ mod tests {
                 && !line.starts_with("scene ")
                 && !line.starts_with("group ")
                 && !line.starts_with("part ")
+                && !line.starts_with("api ")
                 && !line.starts_with("dialog ")
                 && !line.starts_with("client ")
                 && !line.starts_with("util ")
@@ -36328,6 +36625,331 @@ mod tests {
             });
         }
     }
+
+    /// Q889 (P4.G8.4a), the spin of a physical root: the body, not the stored
+    /// part. Every omega row the script oracle holds is taken on a part whose
+    /// actor is inert, so `PrimTargetOmega`'s physical branch
+    /// (`LSLSystemAPI.cs` 11222) is witnessed nowhere in it. The Pin9
+    /// recording's `root-spin` case closes that: it drives the property both
+    /// entry points end at, the public `AngularVelocity`
+    /// (`SceneObjectPart.cs` 1108-1120), on a physical root and on a child of
+    /// the same group, and records the part's copy, the public read and the
+    /// actor's cache after each.
+    ///
+    /// The worker is compared with the recording's root rows bit for bit: each
+    /// of the four products the physical branch stores lands on the root's body
+    /// exactly, signed zeros and all, which is what
+    /// `JoltPrim.RotationalVelocity`'s setter does (`JoltPrim.cs` 1594-1605).
+    /// The child's rows are the pin's own witness of the setter's third test,
+    /// `ParentGroup.RootPart == this` (1115-1119): the child's copy takes the
+    /// value and its actor stays at zero. The worker reaches the same place by
+    /// the other door — a welded child has left `prims` for the root's child
+    /// list (4732-4745) and `set_prim_angular` takes its spin without pushing a
+    /// body (8602-8610) — so this drains the linkset and compares the root's
+    /// body before and after a child's ask. The scene rule's own root gate,
+    /// which is what stops Ferroan asking for a child at all, is
+    /// `a_physical_groups_child_stores_its_spin_and_writes_no_body` in
+    /// ferroan-scene's `velocity_mass_worker`.
+    ///
+    /// The recording's impulse and step rows are read and not replayed. An
+    /// impulse reaches the backend and moves neither cache
+    /// (`JoltPrim.cs` 2199-2208, 57, 721); the step's drain moves the actor's
+    /// cache and not the part's, so the read at 1104 is what carries the new
+    /// figure into the part. Neither figure is reproduced here: the worker's
+    /// body is not the pin's compound, so a stepped velocity would not match,
+    /// and the test compares the recording's own claims about them instead.
+    #[test]
+    fn the_physical_root_spin_matches_the_recording() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, table, _cases, frames) = parse_complexity(recording);
+        let case = frames
+            .iter()
+            .find(|case| case.name == "root-spin")
+            .expect("the recorded root-spin case");
+        // The case's own block, read from the recording rather than from the
+        // parse: `parse_complexity` checks an `fomega` row's shape and folds
+        // nothing, so the figures this test is compared with are taken here, as
+        // the toggle witness takes its case's shape line.
+        let lines: Vec<&str> = recording.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| line.starts_with("fcase root-spin "))
+            .expect("the case this test replays");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.starts_with("case ") || line.starts_with("fcase "))
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        let block = &lines[start..end];
+
+        /// One recorded row: the part, the label, and the four vectors the case
+        /// printed — the value handed over, the part's copy before the read,
+        /// the public read, and the actor's cache — beside whether the part
+        /// holds a body at all.
+        #[derive(Debug)]
+        struct SpinRow {
+            part: String,
+            label: String,
+            set: [u32; 3],
+            cache: [u32; 3],
+            read: [u32; 3],
+            actor: [u32; 3],
+            body: bool,
+        }
+
+        let rows: Vec<SpinRow> = block
+            .iter()
+            .filter(|line| line.starts_with("fomega "))
+            .map(|line| {
+                let tokens: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(
+                    tokens.len(),
+                    21,
+                    "an fomega row is a tail, a part, a label, four vectors and a body bit: \
+                     {line:?}"
+                );
+                let words = |from: usize| -> [u32; 3] {
+                    let mut out = [0u32; 3];
+                    for (slot, word) in out.iter_mut().enumerate() {
+                        *word = u32::from_str_radix(tokens[from + slot], 16).expect("hex");
+                    }
+                    out
+                };
+                let named = |key: &str| -> [u32; 3] {
+                    let at = tokens
+                        .iter()
+                        .position(|token| *token == key)
+                        .unwrap_or_else(|| panic!("{key} is not in {tokens:?}"));
+                    words(at + 1)
+                };
+                assert_eq!(
+                    tokens[19], "body",
+                    "the row's last pair is the body bit: {line:?}"
+                );
+                SpinRow {
+                    part: tokens[2].to_owned(),
+                    label: tokens[3].to_owned(),
+                    set: words(4),
+                    cache: named("cache"),
+                    read: named("part"),
+                    actor: named("actor"),
+                    body: tokens[20] == "1",
+                }
+            })
+            .collect();
+
+        assert_eq!(rows.len(), 10, "eight writes, an impulse and a step");
+        let roots: Vec<&SpinRow> = rows.iter().filter(|row| row.part == "root").collect();
+        let children: Vec<&SpinRow> = rows.iter().filter(|row| row.part == "1").collect();
+        assert_eq!(roots.len(), 6, "four products, the impulse and the step");
+        assert_eq!(children.len(), 4, "the four products on the child");
+
+        // The four products in the order the case stored them: rate 2 under the
+        // three gains the recording names, then the negative rate. The order is
+        // what makes the four vectors below read as one product each.
+        let labels: Vec<&str> = roots[..4].iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["gain-0.5", "gain-2", "gain-0", "neg-rate"],
+            "the case's products are not in the order the entry point stored them"
+        );
+        assert_eq!(
+            children
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<&str>>(),
+            labels,
+            "the child's rows are not the root's four products"
+        );
+
+        // The root's actor follows every product bit for bit, and so do the
+        // part's copy and the part's own read: the setter writes the actor at
+        // 1118 and the getter refreshes the copy from it at 1104.
+        for row in &roots[..4] {
+            assert!(
+                row.body,
+                "the root holds no body, so its actor proves nothing: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.cache,
+                "the copy before the read moved: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.read,
+                "the read is not what was stored: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.actor,
+                "the root's actor does not follow: {row:?}"
+            );
+        }
+        // The child's copy takes the value and its actor does not: the setter's
+        // third test, `ParentGroup.RootPart == this` (1115-1119). The body bit
+        // is 1 on all four, so the zero is the gate's and not an absent actor.
+        for row in &children {
+            assert!(
+                row.body,
+                "the child holds no body, so its zero proves nothing: {row:?}"
+            );
+            assert_eq!(
+                row.set, row.cache,
+                "the child's copy before the read: {row:?}"
+            );
+            assert_eq!(
+                row.cache, row.read,
+                "the child's read is not its copy: {row:?}"
+            );
+            assert_eq!(
+                row.actor,
+                [0, 0, 0],
+                "the child's actor is not unwritten: {row:?}"
+            );
+        }
+
+        // An impulse reaches the backend and moves neither cache: the torque is
+        // handed over (`JoltPrim.cs` 2199-2208) and the actor's cache is the
+        // last drained one (57, 721). The row's own vector is the impulse and
+        // never lands in a cache, so it stands apart from the last product.
+        let last = roots[3];
+        let impulse = roots[4];
+        assert_ne!(impulse.set, last.actor, "the impulse row is another write");
+        assert_eq!(
+            impulse.cache, last.actor,
+            "an impulse moved the copy: {impulse:?}"
+        );
+        assert_eq!(
+            impulse.read, last.actor,
+            "an impulse moved the read: {impulse:?}"
+        );
+        assert_eq!(
+            impulse.actor, last.actor,
+            "an impulse moved the cache: {impulse:?}"
+        );
+
+        // The step's drain moves the actor's cache and not the part's copy, so
+        // the read at 1104 is what carries the new figure into the part: the
+        // copy stands at the last product while the read and the actor agree on
+        // a figure that is not it.
+        let step = roots[5];
+        assert_eq!(
+            step.cache, last.actor,
+            "the copy moved before the read: {step:?}"
+        );
+        assert_eq!(
+            step.read, step.actor,
+            "the getter did not follow the actor: {step:?}"
+        );
+        assert_ne!(
+            step.read, step.cache,
+            "the drain moved nothing, so 1104 is not witnessed"
+        );
+
+        // The step's own time is the frame the worker runs its complexity
+        // scenes at, so the two harnesses drive one step.
+        let step_line = block
+            .iter()
+            .find(|line| line.starts_with("fstep "))
+            .copied()
+            .expect("the case's step line");
+        let words: Vec<&str> = step_line.split_whitespace().collect();
+        let at = words
+            .iter()
+            .position(|word| *word == "dt")
+            .expect("the step's time");
+        assert_eq!(
+            f32::from_bits(u32::from_str_radix(words[at + 1], 16).expect("hex")),
+            0.0909f32,
+            "the step is not the frame the worker drives: {step_line}"
+        );
+
+        // The four products on the worker's own body, bit for bit, and a
+        // child's ask that moves no body.
+        let products: Vec<[f32; 3]> = roots[..4]
+            .iter()
+            .map(|row| {
+                [
+                    f32::from_bits(row.set[0]),
+                    f32::from_bits(row.set[1]),
+                    f32::from_bits(row.set[2]),
+                ]
+            })
+            .collect();
+        let group_line = block
+            .iter()
+            .find(|line| line.starts_with("fgroup "))
+            .copied()
+            .expect("the case's group line");
+        let tail = u32::from_str_radix(
+            group_line
+                .split_whitespace()
+                .nth(1)
+                .expect("the group's tail"),
+            16,
+        )
+        .expect("hex");
+        let group = case
+            .groups
+            .iter()
+            .find(|group| group.tail == tail)
+            .expect("the recorded group")
+            .clone();
+        assert!(group.physical, "the case makes its group physical");
+        assert_eq!(group.kinds.len(), 2, "the case is a root and a child");
+        let root = group.tail << 8;
+        let child = root | 1;
+        let batch = complexity_batch(&table, &group, group.physical, &case.name);
+        let limit = case.limit;
+        run_complexity_scene(limit, move |scene| {
+            assert_eq!(
+                scene.sync_prims(&[], &batch),
+                batch.len(),
+                "both parts are placed"
+            );
+            assert!(
+                scene.drain_complexity_refusals().is_empty(),
+                "a group at no limit is not refused"
+            );
+            for want in &products {
+                assert!(
+                    scene.set_prim_angular(root, *want),
+                    "the worker takes the spin"
+                );
+                assert_eq!(
+                    scene
+                        .prim_body_state(root)
+                        .expect("the root holds a body")
+                        .angular,
+                    *want,
+                    "the root's body does not carry the spin the recording's actor holds"
+                );
+            }
+            // The drain that welds the child, which is the top of the step the
+            // recording drove (`JoltScene.cs` 2786-2797). After it the child is
+            // in the root's child list and holds no body of its own.
+            scene.drain_dirty_links();
+            assert!(
+                scene.prim_body_state(child).is_none(),
+                "the child still holds a body, so it was not welded"
+            );
+            let before = scene
+                .prim_body_state(root)
+                .expect("the root holds a body")
+                .angular;
+            assert!(
+                scene.set_prim_angular(child, products[1]),
+                "a welded child's spin is taken and stored, as 8324-8331 says"
+            );
+            assert_eq!(
+                scene
+                    .prim_body_state(root)
+                    .expect("the root holds a body")
+                    .angular,
+                before,
+                "a child's spin moved the group's body, which is the pin's zero at 1116"
+            );
+            Ok(())
+        });
+    }
+
     /// A part a frame places into a linkset the scene already holds.
     /// `SceneObjectPart.AddToPhysics` links a physical child's new actor to its
     /// root's (`SceneObjectPart.cs` 5123–5133) and the root then waits for
@@ -45640,6 +46262,137 @@ mod tests {
         // vertical down and it falls.
         assert!(states[1].asked_velocity[2] < 0.0, "the walker falls");
         assert!(states[1].position[2] < 30.0);
+    }
+
+    /// Q909's third FIX, and the reason the per-step record carries two velocity
+    /// readings and not one: the held command and the solved velocity are
+    /// different quantities, and a record that logged the solved one under `want`
+    /// made the two servers' columns unreadable against each other.
+    ///
+    /// The command is `rec.DesiredVelocity` (`JoltPhysicsBackend.cs` 5565 at
+    /// Pin10), stored by `SetCharacterMovement` (3935) from
+    /// `JoltCharacter.DesiredVelocity()` and read at the top of `StepCharacter`
+    /// (4108); the C# side logs the same product, so both `want` columns are the
+    /// same quantity. The solved one is `rec.StepVelocity` (5579) — "the velocity
+    /// the avatar moved with in its last step" — and `StepCharacter` applies
+    /// gravity, the ground's velocity, the jump, the pushes and the carry to the
+    /// command before it writes that field.
+    ///
+    /// Ferroan leg 2 of the first measurement logged the solved one and reported
+    /// `-0.1090` m/s of vertical `want` on a forward-only walk (`region.log` 181):
+    /// a command with no vertical term in it, read back with gravity in it. This
+    /// test is the witness that the two stay distinguishable exactly where the
+    /// step changes the command, in both shapes the review names — a fall, where
+    /// gravity moves the solved one and not the command, and a push, where
+    /// `ApplyPushes` folds an impulse into the solved one the command never knew
+    /// about.
+    #[test]
+    fn the_command_and_the_solved_velocity_stay_apart_in_a_fall_and_a_push() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let descriptor = |position: [f32; 3], user_data: u32| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data,
+        };
+        // One avatar 5 m over the field with a forward-only command, one settled
+        // on it with no command at all. Each carries its own `user_data`, which
+        // is what tells the two drained states apart below: the handle a create
+        // returns and the id the state carries are different numbers.
+        let (faller_id, pushed_id) = (7, 8);
+        let faller = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0], faller_id))
+            .expect("faller");
+        let pushed = physics
+            .add_scene_character(descriptor([96.0, 64.0, 26.06], pushed_id))
+            .expect("pushed");
+        let command = [1.0, -2.0, 0.0];
+        physics
+            .set_scene_character_movement(faller, command, false, false)
+            .expect("fall movement");
+        physics
+            .set_scene_character_movement(pushed, [0.0; 3], false, false)
+            .expect("push movement");
+        // Three heartbeats stand the second one on the field, the way
+        // `a_jump_lifts_the_avatar_and_clears_its_latch` settles its own.
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+
+        // The push, between two steps: an impulse as a velocity change, spent
+        // against the allowance and folded into the next step by `ApplyPushes`.
+        physics
+            .add_scene_character_impulse(pushed, [0.0, 0.0, PUSH_AVATAR_SPEED])
+            .expect("the impulse");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        let falling = states
+            .iter()
+            .find(|state| state.user_data == faller_id)
+            .expect("the faller drained");
+        let shoved = states
+            .iter()
+            .find(|state| state.user_data == pushed_id)
+            .expect("the pushed drained");
+
+        // The fall: the command keeps the vertical term it was given — zero —
+        // while the step's own velocity has gone under it.
+        assert_eq!(
+            falling.desired_velocity, command,
+            "a fall does not touch the held command: {:?}",
+            falling.desired_velocity
+        );
+        assert!(
+            falling.asked_velocity[2] < 0.0 && !falling.supported,
+            "the step is in the air and gained gravity the command never asked \
+             for: {:?}",
+            falling.asked_velocity
+        );
+        assert_ne!(
+            falling.asked_velocity[2], falling.desired_velocity[2],
+            "the fall left the two readings identical, so a record cannot tell \
+             which one it wrote: {:?}",
+            falling
+        );
+
+        // The push: the command is still nothing at all, and the step is moving
+        // up at the impulse's speed. `ApplyPushes` folds the impulse into the
+        // solved velocity and the command never knew (4225's neighbour), which is
+        // the second shape the two differ in.
+        assert_eq!(
+            shoved.desired_velocity,
+            [0.0, 0.0, 0.0],
+            "a push does not touch the held command either: {:?}",
+            shoved.desired_velocity
+        );
+        assert!(
+            shoved.asked_velocity[2] > 1.0,
+            "the impulse did not reach the step's own velocity: {:?}",
+            shoved.asked_velocity
+        );
+        assert_ne!(
+            shoved.asked_velocity, shoved.desired_velocity,
+            "the push left the two readings identical: {:?}",
+            shoved
+        );
     }
 
     /// The jump branch (4185-4187): a jump starts only from walkable ground

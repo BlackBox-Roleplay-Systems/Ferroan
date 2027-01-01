@@ -46,11 +46,19 @@ enum AssetBackend {
 /// the log: `live.rs`'s `JOLT_MESHING_REFUSAL` greps for the logged line, so an
 /// operator looking for the exception's own words finds nothing. A
 /// lowercase `jolt` is not the module's name and selects nothing, and the
-/// Ferroan side warns on it too (`jolt_config.rs` 363), so neither writer
-/// lowercases what it writes.
+/// Ferroan side warns on it too (`jolt_config.rs` 391,
+/// `startup_physics_warning`), so neither writer lowercases what it writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Physics {
-    /// No `--physics` flag. Every key stays out of the ini.
+    /// No `--physics` flag. Every key stays out of the ini the harness writes,
+    /// which leaves the region reading the one the pin's shipped master carries:
+    /// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 313
+    /// is `physics = ubODE`, live and uncommented, and both servers inherit it
+    /// because neither is given an `--inimaster` - `ConfigurationLoader.cs` 82
+    /// takes the default and 159-172 merges the directory over it, and
+    /// `ferroan-config`'s loader does the same with the harness's file merged
+    /// last. Q924 made that value select the Jolt characters, so this selection is
+    /// not a region with no physics module.
     #[default]
     Shipped,
     /// `--physics basicphysics`.
@@ -72,34 +80,54 @@ impl Physics {
     /// The words a report line or a refusal names this selection by.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Shipped => "no physics module",
+            Self::Shipped => "the shipped default",
             Self::Basic => "BasicPhysics",
             Self::Jolt => "Jolt",
         }
     }
 
     /// The selection whose root-arrival fixture blocks a Ferroan run of this
-    /// selection reads (Q833).
+    /// selection reads (Q833, and Q924 for the shipped one).
     ///
-    /// A Ferroan region's ini carries no `physics` key at all outside the Jolt
-    /// selection ([`Physics::ferroan_startup_lines`]), so a run that selected
-    /// nothing and one that selected BasicPhysics are one region reading one ini
-    /// and the extractor reads that absent key as the shipped selection. Measured
-    /// on the second login's stored row, the stand-in answers the BasicPhysics
-    /// capture bit for bit while the pin's own no-module run answers a different
-    /// Z, so every Ferroan run that selects no Jolt reads that capture and not
-    /// the no-module one. A C# run never reads the fixture this way: its arm
-    /// writes the observation and compares no position against it.
+    /// Three selections name two regimes, and the shipped selection names the
+    /// Jolt pair. The harness writes no `physics` key of its own for it
+    /// ([`Physics::ferroan_startup_lines`]) and spawns the region with
+    /// `--inidirectory` and no `--inimaster`, so `inimaster` falls back to its
+    /// default `RegionServerDefaults.ini`, the pin's copy of which carries a live
+    /// `physics = ubODE` at 313, and the harness's own file is merged after the
+    /// master. Q924 put `ubODE` in `physics_selection.rs`'s `COLLISION_ENGINES`,
+    /// so the shipped run resolves to the characters and its arrival lift is the
+    /// Jolt character's. Ferroan has no ubODE module to run - D110 runs Jolt for
+    /// the prims whatever the key says and Q924 carries that to the avatar - so
+    /// the characters it runs are Jolt's, and the C# Jolt observation is what this
+    /// run compares against. Before Q924 the same run resolved to the stand-in and
+    /// read the BasicPhysics pair, which is why the merge queue's first shipped
+    /// login answered the stand-in's 25.81 and not either capture.
+    ///
+    /// BasicPhysics stays on the BasicPhysics pair, and there the pair is held as
+    /// a named difference rather than compared: `physics = basicphysics` is in
+    /// neither collision set, the stand-in writes the pose, and measured on the
+    /// second login's stored row the stand-in answers the BasicPhysics capture bit
+    /// for bit while the pin's own no-module run answers a different Z. A C# run
+    /// never reads the fixture this way: its arm writes the observation and
+    /// compares no position against it.
     pub(crate) fn fixture_regime(self) -> Self {
         match self {
-            Self::Jolt => Self::Jolt,
-            _ => Self::Basic,
+            Self::Basic => Self::Basic,
+            _ => Self::Jolt,
         }
     }
 
     /// The suffix the root-arrival fixture gives this selection's observation
     /// blocks (Q833). Jolt keeps the fixture's original unsuffixed names, so the
     /// blocks the earlier rows recorded keep the keys they were read under.
+    ///
+    /// Since Q924 only the two regimes [`Physics::fixture_regime`] returns reach
+    /// this: the shipped selection reads the Jolt blocks, and the extractor
+    /// refuses a run directory whose ini names no module before it asks for a
+    /// suffix. The arm is kept so the function stays total over the enum and
+    /// answers the name such a directory would have been filed under, which is
+    /// the name the refusal says no gate reads.
     pub(crate) fn fixture_suffix(self) -> &'static str {
         match self {
             Self::Shipped => "_shipped",
@@ -161,20 +189,42 @@ impl Physics {
 
     /// The `[Startup]` line a Ferroan region's ini carries (Q153a).
     ///
-    /// This is the pass-through Q153c reads: `[Startup] physics`, the key
-    /// `ferroan_physics::jolt_config::load` already reads at
-    /// `crates/ferroan-physics/src/jolt_config.rs` 380, whose warning at 363
-    /// fires on any value that is not exactly `Jolt`. Nothing reads it on the
-    /// Ferroan side until Q153c wires the character, the collision plane and
-    /// the feet, and Ferroan has no mesher choice to set - it always uses its
-    /// own Rust port (D109) - so `meshing` is deliberately not written here:
-    /// a Ferroan refusal of that key would be a new behaviour needing a
-    /// decision of its own, where D110 already makes a non-`Jolt` `physics`
-    /// value a warning that still runs Jolt.
+    /// This is the pass-through Q153c reads and Q924 widened: `[Startup]
+    /// physics`, the key `ferroan_physics::jolt_config::load` reads, whose
+    /// `startup_physics_warning` fires on any value that is not exactly `Jolt`
+    /// and which runs Jolt for the prims whatever the value says (D110). The
+    /// second reader is `physics_selection::select` in
+    /// `crates/ferroan-scene/src/frame/physics_selection.rs`, which since Q924
+    /// puts an avatar on the Jolt characters for the three names the pin's
+    /// modules answer to whose `AddAvatar` builds a real character body -
+    /// `Jolt`, `ubODE`, `BulletSim` - and keeps D38's stand-in for every other
+    /// value and for an absent key. This writer changes neither: it writes the
+    /// key and the region reads it. Ferroan has no mesher choice to set - it
+    /// always uses its own Rust port (D109) - so `meshing` is deliberately not
+    /// written here: a Ferroan refusal of that key would be a new behaviour
+    /// needing a decision of its own, where D110 already makes a non-`Jolt`
+    /// `physics` value a warning that still runs Jolt.
+    ///
+    /// `Basic` writes its own name because Q924 made the key load-bearing where
+    /// it used to be decorative. An absent key is not an empty one: the harness
+    /// spawns the region with `--inidirectory` and no `--inimaster`, so a run
+    /// that writes nothing inherits the pin master's `physics = ubODE`, and
+    /// since Q924 resolves that to the characters.
+    /// [`Physics::csharp_startup_lines`] already writes `basicphysics` for the
+    /// C# region beside it, so leaving this side blank put the two servers of
+    /// one `--physics basicphysics` run in different regimes - C#'s `BasicActor`
+    /// with no collision body against Ferroan's character - and the pose-owner
+    /// gate, which asks a Basic run for the stand-in, refused the start. Writing
+    /// the name restores the regime the selection has always meant, the two
+    /// sides agree on the key, and `basicphysics` is in neither collision set so
+    /// the avatar is on the stand-in exactly as it was before Q924. `Shipped`
+    /// stays blank on purpose: it is the selection this row's login evidence is
+    /// about, and what it inherits is the fact that evidence records.
     pub(crate) fn ferroan_startup_lines(self) -> &'static str {
         match self {
+            Self::Basic => "\n    physics = basicphysics",
             Self::Jolt => "\n    physics = Jolt",
-            _ => "",
+            Self::Shipped => "",
         }
     }
 }
@@ -698,6 +748,9 @@ fn run_spec(spec: RunSpec) -> ExitCode {
 }
 
 fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCode {
+    if service == "first-hour" {
+        return crate::first_hour::compare();
+    }
     if service == "region" {
         return crate::region_report::compare();
     }
@@ -776,7 +829,7 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "inventory-tree" => crate::inventory_tree::compare_inventory_tree(),
         "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
+            "live compare serves region, first-hour, assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
         ))),
     }
 }
@@ -1847,8 +1900,14 @@ mod tests {
             Physics::Basic.csharp_startup_lines(),
             "\n    physics = basicphysics"
         );
-        // Ferroan carries no basicphysics key today and gains none here.
-        assert_eq!(Physics::Basic.ferroan_startup_lines(), "");
+        // Both servers of a Basic run carry the same key. Writing nothing here
+        // would inherit the pin master's `physics = ubODE` and, since Q924,
+        // resolve to the characters the pose-owner gate refuses for this
+        // selection, so the key is load-bearing and not decorative.
+        assert_eq!(
+            Physics::Basic.ferroan_startup_lines(),
+            "\n    physics = basicphysics"
+        );
         assert_eq!(Physics::Basic.csharp_jolt_section(), "");
         assert_eq!(
             Physics::Jolt.csharp_startup_lines(),
@@ -2800,6 +2859,7 @@ mod tests {
             "physics-course",
             "temp-objects",
             "not-a-scenario",
+            "first-hour",
         ];
         for scenario in KNOWN {
             for grid in [false, true] {

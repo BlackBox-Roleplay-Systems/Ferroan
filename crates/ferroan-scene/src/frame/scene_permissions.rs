@@ -92,7 +92,11 @@ const PERM_CONTROL_CAMERA: i32 = 2048;
 /// `ALL_PERMISSIONS` (`LSLSystemAPI.cs` 3454 at Pin10): the sentinel
 /// `EndPermissions` reads as every bit, and the one value of `revoke`
 /// [`Scene::end_permissions`] takes besides [`PERM_TAKE_CONTROLS`].
-const ALL_PERMISSIONS: i32 = -1;
+/// `pub(super)` for Q721's revocation walk, which ends a grant the way the
+/// pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs` 1224-1229) and
+/// so names the same sentinel from the sibling module
+/// `scene_experience_revoke`.
+pub(super) const ALL_PERMISSIONS: i32 = -1;
 /// `GetImplicitPermissions`' attachment-wearer mask (3244-3247 at Pin10):
 /// `TAKE_CONTROLS | TRIGGER_ANIMATION | ATTACH | TRACK_CAMERA |
 /// CONTROL_CAMERA | OVERRIDE_ANIMATIONS`.
@@ -484,9 +488,12 @@ impl Scene {
     }
 
     /// `EndPermissions` (3472-3502 at Pin10) with `releaseControls` and
-    /// `forgetControls` both true, which is the only shape every caller in
-    /// `llRequestPermissions` and `handleScriptAnswer` uses. The grant end is
-    /// the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
+    /// `forgetControls` both true, which is the shape every caller in
+    /// `llRequestPermissions` and `handleScriptAnswer` uses and the shape
+    /// `ExperienceGrantEndedByCore` uses too (`LSLSystemAPI.cs` 1224-1229), so
+    /// Q721's revocation walk reaches it from the sibling module
+    /// `scene_experience_revoke` and it is `pub(super)` for that. The grant end
+    /// is the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
     /// with it, and any other revoke clears those bits and keeps the granter
     /// while the mask is non-zero (3498-3502).
     ///
@@ -516,7 +523,17 @@ impl Scene {
     /// departure is the pin's other route and does not come through here —
     /// [`Scene::scene_script_end`] walks every root presence with a registration
     /// for the item, as `ReleaseCoreHoldsOnRemove` does.
-    fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
+    ///
+    /// `pub(super)` for two callers in sibling modules. Q721's revocation walk
+    /// ends a grant through this method from `scene_experience_revoke` the way
+    /// the pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs`
+    /// 1224-1229); Q841's split left the grant leg in [`Scene::end_item_grant`]
+    /// and did not change who may call this one. The viewer's Release Keys
+    /// reaches it from `scene_force_release` too:
+    /// `LSLSystemAPI.ControlsReleasedByCore` (3530-3541 at Pin10) ends the
+    /// grant of a script the core let go of, and Q930's FIX 1 runs that leg
+    /// over the ids 6569-6570 released. (Q930)
+    pub(super) fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and
         // `item.PermsMask`: a gone row reads as the zero grant, the holder scan
