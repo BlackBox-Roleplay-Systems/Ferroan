@@ -210,7 +210,7 @@ async fn give_job(
 /// copy there and skips the resolution — the copy's folder is not zero, so
 /// 1398's test fails.
 #[allow(clippy::too_many_arguments)]
-async fn give_service(
+pub async fn give_service(
     frame: &TerrainFrame,
     item_id: Uuid,
     sender: Uuid,
@@ -972,7 +972,7 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
 /// uuid because [`GiveCopy`] carries none — the give path snapshots no link —
 /// which is what the pin's own `InventoryItemBase` initializer leaves when the
 /// copy has none (`docs/found/Q28f.md` 58).
-fn to_inv_item(copy: &GiveCopy) -> InvItem {
+pub fn to_inv_item(copy: &GiveCopy) -> InvItem {
     InvItem {
         id: copy.id,
         asset_id: copy.asset_id,

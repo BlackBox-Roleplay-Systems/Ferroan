@@ -176,6 +176,15 @@ mod avatar_picker;
 // binary's copy takes a `GroupNoticeDelivery` and not a second root walk.
 mod group_notice_send;
 
+// Q771 (row P5.29): the two arms after Q942's, which are the same handler's other
+// two branches. They are in the binary and not in the library beside
+// `group_notice_delivery` for the reason Q942's own comment gives above and one of
+// their own: the accept and the decline take a place from the create path's
+// `region.group-notice-posts` semaphore and report under its route name, because the
+// pin runs 32, 33 and 34 inside the one `OnInstantMessage` handler and on its one
+// job queue, and both figures live in the module above.
+mod group_notice_attachment;
+
 // Q958: the one gate over `ferroan-diag`'s process-global counter store that
 // this binary's tests hold. It is declared here and not in the library because
 // the four modules that need it — `avatar_picker`, `group_notices`,
