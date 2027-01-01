@@ -620,13 +620,19 @@ pub(super) fn describe(want: &Shown) -> String {
 /// One folder fetch, read down to the two lists a witness asks of it.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Folder {
-    /// The folder asked for and the folders directly under it, as
-    /// `(id, parent, name)`.
+    /// The folders directly under the one asked for, as `(id, parent, name)`.
     ///
     /// A flat list and not a tree, because all four witnesses ask one question
     /// of it: whether some folder carries a name under a parent, or some item
     /// carries an id. `create-folder`'s witness is a child of the root, so the
     /// root's own entry has to be walked into and not merely matched.
+    ///
+    /// **The asked folder is not in it.** The pin's reply gives the collection
+    /// no `name` and no `parent_id` of its own -- `FetchInvDescHandler.cs`
+    /// 188-230 at Pin10 `7dbaf74dd6` -- so a tuple put there would carry an
+    /// empty name and a nil parent, and the folder asked for is the argument
+    /// this came from. Ferroan writes the same seven keys at
+    /// `crates/ferroan-region/src/fetch_caps.rs` 2458-2476.
     pub folders: Vec<(Uuid, Uuid, String)>,
     /// The items of the folder the walk asked for, as `(id, name)`, sorted.
     pub items: Vec<(Uuid, String)>,
@@ -648,11 +654,29 @@ pub(super) enum Fetch {
 /// Read a `FetchInventoryDescendents2` reply, keeping the folder the walk asked
 /// for and the folders directly under it.
 ///
-/// The shape is the one `attach.rs`'s `items` already reads (186-206) and
-/// `perm_deny.rs`'s `items` reads again (384-401): a `folders` array whose
-/// entries each carry `folder_id`, `parent_id`, `name` and an `items` array, and
-/// for the entry the walk asked for a `folders` array of its children. Names
-/// come back quoted from some services and unquoted from others, so
+/// The reply is a `folders` array holding one collection per folder asked for,
+/// and a collection carries seven keys at Pin10 `7dbaf74dd6`: `folder_id`,
+/// `agent_id`, `owner_id`, `descendents`, `version`, `categories` and `items`
+/// (`FetchInvDescHandler.cs` 188-230 in
+/// `OpenSim.Capabilities.Handlers/FetchInventory/`). **The child folders are
+/// under `categories` and keyed by `category_id`** (200-211), each row of
+/// `category_id`, `parent_id`, `name`, `type_default` and `version`, and the
+/// collection itself carries no `name` and no `parent_id`. Ferroan writes the
+/// same seven and the same five at `crates/ferroan-region/src/fetch_caps.rs`
+/// 2458-2476 and 2478-2486.
+///
+/// The first draft of this function read the children from a `folders` array
+/// keyed by `folder_id`, copied from the shape `attach.rs` and `perm_deny.rs`
+/// read -- and both of those read **only** the collection's
+/// `items`, a key the pin does write, so neither ever witnessed the name of the
+/// key holding the children and neither could contradict the draft. The C# leg
+/// of the first run is what contradicted it: `create-folder` recorded MISSING
+/// for a folder the same run's `rename-item` then found inside, because the
+/// region had created it and the walk had asked the wrong question of the reply.
+/// A reader copied from a sibling that reads one key of a shape inherits the
+/// half it saw and invents the rest.
+///
+/// Names come back quoted from some services and unquoted from others, so
 /// `trim_matches('"')` runs over every one of them, as it does in `attach.rs`'s
 /// `objects_folder` (174-183); `perm_deny.rs` leaves its names quoted and
 /// compares them quoted throughout, which is consistent and not what a name
@@ -674,13 +698,9 @@ pub(super) fn read_fetch(reply: &Llsd, folder: Uuid) -> Fetch {
     let Some(entry) = asked else {
         return Fetch::Unasked;
     };
-    let mut folders = vec![(
-        entry.get("folder_id").as_uuid(),
-        entry.get("parent_id").as_uuid(),
-        unquoted(entry.get("name").as_str()),
-    )];
-    for child in entry.get("folders").as_array() {
-        let id = child.get("folder_id").as_uuid();
+    let mut folders = Vec::new();
+    for child in entry.get("categories").as_array() {
+        let id = child.get("category_id").as_uuid();
         if id.is_nil() {
             continue;
         }
@@ -812,23 +832,42 @@ mod tests {
         packet_of(ReplyTaskInventory::ID, &message)
     }
 
-    /// One entry of a fetch reply: `(folder, parent, name, items, children)`.
+    /// One collection of a fetch reply: `(folder, items, children)`.
+    ///
+    /// **Three fields and not five.** The first draft of this helper carried the
+    /// asked folder's own `parent_id` and `name` and wrote both, because
+    /// `attach.rs`'s reader and this one both walk a `folders` array and it is
+    /// natural to assume an entry describes itself. The pin's reply does not:
+    /// `FetchInvDescHandler.cs` 188-230 at Pin10 `7dbaf74dd6` writes exactly
+    /// seven keys per collection -- `folder_id` (190), `agent_id` and `owner_id`
+    /// (191-192), `descendents` (193), `version` (194), `categories` (197-213)
+    /// and `items` (215-226) -- and **no `name` and no `parent_id`**. A fixture
+    /// that carries a key the server never writes is a fixture that cannot tell
+    /// a reader which reads it apart from one that reads a key the server does
+    /// write, and that is the mistake this helper made: it wrote the child
+    /// folders under `folders` keyed by `folder_id`, the pin writes them under
+    /// `categories` keyed by `category_id` (200-211), and the reader copied from
+    /// `attach.rs` inherited the one key `attach.rs` does read and invented the
+    /// other.
     type Entry = (
         Uuid,
-        Uuid,
-        &'static str,
         &'static [(Uuid, &'static str)],
         &'static [(Uuid, Uuid, &'static str)],
     );
 
-    /// A fetch reply carrying `entries`.
+    /// A fetch reply carrying `entries`, in the pin's shape and its key names.
     fn fetch(entries: &[Entry]) -> Llsd {
         let mut folders = Llsd::new_array();
-        for (id, parent, name, items, children) in entries {
+        for (id, items, children) in entries {
             let mut one = Llsd::new_map();
             one.insert("folder_id", *id);
-            one.insert("parent_id", *parent);
-            one.insert("name", Llsd::String((*name).to_string()));
+            one.insert("agent_id", AGENT.agent_id);
+            one.insert("owner_id", AGENT.agent_id);
+            one.insert(
+                "descendents",
+                Llsd::Integer((items.len() + children.len()) as i32),
+            );
+            one.insert("version", Llsd::Integer(0));
             let mut item_list = Llsd::new_array();
             for (item, item_name) in items.iter() {
                 let mut row = Llsd::new_map();
@@ -840,12 +879,14 @@ mod tests {
             let mut child_list = Llsd::new_array();
             for (child, child_parent, child_name) in children.iter() {
                 let mut row = Llsd::new_map();
-                row.insert("folder_id", *child);
+                row.insert("category_id", *child);
                 row.insert("parent_id", *child_parent);
                 row.insert("name", Llsd::String(child_name.to_string()));
+                row.insert("type_default", Llsd::Integer(0));
+                row.insert("version", Llsd::Integer(0));
                 child_list.push(row);
             }
-            one.insert("folders", child_list);
+            one.insert("categories", child_list);
             folders.push(one);
         }
         let mut reply = Llsd::new_map();
@@ -1158,11 +1199,14 @@ mod tests {
     /// in it" and pass a delete the region never performed.
     #[test]
     fn a_fetch_without_the_folder_is_no_evidence() {
-        let here = fetch(&[(FOLDER, ROOT, "Q967 folder", &[(ITEM, "Q967 renamed")], &[])]);
+        let here = fetch(&[(FOLDER, &[(ITEM, "Q967 renamed")], &[])]);
         assert_eq!(
             read_fetch(&here, FOLDER),
             Fetch::Got(Folder {
-                folders: vec![(FOLDER, ROOT, "Q967 folder".to_string())],
+                // Empty, and that is the pin's shape and not a loss: the
+                // collection the walk asked for carries no `name` and no
+                // `parent_id`, so there is no row for it to become.
+                folders: vec![],
                 items: vec![(ITEM, "Q967 renamed".to_string())],
             })
         );
@@ -1189,13 +1233,7 @@ mod tests {
     /// folder rather than an item.
     #[test]
     fn a_child_folder_is_read_from_under_the_root() {
-        let reply = fetch(&[(
-            ROOT,
-            Uuid::nil(),
-            "My Inventory",
-            &[],
-            &[(FOLDER, ROOT, "Q967 folder")],
-        )]);
+        let reply = fetch(&[(ROOT, &[], &[(FOLDER, ROOT, "Q967 folder")])]);
         let Fetch::Got(folder) = read_fetch(&reply, ROOT) else {
             panic!("the root was asked for and returned");
         };
@@ -1218,17 +1256,62 @@ mod tests {
         );
     }
 
+    /// The children are read from `categories`, and a `folders` key on the
+    /// collection is not children.
+    ///
+    /// Two replies carrying the same one child folder: one written the way the
+    /// pin writes it and one the way the first draft of [`read_fetch`] read it.
+    /// The second must show no folder at all. That assertion is the record of
+    /// how the bug stayed hidden: the draft's own fixture wrote the children
+    /// under `folders` too, so the reader and the fixture agreed on a shape no
+    /// server sends and every test in the module passed while the C# leg
+    /// recorded MISSING for a folder the same run's `rename-item` then found
+    /// inside. Mutating [`read_fetch`] back to `folders` and `folder_id`
+    /// reddens the first assertion.
+    #[test]
+    fn the_children_are_read_from_categories_and_not_from_a_folders_key() {
+        let Fetch::Got(shown) = read_fetch(
+            &fetch(&[(ROOT, &[], &[(FOLDER, ROOT, "Q967 folder")])]),
+            ROOT,
+        ) else {
+            panic!("the pin's shape was not read");
+        };
+        assert_eq!(
+            shown.folders,
+            vec![(FOLDER, ROOT, "Q967 folder".to_string())],
+            "the child folder the pin puts under `categories` was not read"
+        );
+
+        let mut one = Llsd::new_map();
+        one.insert("folder_id", ROOT);
+        let mut row = Llsd::new_map();
+        row.insert("folder_id", FOLDER);
+        row.insert("parent_id", ROOT);
+        row.insert("name", Llsd::String("Q967 folder".to_string()));
+        let mut wrong = Llsd::new_array();
+        wrong.push(row);
+        one.insert("folders", wrong);
+        one.insert("items", Llsd::new_array());
+        let mut collections = Llsd::new_array();
+        collections.push(one);
+        let mut draft = Llsd::new_map();
+        draft.insert("folders", collections);
+
+        let Fetch::Got(drafted) = read_fetch(&draft, ROOT) else {
+            panic!("a collection with no categories was not read as a collection");
+        };
+        assert!(
+            drafted.folders.is_empty(),
+            "a collection carrying its children under `folders` read as though \
+             the pin had put them there, which is the shape no server writes"
+        );
+    }
+
     /// A name a service quoted comes back unquoted, and each of the four
     /// witnesses reads the list it is for.
     #[test]
     fn the_four_witnesses_read_the_folder() {
-        let reply = fetch(&[(
-            FOLDER,
-            ROOT,
-            "\"Q967 folder\"",
-            &[(ITEM, "\"Q967 renamed\"")],
-            &[],
-        )]);
+        let reply = fetch(&[(FOLDER, &[(ITEM, "\"Q967 renamed\"")], &[])]);
         let Fetch::Got(folder) = read_fetch(&reply, FOLDER) else {
             panic!("the folder was asked for and returned");
         };
