@@ -4371,11 +4371,19 @@ static class Program
     /// binding a throwaway listener and reading the port back.
     ///
     /// The port has to be asked for and not handed over. <c>BaseHttpServer.Port</c>
-    /// (139) returns the port the constructor was given,
-    /// <c>OSHttpServer.OSHttpListener</c> exposes no accessor for the one it bound,
-    /// and <c>OSHttpListener.Create</c> (36) rejects a non-positive port outright —
-    /// so 0 is not a request for an ephemeral one and there is nothing to ask the
-    /// server afterwards.
+    /// (139) returns the port the constructor was given — <c>m_port</c> (113) is a
+    /// <c>uint</c> field assigned at 157, 163 and 195 with no check on it — and
+    /// <c>OSHttpServer.OSHttpListener</c> exposes no accessor for the one it bound:
+    /// <c>m_port</c> (15) is <c>private readonly</c> and the only thing that reads it
+    /// is the log line at 112/114, which reaches a writer only when
+    /// <c>DebugLevel &gt; 0</c> (1998). Handing over 0 would work — <c>Start</c> (234)
+    /// builds <c>new TcpListener(m_address, m_port)</c> at 239, and a
+    /// <c>TcpListener</c> on port 0 asks the system for an ephemeral one — but the port
+    /// it then holds cannot be read back and the caller needs it to connect. Nothing
+    /// rejects a port: the <c>&lt;exception&gt;Port must be a positive
+    /// number.&lt;/exception&gt;</c> above the protected constructor at 37, and the
+    /// three <c>Create</c> factories at 73, 78 and 83 which merely <c>new</c>, are the
+    /// only places the words appear.
     /// </summary>
     static int FreePort()
     {
