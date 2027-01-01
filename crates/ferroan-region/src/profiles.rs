@@ -99,12 +99,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ferroan_client::SceneGroupMembership;
 use ferroan_config::Config;
 use ferroan_diag::{self, Kind};
-use ferroan_services::profiles::UserProfilePick;
 use ferroan_services::profiles::wire::{
     JsonError, MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, serialize_json_string,
 };
+use ferroan_services::profiles::{UserClassifiedAdd, UserProfilePick, UserProfileProperties};
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -148,6 +149,45 @@ pub const PROFILE_CACHE_TEXT_CAP: u64 = 16 * 1024 * 1024;
 /// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), and reports a body
 /// past it.
 pub const MAX_PROFILE_REPLY: usize = 1024 * 1024;
+
+/// The most viewers one cached avatar may hold in `ClientsWaitingProps`
+/// (`UserProfileModule.cs` 1685-1697), Q921.
+///
+/// The pin's set is unbounded and keyed by `IClientAPI`, so a viewer that asks
+/// for the same absent avatar twice is refused by the `Contains` test at 1687
+/// while a hundred different viewers asking for it each take a slot. Ferroan
+/// holds agent ids in the entry, so the entry's own text charge grows with the
+/// list and [`PROFILE_CACHE_TEXT_CAP`] would bound it eventually -- sixteen
+/// mebibytes is a great many ids -- but the pin's real gate is that a waiting
+/// viewer is answered by the worker that resolves the avatar and then dropped,
+/// and a list that never drains is a leak the cache's expiry only reaches after
+/// five minutes. Eight is the count one region's worth of profile pages needs:
+/// the avatars one region holds are bounded by the agent capacity, and a viewer
+/// that finds its id already in the list is refused exactly as 1687-1688 refuses
+/// it, so the cap costs a repeat ask and nothing else.
+pub const MAX_PROFILE_WAITERS: usize = 8;
+
+/// The classified ids one region's two books hold, Q921.
+///
+/// `m_classifiedCache` and `m_classifiedInterest` (`UserProfileModule.cs` 57-58)
+/// are two plain dictionaries and the pin caps neither, so the count is bounded
+/// only by what viewers ask to see: `ClassifiedsRequest` adds one entry per row
+/// it reads (533-542 over a cached list and 585-594 over a fresh one) and
+/// `ClassifiedInfoRequest` removes one per (43) whose interest reaches zero
+/// (620-626), which means an id a viewer was shown and never clicked stays
+/// forever. `RemoveRegion` (344-352) clears both, and nothing else does.
+///
+/// Ferroan keeps both books and caps them at the profile cache's own thousand.
+/// The two are companion state — the books answer a (43) for a classified a
+/// viewer has just been shown by a (42), and a region holding more distinct
+/// classified ids than avatars is holding ids nobody asked about twice — so one
+/// figure for the pair is the honest one and [`PROFILE_CACHE_CAP`] is already
+/// that figure. The thousand-and-first id is not tracked and is reported under
+/// [region.classified-interest](../../../docs/limits/region.classified-interest.md);
+/// the cost is that a (43) for it finds no book entry and therefore targets the
+/// asker, which is the pin's own answer for an id the books never saw (611), and
+/// not a wrong record.
+pub const MAX_CLASSIFIED_IDS: usize = 1024;
 
 /// `JsonRpcRequest`'s `WebUtil.PostToService(uri, request, 10000, true)`
 /// (`JsonRpcRequestManager.cs` 90 and 158): the ten seconds
@@ -309,19 +349,60 @@ impl std::fmt::Display for ProfileError {
     }
 }
 
-/// One cached avatar, `UserProfileCacheEntry` (`UserProfiles.cs` 126-138) with
-/// the three fields Q860's part reads. `picksList` and `classifiedsLists` are
-/// C# `Dictionary<UUID, string>`, and the two replies that carry them iterate in
-/// insertion order, so they are held as vectors of pairs. `picks` is the
-/// `Dictionary<UUID, UserProfilePick>` `PickInfoRequest` reads by id. The other
-/// fields — `classifieds`, `props`, `avatarGroups`, `born`, `membershipType`,
-/// `flags` and `ClientsWaitingProps` — belong to `RequestAvatarProperties` and
-/// to the classifieds management path, which are the rest of the row.
+/// One cached avatar, `UserProfileCacheEntry` (`UserProfiles.cs` 126-138).
+/// `picksList` and `classifiedsLists` are C# `Dictionary<UUID, string>`, and the
+/// two replies that carry them iterate in insertion order, so they are held as
+/// vectors of pairs. `picks` is the `Dictionary<UUID, UserProfilePick>`
+/// `PickInfoRequest` reads by id. The six Q921 fields are the rest of the row:
+/// `props` is the `UserProfileProperties` `RequestAvatarProperties` reads on a
+/// cache hit at 1664 and `ProcessRequest` writes at 164, `null` until a worker
+/// has answered and cleared again by `AvatarPropertiesUpdate` (1780); `born`,
+/// `membershipType` and `flags` are the three the account read fills beside it
+/// (128-142, written at 165-167); `avatarGroups` is `GetMembershipData`'s answer
+/// (155-157, written at 170); and `waiting` is `ClientsWaitingProps`, the set of
+/// viewers asking about this avatar while no worker has answered (1685-1697,
+/// taken at 168-169).
+///
+/// One of the pin's fields is not carried. `ClientsWaitingProps` is a
+/// `HashSet<IClientAPI>` here a `Vec<Uuid>`: the pin's iteration order is the
+/// set's and Ferroan's is the order the viewers asked, which a test can name and
+/// the pin's cannot. `classifieds` was the second until Q921, and it is carried
+/// now: `ClassifiedInfoRequest` (635-645) reads it by id on the (43) route, so
+/// the field the classifieds management path fills is no longer one no read
+/// reaches.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileCacheEntry {
     pub picks_list: Option<Vec<(Uuid, String)>>,
     pub picks: Option<HashMap<Uuid, UserProfilePick>>,
     pub classifieds_lists: Option<Vec<(Uuid, String)>>,
+    /// `uce.classifieds` (`UserProfiles.cs` 132), the records behind
+    /// `classifieds_lists`, keyed on the record's **own** id: 676 writes
+    /// `uce.classifieds[ad.ClassifiedId]`, and `ad` is the model the service
+    /// replaced at 663, so the key is the answer's id and not the id the (43)
+    /// asked about. `None` until a (43) has answered one, and nulled by both
+    /// flushes — `ClassifiedUpdate` at 813 and `ClassifiedDelete` at 856, beside
+    /// `classifiedsLists` in each.
+    pub classifieds: Option<HashMap<Uuid, UserClassifiedAdd>>,
+    /// `UserProfileModule.cs` 164's `uce.props`, `null` until a worker answers.
+    pub props: Option<UserProfileProperties>,
+    /// `uce.born` (165): `Util.ToDateTime(acc.Created).ToString("M/d/yyyy",
+    /// InvariantCulture)` at 137-139, and the empty string when `Created` is
+    /// zero (138).
+    pub born: Option<String>,
+    /// `uce.membershipType` (166): the account's title as bytes when it has one
+    /// (135) and otherwise the one byte `(UserFlags & 0x0f00) >> 8` (133).
+    pub membership_type: Option<Vec<u8>>,
+    /// `uce.flags` (167): `acc.UserFlags & 0xff` (130), before the online bit
+    /// `ProcessRequest` (174-177) sets and the cache hit (1665-1670) recomputes.
+    pub flags: u32,
+    /// `uce.avatarGroups` (170): `GetMembershipData`'s rows, `None` when the
+    /// worker could not read the account or the properties, and the reason the
+    /// (173) goes out or does not (186-187, 198-199 and 210-211, and the cache
+    /// hit's at 1679-1680).
+    pub avatar_groups: Option<Vec<SceneGroupMembership>>,
+    /// `ClientsWaitingProps` (`UserProfiles.cs` 137), bounded by
+    /// [`MAX_PROFILE_WAITERS`].
+    pub waiting: Vec<Uuid>,
 }
 
 /// The text one entry charges, in bytes: the ids' sixteen bytes each and every
@@ -340,7 +421,53 @@ fn entry_charge(entry: &ProfileCacheEntry) -> u64 {
         total += picks.len() as u64 * 16;
         total += picks.values().map(pick_charge).sum::<u64>();
     }
+    // Q921: the classified records behind `classifieds_lists`, on the same
+    // measure as `picks`. They are the one part of an entry a (43) writes and
+    // 813 or 856 nulls, so they are also the part [`ProfileCache::clear_classifieds`]
+    // has to give back.
+    if let Some(classifieds) = &entry.classifieds {
+        total += classifieds.len() as u64 * 16;
+        total += classifieds.values().map(classified_charge).sum::<u64>();
+    }
+    // Q921's six fields, charged on the same measure as the three above: every
+    // id sixteen bytes, every string its UTF-8 length, and the waiting list's
+    // ids with it. A worker's reply is text that came back from a service, so it
+    // counts against [`PROFILE_CACHE_TEXT_CAP`] exactly as a classifieds list
+    // does.
+    if let Some(props) = &entry.props {
+        total += props_charge(props);
+    }
+    if let Some(born) = &entry.born {
+        total += born.len() as u64;
+    }
+    if let Some(membership) = &entry.membership_type {
+        total += membership.len() as u64;
+    }
+    if let Some(groups) = &entry.avatar_groups {
+        total += groups.len() as u64 * 16;
+        total += groups.iter().map(group_charge).sum::<u64>();
+    }
+    total += entry.waiting.len() as u64 * 16;
     total
+}
+
+/// One `UserProfileProperties`' text, the six string fields of
+/// `UserProfiles.cs` 51-66 plus the four ids' sixteen bytes each. `publish` and
+/// the two masks are numbers and carry nothing.
+fn props_charge(props: &UserProfileProperties) -> u64 {
+    16 * 4
+        + props.web_url.len() as u64
+        + props.want_to_text.len() as u64
+        + props.skills_text.len() as u64
+        + props.language.len() as u64
+        + props.about_text.len() as u64
+        + props.first_life_text.len() as u64
+}
+
+/// One membership row's text: the three ids the (173) carries as keys
+/// (`LLClientView.cs` 4194-4200) plus the group's name and its title.
+fn group_charge(row: &SceneGroupMembership) -> u64 {
+    16 * 3 + row.group_name.len() as u64 + row.group_title.len() as u64
 }
 
 /// One pick record's text, the seven string fields of `UserProfilePick`
@@ -355,10 +482,42 @@ fn pick_charge(pick: &UserProfilePick) -> u64 {
         + pick.gatekeeper.len() as u64
 }
 
+/// One classified record's text: the four ids `UserProfiles.cs` 33-49 carries as
+/// UUIDs plus its five strings. The nine numbers — two dates, a category, a
+/// parent estate, a price, a flag byte and the two the model does not hold — carry
+/// nothing and are not counted, as `pick_charge`'s `top_order` and `enabled` are
+/// not.
+///
+/// `description` is the one that decides: it is the (44) `Desc`, a `Variable 2`
+/// field the pin writes through the one-argument `Utils.StringToBytes` at
+/// `LLClientView.cs` 4333, so a record a service answers with a long description
+/// charges a long record and [`PROFILE_CACHE_TEXT_CAP`] is what bounds it.
+fn classified_charge(row: &UserClassifiedAdd) -> u64 {
+    16 * 4
+        + row.name.len() as u64
+        + row.description.len() as u64
+        + row.sim_name.len() as u64
+        + row.global_pos.len() as u64
+        + row.parcel_name.len() as u64
+}
+
 #[derive(Clone)]
 struct Entry {
     value: ProfileCacheEntry,
     expires: Instant,
+    /// The highest admission generation this entry has been written over by, or
+    /// `0` when no fetch has settled it. A generation is handed out by
+    /// [`ProfileCache::add_waiting`] and counted by [`ProfileCache::admissions`],
+    /// and [`ProfileCache::settle_props`] refuses an answer whose generation this
+    /// one has already reached, so a fetch admitted before a later one cannot
+    /// write the older page over the newer.
+    ///
+    /// It is a property of the **key's history** and not of the value, which is
+    /// why [`ProfileCache::insert`] carries it over when a picks or classifieds
+    /// write replaces the entry: those writes do not fetch, and an entry they
+    /// rebuilt must still refuse the stale answer. It is not charged by
+    /// [`entry_charge`] and so moves no bound.
+    settled: u64,
 }
 
 /// The pin's `m_profilesCache` (`UserProfileModule.cs` 59): an expiring cache of
@@ -374,11 +533,44 @@ struct Entry {
 /// which is the one difference a reader can see: an entry past its expiry but
 /// before the sweep still answers, exactly as the pin's does, because
 /// `TryGetValue` never tests the expiry either (`ExpiringCacheOS.cs` 286-294).
+/// The five fields one worker writes into an entry, `ProcessRequest`'s 124-169
+/// condensed: the profile the service answered, the birth text and the membership
+/// bytes the account read filled, the account's own flags, and the membership
+/// rows `GetMembershipData` answered.
+///
+/// A struct and not a [`ProfileCacheEntry`] because the entry's other four fields
+/// are the ones an earlier classifieds or picks request cached beside the answer,
+/// and 163-164's `TryGetValue` hands back a reference into the cache: the worker
+/// assigns five fields over the instance that lies there and never sees the
+/// other four. A whole-entry value would have to be read, edited and written back
+/// to say the same thing, and would then race a concurrent classifieds write for
+/// the same key.
+#[derive(Clone, Debug, Default)]
+pub struct SettledProfile {
+    /// `uce.props` (165), the `UserProfileProperties` `GetProfileData` filled or
+    /// the one carrying 150-151's not-available text.
+    pub props: Option<ferroan_services::profiles::UserProfileProperties>,
+    /// `uce.born` (166), `""` when `Created` is zero (137).
+    pub born: Option<String>,
+    /// `uce.membershipType` (167), `[0]` when the account read answered nothing.
+    pub membership_type: Option<Vec<u8>>,
+    /// `uce.flags` (168), `acc.UserFlags & 0xff` and the online bit 174-177 has
+    /// not yet touched: that assignment lands on the local `flags` after the
+    /// lock block, so the entry holds the account's own bits.
+    pub flags: u32,
+    /// `uce.avatarGroups` (169), `None` when the groups module is not held or
+    /// the worker could not read the account or the properties (157-158).
+    pub avatar_groups: Option<Vec<ferroan_client::SceneGroupMembership>>,
+}
+
 #[derive(Default)]
 pub struct ProfileCache {
     entries: HashMap<Uuid, Entry>,
     text_bytes: u64,
     purge_at: Option<Instant>,
+    /// The generations [`ProfileCache::add_waiting`] has handed out, one added per
+    /// admitted ask and starting at zero, so the first admitted ask is `1`.
+    admissions: u64,
 }
 
 impl ProfileCache {
@@ -409,11 +601,18 @@ impl ProfileCache {
             return;
         }
         self.text_bytes = self.total_if_inserted(&id, charge);
+        // The admission stamp is the key's history and not the value's, so a
+        // picks or classifieds write that rebuilds the entry carries it over:
+        // those two fetch nothing, and an entry they replaced must still refuse
+        // the stale answer [`ProfileCache::settle_props`] would otherwise let in.
+        // A key that holds nothing carries `0`, which is a fresh entry's own.
+        let carried = self.entries.get(&id).map_or(0, |entry| entry.settled);
         self.entries.insert(
             id,
             Entry {
                 value,
                 expires: now + PROFILE_CACHE_EXPIRE,
+                settled: carried,
             },
         );
         if self.purge_at.is_none() {
@@ -435,7 +634,36 @@ impl ProfileCache {
         self.insert(id, entry, now);
     }
 
-    /// 851-859's flush: the entry's classified list cleared **where it lies**. The
+    /// The write-back `ClassifiedInfoRequest` runs (671-679), Q921: the cached
+    /// entry's classified records with `record` set under **its own** id, or a
+    /// fresh entry holding that one record.
+    ///
+    /// The key is `record.classified_id` and not the id the (43) asked about,
+    /// because 676 is `uce.classifieds[ad.ClassifiedId] = ad` and `ad` at that
+    /// point is the model the service replaced at 663 — `ad = (UserClassifiedAdd)
+    /// Adobject`. A service that answers a different record than the one asked
+    /// for therefore caches it under the id it came back with, and 635's
+    /// `ContainsKey(queryClassifiedID)` will not find it on the next ask. That is
+    /// the pin's behaviour and it is kept; [`merge_pick`] keys the same way for
+    /// the same reason.
+    ///
+    /// The pin's `uce.classifieds ??= new Dictionary<…>()` (675) keeps whatever
+    /// the entry already held beside the record, and so does this. The
+    /// `AddOrUpdate(target, uce, PROFILECACHEEXPIRE)` at 678 is
+    /// [`ProfileCache::insert`], so the entry's expiry is refreshed here exactly
+    /// as it is at 603 and 952 — which is the divergence [`ProfileCache::insert`]
+    /// records for the classifieds-list flush and not a new one.
+    pub fn merge_classified(&mut self, id: Uuid, record: UserClassifiedAdd, now: Instant) {
+        let mut entry = self.get(id, now).unwrap_or_default();
+        entry
+            .classifieds
+            .get_or_insert_with(HashMap::new)
+            .insert(record.classified_id, record);
+        self.insert(id, entry, now);
+    }
+
+    /// 851-859's flush: both of the entry's classified fields cleared **where they
+    /// lie**, `classifieds` and `classifiedsLists` as 856-857 nulls them. The
     /// pin's `UserProfileCacheEntry` is a class, so its two-argument `TryGetValue`
     /// (`ExpiringCacheOS.cs` 286-294, no purge and no expiry test) hands back a
     /// reference into the cache and nulling two fields there moves nothing but the
@@ -445,8 +673,9 @@ impl ProfileCache {
     /// the entry holds alive for five minutes past its own deadline.
     ///
     /// The charge is committed here rather than left to the next insert. The text
-    /// the list held is gone, and a bound that counts bytes it no longer holds
-    /// would refuse a later insert the cap could have taken; [`entry_charge`]
+    /// the list held is gone, and with it the record behind each row and the
+    /// strings that record holds; a bound that counts bytes it no longer holds
+    /// would refuse a later insert the cap could have taken, and [`entry_charge`]
     /// measures both sides so the commit and the measure cannot disagree.
     /// [`PROFILE_CACHE_TEXT_CAP`] is the bound this lowers and it can only go down,
     /// so no refusal changes and nothing new is reported.
@@ -462,11 +691,295 @@ impl ProfileCache {
         };
         let before = entry_charge(&entry.value);
         entry.value.classifieds_lists = None;
+        entry.value.classifieds = None;
         let after = entry_charge(&entry.value);
         if before != after {
             self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
         }
         true
+    }
+
+    /// `RequestAvatarProperties`' 1685-1701: put the asker in the entry's
+    /// `ClientsWaitingProps`, creating the entry when the key holds nothing.
+    ///
+    /// `Some(generation)` when the asker is now in the list and the caller must
+    /// fetch, carrying the generation this admission was handed, and `None` when
+    /// it is not and the caller must fetch nothing and send nothing: 1689-1690's
+    /// `Contains` test answers a second ask about an avatar already being fetched
+    /// with no packet and no request, and 1697-1701's `AddOrUpdate` answers a key
+    /// the cache refused for the same reason, since an entry that holds nothing is
+    /// never settled and no one would ever be told.
+    ///
+    /// The generation is what the caller hands back to
+    /// [`ProfileCache::settle_props`], and it stands in for the pin's lock rather
+    /// than adding a bound: `ProcessLocalRequests` (`UserProfileModule.cs` 82-94)
+    /// holds `m_asyncLocalRequestsLock` across each complete drain, so a fetch and
+    /// its 160-172 cache write are one critical section and two reads of one
+    /// avatar are never in flight beside each other. Ferroan's fetch is a future
+    /// and [`MAX_PROFILE_FETCHES`] admits several at a time, so the ordering is
+    /// restored on the **write** instead: an answer admitted before the one that
+    /// last settled an entry is refused there. Nothing is serialized, so a viewer
+    /// is never held behind a fetch that will not answer — which is what
+    /// `a_second_ask_during_the_first_fetch_fans_the_pair_out_to_the_waiting_viewer`
+    /// in `src/main.rs` requires, the second request finishing while the first
+    /// stays parked.
+    ///
+    /// The list is bounded by [`MAX_PROFILE_WAITERS`], which the pin's set is
+    /// not, and the ninth viewer's refusal is reported under
+    /// `region.avatar-profile-waiters`;
+    /// [docs/limits/region.avatar-profile-waiters.md](../../../docs/limits/region.avatar-profile-waiters.md)
+    /// records the divergence and the figure.
+    pub fn add_waiting(&mut self, id: Uuid, avatar: Uuid, now: Instant) -> Option<u64> {
+        self.sweep(now);
+        if self.entries.contains_key(&avatar) {
+            if self
+                .entries
+                .get(&avatar)
+                .is_some_and(|entry| entry.value.waiting.contains(&id))
+            {
+                // 1689-1690: the viewer is already waiting on this avatar, so no
+                // second request is pushed and the first one's packets are the
+                // only ones this ask ever raises.
+                return None;
+            }
+            if self
+                .entries
+                .get(&avatar)
+                .is_some_and(|entry| entry.value.waiting.len() >= MAX_PROFILE_WAITERS)
+            {
+                let observed = self.entries.get(&avatar).map_or(0u64, |entry| {
+                    u64::try_from(entry.value.waiting.len() + 1).unwrap_or(u64::MAX)
+                });
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_AVATAR_PROFILE_WAITERS,
+                    Kind::Hard,
+                    MAX_PROFILE_WAITERS as u64,
+                    observed,
+                    "avatar-properties",
+                );
+                return None;
+            }
+            self.rewrite(&avatar, |entry| entry.waiting.push(id));
+            return Some(self.next_generation());
+        }
+        // 1697-1700: the key held nothing, so the entry is new, the set it holds
+        // is a fresh one holding this one viewer, and `AddOrUpdate` sets the
+        // expiry. The cache's own caps are tested here rather than left to
+        // [`ProfileCache::insert`] so that a refusal reports the same route the
+        // other inserts do and answers as 1690 answers it.
+        let mut value = ProfileCacheEntry::default();
+        value.waiting.push(id);
+        if let Some((limit, observed)) = self.refusal(&avatar, entry_charge(&value)) {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_CACHE,
+                Kind::Hard,
+                limit,
+                observed,
+                "profiles",
+            );
+            return None;
+        }
+        self.insert(avatar, value, now);
+        Some(self.next_generation())
+    }
+
+    /// The generation the next admitted ask carries: [`ProfileCache::admissions`]
+    /// added to one, so the first admitted ask is `1` and no admission is ever
+    /// `0`, which is a fresh [`Entry`]'s own `settled`.
+    ///
+    /// `saturating_add` because the counter is unbounded and a bound on it would
+    /// be a bound nobody reported. At `u64::MAX` — two to the sixty-fourth
+    /// admitted ask — generations stop advancing and [`ProfileCache::settle_props`]
+    /// then refuses every answer against an entry already settled at `MAX`, which
+    /// is the safe direction: a viewer hears nothing rather than hearing a page
+    /// that may be stale.
+    fn next_generation(&mut self) -> u64 {
+        self.admissions = self.admissions.saturating_add(1);
+        self.admissions
+    }
+
+    /// `ProcessRequest`'s 165-167: the waiting list taken out of the entry and
+    /// left empty, so the next ask about this avatar takes the cache-hit path at
+    /// 1663 rather than waiting again. `None` when the key holds nothing, which
+    /// 164's failed `TryGetValue` reaches with a null `clients` and 186's
+    /// `clients is null` branch answers by sending to the asker alone.
+    pub fn take_waiting(&mut self, avatar: Uuid, now: Instant) -> Option<Vec<Uuid>> {
+        self.sweep(now);
+        let entry = self.entries.get_mut(&avatar)?;
+        let before = entry_charge(&entry.value);
+        let waiting = std::mem::take(&mut entry.value.waiting);
+        // The charge is committed here as [`ProfileCache::clear_classifieds`]
+        // commits it: the ids are gone from the entry, and a bound that counted
+        // bytes it no longer held would refuse a later insert the cap could have
+        // taken.
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        Some(waiting)
+    }
+
+    /// `ProcessRequest`'s 165-171: the worker's answer written over the entry the
+    /// waiting list belongs to, its expiry reset by the `AddOrUpdate` at 171, and
+    /// the waiting list returned for the caller to fan out over.
+    ///
+    /// The five fields are assigned over the entry the key holds and the other
+    /// four are left where they lie, because 163-164's two-argument `TryGetValue`
+    /// (`ExpiringCacheOS.cs` 286-294, no purge and no expiry test) hands back a
+    /// reference into the cache and the lock block edits that instance: a
+    /// classifieds list or a picks list an earlier request cached beside the
+    /// answer is the same object's and survives. [`ProfileCache::insert`] would
+    /// store the caller's value whole and lose them.
+    ///
+    /// A key that holds nothing by the time the answer lands — it expired in the
+    /// five minutes the fetch took, or the cache refused the entry the waiting
+    /// list went into — takes 163's `!TryGetValue` arm and a fresh entry, which
+    /// is the cap-checked [`ProfileCache::insert`].
+    ///
+    /// `generation` is the admission [`ProfileCache::add_waiting`] handed this
+    /// answer's caller, and an entry already settled at or past it is **not**
+    /// written: `None` comes back, the waiting list is left where it lies, and
+    /// nothing is sent. That is the pin's lock, restored on the write. At the pin
+    /// `ProcessLocalRequests` (`UserProfileModule.cs` 82-94) holds
+    /// `m_asyncLocalRequestsLock` across each complete drain, so a fetch and its
+    /// 160-172 cache write are one critical section and the ordering the viewer
+    /// sees is the ordering the reads were admitted in. Here several fetches are
+    /// in flight at once under [`MAX_PROFILE_FETCHES`], and without this an answer
+    /// to a read started **before** an edit lands after the answer to the read
+    /// that followed it, replacing the refreshed page with the old one for the
+    /// rest of [`PROFILE_CACHE_EXPIRE`]. The asker is still answered with its own
+    /// fetched page — `avatar_properties.rs` builds the reply from `settled` and
+    /// not from the entry — so what the refusal withholds is the cache write and
+    /// the 200-215 fan-out, and the fan-out is withheld because the settle that
+    /// stamped the entry higher already raised it.
+    pub fn settle_props(
+        &mut self,
+        avatar: Uuid,
+        settled: SettledProfile,
+        generation: u64,
+        now: Instant,
+    ) -> Option<Vec<Uuid>> {
+        // Ahead of the take, so a refused answer leaves the waiting list standing
+        // for whoever else is on it rather than emptying a list it will not fan
+        // out over. A fresh entry's `settled` is `0` and no generation is, so the
+        // first answer to an entry always writes.
+        if self
+            .entries
+            .get(&avatar)
+            .is_some_and(|entry| entry.settled >= generation)
+        {
+            return None;
+        }
+        // The list comes out through [`ProfileCache::take_waiting`], which folds
+        // the removal's charge back into `text_bytes` the way
+        // [`ProfileCache::clear_props`] and [`ProfileCache::rewrite`] fold every
+        // other edit's. Taking the ids with `std::mem::take` and letting
+        // [`ProfileCache::settle_in_place`] measure `before` from the entry
+        // *after* the take cancels the fold: the ids are gone from what it
+        // measures, so every settled fetch strands the list's charge for good and
+        // [`PROFILE_CACHE_TEXT_CAP`] drifts up until it refuses an insert for bytes
+        // the cache no longer holds. The asker is already on the list when the
+        // answer lands — `avatar_properties.rs` pushes the asker's own id before
+        // the fetch — so this is every settle and not only a coalesced one.
+        let waiting = self.take_waiting(avatar, now);
+        // The five fields 165-171's lock block writes over the entry the key holds.
+        // The four a settled answer carries no value for are `Default` in the value
+        // built here, which is what the `insert` arm below stores whole, and are
+        // left where they lie by [`ProfileCache::settle_in_place`], which copies
+        // only these five over an entry that already holds.
+        let value = ProfileCacheEntry {
+            props: settled.props,
+            born: settled.born,
+            membership_type: settled.membership_type,
+            flags: settled.flags,
+            avatar_groups: settled.avatar_groups,
+            ..ProfileCacheEntry::default()
+        };
+        if self.entries.contains_key(&avatar) {
+            self.settle_in_place(&avatar, value, generation, now);
+        } else {
+            self.insert(avatar, value, now);
+            self.set_settled(&avatar, generation);
+        }
+        waiting
+    }
+
+    /// `AvatarPropertiesUpdate`'s 1620-1623: the cached entry's properties and its
+    /// waiting list cleared where the entry lies, so the refresh
+    /// `RequestAvatarProperties` raises at 1626 asks the service again and the
+    /// viewers already waiting on it wait for that refresh rather than for an
+    /// answer that will never come. `false` when the key holds nothing, which
+    /// 1620's failed `TryGetValue` skips and whose `if` then does nothing.
+    ///
+    /// The four other fields are left alone. 1621-1622 names two assignments and
+    /// the pin's entry is a class, so `born`, `membershipType`, `flags` and
+    /// `avatarGroups` keep the values the last worker wrote — which is why the
+    /// refresh at 1626 rewrites all five and the cache-hit path at 1663 tests
+    /// `uce.props` alone.
+    pub fn clear_props(&mut self, avatar: Uuid, now: Instant) -> bool {
+        self.sweep(now);
+        let Some(entry) = self.entries.get_mut(&avatar) else {
+            return false;
+        };
+        let before = entry_charge(&entry.value);
+        entry.value.props = None;
+        entry.value.waiting.clear();
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        true
+    }
+
+    /// Run `edit` over the entry the key holds in place, resetting nothing and
+    /// committing the charge the edit moved. `false` when the key holds nothing,
+    /// which every caller here has already tested for and which cannot happen
+    /// between the test and this call: both hold the one [`MutexGuard`].
+    fn rewrite(&mut self, avatar: &Uuid, edit: impl FnOnce(&mut ProfileCacheEntry)) -> bool {
+        let Some(entry) = self.entries.get_mut(avatar) else {
+            return false;
+        };
+        let before = entry_charge(&entry.value);
+        edit(&mut entry.value);
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        true
+    }
+
+    /// [`ProfileCache::settle_props`]'s in-place half: the expiry reset, the five
+    /// fields assigned over the entry the key holds, and the generation stamped as
+    /// the highest that has written here.
+    fn settle_in_place(
+        &mut self,
+        avatar: &Uuid,
+        value: ProfileCacheEntry,
+        generation: u64,
+        now: Instant,
+    ) {
+        let Some(entry) = self.entries.get_mut(avatar) else {
+            return;
+        };
+        let before = entry_charge(&entry.value);
+        // 171's `AddOrUpdate(key, uce, PROFILECACHEEXPIRE)`: an entry that holds
+        // takes a fresh expiry, so a viewer that keeps asking about an avatar
+        // whose fetch keeps failing keeps the entry alive.
+        entry.expires = now + PROFILE_CACHE_EXPIRE;
+        entry.value.props = value.props;
+        entry.value.born = value.born;
+        entry.value.membership_type = value.membership_type;
+        entry.value.flags = value.flags;
+        entry.value.avatar_groups = value.avatar_groups;
+        entry.settled = generation;
+        let after = entry_charge(&entry.value);
+        self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+    }
+
+    /// Stamp the generation that wrote over an entry, for the
+    /// [`ProfileCache::settle_props`] arm that takes 163's `!TryGetValue` and
+    /// rebuilds the entry through [`ProfileCache::insert`], which carries over
+    /// whatever stamp the key held and so leaves a fresh entry at `0`. A key that
+    /// holds nothing by now — the insert was refused, or the entry expired between
+    /// the two calls — has no stamp to take and takes none.
+    fn set_settled(&mut self, avatar: &Uuid, generation: u64) {
+        if let Some(entry) = self.entries.get_mut(avatar) {
+            entry.settled = generation;
+        }
     }
 
     /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
@@ -532,11 +1045,114 @@ impl ProfileCache {
     }
 }
 
+/// The pin's pair of classifieds dictionaries, [`UserProfileModule.cs` 57-58],
+/// held as one map of classified id to `(owner, interest)`.
+///
+/// One map and not two because the pin's two are never apart: 535-539 adds an id
+/// to `m_classifiedCache` and to `m_classifiedInterest` inside the same
+/// `if (!ContainsKey)`, 541 and 593 then increment the count unconditionally, and
+/// 624-625 removes both inside the same `if`. A state where one holds an id the
+/// other does not is unreachable, so the pair is one key and one value.
+///
+/// The two are companion state and neither has an expiry of its own — see
+/// [`MAX_CLASSIFIED_IDS`] for the bound Ferroan adds and what it costs. They are
+/// also **not** part of [`ProfileCache`]: the books outlive an entry the cache
+/// swept, so a (43) for an id whose avatar's entry expired still finds its owner
+/// at 611-614 and re-fetches from the service, which is the pin's behaviour and
+/// would not survive a shared map.
+#[derive(Clone, Default)]
+pub struct ClassifiedBooks {
+    books: HashMap<Uuid, (Uuid, i32)>,
+}
+
+impl ClassifiedBooks {
+    /// 535-541 and 587-593, the two writers, which are one body over two sources:
+    /// `ClassifiedsRequest`'s cached-list loop and its service-row loop. An id
+    /// the books do not hold enters with the avatar it was listed for and a
+    /// count of zero, and
+    /// the count is then incremented whatever happened before — so the first note
+    /// leaves one and the second two.
+    ///
+    /// `false` when the bound refused the note and the id is not tracked, which is
+    /// [`MAX_CLASSIFIED_IDS`]'s only consequence: the (43) for that id finds no
+    /// book entry and 611's `target` stays the asker.
+    pub fn note_listed(&mut self, classified: Uuid, owner: Uuid) -> bool {
+        if !self.books.contains_key(&classified) {
+            if self.books.len() >= MAX_CLASSIFIED_IDS {
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_CLASSIFIED_INTEREST,
+                    Kind::Hard,
+                    MAX_CLASSIFIED_IDS as u64,
+                    u64::try_from(self.books.len() + 1).unwrap_or(u64::MAX),
+                    "profiles",
+                );
+                return false;
+            }
+            self.books.insert(classified, (owner, 0));
+        }
+        // 541 and 593's `m_classifiedInterest[kvpkey]++`. Saturating and not
+        // wrapping: a count that left `i32::MAX` would come back negative, never
+        // satisfy 622's `== 0`, and leave the id in the books forever, which is
+        // the leak the cap is already standing against. The pin's `++` in an
+        // unchecked context wraps, and no reachable viewer reaches 2^31 reads of
+        // one avatar's classifieds.
+        if let Some(held) = self.books.get_mut(&classified) {
+            held.1 = held.1.saturating_add(1);
+        }
+        true
+    }
+
+    /// 614-628, the (43)'s drain and the only reader of both dictionaries.
+    /// `Some(owner)` when the id was held: the count comes down one and, at zero,
+    /// the id leaves the books. `None` when it was not, which leaves the caller's
+    /// `target` the asker as 610 set it.
+    ///
+    /// The pin decrements and *then* tests `== 0`, so a count already at zero
+    /// would come back at −1 and the id would never be removed. No reachable
+    /// state holds zero — every writer ends at one or more (541 and 593) and
+    /// every drain removes at zero (622-626) — so the two agree on every state
+    /// the pin can reach, and [`i32::saturating_sub`] is what Ferroan does on the
+    /// one it cannot.
+    pub fn take_owner(&mut self, classified: Uuid) -> Option<Uuid> {
+        let (owner, interest) = *self.books.get(&classified)?;
+        let interest = interest.saturating_sub(1);
+        if interest == 0 {
+            self.books.remove(&classified);
+        } else if let Some(held) = self.books.get_mut(&classified) {
+            held.1 = interest;
+        }
+        Some(owner)
+    }
+
+    /// The ids held, for a test's count and for the connector's own status.
+    pub fn len(&self) -> usize {
+        self.books.len()
+    }
+
+    /// [`ClassifiedBooks::len`] is zero.
+    pub fn is_empty(&self) -> bool {
+        self.books.len() == 0
+    }
+}
+
 /// No `Debug`: the endpoint is a configured service address.
 #[derive(Clone, Default)]
 pub struct ProfilesClient {
     source: Option<Source>,
     cache: Arc<Mutex<ProfileCache>>,
+    /// The pin's `m_classifiedCache` and `m_classifiedInterest` (57-58), as
+    /// [`ClassifiedBooks`]. Its own mutex and not the cache's, because the (43)
+    /// takes the two in separate critical sections (613-629 and 631-649) and
+    /// because the books have no expiry to share.
+    books: Arc<Mutex<ClassifiedBooks>>,
+    /// [`user_management_seeded`] for the config this client was built from, read
+    /// once here because [`UserProfileModule.RegionLoaded`] reads it once too
+    /// (`UserProfileModule.cs` 370). [`Self::subscribed`] is the pair.
+    user_management: bool,
+    /// `m_allowUserProfileWebURLs` (`UserProfileModule.cs` 65), whose field
+    /// initializer is `true` and whose `Initialise` reads the key at 306 with that
+    /// same default. [`Self::allow_web_urls`] is the read.
+    allow_web_urls: bool,
 }
 
 #[derive(Clone)]
@@ -552,10 +1168,87 @@ struct Source {
     http: reqwest::Client,
 }
 
+/// The two shared user-management classes the pin's loader can seed, and the
+/// `[Modules]` key value each of them enables on.
+const USER_MANAGEMENT_BASIC: &str = "BasicUserManagementModule";
+const USER_MANAGEMENT_HG: &str = "HGUserManagementModule";
+
+/// The node id `OpenSim.Region.CoreModules.addin.xml` 44 gives
+/// `UserProfileModule`: `<RegionModule id="UserProfilesModule" …>`. It is the
+/// `<RegionModule>` element and not a `<SharedRegionModule>` one, so
+/// `RegionModulesControllerPlugin.cs` 114-119 files it in `m_nonSharedModules`
+/// and 348's loop is the one that constructs it — the loop whose 353-357 reads
+/// `Setup_UserProfilesModule` and `continue`s on the literal `disabled`.
+const USER_PROFILES_MODULE: &str = "UserProfilesModule";
+
+/// `RegionModulesControllerPlugin.cs` 353-357's skip for one node id: the
+/// non-shared loop reads `[Modules] Setup_<ID>` and drops the node when the text
+/// is exactly `disabled`, so the class is never constructed.
+///
+/// The comparison is against the literal and nothing else. A value that is not
+/// `disabled` reaches 360-366, which splits a `[port/][class]` form and takes the
+/// port as the constructor argument, so `Setup_UserProfilesModule=9001` and
+/// `Setup_UserProfilesModule=SomeOtherClass` both still construct the module.
+/// `CheckModuleEnabled` (256-284) is the *shared* loop's wider test and is not
+/// the one this id goes through.
+fn module_disabled(config: &Config, id: &str) -> bool {
+    config
+        .get("Modules", &format!("Setup_{id}"))
+        .is_some_and(|text| text == "disabled")
+}
+
+/// Whether `RegionLoaded` finds an `IUserManagement` to hold, which is the half of
+/// its 370-376 disable that is not the profile section's own.
+///
+/// `UserProfileModule.RegionLoaded` (363-380) asks
+/// `Scene.RequestModuleInterface<IUserManagement>()` and, on `null`, logs "User
+/// Management Module not loaded. Profiles Disabled", sets `Enabled = false` and
+/// returns **before** 378 subscribes `OnNewClient` — so the four registrations at
+/// 433, 439, 440 and 445 never happen, `OnUserInfoRequest` stays null and
+/// `HandleUserInfoRequest` (9546-9553) takes its `else` and sends the fixed
+/// `(false, true, "")` at 9552 without contacting a service.
+///
+/// Who answers that interface is decided by two `Initialise` guards, one per
+/// class, and both read the same `[Modules] UserManagementModule` key
+/// (`RegionModulesControllerPlugin.cs` 149-184 instantiates every shared module it
+/// discovers and skips one whose `Setup_<ID>` reads `disabled` at 157-158; the two
+/// ids are `OpenSim.Region.CoreModules.addin.xml` 56-57):
+///
+/// - `UserManagementModule.Initialise` (95-104) reads the key with **its own
+///   `Name` as the default** and enables when the text equals that `Name`, which
+///   is `"BasicUserManagementModule"` (111-114). An absent key therefore enables
+///   it and a present one has to match.
+/// - `HGUserManagementModule.Initialise` (46-55) reads the key with a **`null`
+///   default** and compares against its own `Name`, `"HGUserManagementModule"`
+///   (57-59), so only that value enables it. Both shipped configs that set the key
+///   set that string (`GridHypergrid.ini` 32, `StandaloneHypergrid.ini` 28).
+///
+/// Exactly one of the two can seed, since one key cannot equal two names, and a
+/// third name seeds neither. The rule and its two shipped configs are already
+/// written out at `owner_name_drive.rs` 155-175 for the same two ids; this is the
+/// first code that reads the key, and the reason is the profiles module's rather
+/// than the name seams'.
+fn user_management_seeded(config: &Config) -> bool {
+    let named = config.get("Modules", "UserManagementModule");
+    // 157-158: a node the loader skips is never instantiated, so its `Initialise`
+    // never runs and the class it would have seeded is not held.
+    let skipped = |id: &str| module_disabled(config, id);
+    // The basic class's default is its own `Name`, so an absent key enables it;
+    // the hypergrid class's default is `null`, so only that value enables it.
+    let basic =
+        matches!(named, None | Some(USER_MANAGEMENT_BASIC)) && !skipped("UserManagementModule");
+    let hypergrid = named == Some(USER_MANAGEMENT_HG) && !skipped("HGUserManagementModule");
+    basic || hypergrid
+}
+
 impl ProfilesClient {
     /// `UserProfileModule.Initialise` (275-315): no `[UserProfiles]` section
     /// leaves the module off, and so does a section whose `ProfileServiceURL` is
     /// empty or absent — the pin's two `Enabled = false` returns at 284 and 293.
+    /// Ahead of both sits the loader's own disable, `[Modules]
+    /// Setup_UserProfilesModule=disabled`, which stops `Initialise` ever running
+    /// (`RegionModulesControllerPlugin.cs` 348-357) and so leaves the module off
+    /// whatever the section says.
     ///
     /// What follows is the syntax half of `new OSHTTPURI(ProfileServerUri, true)`
     /// (297, `GridInfo.cs` 57-102): a text `new Uri` throws on (96-101), a text
@@ -565,9 +1258,11 @@ impl ProfilesClient {
     /// [`Self::settle`], which runs at startup and is the one this method cannot
     /// carry, because it is synchronous and the region's resolver is not.
     ///
-    /// `AllowUserProfileWebURLs` (306) gates the web images the module fetches for
-    /// a classifieds or a pick snapshot, and nothing on this path fetches one, so
-    /// it is not read here either.
+    /// `AllowUserProfileWebURLs` (306) is read here too, at 306's own place in
+    /// `Initialise`: after the URI is settled and before `Enabled = true`. It
+    /// gates the web images the module fetches for a classifieds or a pick
+    /// snapshot, which nothing on this path fetches, and since Q921 the (171)'s
+    /// `ProfileURL`, which [`Self::allow_web_urls`] answers.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         Self::build(config, &[])
     }
@@ -589,15 +1284,47 @@ impl ProfilesClient {
     /// The body of [`Self::from_config`], with the trust anchors [`profile_client`]
     /// is given.
     fn build(config: &Config, roots: &[reqwest::Certificate]) -> Result<Self, RegionConfigError> {
+        // Read before the three early returns below, which leave the module off and
+        // so leave [`Self::subscribed`] false whatever this says. `allow_web_urls`
+        // is read before them for the same reason in reverse: 306 runs after all
+        // three, so a module that is off keeps its field initializer `true` (65)
+        // and so does one of them.
+        let user_management = user_management_seeded(config);
+        // The loader's own disable, ahead of the section's: `RegionModulesControllerPlugin.cs`
+        // 348-357 `continue`s past the node before it constructs anything, so
+        // `UserProfileModule.Initialise` (275-315) never runs and neither does
+        // `RegionLoaded`'s 378 subscription. `Enabled` is therefore still the field
+        // default `false`, the four registrations at 433-445 never happen, and the
+        // region answers the (399) through `HandleUserInfoRequest`'s `else` at
+        // `LLClientView.cs` 9549-9553 with `SendUserInfoReply(false, true, "")` —
+        // the fixed triple and no service call. The section's own text is never
+        // read, so a `ProfileServiceURL` that would be refused below, or that
+        // [`Self::settle`] could not resolve, does not stop the region starting:
+        // at the pin there is no module to initialise and nothing to resolve.
+        if module_disabled(config, USER_PROFILES_MODULE) {
+            return Ok(Self {
+                user_management,
+                allow_web_urls: true,
+                ..Self::default()
+            });
+        }
         if !config.section_names().any(|name| name == "UserProfiles") {
-            return Ok(Self::default());
+            return Ok(Self {
+                user_management,
+                allow_web_urls: true,
+                ..Self::default()
+            });
         }
         let uri = config
             .get("UserProfiles", "ProfileServiceURL")
             .unwrap_or("")
             .trim();
         if uri.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self {
+                user_management,
+                allow_web_urls: true,
+                ..Self::default()
+            });
         }
         check_uri(uri).map_err(|why| value("UserProfiles", "ProfileServiceURL", why))?;
         // 302-304: the pin replaces the configured text with `tmp.URI`, the
@@ -629,6 +1356,29 @@ impl ProfilesClient {
                 "could not open HTTP client",
             )
         })?;
+        // 306, after 304 has replaced the configured text with `tmp.URI` and
+        // before `Enabled = true` at 314. `[EstateManagement]
+        // AllowRegionRestartFromClient` (`config.rs` 3519-3537) is the same shape
+        // and the same reason for it: the field's initializer and the `GetBoolean`
+        // default are both `true`, so an absent key leaves it true and only an
+        // explicit `false` in a present section turns it off. A value that is
+        // neither word throws out of `GetBoolean` and out of `Initialise`, which
+        // has no `try` of its own (275-315), so it is a refusal here and not a
+        // default.
+        let allow_web_urls = match config.get("UserProfiles", "AllowUserProfileWebURLs") {
+            None => true,
+            Some(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(value(
+                        "UserProfiles",
+                        "AllowUserProfileWebURLs",
+                        "expected true or false",
+                    ));
+                }
+            },
+        };
         Ok(Self {
             source: Some(Source {
                 endpoint: parsed.as_str().to_owned(),
@@ -636,6 +1386,9 @@ impl ProfilesClient {
                 http,
             }),
             cache: Arc::new(Mutex::new(ProfileCache::default())),
+            books: Arc::new(Mutex::new(ClassifiedBooks::default())),
+            user_management,
+            allow_web_urls,
         })
     }
 
@@ -700,6 +1453,29 @@ impl ProfilesClient {
         self.source.is_some()
     }
 
+    /// `Enabled` **after** `RegionLoaded`'s third disable (363-380), which is the
+    /// state the (399) and the (169) arms test and not [`Self::registered`].
+    ///
+    /// [`Self::registered`] is `Initialise`'s half alone — the `[UserProfiles]`
+    /// section and its `ProfileServiceURL` — and is what Q860's four reads and
+    /// Q861's four writes gate on, because each of those eight reaches the service
+    /// through `PostToService` and the pin's own guard for them is the registration
+    /// in `OnNewClient` (433-445), which 378 only reaches when `Enabled` is still
+    /// true. This method is the pair the pin actually tests before answering a
+    /// profile request: `Enabled` **and** a held `IUserManagement`. A configured
+    /// URL with no user-management module is the case 370-376 exists for, and the
+    /// one Q921's FIX names — the region answers the fixed `(false, true, "")` at
+    /// `LLClientView.cs` 9552 and posts nothing.
+    ///
+    /// The divergence between the two is deliberate: widening the other eight to
+    /// this method would change what Q860 and Q861 answer on a region that
+    /// configures a service and names no user-management module, which is not
+    /// this row's to change. This paragraph is the record — `circuit_dispatch.rs`
+    /// 508-513 and `user_preferences.rs` 97-100 both point here and nowhere else.
+    pub fn subscribed(&self) -> bool {
+        self.source.is_some() && self.user_management
+    }
+
     /// `GetUserProfileServerURI`'s local half (1928-1933): the configured
     /// endpoint, and "not foreign". An unregistered connector has no endpoint,
     /// which is the empty string every caller tests with `IsNullOrWhiteSpace`.
@@ -715,9 +1491,30 @@ impl ProfilesClient {
         true
     }
 
+    /// `m_allowUserProfileWebURLs` (65, read at 306), which `ProcessRequest`
+    /// tests at 151-152 and `AvatarPropertiesUpdate` at 1764-1765 to blank the
+    /// profile's web URL before it goes out.
+    ///
+    /// Q921 is the first caller. Until it there was nothing on this path that
+    /// fetched a web image — the classifieds and the pick snapshots the module's
+    /// own comment at 306 names are not ported — so the key changed nothing
+    /// observable and was not read; the (171)'s `ProfileURL` is the first field
+    /// it reaches, and a region configured with `AllowUserProfileWebURLs = false`
+    /// therefore answers an empty one for every avatar.
+    pub fn allow_web_urls(&self) -> bool {
+        self.allow_web_urls
+    }
+
     /// The shared cache, as a handle every request bridge can hold.
     pub fn cache(&self) -> Arc<Mutex<ProfileCache>> {
         Arc::clone(&self.cache)
+    }
+
+    /// The classifieds books, as a handle every request bridge can hold.
+    /// `ClassifiedsRequest` writes them where its two loops write a cache entry
+    /// (533-542 and 585-594) and the (43) drains them (614-628).
+    pub fn books(&self) -> Arc<Mutex<ClassifiedBooks>> {
+        Arc::clone(&self.books)
     }
 
     /// `JsonRpcRequest(ref OSD data, method, uri, jsonId)`
@@ -756,8 +1553,10 @@ impl ProfilesClient {
     /// not this region's, and a foreign sender's classified delete reaches no
     /// service at all.
     ///
-    /// `None` is the configured endpoint, which is 1930's answer and what every
-    /// read and every local write posts to. `Some` is 1922's, already through the
+    /// `None` is the configured endpoint, which is 1930's answer and what a call
+    /// whose subject is **local** posts to; the four writes' subject is their own
+    /// sender and the (43)'s is its owner, so neither is local by construction.
+    /// `Some` is 1922's, already through the
     /// `OSHHTPHost` grammar `GetUserServerURL` runs it through at 915-917 and
     /// 952-954 — [`ferroan_config::grid_info::HostUri`] is that constructor, and
     /// its `URI` always carries a scheme, a host and a port and never a path, a
@@ -805,8 +1604,13 @@ impl ProfilesClient {
 
     /// [`Self::request_members`] with the `uri` `GetUserProfileServerURI` resolved
     /// for this sender rather than the connector's own, on the same reading
-    /// [`Self::request_osd_to`] carries. 1464 and 1501 are the two calls that reach
-    /// it, both passing the URI 1918-1934 answered.
+    /// [`Self::request_osd_to`] carries. 1464, 1501 and 657 are the three calls
+    /// that reach it, each passing the URI 1918-1934 answered — and 657 is the one
+    /// of the three whose subject is not the asker: `ClassifiedInfoRequest`
+    /// resolves the **owner** the books named at 618, so the id its grid is looked
+    /// up for is one the circuit never carried. Q921's FIX is what put it there;
+    /// until then the (43) posted to the connector's own endpoint and a visiting
+    /// owner's classified was asked of this region's service.
     pub async fn request_members_to<T: OsdMembers + Clone>(
         &self,
         endpoint: Option<&str>,
@@ -1739,6 +2543,59 @@ mod tests {
         );
     }
 
+    /// `MAX_PROFILE_WAITERS`'s own branch, and the two refusals
+    /// [`ProfileCache::add_waiting`] answers with `None` beside it.
+    ///
+    /// 1685-1697 puts the asker on the entry the fetch will settle and 1689-1690
+    /// answers a second ask about the same avatar with nothing, so the list holds
+    /// every viewer that asked while the first fetch was in flight. The pin's set
+    /// is unbounded; this one is not, and the ninth viewer is refused rather than
+    /// queued — refused *before* it lands, which is what keeps the list at the
+    /// bound, and reported under `region.avatar-profile-waiters` with the pair
+    /// [docs/limits/region.avatar-profile-waiters.md](../../../docs/limits/region.avatar-profile-waiters.md)
+    /// states.
+    ///
+    /// The second half is the coalescing the pin's queue buys and a per-ask future
+    /// does not: once the list holds a viewer, that viewer's next ask about the
+    /// same avatar is `None` again and no second request is pushed, so the first
+    /// ask's three packets are the only ones it ever raises.
+    #[test]
+    fn the_ninth_viewer_waiting_on_one_avatar_is_refused_and_the_first_is_coalesced() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(7);
+        for index in 0..MAX_PROFILE_WAITERS {
+            assert!(
+                cache
+                    .add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now)
+                    .is_some(),
+                "the {}th viewer asking about one avatar is admitted",
+                index + 1
+            );
+        }
+        // 1689-1690: the first viewer asks again while its own fetch is in flight.
+        assert!(
+            cache.add_waiting(Uuid::from_u128(1), avatar, now).is_none(),
+            "and a viewer already on the list is not added twice"
+        );
+
+        let ninth = Uuid::from_u128(MAX_PROFILE_WAITERS as u128 + 1);
+        let before = limit_hits(ferroan_diag::REGION_AVATAR_PROFILE_WAITERS);
+        assert!(
+            cache.add_waiting(ninth, avatar, now).is_none(),
+            "the ninth viewer is refused"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_AVATAR_PROFILE_WAITERS) > before,
+            "and the readout was written"
+        );
+        assert_eq!(
+            cache.take_waiting(avatar, now).map(|rows| rows.len()),
+            Some(MAX_PROFILE_WAITERS),
+            "the list holds exactly the admitted eight and not the ninth"
+        );
+    }
+
     /// `PROFILE_CACHE_CAP` is Ferroan's and not the pin's — `m_profilesCache`
     /// (`UserProfileModule.cs` 59) is an unbounded `ExpiringCacheOS` — so the
     /// thousand-and-first *key* must be refused rather than land. Nothing is cached
@@ -1793,6 +2650,242 @@ mod tests {
                 .map(|rows| rows.len()),
             Some(3),
             "and it replaced the entry the key held"
+        );
+    }
+
+    /// 535-541 and 614-628, the writer and the drainer, in the pin's own order:
+    /// a new id enters with the owner it was listed for and a count of zero, the
+    /// count is then incremented, and a drain takes one off and removes the id at
+    /// zero — so an id listed twice survives one (43) and leaves on the second.
+    ///
+    /// The owner is the avatar the (42) was *about*, not the asker, and 535-539's
+    /// `ContainsKey` test is why: a second avatar's list naming the same classified
+    /// keeps the first owner and only raises the count, which is the pin's answer
+    /// for a classified two residents both sell.
+    #[test]
+    fn the_two_loops_note_every_listed_classified_and_the_43_drains_it() {
+        let mut books = ClassifiedBooks::default();
+        let owner = Uuid::from_u128(0x4242);
+        let classified = Uuid::from_u128(0x4343);
+        let other = Uuid::from_u128(0x9999);
+
+        // The id is noted three times — twice for the avatar it was listed for and
+        // once for a second avatar whose list also names it — so the count is
+        // three and it takes three drains to reach 622's zero.
+        assert!(
+            books.note_listed(classified, owner),
+            "the first note is admitted"
+        );
+        assert_eq!(books.len(), 1);
+        assert!(books.note_listed(classified, owner), "541: a second read");
+        assert!(
+            books.note_listed(classified, other),
+            "535-539: a second avatar"
+        );
+        assert_eq!(books.len(), 1, "one id, whatever named it");
+
+        assert_eq!(
+            books.take_owner(classified),
+            Some(owner),
+            "535-539 adds the owner only when the id is new, so the first avatar keeps it"
+        );
+        assert_eq!(
+            books.len(),
+            1,
+            "620 took one off three and 622 has not fired"
+        );
+        assert_eq!(
+            books.take_owner(classified),
+            Some(owner),
+            "the second drain"
+        );
+        assert_eq!(books.len(), 1, "two off three, and still not zero");
+        assert_eq!(
+            books.take_owner(classified),
+            Some(owner),
+            "the third reaches zero"
+        );
+        assert!(
+            books.is_empty(),
+            "so 624-625 removed the id from both dictionaries"
+        );
+        assert_eq!(
+            books.take_owner(classified),
+            None,
+            "and a fourth finds nothing"
+        );
+    }
+
+    /// 611 and 616's `ContainsKey` that misses: an id the books never saw leaves
+    /// the caller's `target` the asker, which is the pin's own answer for such an
+    /// id and not an error. It is also what the thousand-and-first id gets, and
+    /// the two are the same branch, which is why the cap's cost is small.
+    #[test]
+    fn an_id_the_books_never_saw_drains_to_nothing_and_the_cap_says_so() {
+        let mut books = ClassifiedBooks::default();
+        let owner = Uuid::from_u128(7);
+        assert_eq!(
+            books.take_owner(Uuid::from_u128(1)),
+            None,
+            "616's test fails and 611's target stays the asker"
+        );
+
+        for index in 0..MAX_CLASSIFIED_IDS {
+            assert!(
+                books.note_listed(Uuid::from_u128(index as u128 + 1), owner),
+                "the {}th distinct id is admitted",
+                index + 1
+            );
+        }
+        assert_eq!(books.len(), MAX_CLASSIFIED_IDS, "the cap is reached");
+
+        let overflow = Uuid::from_u128(MAX_CLASSIFIED_IDS as u128 + 1);
+        let before = limit_hits(ferroan_diag::REGION_CLASSIFIED_INTEREST);
+        assert!(
+            !books.note_listed(overflow, owner),
+            "and the next is refused"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_CLASSIFIED_INTEREST) > before,
+            "with the readout [region.classified-interest] states"
+        );
+        assert_eq!(
+            books.len(),
+            MAX_CLASSIFIED_IDS,
+            "and nothing was tracked for it"
+        );
+        assert_eq!(
+            books.take_owner(overflow),
+            None,
+            "so a (43) for it answers about the asker, as 611 leaves it"
+        );
+
+        // An id the books already hold is not refused at the cap: 535-539's
+        // `ContainsKey` decides, and the count still goes up. `last` was noted once
+        // in the loop above, so this is its second note and it takes two drains to
+        // reach 622's zero — the drain that removes it still answers the owner.
+        let last = Uuid::from_u128(MAX_CLASSIFIED_IDS as u128);
+        assert!(books.note_listed(last, owner), "the last id is noted again");
+        assert_eq!(books.len(), MAX_CLASSIFIED_IDS, "and no new key was made");
+        assert_eq!(
+            books.take_owner(last),
+            Some(owner),
+            "the first drain leaves one"
+        );
+        assert_eq!(
+            books.take_owner(last),
+            Some(owner),
+            "the second reaches zero, answers the owner and removes the id"
+        );
+        assert_eq!(
+            books.len(),
+            MAX_CLASSIFIED_IDS - 1,
+            "so the books are now below their own cap"
+        );
+        assert_eq!(books.take_owner(last), None, "and a third finds nothing");
+    }
+
+    /// 663 and 675-676: the service **replaced** the instance at 612 and the cache
+    /// is keyed on `ad.ClassifiedId`, the answer's own id and not the id the (43)
+    /// asked about. An entry an earlier request cached beside this one is kept, as
+    /// 673-674's `TryGetValue` and 675's `??=` both do, and the (42)'s list is
+    /// untouched — the two fields are flushed together at 856-857 and written
+    /// separately everywhere else.
+    #[test]
+    fn a_classified_record_is_cached_under_its_own_id_and_keeps_the_list_beside_it() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let target = Uuid::from_u128(11);
+        let asked = Uuid::from_u128(12);
+        let answered = Uuid::from_u128(13);
+        let listed = Uuid::from_u128(14);
+
+        cache.merge_classified(
+            target,
+            UserClassifiedAdd {
+                classified_id: answered,
+                creator_id: Uuid::from_u128(99),
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+        let mut entry = cache.get(target, now).expect("the entry the merge made");
+        entry.classifieds_lists = Some(vec![(listed, "a name".to_owned())]);
+        cache.insert(target, entry, now);
+
+        cache.merge_classified(
+            target,
+            UserClassifiedAdd {
+                classified_id: answered,
+                creator_id: Uuid::from_u128(99),
+                name: "renamed".to_owned(),
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+
+        let held = cache.get(target, now).expect("the entry");
+        let records = held.classifieds.expect("the records");
+        assert_eq!(
+            records.keys().copied().collect::<Vec<_>>(),
+            vec![answered],
+            "keyed on the answer's id and not on the id the (43) asked about"
+        );
+        assert_eq!(
+            records[&answered].name, "renamed",
+            "and a second answer for one id replaces the record the first put there"
+        );
+        assert_eq!(
+            held.classifieds_lists,
+            Some(vec![(listed, "a name".to_owned())]),
+            "the (42)'s list survives a (43), which is the pair 856-857 flushes together"
+        );
+        assert!(
+            cache.get(asked, now).is_none(),
+            "and no entry was made for the id the (43) asked about"
+        );
+    }
+
+    /// 851-859's flush, both fields: 856 nulls `classifiedsLists` and 857 nulls
+    /// `classifieds`. The second is Q921's — until the (43) had a route the field
+    /// had no counterpart and only the list was cleared, which left a deleted
+    /// classified still answering its own (44) out of the cache at 635-643.
+    #[test]
+    fn a_classified_delete_nulls_both_of_the_entry_s_fields() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let target = Uuid::from_u128(21);
+        let classified = Uuid::from_u128(22);
+        cache.merge_classified(
+            target,
+            UserClassifiedAdd {
+                classified_id: classified,
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+        let mut entry = cache.get(target, now).expect("the entry");
+        entry.classifieds_lists = Some(vec![(classified, "a name".to_owned())]);
+        cache.insert(target, entry, now);
+
+        let before = cache.get(target, now).expect("the entry");
+        assert!(before.classifieds.is_some(), "both fields hold");
+        assert!(before.classifieds_lists.is_some());
+
+        assert!(
+            cache.clear_classifieds(target, now),
+            "854's `TryGetValue` succeeded"
+        );
+        let after = cache.get(target, now).expect("the entry still lies there");
+        assert!(after.classifieds.is_none(), "857");
+        assert!(after.classifieds_lists.is_none(), "856");
+        assert!(
+            cache.clear_classifieds(target, now),
+            "the key still holds an entry, and a second flush reports it"
+        );
+        assert!(
+            !cache.clear_classifieds(Uuid::from_u128(999), now),
+            "854's failed `TryGetValue` answers false and its `if` skips"
         );
     }
 
@@ -1881,6 +2974,303 @@ mod tests {
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.text_bytes, 0, "the freed charge comes off the total");
         assert!(cache.purge_at.is_none(), "and the timer disposes");
+    }
+
+    /// [`PROFILE_CACHE_TEXT_CAP`] counts bytes the cache holds, so every path that
+    /// empties a field folds the removal's charge back into the total:
+    /// [`ProfileCache::take_waiting`], [`ProfileCache::clear_props`] and
+    /// [`ProfileCache::rewrite`] each measure the entry before and after the edit.
+    /// [`ProfileCache::settle_props`] takes the waiting list out before it settles,
+    /// so an entry that took the ids with `std::mem::take` instead would be measured
+    /// *after* the removal and the fold would cancel itself, stranding the list's
+    /// charge in the total for good.
+    ///
+    /// A default entry charges nothing, so the eight admitted ids are the whole of
+    /// the total before the settle and the whole of what a correct settle has to
+    /// give back. The asker is on the list before its fetch starts, which is what
+    /// makes this a per-settle ratchet and not a rare one.
+    #[test]
+    fn settling_a_fetch_gives_back_the_waiting_list_charge_with_it() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(7);
+        // The last admitted ask's own generation, which is what the fetch that
+        // settles for it would carry.
+        let mut generation = 0;
+        for index in 0..MAX_PROFILE_WAITERS {
+            generation = cache
+                .add_waiting(Uuid::from_u128(index as u128 + 1), avatar, now)
+                .unwrap_or_else(|| panic!("the {}th viewer is admitted", index + 1));
+        }
+        assert_eq!(
+            cache.text_bytes,
+            MAX_PROFILE_WAITERS as u64 * 16,
+            "a default entry charges nothing, so the ids are the whole total"
+        );
+
+        let waiting = cache.settle_props(
+            avatar,
+            SettledProfile {
+                props: None,
+                born: None,
+                membership_type: None,
+                flags: 0,
+                avatar_groups: None,
+            },
+            generation,
+            now,
+        );
+        assert_eq!(
+            waiting.map(|rows| rows.len()),
+            Some(MAX_PROFILE_WAITERS),
+            "and the settle still hands the whole list back to fan out over"
+        );
+        assert_eq!(
+            cache.text_bytes, 0,
+            "the list's charge goes with the list, as every other removal gives its back"
+        );
+    }
+
+    /// The admission generation and the refusal it buys, seen on the cache itself
+    /// and not over a socket.
+    ///
+    /// Two reads of one avatar are in flight at once, which is the one thing the
+    /// pin cannot produce: `ProcessLocalRequests` (`UserProfileModule.cs` 82-94)
+    /// holds `m_asyncLocalRequestsLock` across each complete drain, so a fetch and
+    /// its 160-172 cache write are one critical section and the ordering a viewer
+    /// sees is the ordering the reads were admitted in. Here the first read is the
+    /// one a viewer started **before** an edit and the second the one after it,
+    /// and the second settles first while the first is still parked — the order
+    /// the review names — so [`ProfileCache::settle_props`] has to refuse it.
+    ///
+    /// `a_delayed_pre_edit_response_does_not_replace_the_refreshed_page` in
+    /// `src/main.rs` witnesses the same refusal from a viewer's socket and from
+    /// the next viewer's page; this one names the mechanism beside it and costs
+    /// no harness.
+    #[test]
+    fn a_late_answer_admitted_before_the_one_that_settled_is_refused() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(7);
+        let early = cache
+            .add_waiting(Uuid::from_u128(1), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked before the edit is admitted"));
+        let late = cache
+            .add_waiting(Uuid::from_u128(2), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked after the edit is admitted"));
+        assert!(
+            late > early,
+            "the generations advance with the admissions, so the read after the edit              carries the higher one"
+        );
+
+        let answer = |flags: u32, about: &str| SettledProfile {
+            props: Some(ferroan_services::profiles::UserProfileProperties {
+                about_text: about.to_owned(),
+                ..Default::default()
+            }),
+            born: None,
+            membership_type: None,
+            flags,
+            avatar_groups: None,
+        };
+        // The post-edit answer is the one that lands first.
+        assert_eq!(
+            cache
+                .settle_props(avatar, answer(0xbb, "after"), late, now)
+                .map(|rows| rows.len()),
+            Some(2),
+            "the newer answer writes over the entry and 165's take hands both              viewers back to fan out over"
+        );
+        // The pre-edit answer lands second, and is refused whole.
+        assert_eq!(
+            cache.settle_props(avatar, answer(0xaa, "before"), early, now),
+            None,
+            "the older answer is refused: no list taken out, nothing written"
+        );
+        let entry = cache
+            .get(avatar, now)
+            .expect("the entry the newer answer wrote");
+        assert_eq!(
+            entry.props.map(|props| props.about_text),
+            Some("after".to_owned()),
+            "165's cell is the post-edit page and not the one the late read fetched"
+        );
+        assert_eq!(
+            entry.flags, 0xbb,
+            "168's cell is the post-edit page too, so the refusal is of the write              and not of one field in it"
+        );
+    }
+    /// The carry-over half of the admission stamp, on the cache's own (43) write.
+    ///
+    /// [`ProfileCache::insert`] carries the key's stamp over a rebuild because a
+    /// picks or classifieds write fetches nothing: the entry it replaces must still
+    /// refuse the answer an older admission would bring, or the window
+    /// [`ProfileCache::settle_props`] closes reopens through a route that never
+    /// settles. [`ProfileCache::merge_classified`] is 671-679's `AddOrUpdate` and
+    /// the one of the two rebuilds Q921's own (43) route runs, so this is that
+    /// route's witness and not a synthetic one.
+    ///
+    /// Replace `carried` in `insert` with `0` and the refusal below is the assertion
+    /// that reddens: the stale answer's generation is `1` against a stamp of `0`, so
+    /// `entry.settled >= generation` is false, the settle is accepted and the
+    /// pre-edit page is written over the post-edit one. Measured, not reasoned: the
+    /// run failed at that assertion with `left: Some([])`, `right: None`, and the
+    /// neighbouring `a_late_answer_admitted_before_the_one_that_settled_is_refused`,
+    /// which rebuilds nothing, stayed green on the same mutation.
+    #[test]
+    fn a_classifieds_rebuild_carries_the_stamp_and_the_stale_answer_is_still_refused() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let avatar = Uuid::from_u128(31);
+        let early = cache
+            .add_waiting(Uuid::from_u128(1), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked before the (43) is admitted"));
+        let late = cache
+            .add_waiting(Uuid::from_u128(2), avatar, now)
+            .unwrap_or_else(|| panic!("the viewer who asked after it is admitted"));
+        assert!(
+            late > early,
+            "the generations advance with the admissions, so the read after the \
+             (43) carries the higher one"
+        );
+
+        let answer = |about: &str| SettledProfile {
+            props: Some(ferroan_services::profiles::UserProfileProperties {
+                about_text: about.to_owned(),
+                ..Default::default()
+            }),
+            born: None,
+            membership_type: None,
+            flags: 0,
+            avatar_groups: None,
+        };
+        // 160-172: the post-edit answer lands first and stamps the entry.
+        assert_eq!(
+            cache
+                .settle_props(avatar, answer("after"), late, now)
+                .map(|rows| rows.len()),
+            Some(2),
+            "the newer answer writes over the entry and 165's take hands both \
+             viewers back to fan out over"
+        );
+
+        // 671-679: a (43) answered from the service writes its record over the
+        // same entry through `insert`, and fetches nothing to stamp it with.
+        let classified = Uuid::from_u128(32);
+        cache.merge_classified(
+            avatar,
+            UserClassifiedAdd {
+                classified_id: classified,
+                ..UserClassifiedAdd::new()
+            },
+            now,
+        );
+
+        // The pre-edit answer lands last, across the rebuild, and is still refused.
+        assert_eq!(
+            cache.settle_props(avatar, answer("before"), early, now),
+            None,
+            "the older answer is refused across the rebuild, so the window does not \
+             reopen through a route that settles nothing"
+        );
+        let entry = cache
+            .get(avatar, now)
+            .expect("the entry the rebuild left in place");
+        assert_eq!(
+            entry.props.map(|props| props.about_text),
+            Some("after".to_owned()),
+            "165's cell is still the post-edit page and not the one the late read fetched"
+        );
+        assert!(
+            entry
+                .classifieds
+                .expect("the record the (43) cached")
+                .contains_key(&classified),
+            "and the rebuild's own work survived the refusal, so what is refused is \
+             the settle and not the entry"
+        );
+    }
+
+    /// The (174) route's own stamping, on the cache and not over a socket.
+    ///
+    /// `avatar_properties_update` (`avatar_properties.rs` 380-473) writes, flushes
+    /// with [`ProfileCache::clear_props`] at 461-463 and then re-enters
+    /// `RequestAvatarProperties` on the same client at 469, which is `resident`
+    /// again and so a fresh [`ProfileCache::add_waiting`] and a fresh
+    /// [`ProfileCache::settle_props`]. That is why the generation machinery carries
+    /// no (174)-shaped call site of its own and why the test doc in `src/main.rs`
+    /// can say the (174) refresh "writes through the same `ProfileCache::settle_props`
+    /// this drives": it does, by re-entry and not by a second caller.
+    ///
+    /// The read the viewer started before its own edit is refused against what the
+    /// re-entry stamps, exactly as it is in
+    /// `a_late_answer_admitted_before_the_one_that_settled_is_refused`.
+    ///
+    /// What the flush does **not** do is part of the witness, and its limit is too.
+    /// [`ProfileCache::clear_props`] leaves `settled` alone — 917-928 names two
+    /// assignments and the pin's entry is a class — but that is not what refuses the
+    /// parked read below, and no test of this cache can make it load-bearing: a stamp
+    /// refuses an admission only when the stamp is at or past it, each admission
+    /// advances the generation, and the re-entry's is the newest there is. The
+    /// mutation `entry.settled = 0` after `waiting.clear()` inside the flush was run
+    /// and this test stayed green, so what the re-entry stamps is the whole of the
+    /// refusal and the flush's own stamp is a fidelity to 1621-1622 and not a bound.
+    #[test]
+    fn a_174_flush_and_reentry_stamp_the_generation_that_refuses_the_older_read() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        let viewer = Uuid::from_u128(41);
+        // The read the viewer started before its own edit, admitted first.
+        let early = cache
+            .add_waiting(viewer, viewer, now)
+            .unwrap_or_else(|| panic!("the read started before the edit is admitted"));
+
+        // 1775-1783's flush: the properties and the waiting list go, the stamp does not.
+        assert!(
+            cache.clear_props(viewer, now),
+            "the flush finds the key, which 1620's failed `TryGetValue` would skip"
+        );
+
+        // 1785's re-entry: the viewer is out of the list the flush cleared, so it is
+        // admitted again and handed a generation of its own.
+        let refresh = cache
+            .add_waiting(viewer, viewer, now)
+            .unwrap_or_else(|| panic!("the (174)'s own refresh is admitted"));
+        assert!(
+            refresh > early,
+            "the re-entry is a later admission and carries the higher generation"
+        );
+
+        let answer = |about: &str| SettledProfile {
+            props: Some(ferroan_services::profiles::UserProfileProperties {
+                about_text: about.to_owned(),
+                ..Default::default()
+            }),
+            born: None,
+            membership_type: None,
+            flags: 0,
+            avatar_groups: None,
+        };
+        assert_eq!(
+            cache
+                .settle_props(viewer, answer("edited"), refresh, now)
+                .map(|rows| rows.len()),
+            Some(1),
+            "the refresh writes the edited page and 165's take hands the re-entered \
+             viewer back"
+        );
+        assert_eq!(
+            cache.settle_props(viewer, answer("pre-edit"), early, now),
+            None,
+            "and the read started before the edit is refused, so the page the edit \
+             refreshed is the page the next viewer is answered with"
+        );
+        let entry = cache.get(viewer, now).expect("the entry the refresh wrote");
+        assert_eq!(
+            entry.props.map(|props| props.about_text),
+            Some("edited".to_owned()),
+            "165's cell is the edited page and not the one the parked read fetched"
+        );
     }
 
     /// `region.profile-reply-bytes`: the read stops at the bound and the call
