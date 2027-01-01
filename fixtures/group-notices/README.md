@@ -88,7 +88,7 @@ the improved instant message at 1167-1256 rather than serialising a packet, whic
 is exactly why a second reading is worth having: a Ferroan encoder that agreed
 with the rig's own struct would still not have agreed with the wire.
 
-## The twenty-six cases
+## The twenty-nine cases
 
 Group notices live in `OnInstantMessage`'s `GroupNotice` arm (GroupsModule.cs
 427-533), so the cases follow that arm's order and then the three paths that read
@@ -122,6 +122,9 @@ a notice back.
 | 12b | the ordinary write: read, set both keys, store | GroupsService.cs 865-882: 874's `RetrieveMember`, 878-879's two assignments, 881's `StoreMember` |
 | 12c | a same-agent mismatch writes nothing, and no power check runs anywhere | 868-872's `SameAgent` guard and its early return |
 | 12d | an absent membership writes nothing after the read | 874-876's `if (membership == null) return;` |
+| 13a | the hold **takes** the copy, so the notice carries the group's own and not the sender's item — case 6's other branch | 685-719 with `AddItem` answering true: 688's `GetFolder(groupID, groupID)`, 689's `AddFolder` under 677's constant, 694-708's copy with the group as owner and folder, 709's `AddItem`, then 503-508 storing `attached` and 508's `Owner.ToString()` being the group's |
+| 13b | the accept gives the copy to the recipient in the folder the bucket names | 535-587: 549-556's `new UUID(im.binaryBucket, 0)`, 559's `GetGroupNotice`, 568-570's `ParseUniversalUserIdentifier` overwriting `im.toAgentID`, 575's `GiveInventoryItem`, 586's `SendInventoryItemCreateUpdate(itemCopy, 0)` |
+| 13c | the decline moves the attachment into the recipient's trash | 589-648: 611-615's three-way refusal, 621's `GetItem(remoteAgentID, …)`, 624's `GetFolderForType(…, Trash)`, 632-633's two silent returns, 635-636's `MoveItems(itemCopy.Owner, …)`, 643's create-update |
 
 Three of the case groups carry a comparison rather than a value, because the
 value alone would not decide the question:
@@ -158,16 +161,31 @@ Stated so that nothing looks covered that is not.
   and returns before the switch at 740, so no case here reaches it. The literal
   210 is recorded as `env eject_notice_dialog_literal` because 728 compares
   against the number and not against an enum member.
-- **Accept and decline, and the folder copy.** 535 and 589 and 677/685-711 are
-  Q771 (P5.29). `GroupNoticeInventoryAccepted` and `GroupNoticeInventoryDeclined`
-  are measured into the `env` block because case 11c needs a dialog that is one of
-  them and is *not* forwarded.
+- **Q771's three, and what they still leave out.** 13a, 13b and 13c are this row's
+  and they carry the hold's success road, the accept and the decline. Four things
+  beside them are not recorded and are stated so nothing looks covered that is not.
+  (1) The hold's **other** failure roads: 688 answering a folder the group already
+  has, which short-circuits 689's `AddFolder`, and 687's `catch` — every case here
+  answers null and true. (2) 578-583's refusal alert, which needs `GiveInventoryItem`
+  to answer null, and the oracle's rig answers true for every write it is asked; the
+  six refusal texts are `Scene.Inventory.cs` 1213, 1222, 1231, 1237, 1249 and 1418
+  and are read there and not recorded. (3) 632-633's two silent returns, which need
+  an item already in the trash or a decliner answering their own attachment; both
+  are recorded as the relations `item_folder_is_not_trash=1` and
+  `requester_is_not_the_attachment_owner=1` and neither branch is driven. (4) The
+  two ids the pin mints inside these three cases — 694's held copy and 1252's give
+  copy — are `UUID.Random()` and are recorded as relations, with 13b's datagram hex
+  and length not recorded at all because the packet is zero-coded
+  (`LLClientView.cs` 2917) and its size follows the bytes inside it.
 - **Members outside this process.** 527-531 is the same away queue.
 
 The consuming tests are in
 `crates/ferroan-region/src/group_notices.rs` (cases 7a, 7b and 8),
-`crates/ferroan-region/src/main.rs` (cases 7a and 9, over the region's own circuit
-into a seeded groups store) and `crates/ferroan-client/src/circuit.rs` (case 10),
-each of which reads this file with `include_str!` and holds Ferroan's own answer
+`crates/ferroan-region/src/main.rs` (cases 4, 7a and 9, over the region's own circuit
+into a seeded groups store),
+`crates/ferroan-region/src/group_notice_send/tests.rs` (cases 1-6, 13a, 13b and 13c,
+over a seeded store, a real frame and an inventory listener that records every
+`METHOD` and body), and `crates/ferroan-client/src/circuit.rs` (cases 10, 32, 33 and
+34), each of which reads this file with `include_str!` and holds Ferroan's own answer
 against the pin's. The compare is Rust against C# (D150); no Ferroan round trip is
 a fixture here.

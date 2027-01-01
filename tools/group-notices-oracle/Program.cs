@@ -161,6 +161,13 @@ public static class Program
     static readonly UUID ListedNewest = UUID.Parse("7670000D-0000-4000-8000-000000000001");
     static readonly UUID ListedMiddle = UUID.Parse("7670000D-0000-4000-8000-000000000002");
     static readonly UUID ListedOldest = UUID.Parse("7670000D-0000-4000-8000-000000000003");
+    // Q771 (P5.29) adds two, both of them folders of the recipient's own. The
+    // first is the one a viewer names in an accept's bucket, which 549-556 reads
+    // and 575 hands GiveInventoryItem as the copy's folder; the second is what
+    // 624's GetFolderForType answers and 636 moves the attachment into. Neither
+    // is the group's notice folder, whose id is the group's and which 689 builds.
+    static readonly UUID RecipientFolder = UUID.Parse("7670000E-0000-4000-8000-000000000001");
+    static readonly UUID TrashFolder = UUID.Parse("7670000F-0000-4000-8000-000000000001");
 
     // The sender's display name, the group's stored notice timestamp, the
     // attachment's name, the rig's fifteen-byte bucket prefix, and the
@@ -173,6 +180,11 @@ public static class Program
     const uint StoredTimestamp = 1767225600;
     const string AttachmentName = "Notice Attachment One";
     const string ItemName = "Notice Attachment One";
+    // The two folders Q771's dialogs read. The names are the rig's: 689 builds the
+    // group's own folder from the pin's own constant, which is recorded below and
+    // not chosen here, and 624's trash folder is whatever the service answers.
+    const string RecipientFolderName = "Notice Destination";
+    const string TrashFolderName = "Recipient Trash";
     const string Body = "Subject One|Message";
     static readonly byte[] BucketPrefix = Encoding.ASCII.GetBytes("AAAAAAAAAAAAAAA");
     static readonly byte AttachmentAssetType = (byte)OpenMetaverse.AssetType.Notecard;
@@ -371,6 +383,9 @@ public static class Program
         AddListCases(body, rig);
         AddGridCases(body, rig);
         AddAcceptNoticesCases(body, rig);
+        // Q771 (P5.29) last, and in the order its row gives the three packets:
+        // the send whose hold takes, the accept, the decline.
+        AddAttachmentCases(body, rig);
 
         int cases = body.Count(line => line.StartsWith("case ", StringComparison.Ordinal));
         var head = new List<string>();
@@ -456,6 +471,18 @@ public static class Program
         // at 740, so no case here drives it.
         lines.Add("env eject_notice_dialog_literal=210");
 
+        // Q771's two folder types, measured from the assembly rather than typed:
+        // 689 builds the group's notice folder as FolderType.None and 624 asks for
+        // FolderType.Trash, and Ferroan's two constants are these numbers.
+        lines.Add($"env folder_type_none={(short)FolderType.None}");
+        lines.Add($"env folder_type_trash={(short)FolderType.Trash}");
+        // 554's `new UUID(im.binaryBucket, 0)` measured against the bytes
+        // `ToBytes` writes, from the assembly and not from an assumption: a
+        // viewer's accept bucket and the group id 1193 puts in a delivered one are
+        // the same sixteen bytes read the same way, and case 7a's own
+        // `tobytes_is_the_textual_order` is the witness for the writer's half.
+        lines.Add($"env uuid_bytes_zero_is_the_textual_order={B(new UUID(TextualBytes(Group), 0).Equals(Group))}");
+
         // The bucket layout CreateGroupNoticeIM (1180-1193) writes and
         // OnInstantMessage (458-471) reads, all three offsets from the pin.
         lines.Add("env bucket_attachment_flag_offset=0");
@@ -472,6 +499,12 @@ public static class Program
         lines.Add($"rig session={Session}");
         lines.Add($"rig region={RegionId}");
         lines.Add($"rig item={Item}");
+        // Q771's two folders, both of them the recipient's own: the one an accept's
+        // bucket names and the one a decline's GetFolderForType answers.
+        lines.Add($"rig recipient_folder={RecipientFolder}");
+        lines.Add($"rig recipient_folder_name={RecipientFolderName}");
+        lines.Add($"rig trash_folder={TrashFolder}");
+        lines.Add($"rig trash_folder_name={TrashFolderName}");
         lines.Add($"rig foreign={Foreign}");
         lines.Add($"rig non_member={NonMember}");
         lines.Add($"rig unknown_notice={UnknownNotice}");
@@ -623,11 +656,26 @@ public static class Program
                     lines.Add($"out wire_{index}_datagram_masked_length=16");
                     lines.Add($"out wire_{index}_datagram_masked_what=the notice id UUID.Random() minted at GroupsModule.cs 453");
                 }
+                else if (rig.WireHexUnpinnable is string why)
+                {
+                    lines.Add($"out wire_{index}_datagram=-");
+                    lines.Add($"out wire_{index}_datagram_not_recorded={why}");
+                    // LLClientView.cs 2917 sets `Header.Zerocoded`, so the packet
+                    // is compressed before it is queued and its size is a function
+                    // of the runs of zero inside it: an id minted at random
+                    // compresses differently on every run, and so does a
+                    // CreationDate stamped off the clock. The length goes with the
+                    // hex rather than being recorded beside it.
+                    lines.Add($"out wire_{index}_length_is_not_pinnable=zerocoded");
+                }
                 else
                 {
                     lines.Add($"out wire_{index}_datagram={Hex(datagram)}");
                 }
-                lines.Add($"out wire_{index}_length={datagram.Length}");
+                if (rig.WireHexUnpinnable is null)
+                {
+                    lines.Add($"out wire_{index}_length={datagram.Length}");
+                }
                 // The header the pin's own receive side sizes, read back here
                 // rather than described: LLUDPServer.cs 1090 reads Data[0] as
                 // flags, 1124-1127 writes the per-client sequence at Data[1..4]
@@ -666,6 +714,9 @@ public static class Program
                         break;
                     case ImprovedInstantMessagePacket instant:
                         WriteInstantMessage(lines, index, instant, minted);
+                        break;
+                    case UpdateCreateInventoryItemPacket create:
+                        WriteCreateUpdate(lines, rig, index, create);
                         break;
                     default:
                         lines.Add($"out wire_{index}_fields=unhandled");
@@ -732,6 +783,77 @@ public static class Program
         lines.Add($"out wire_{index}_im_message={Hex(im.MessageBlock.Message)}");
         lines.Add($"out wire_{index}_im_message_text={Text(im.MessageBlock.Message)}");
         lines.Add($"out wire_{index}_im_binary_bucket={Hex(im.MessageBlock.BinaryBucket)}");
+    }
+
+    /// <summary>
+    /// The create-update off the wire, read back through the pin's own decoder.
+    /// LLClientView.cs 2867-2920 builds this packet and 2918 queues it, so every
+    /// field below is the pin's own serialisation of the item 586 or 643 handed
+    /// it, and not a restating of the item the rig built. Q771's two dialogs end
+    /// here, and this packet is the whole of what a viewer reads back from either.
+    ///
+    /// <para>
+    /// Four fields are relations and not values in a case that carries them: an
+    /// accept's copy has an id <c>UUID.Random()</c> minted (Scene.Inventory.cs
+    /// 1252) and the CRC at 2913-2917 that covers it, and both dialogs' item has a
+    /// <c>CreationDate</c> that <c>InventoryItemBase</c>'s own constructor stamped
+    /// off the clock. <c>rig.MintedItemId</c> and <c>rig.WallClockCreationDate</c>
+    /// are those cases' markers, and <c>rig.WireHexUnpinnable</c> says why the
+    /// datagram's hex is not recorded for them either.
+    /// </para>
+    /// </summary>
+    static void WriteCreateUpdate(List<string> lines, Rig rig, int index, UpdateCreateInventoryItemPacket create)
+    {
+        lines.Add($"out wire_{index}_cu_agent_id={create.AgentData.AgentID}");
+        lines.Add($"out wire_{index}_cu_sim_approved={B(create.AgentData.SimApproved)}");
+        lines.Add($"out wire_{index}_cu_transaction_id={create.AgentData.TransactionID}");
+        lines.Add($"out wire_{index}_cu_rows={create.InventoryData?.Length ?? 0}");
+        for (int row = 0; row < (create.InventoryData?.Length ?? 0); ++row)
+        {
+            UpdateCreateInventoryItemPacket.InventoryDataBlock data = create.InventoryData[row];
+            string prefix = $"out wire_{index}_cu_row{row}_";
+            if (!rig.MintedItemId)
+            {
+                lines.Add($"{prefix}item_id={data.ItemID}");
+            }
+            else
+            {
+                InventoryItemBase handed = rig.Inventory.Added.Count == 0
+                    ? null
+                    : rig.Inventory.Added[^1];
+                lines.Add($"{prefix}item_id_is_the_item_the_service_was_handed={B(handed is not null && handed.ID.Equals(data.ItemID))}");
+                lines.Add($"{prefix}crc_is_covered_by_that_id_and_is_not_pinnable=1");
+            }
+            lines.Add($"{prefix}asset_id={data.AssetID}");
+            lines.Add($"{prefix}creator_id={data.CreatorID}");
+            lines.Add($"{prefix}base_mask={data.BaseMask}");
+            lines.Add($"{prefix}description={Hex(data.Description)}");
+            lines.Add($"{prefix}description_text={Text(data.Description)}");
+            lines.Add($"{prefix}everyone_mask={data.EveryoneMask}");
+            lines.Add($"{prefix}folder_id={data.FolderID}");
+            lines.Add($"{prefix}inv_type={data.InvType}");
+            lines.Add($"{prefix}name={Hex(data.Name)}");
+            lines.Add($"{prefix}name_text={Text(data.Name)}");
+            lines.Add($"{prefix}next_owner_mask={data.NextOwnerMask}");
+            lines.Add($"{prefix}owner_id={data.OwnerID}");
+            lines.Add($"{prefix}owner_mask={data.OwnerMask}");
+            lines.Add($"{prefix}type={data.Type}");
+            lines.Add($"{prefix}callback_id={data.CallbackID}");
+            lines.Add($"{prefix}group_id={data.GroupID}");
+            lines.Add($"{prefix}group_owned={B(data.GroupOwned)}");
+            lines.Add($"{prefix}group_mask={data.GroupMask}");
+            lines.Add($"{prefix}flags={data.Flags}");
+            lines.Add($"{prefix}sale_price={data.SalePrice}");
+            lines.Add($"{prefix}sale_type={data.SaleType}");
+            if (rig.WallClockCreationDate)
+            {
+                lines.Add($"{prefix}creation_date_is_unix_seconds_now=1");
+            }
+            else
+            {
+                lines.Add($"{prefix}creation_date={data.CreationDate}");
+            }
+        }
     }
 
     // ------------------------------------------------ case 2, notices disabled
@@ -1308,6 +1430,347 @@ public static class Program
     /// own write) and the list view's m_GroupsModule, which the handler at
     /// 12137 reads.
     /// </summary>
+    // ------------------------- cases 13a-13c, Q771's copy and its two dialogs
+
+    /// <summary>
+    /// Q771 (P5.29): the three packets the row closes on, in the order the row
+    /// gives them.
+    ///
+    /// <para>
+    /// 13a is the send with an item whose hold **takes**, which is case 6's other
+    /// branch: the same four inventory calls with <c>AddItem</c> answering true
+    /// instead of false, and the notice carrying the group's own copy rather than
+    /// the sender's item. 13b is the accept, dialog 33, which gives that copy to
+    /// the recipient in the folder the bucket names. 13c is the decline, dialog 34,
+    /// which moves the attachment into the recipient's trash.
+    /// </para>
+    ///
+    /// <para>
+    /// 13b and 13c read a notice the rig seeds and not one the pin minted, for the
+    /// reason the header already gives for masking 453's <c>UUID.Random()</c>: an
+    /// id with no seed can only be recorded as a relation, and 559's and 603's
+    /// reads could not be named. Case 7a seeds <c>ChosenNotice</c> for the same
+    /// reason, and seeding it here leaves the id both dialogs read a literal.
+    /// </para>
+    /// </summary>
+    static void AddAttachmentCases(List<string> lines, Rig rig)
+    {
+        AddHoldTakesCase(lines, rig);
+        AddAcceptCase(lines, rig);
+        AddDeclineCase(lines, rig);
+    }
+
+    /// <summary>
+    /// The notice 13b and 13c read, seeded into <c>Notices</c> and not into
+    /// <c>Records</c>. <c>MintedNoticeId</c> reads <c>Records</c>, so a case that
+    /// stored nothing has no id to mask -- and here there is nothing to mask, the
+    /// id being the rig's <c>ChosenNotice</c>, which is the whole reason both
+    /// dialogs can name the notice they read.
+    /// </summary>
+    static void SeedNotice(Rig rig, string owner)
+    {
+        rig.Connector.Notices.Add(new NoticeRig.Notice
+        {
+            RequestingAgent = owner,
+            GroupID = Group,
+            NoticeID = ChosenNotice,
+            FromName = FromName,
+            Subject = "Subject One",
+            Message = "Message",
+            HasAttachment = true,
+            AttachmentType = AttachmentAssetType,
+            AttachmentName = AttachmentName,
+            AttachmentItemID = Item,
+            AttachmentOwnerID = owner,
+            Timestamp = StoredTimestamp,
+        });
+    }
+
+    /// <summary>
+    /// The sixteen bytes a viewer puts in an accept's bucket, in the order the
+    /// canonical text spells them. 549-556 keeps the first sixteen of
+    /// <c>im.binaryBucket</c> and 554 reads them with <c>new UUID(bytes, 0)</c>, so
+    /// the rig's choice is the text's own order and the pin's answer is recorded
+    /// below as the folder the copy landed in -- a witness through the give and
+    /// not through a second reading of the decode.
+    /// </summary>
+    static byte[] TextualBytes(UUID value) => Convert.FromHexString(TextualOrder(value));
+
+    static void AddHoldTakesCase(List<string> lines, Rig rig)
+    {
+        rig.Reset();
+        rig.Connector.Membership = Membership(Group, (ulong)GroupPowers.SendNotices);
+        rig.Connector.Members.Add(Member(MemberA, true, (ulong)GroupPowers.ReceiveNotices));
+        rig.Inventory.Item = ItemWithPermissions((uint)(PermissionMask.Transfer | PermissionMask.Copy));
+        // 685-719's last line, and the one field that separates this case from
+        // case 6: the service takes the copy, so the hold answers it and 501's
+        // `?? item` is not reached.
+        rig.Inventory.AddItemAnswer = true;
+        byte[] bucket = AttachmentBucket(Item, Sender);
+        long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        lines.Add("case 13a notice-carries-the-groups-copy");
+        lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNotice} to_group={Group} from_agent={Sender} from_agent_name={FromName}");
+        lines.Add($"in  body={Body} bucket={Hex(bucket)}");
+        lines.Add($"in  attachment_owner_id={Sender} item_current_permissions={U64((ulong)(PermissionMask.Transfer | PermissionMask.Copy))} members=1 add_item_answers=1");
+        GridInstantMessage[] delivered = rig.RunNotice(Body, bucket);
+        long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        Require(delivered.Length == 1, "case 13a: the pin did not deliver exactly one notice");
+        Require(rig.Connector.Records.Count == 1, "case 13a: the pin did not store exactly one notice");
+        Require(rig.Inventory.FolderReads.Count == 1, "case 13a: 688 was not asked exactly once");
+        Require(rig.Inventory.AddedFolders.Count == 1, "case 13a: the hold did not ask AddFolder exactly once");
+        Require(rig.Inventory.Added.Count == 1, "case 13a: the hold did not ask AddItem exactly once");
+        NoticeRig.Notice stored = rig.Connector.Records[0];
+        InventoryFolderBase folder = rig.Inventory.AddedFolders[0];
+        InventoryItemBase held = rig.Inventory.Added[0];
+        InventoryItemBase senderItem = rig.Inventory.Item;
+        Require(folder.ID.Equals(Group), "case 13a: the folder the hold built is not the group's");
+        Require(held.Owner.Equals(Group), "case 13a: the held copy is not owned by the group");
+        Require(held.Folder.Equals(Group), "case 13a: the held copy is not in the group's folder");
+        Require(!held.ID.Equals(Item), "case 13a: the held copy carries the sender's id");
+        Require((long)held.CreationDate >= started && (long)held.CreationDate <= ended,
+            "case 13a: 707's CreationDate is outside the run window");
+
+        // 688's read, which is why 689 is reached at all: the group has no folder
+        // of its own yet, and the rig answers null.
+        lines.Add($"out hold_folder_read_principal={rig.Inventory.FolderReads[0].Principal}");
+        lines.Add($"out hold_folder_read_folder={rig.Inventory.FolderReads[0].Folder}");
+        lines.Add("out hold_folder_answered_null=1");
+        // 689's build, every field of the InventoryFolderBase the pin constructs:
+        // the group's id as the folder's, the pin's own constant as its name, the
+        // group as its owner, FolderType.None, a nil parent and version 1.
+        lines.Add($"out hold_folder_id={folder.ID}");
+        lines.Add($"out hold_folder_id_is_the_group={B(folder.ID.Equals(Group))}");
+        lines.Add($"out hold_folder_name={folder.Name}");
+        lines.Add($"out hold_folder_name_is_the_pin_constant={B(folder.Name == GroupsModule.NoticeAttachmentsFolder)}");
+        lines.Add($"out hold_folder_owner={folder.Owner}");
+        lines.Add($"out hold_folder_owner_is_the_group={B(folder.Owner.Equals(Group))}");
+        lines.Add($"out hold_folder_type={folder.Type}");
+        lines.Add($"out hold_folder_type_is_none={B(folder.Type == (short)FolderType.None)}");
+        lines.Add($"out hold_folder_parent={folder.ParentID}");
+        lines.Add($"out hold_folder_parent_is_nil={B(folder.ParentID.Equals(UUID.Zero))}");
+        lines.Add($"out hold_folder_version={folder.Version}");
+        // 694-708's copy: the two identifiers the pin mints or takes from the
+        // group, the four the give path would clear, and the twelve it copies off
+        // the sender's item.
+        lines.Add($"out held_id_is_not_nil={B(!held.ID.Equals(UUID.Zero))}");
+        lines.Add($"out held_id_is_not_the_sender_item={B(!held.ID.Equals(Item))}");
+        lines.Add($"out held_owner={held.Owner}");
+        lines.Add($"out held_folder={held.Folder}");
+        lines.Add($"out held_group_id={held.GroupID}");
+        lines.Add($"out held_group_owned={B(held.GroupOwned)}");
+        lines.Add($"out held_sale_price={held.SalePrice}");
+        lines.Add($"out held_sale_type={held.SaleType}");
+        lines.Add($"out held_experience_id={held.ExperienceID}");
+        lines.Add($"out held_asset_id_is_the_sender_item_asset={B(held.AssetID.Equals(senderItem.AssetID))}");
+        lines.Add($"out held_asset_type={held.AssetType}");
+        lines.Add($"out held_asset_type_is_the_sender_item_asset_type={B(held.AssetType == senderItem.AssetType)}");
+        lines.Add($"out held_inv_type={held.InvType}");
+        lines.Add($"out held_inv_type_is_the_sender_item_inv_type={B(held.InvType == senderItem.InvType)}");
+        lines.Add($"out held_name={Empty(held.Name)}");
+        lines.Add($"out held_name_is_the_sender_item_name={B(held.Name == senderItem.Name)}");
+        lines.Add($"out held_description={Empty(held.Description)}");
+        lines.Add($"out held_description_is_the_sender_item_description={B(held.Description == senderItem.Description)}");
+        lines.Add($"out held_creator_id={Empty(held.CreatorId)}");
+        lines.Add($"out held_creator_id_is_the_sender_item_creator={B(held.CreatorId == senderItem.CreatorId)}");
+        lines.Add($"out held_creator_data={Empty(held.CreatorData)}");
+        lines.Add($"out held_creator_data_is_the_sender_item_creator_data={B(held.CreatorData == senderItem.CreatorData)}");
+        lines.Add($"out held_flags={held.Flags}");
+        lines.Add($"out held_flags_is_the_sender_item_flags={B(held.Flags == senderItem.Flags)}");
+        lines.Add($"out held_base_permissions={held.BasePermissions}");
+        lines.Add($"out held_base_permissions_is_the_sender_item_base={B(held.BasePermissions == senderItem.BasePermissions)}");
+        lines.Add($"out held_current_permissions={held.CurrentPermissions}");
+        lines.Add($"out held_current_permissions_is_the_sender_item_current={B(held.CurrentPermissions == senderItem.CurrentPermissions)}");
+        lines.Add($"out held_next_permissions={held.NextPermissions}");
+        lines.Add($"out held_next_permissions_is_the_sender_item_next={B(held.NextPermissions == senderItem.NextPermissions)}");
+        lines.Add($"out held_everyone_permissions={held.EveryOnePermissions}");
+        lines.Add($"out held_everyone_permissions_is_the_sender_item_everyone={B(held.EveryOnePermissions == senderItem.EveryOnePermissions)}");
+        lines.Add($"out held_group_permissions={held.GroupPermissions}");
+        lines.Add($"out held_group_permissions_is_the_sender_item_group={B(held.GroupPermissions == senderItem.GroupPermissions)}");
+        lines.Add("out held_creation_date_is_unix_seconds_now=1");
+        // 503-508's row, and case 6's two lines read the other way: this notice
+        // carries the group's copy and not the sender's item.
+        lines.Add($"out stored_has_attachment={B(stored.HasAttachment)}");
+        lines.Add($"out stored_attachment_type={stored.AttachmentType}");
+        lines.Add($"out stored_attachment_name={Empty(stored.AttachmentName)}");
+        lines.Add($"out stored_attachment_item_id_is_the_held_item={B(stored.AttachmentItemID.Equals(held.ID))}");
+        lines.Add($"out stored_attachment_item_id_is_not_the_sender_item={B(!stored.AttachmentItemID.Equals(Item))}");
+        lines.Add($"out stored_item_is_the_sender_item={B(stored.AttachmentItemID.Equals(Item))}");
+        lines.Add($"out stored_attachment_owner_id={Empty(stored.AttachmentOwnerID)}");
+        lines.Add($"out stored_attachment_owner_is_the_group={B(stored.AttachmentOwnerID == Group.ToString())}");
+        lines.Add($"out attachment_hold_attempted={B(rig.Inventory.Calls.Contains("AddItem"))}");
+        RecordNotice(lines, rig, delivered);
+    }
+
+    static void AddAcceptCase(List<string> lines, Rig rig)
+    {
+        rig.Reset();
+        SeedNotice(rig, Sender.ToString());
+        rig.Inventory.Item = ItemWithPermissions((uint)(PermissionMask.Transfer | PermissionMask.Copy));
+        // Scene.Inventory.cs 1216's add, which AddInventoryItem (614-672) makes on
+        // its first road because the bucket named a folder: true, so the copy
+        // stands where the viewer asked for it and 628-650's fallback folder is
+        // not reached.
+        rig.Inventory.AddItemAnswer = true;
+        byte[] bucket = TextualBytes(RecipientFolder);
+
+        lines.Add("case 13b accept-copies-the-attachment");
+        lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNoticeInventoryAccepted} agent={MemberA} to_group={Group} notice_id={ChosenNotice}");
+        lines.Add($"in  bucket={Hex(bucket)} bucket_length={bucket.Length} named_folder={RecipientFolder}");
+        lines.Add($"in  attachment_owner_id={Sender} attachment_item_id={Item} attachment_type={AttachmentAssetType} attachment_name={AttachmentName} add_item_answers=1");
+        long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        GridInstantMessage[] delivered = rig.RunDialog(
+            (byte)InstantMessageDialog.GroupNoticeInventoryAccepted, MemberA, ChosenNotice, bucket);
+        long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        Require(delivered.Length == 0, "case 13b: the accept delivered an instant message");
+        Require(rig.Connector.Noticed.Count == 1, "case 13b: 559 did not read exactly one notice");
+        Require(rig.Inventory.ItemReads.Count == 1, "case 13b: 575's give did not read exactly one item");
+        Require(rig.Inventory.Added.Count == 1, "case 13b: the give did not add exactly one item");
+        Require(rig.Client(MemberA).CreateUpdates.Count == 1, "case 13b: 586 did not send exactly one create-update");
+        InventoryItemBase copy = rig.Inventory.Added[0];
+        InventoryItemBase senderItem = rig.Inventory.Item;
+        Require(copy.Folder.Equals(RecipientFolder), "case 13b: the copy did not land in the named folder");
+        Require(copy.Owner.Equals(MemberA), "case 13b: the copy is not owned by the recipient");
+        Require(copy.ID.Equals(rig.Client(MemberA).CreateUpdates[0].Item.ID),
+            "case 13b: the create-update is not of the copy the give made");
+        // Two values in this case's create-update differ on every run: the copy's
+        // id, which 575's give mints at Scene.Inventory.cs 1252 and the CRC at
+        // 2913-2917 that covers it, and the CreationDate InventoryItemBase's own
+        // constructor stamped, which 1252's initialiser never assigns. Both are
+        // recorded as relations and the hex is not recorded at all, for the reason
+        // the header gives for 453's notice id.
+        Require((long)copy.CreationDate >= started && (long)copy.CreationDate <= ended,
+            "case 13b: the copy's CreationDate is outside the run window");
+        rig.WireHexUnpinnable = "the copy's id UUID.Random() minted at Scene.Inventory.cs 1252, the CRC at 2913-2917 that covers it, and the CreationDate InventoryItemBase's constructor stamped";
+        rig.MintedItemId = true;
+        rig.WallClockCreationDate = true;
+
+        lines.Add($"out notice_found={B(rig.Connector.Noticed.Count == 1)}");
+        lines.Add($"out get_group_notice_requests={Join(rig.Connector.Noticed)}");
+        // 568-570: the giver starts as `new UUID(im.toAgentID)` and is overwritten
+        // by the parse of the notice's AttachmentOwnerID, so the give reads the
+        // sender's inventory and not the group's and not the recipient's.
+        lines.Add($"out give_read_principal={rig.Inventory.ItemReads[0].Principal}");
+        lines.Add($"out give_read_id={rig.Inventory.ItemReads[0].Id}");
+        lines.Add($"out giver_is_the_attachment_owner={B(rig.Inventory.ItemReads[0].Principal.Equals(Sender))}");
+        lines.Add($"out giver_is_not_to_agent_id={B(!rig.Inventory.ItemReads[0].Principal.Equals(Group))}");
+        lines.Add($"out add_creator_user_calls={rig.UserManagement.Count}");
+        if (rig.UserManagement.Count == 1)
+        {
+            lines.Add($"out add_creator_user_creator_id={rig.UserManagement[0].CreatorId}");
+            lines.Add($"out add_creator_user_creator_data={Empty(rig.UserManagement[0].CreatorData)}");
+        }
+        lines.Add($"out copy_id_is_not_the_sender_item={B(!copy.ID.Equals(Item))}");
+        lines.Add($"out copy_owner={copy.Owner}");
+        lines.Add($"out copy_folder={copy.Folder}");
+        lines.Add($"out copy_folder_is_the_named_folder={B(copy.Folder.Equals(RecipientFolder))}");
+        lines.Add($"out copy_name={Empty(copy.Name)}");
+        lines.Add($"out copy_name_is_the_sender_item_name={B(copy.Name == senderItem.Name)}");
+        lines.Add($"out copy_asset_id_is_the_sender_item_asset={B(copy.AssetID.Equals(senderItem.AssetID))}");
+        lines.Add($"out copy_asset_type={copy.AssetType}");
+        lines.Add($"out copy_inv_type={copy.InvType}");
+        lines.Add($"out copy_description={Empty(copy.Description)}");
+        lines.Add($"out copy_creator_id={Empty(copy.CreatorId)}");
+        lines.Add($"out copy_creator_data={Empty(copy.CreatorData)}");
+        lines.Add($"out copy_flags={copy.Flags}");
+        lines.Add($"out copy_base_permissions={copy.BasePermissions}");
+        lines.Add($"out copy_current_permissions={copy.CurrentPermissions}");
+        lines.Add($"out copy_next_permissions={copy.NextPermissions}");
+        lines.Add($"out copy_everyone_permissions={copy.EveryOnePermissions}");
+        lines.Add($"out copy_group_permissions={copy.GroupPermissions}");
+        lines.Add($"out copy_group_id={copy.GroupID}");
+        lines.Add($"out copy_group_owned={B(copy.GroupOwned)}");
+        lines.Add($"out copy_sale_price={copy.SalePrice}");
+        lines.Add($"out copy_sale_type={copy.SaleType}");
+        lines.Add("out copy_creation_date_is_unix_seconds_now=1");
+        lines.Add($"out copy_experience_id={copy.ExperienceID}");
+        lines.Add($"out alert_count={rig.Client(MemberA).Alerts.Count}");
+        lines.Add($"out create_update_count={rig.Client(MemberA).CreateUpdates.Count}");
+        lines.Add($"out create_update_callback_id={rig.Client(MemberA).CreateUpdates[0].Callback}");
+        lines.Add($"out create_update_item_is_the_copy={B(rig.Client(MemberA).CreateUpdates[0].Item.ID.Equals(copy.ID))}");
+        RecordNotice(lines, rig, delivered);
+    }
+
+    static void AddDeclineCase(List<string> lines, Rig rig)
+    {
+        rig.Reset();
+        string owner = Sender.ToString();
+        SeedNotice(rig, owner);
+        rig.Inventory.Item = ItemWithPermissions((uint)(PermissionMask.Transfer | PermissionMask.Copy));
+        // 624's answer. The rig's item sits in no folder at all -- ItemWithPermissions
+        // leaves Folder at the nil id -- which is 632's first test passing, and the
+        // decline arm never reads the bucket, so the dialog is driven with none.
+        rig.Inventory.Trash = new InventoryFolderBase(
+            TrashFolder, TrashFolderName, MemberA, (short)FolderType.Trash, UUID.Zero, 1);
+        UUID itemFolderBefore = rig.Inventory.Item.Folder;
+
+        lines.Add("case 13c decline-trashes-the-attachment");
+        lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNoticeInventoryDeclined} agent={MemberA} to_group={Group} notice_id={ChosenNotice}");
+        lines.Add($"in  attachment_owner_id={owner} attachment_item_id={Item} item_folder={itemFolderBefore} trash_folder={TrashFolder}");
+        long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        GridInstantMessage[] delivered = rig.RunDialog(
+            (byte)InstantMessageDialog.GroupNoticeInventoryDeclined, MemberA, ChosenNotice, null);
+        long ended = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        Require(delivered.Length == 0, "case 13c: the decline delivered an instant message");
+        Require(rig.Connector.Noticed.Count == 1, "case 13c: 603 did not read exactly one notice");
+        Require(rig.Inventory.ItemReads.Count == 1, "case 13c: 621 did not read exactly one item");
+        Require(rig.Inventory.TypeReads.Count == 1, "case 13c: 624 did not ask exactly once");
+        Require(rig.Inventory.Moves.Count == 1, "case 13c: 636 did not move exactly one item");
+        Require(rig.Client(MemberA).CreateUpdates.Count == 1, "case 13c: 643 did not send exactly one create-update");
+        InventoryItemBase moved = rig.Inventory.Moves[0].Items[0];
+        Require(moved.ID.Equals(Item), "case 13c: the decline did not move the attachment");
+        Require(moved.Folder.Equals(TrashFolder), "case 13c: 635 did not set the item's folder to the trash");
+        // The moved item is the rig's own, so its id pins and so does the CRC over
+        // it; its CreationDate does not. InventoryItemBase's constructor stamped
+        // that off the clock and nothing on the decline road assigns it, so the
+        // hex is not recorded and the date is a relation.
+        Require((long)moved.CreationDate >= started && (long)moved.CreationDate <= ended,
+            "case 13c: the moved item's CreationDate is outside the run window");
+        rig.WireHexUnpinnable = "the item's CreationDate, which InventoryItemBase's constructor stamped off the clock";
+        rig.WallClockCreationDate = true;
+
+        lines.Add($"out notice_found={B(rig.Connector.Noticed.Count == 1)}");
+        lines.Add($"out get_group_notice_requests={Join(rig.Connector.Noticed)}");
+        // 621's read, whose principal is the requester and not the owner: a decline
+        // asks for the attachment in the decliner's own inventory, which is why
+        // 632's second test compares the requester against the owner's text.
+        lines.Add($"out decline_read_principal={rig.Inventory.ItemReads[0].Principal}");
+        lines.Add($"out decline_read_id={rig.Inventory.ItemReads[0].Id}");
+        lines.Add($"out decline_read_principal_is_the_requester={B(rig.Inventory.ItemReads[0].Principal.Equals(MemberA))}");
+        lines.Add($"out decline_read_principal_is_not_the_owner={B(!rig.Inventory.ItemReads[0].Principal.Equals(Sender))}");
+        // 624's lookup, and 611-615's three tests, which let the decline through.
+        lines.Add($"out trash_read_principal={rig.Inventory.TypeReads[0].Principal}");
+        lines.Add($"out trash_read_type={rig.Inventory.TypeReads[0].Type}");
+        lines.Add($"out trash_read_type_is_trash={B(rig.Inventory.TypeReads[0].Type == (short)FolderType.Trash)}");
+        lines.Add($"out trash_answered={rig.Inventory.Trash.ID}");
+        lines.Add($"out attachment_id_is_not_nil={B(!Item.Equals(UUID.Zero))}");
+        lines.Add($"out attachment_owner_is_not_null=1");
+        lines.Add($"out attachment_owner_is_not_zero={B(!owner.Equals(UUID.Zero.ToString()))}");
+        lines.Add($"out item_folder_before={itemFolderBefore}");
+        lines.Add($"out item_folder_is_not_trash={B(!itemFolderBefore.Equals(TrashFolder))}");
+        lines.Add($"out requester_is_not_the_attachment_owner={B(!MemberA.ToString().Equals(owner))}");
+        // 635-636: the folder is set before the move, and the principal the move is
+        // given is the item's owner and not the requester.
+        lines.Add($"out move_principal={rig.Inventory.Moves[0].Owner}");
+        lines.Add($"out move_principal_is_the_item_owner={B(rig.Inventory.Moves[0].Owner.Equals(moved.Owner))}");
+        lines.Add($"out move_items={rig.Inventory.Moves[0].Items.Count}");
+        lines.Add($"out move_item_id={moved.ID}");
+        lines.Add($"out move_item_folder={moved.Folder}");
+        lines.Add($"out move_item_folder_is_trash={B(moved.Folder.Equals(TrashFolder))}");
+        // 638-641's null test, which no run can take: 621 answered null or 622-623
+        // returned, and nothing between there and 638 assigns the variable. The
+        // alert at 639 is therefore unreachable and 643 is where every decline
+        // that got this far ends.
+        lines.Add($"out alert_after_move={rig.Client(MemberA).Alerts.Count}");
+        lines.Add($"out create_update_count={rig.Client(MemberA).CreateUpdates.Count}");
+        lines.Add($"out create_update_callback_id={rig.Client(MemberA).CreateUpdates[0].Callback}");
+        lines.Add($"out create_update_item_is_the_moved_item={B(rig.Client(MemberA).CreateUpdates[0].Item.ID.Equals(moved.ID))}");
+        RecordNotice(lines, rig, delivered);
+    }
+
     sealed class Rig : IDisposable
     {
         public FixtureScene Scene { get; }
@@ -1316,6 +1779,43 @@ public static class Program
         public InventoryRig Inventory { get; } = new();
         public TransferRig Transfer { get; } = new();
         public readonly Dictionary<UUID, ClientRig> Clients = new();
+
+        /// <summary>
+        /// 1240's <c>uman?.AddCreatorUser(...)</c>, the one member of
+        /// <c>IUserManagement</c> the notice paths reach and Q771's accept is the
+        /// first case to reach it. The arguments are the item's creator id read as
+        /// a uuid and its creator data.
+        /// </summary>
+        public readonly List<(UUID CreatorId, string CreatorData)> UserManagement = new();
+
+        /// <summary>
+        /// Why a case's wire datagrams are recorded without their hex, or null when
+        /// they are recorded whole. Two of Q771's three cases set it: a create-update
+        /// carries values that differ on every run, and a fixture carrying them
+        /// would fail its own verify. The convention is the fixture header's own --
+        /// a value that is not pinnable is recorded as a relation and not as a
+        /// number -- and the decoded fields below carry what the packet says.
+        /// </summary>
+        public string WireHexUnpinnable;
+
+        /// <summary>
+        /// The case's item carries an id the pin minted with <c>UUID.Random()</c>,
+        /// so the packet's <c>ItemID</c> and the CRC that covers it are relations
+        /// and not values. True for an accept, whose copy Scene.Inventory.cs 1252
+        /// mints; false for a decline, whose item is the rig's own.
+        /// </summary>
+        public bool MintedItemId;
+
+        /// <summary>
+        /// The case's item carries a <c>CreationDate</c> the clock stamped.
+        /// <c>InventoryItemBase</c>'s own constructor fills it from
+        /// <c>Util.UnixTimeSinceEpoch()</c> and Scene.Inventory.cs 1252's
+        /// initialiser does not assign it, so both dialogs' create-updates carry a
+        /// value that differs on every run. This is the fixture header's second
+        /// unpinnable value, the one at GroupsModule.cs 1200, arriving by another
+        /// road.
+        /// </summary>
+        public bool WallClockCreationDate;
 
         public Rig(bool? noticesEnabled = null)
         {
@@ -1326,8 +1826,15 @@ public static class Program
             Scene.RegisterModuleInterface(Connector.Proxy());
             Scene.RegisterModuleInterface(Inventory.Proxy());
             Scene.RegisterModuleInterface(Transfer.Proxy());
-            Scene.RegisterModuleInterface(InputProxy.For<IUserManagement>(
-                (method, _) => throw new InvalidOperationException($"unexpected IUserManagement.{method}")));
+            Scene.RegisterModuleInterface(InputProxy.For<IUserManagement>((method, args) =>
+            {
+                if (method == "AddCreatorUser")
+                {
+                    UserManagement.Add(((UUID)args[0], (string)args[1]));
+                    return null;
+                }
+                throw new InvalidOperationException($"unexpected IUserManagement.{method}");
+            }));
 
             Module = new GroupsModule();
             var config = new IniConfigSource();
@@ -1444,6 +1951,42 @@ public static class Program
         }
 
         /// <summary>
+        /// One instant message on a dialog other than 32, driven the way
+        /// <c>HandlerImprovedInstantMessage</c> (LLClientView.cs 9126-9149) drives
+        /// it: the module's own private <c>OnInstantMessage</c> over the pin's real
+        /// client proxy, so 342-355's three head tests are the pin's and not the
+        /// rig's. Q771's two dialogs are 33 and 34, which the same handler answers
+        /// at 535 and 589.
+        ///
+        /// <para>
+        /// <see cref="WaitForTransferModule"/> is not called here, and the reason is
+        /// worth recording: 33 and 34 return void and neither reaches 528's away
+        /// list, so there is no background worker to bound. What they do produce is
+        /// synchronous on this thread -- 575's give, 636's move, and the
+        /// create-update at 586 or 643 -- and <see cref="DrainAll"/> reads it after.
+        /// </para>
+        /// </summary>
+        public GridInstantMessage[] RunDialog(byte dialog, UUID agent, UUID notice, byte[] bucket)
+        {
+            var im = new GridInstantMessage
+            {
+                dialog = dialog,
+                fromGroup = false,
+                fromAgentID = agent.Guid,
+                toAgentID = Group.Guid,
+                fromAgentName = FromName,
+                message = string.Empty,
+                imSessionID = notice.Guid,
+                timestamp = 0,
+                offline = 0,
+                binaryBucket = bucket ?? Array.Empty<byte>(),
+            };
+            OnInstantMessage.Invoke(Module, new object[] { Client(agent).Proxy, im });
+            DrainAll();
+            return OrderedClients.SelectMany(client => client.InstantMessages).ToArray();
+        }
+
+        /// <summary>
         /// Every client's outbox drain, kept on the client so the cases read
         /// the datagrams after the pin has finished with them.
         /// </summary>
@@ -1479,6 +2022,10 @@ public static class Program
             Connector.Reset();
             Inventory.Reset();
             Transfer.Reset();
+            UserManagement.Clear();
+            WireHexUnpinnable = null;
+            MintedItemId = false;
+            WallClockCreationDate = false;
             foreach (ClientRig client in Clients.Values)
             {
                 client.Reset();
@@ -1511,6 +2058,15 @@ public static class Program
         public readonly List<(string Text, bool Modal)> Alerts = new();
         public readonly List<GridInstantMessage> InstantMessages = new();
 
+        /// <summary>
+        /// The create-updates 586 and 643 sent this client, each with the callback
+        /// id the pin passed. Q771's two dialogs end there, and the datagram is on
+        /// <see cref="Wire"/> with the rest because
+        /// <see cref="CreateUpdate"/> hands the item to the pin's own
+        /// <c>LLClientView</c>, which builds the packet and queues it.
+        /// </summary>
+        public readonly List<(InventoryItemBase Item, uint Callback)> CreateUpdates = new();
+
         public ClientRig(FixtureScene scene, UUID agentId)
         {
             AgentId = agentId;
@@ -1524,6 +2080,7 @@ public static class Program
                 "get_IsActive" => true,
                 "SendAgentAlertMessage" => Alert((string)args[0], (bool)args[1]),
                 "SendInstantMessage" => Instant((GridInstantMessage)args[0]),
+                "SendInventoryItemCreateUpdate" => CreateUpdate((InventoryItemBase)args[0], (uint)args[1]),
                 _ => throw new InvalidOperationException($"unexpected IClientAPI.{method}"),
             });
         }
@@ -1542,11 +2099,26 @@ public static class Program
             return null;
         }
 
+        /// <summary>
+        /// 586's and 643's <c>SendInventoryItemCreateUpdate(itemCopy, 0)</c>. The
+        /// two-argument overload is the one the module calls (LLClientView.cs
+        /// 2860-2863), which forwards to the three-argument one at 2867 with
+        /// <c>UUID.Zero</c> as the transaction, so the packet the viewer receives
+        /// carries a nil transaction and the callback id the pin passed.
+        /// </summary>
+        object CreateUpdate(InventoryItemBase item, uint callback)
+        {
+            CreateUpdates.Add((item, callback));
+            Harness.View.SendInventoryItemCreateUpdate(item, callback);
+            return null;
+        }
+
         public void Reset()
         {
             Wire.Clear();
             Alerts.Clear();
             InstantMessages.Clear();
+            CreateUpdates.Clear();
         }
 
         public void Dispose() => Harness.Dispose();
@@ -1673,16 +2245,65 @@ public static class Program
     }
 
     /// <summary>
-    /// The rig's IInventoryService. AddFolder answers true so
-    /// HoldNoticeAttachment (685-719) runs to its AddItem, and AddItem answers
-    /// false so the pin's own `?? item` fallback at 500 keeps the rig's item:
-    /// the held copy's id is UUID.Random() (694) and recording it would make
-    /// the fixture differ on every run.
+    /// The rig's IInventoryService. It records every method the pin asked for, in
+    /// call order, and answers the ones the notice paths and Q771's two dialogs
+    /// reach; every other member throws by name, so a pin move that made one of
+    /// them ask for a fifth read would fail the run rather than answer a default.
+    ///
+    /// <para>
+    /// The hold's two roads are one field and not two rigs. <c>AddFolder</c>
+    /// answers true in both, so 689's folder is built and asked for either way,
+    /// and <c>AddItem</c> answers false in case 6 -- which is what leaves 501's
+    /// <c>?? item</c> carrying the sender's item, the held copy's id being
+    /// <c>UUID.Random()</c> at 694 and so unpinnable -- and true in case 13a, the
+    /// road where the notice carries the group's own copy.
+    /// </para>
+    ///
+    /// <para>
+    /// <c>GetFolder</c> answers null in every recorded case, which is 688's
+    /// "the group has no such folder yet" and the reason 689 is reached at all. A
+    /// group that already had one would take 688's short circuit and skip the
+    /// <c>AddFolder</c>, and no case here records that.
+    /// </para>
     /// </summary>
     sealed class InventoryRig
     {
         public readonly List<string> Calls = new();
         public InventoryItemBase Item;
+
+        /// <summary>
+        /// What 685-719's last line answers. False is case 6's: the service would
+        /// not take the copy, the hold answers null and 501 keeps the sender's item.
+        /// </summary>
+        public bool AddItemAnswer;
+
+        /// <summary>624's answer, and null in every case but 13c.</summary>
+        public InventoryFolderBase Trash;
+
+        /// <summary>Every folder 689 asked the service to build, in call order.</summary>
+        public readonly List<InventoryFolderBase> AddedFolders = new();
+
+        /// <summary>Every item the service was handed, which for 13a is the hold's
+        /// copy and for 13b the one <c>GiveInventoryItem</c> made.</summary>
+        public readonly List<InventoryItemBase> Added = new();
+
+        /// <summary>688's <c>GetFolder</c> reads: the principal and the folder.</summary>
+        public readonly List<(UUID Principal, UUID Folder)> FolderReads = new();
+
+        /// <summary>
+        /// Every <c>GetItem</c> read, principal and id. The principal is the
+        /// witness that separates the three callers: 485 reads the sender's own,
+        /// 575's give reads the giver's, and 621 reads the **requester's** -- a
+        /// decline asks for the attachment in the decliner's own inventory and not
+        /// in the owner's, which is why 632's second test exists.
+        /// </summary>
+        public readonly List<(UUID Principal, UUID Id)> ItemReads = new();
+
+        /// <summary>624's <c>GetFolderForType</c> reads.</summary>
+        public readonly List<(UUID Principal, short Type)> TypeReads = new();
+
+        /// <summary>636's <c>MoveItems</c>: the owner it was given and the list.</summary>
+        public readonly List<(UUID Owner, List<InventoryItemBase> Items)> Moves = new();
 
         public IInventoryService Proxy() => InputProxy.For<IInventoryService>((method, args) =>
         {
@@ -1690,13 +2311,33 @@ public static class Program
             switch (method)
             {
                 case "GetItem":
+                    ItemReads.Add(((UUID)args[0], (UUID)args[1]));
                     return Item;
                 case "GetFolder":
+                    FolderReads.Add(((UUID)args[0], (UUID)args[1]));
                     return null;
                 case "AddFolder":
+                {
+                    var folder = (InventoryFolderBase)args[0];
+                    AddedFolders.Add(folder);
                     return true;
+                }
                 case "AddItem":
-                    return false;
+                {
+                    var item = (InventoryItemBase)args[0];
+                    Added.Add(item);
+                    return AddItemAnswer;
+                }
+                case "GetFolderForType":
+                    TypeReads.Add(((UUID)args[0], (short)(FolderType)args[1]));
+                    return Trash;
+                case "MoveItems":
+                {
+                    var owner = (UUID)args[0];
+                    var items = (List<InventoryItemBase>)args[1];
+                    Moves.Add((owner, items));
+                    return true;
+                }
                 default:
                     throw new InvalidOperationException($"unexpected IInventoryService.{method}");
             }
@@ -1706,6 +2347,14 @@ public static class Program
         {
             Calls.Clear();
             Item = null;
+            AddItemAnswer = false;
+            Trash = null;
+            AddedFolders.Clear();
+            Added.Clear();
+            FolderReads.Clear();
+            ItemReads.Clear();
+            TypeReads.Clear();
+            Moves.Clear();
         }
     }
 
