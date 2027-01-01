@@ -2904,6 +2904,49 @@ mod tests {
     }
 
     #[test]
+    fn a_call_past_the_field_bound_is_counted_beside_a_write_that_parses() {
+        // The same call as the test above, posted beside a readable write rather
+        // than alone, and the reason the two are different tests is that alone it
+        // leaves `total` at zero: the readout then takes the other branch, whose
+        // sentence also names the unparseable call. The clause a *populated*
+        // readout ends on -- the one that says a call went unexplained beside the
+        // calls it does list -- was reached by no test. A capture holding a logout
+        // and a form past `MAX_FIELDS` has to say both halves: the logout is
+        // listed and is the whole of what changed state, and one call is named
+        // beside it rather than instead of it.
+        let dir = ferroan_testkit::TempDir::new("presence-call-unparsable-beside");
+        let session = "00000000-1111-4222-8333-444455556666";
+        let mut form = String::from("METHOD=logout&SessionID=00000000");
+        // Distinct keys, for the reason the test above names: a repeated key is
+        // not counted, so one term repeated would parse and this would test
+        // nothing.
+        for index in 0..ferroan_http::MAX_FIELDS {
+            form.push_str(&format!("&p{index}="));
+        }
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&[
+                presence_request(0, &format!("METHOD=logout&SessionID={session}")),
+                presence_request(31, &form),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path());
+        // The whole line and not a fragment of it, because the two halves this is
+        // about are a position as much as a phrase: the write comes first, the
+        // count above it is the readable calls alone, and the clause is the last
+        // thing on the line however many calls came before it.
+        assert_eq!(
+            readout,
+            "presence calls the proxy saw in proxy-robust-private.cap, in the order they \
+             arrived: 1 of 1 changed state — +0ms logout session=00000000; 1 could not \
+             be parsed",
+            "the write is listed and the call past the field bound is counted beside it"
+        );
+    }
+
+    #[test]
     fn the_presence_call_log_is_bounded_by_count_and_by_width() {
         // `probe.presence-call-log`: the listed entries are a count, and every
         // id in the line is an 8-character prefix, so the longest line this can
