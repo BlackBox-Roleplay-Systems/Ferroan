@@ -3392,7 +3392,8 @@ static class Program
     sealed class AddResponder : IDisposable
     {
         /// The bound on the request header block, read a byte at a time until the
-        /// blank line that ends it.
+        /// blank line that ends it, and refused when the block reaches it without
+        /// one rather than parsed from the bytes that did arrive.
         const int HeaderBound = 16384;
         /// The bound on a body length the request declares.
         const int BodyBound = 262144;
@@ -3535,11 +3536,12 @@ static class Program
                 catch (Exception)
                 {
                     // A connection that ended early, a `ReceiveTimeout` on one the
-                    // client kept open, or a declared length outside the bound. The
-                    // first two are the listener's own business. The third ends the
-                    // loop with the entries already recorded standing, and a case
-                    // whose add never reached an entry then carries one entry fewer
-                    // than it has adds — which is the count the replay compares.
+                    // client kept open, or a header block or a declared length
+                    // outside its bound. The first two are the listener's own
+                    // business. The last two end the loop with the entries already
+                    // recorded standing, and a case whose add never reached an entry
+                    // then carries one entry fewer than it has adds — which is the
+                    // count the replay compares.
                     return;
                 }
                 finally
@@ -3553,10 +3555,18 @@ static class Program
         /// header is read a byte at a time because the blank line that ends it can
         /// fall anywhere inside a buffer, and the body is read to the length the
         /// request declares and no further.
+        ///
+        /// A head that reaches <see cref="HeaderBound"/> without that blank line is
+        /// refused rather than decoded and parsed from the bytes that did arrive,
+        /// and it throws for the reason the declared length below throws: `Serve`
+        /// reads a null as a client that closed and accepts the next connection, and
+        /// the client behind a bound is still connected with the rest of its head
+        /// unread. Both therefore leave <see cref="Serve"/> through its catch.
         Request ReadRequest(NetworkStream stream)
         {
             var header = new List<byte>(256);
             var one = new byte[1];
+            bool ended = false;
             while (header.Count < HeaderBound)
             {
                 if (stream.Read(one, 0, 1) == 0)
@@ -3566,8 +3576,14 @@ static class Program
                 if (n >= 4 && header[n - 4] == '\r' && header[n - 3] == '\n'
                     && header[n - 2] == '\r' && header[n - 1] == '\n')
                 {
+                    ended = true;
                     break;
                 }
+            }
+            if (!ended)
+            {
+                throw new InvalidOperationException(
+                    $"the request head ran past {HeaderBound} bytes without a blank line");
             }
             string[] lines = Encoding.ASCII.GetString(header.ToArray())
                 .Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
@@ -4370,6 +4386,15 @@ static class Program
         string Body,
         int BodyLength);
 
+    /// How long one blocking read or write on <see cref="CategorySend"/>'s socket may
+    /// wait for the listener, the same twenty seconds <c>AddResponder</c> gives the
+    /// connector's own side. It bounds one call and not the whole reply, so the two
+    /// shapes that stall inside <see cref="ReadReply"/> -- and the write of a posted
+    /// body -- are refused here and not by the 64 rounds, and an elapsed wait
+    /// surfaces as the <c>IOException</c> the stream throws for a connection that
+    /// died mid-read.
+    const int SocketMilliseconds = 20000;
+
     /// <summary>
     /// Q948 review FIX 1: one request over a loopback socket to the listener the
     /// bunch registered on, and the reply split into its head and its body.
@@ -4414,6 +4439,8 @@ static class Program
         byte[] head = Encoding.UTF8.GetBytes(request.ToString());
 
         using var client = new TcpClient();
+        client.ReceiveTimeout = SocketMilliseconds;
+        client.SendTimeout = SocketMilliseconds;
         client.Connect(IPAddress.Loopback, port);
         using NetworkStream stream = client.GetStream();
         stream.Write(head);
@@ -4452,8 +4479,12 @@ static class Program
     /// one -- answers the head and an empty body rather than hanging the run.
     ///
     /// The bound is 64 rounds of 8 KiB, which is 512 KiB against a largest recorded
-    /// body of 247 bytes. A reply that never arrives is a listener that never closes
-    /// and a length that never lands, and both would otherwise be an infinite loop.
+    /// body of 247 bytes, and what it bounds is a reply that keeps arriving and never
+    /// completes. The two shapes that do not loop are blocked reads: a listener that
+    /// never answers and a head that declares a length its body never reaches both
+    /// wait in <c>stream.Read</c> and never hand the loop a round to bound, so
+    /// <see cref="CategorySend"/> sets <see cref="SocketMilliseconds"/> on the socket
+    /// and each of them ends the run on an <c>IOException</c> instead.
     /// </summary>
     static byte[] ReadReply(NetworkStream stream)
     {
