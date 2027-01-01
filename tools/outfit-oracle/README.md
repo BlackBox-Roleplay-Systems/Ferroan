@@ -23,6 +23,20 @@ What it records, and where each piece comes from:
   the other order, so a pack or a read that swapped the two columns reddens where
   a pair of correctly ordered records would not. Every id is drawn, so the
   fixture carries no account's.
+- **A third that reaches its points out of order.** Outfit C wears attach points
+  6, 4 and 8 in that order, lifts 6 and 8 and wears them again, so the sequence
+  `GetAttachments` (568-580) answers, `Pack` writes (863) and `Unpack` reads back
+  (1049-1062) is 8, 4, 6. The pin's `m_attachments` is a
+  `Dictionary<int, List<AvatarAttachment>>` (566) and its enumerator answers the
+  keys in the order of the dictionary's own entry array, which is neither bucket
+  order nor numeric order, so a `BTreeMap`'s key order answers 4, 6, 8 on the same
+  document. A `Remove` (645-646) hands the freed slot back on a free list the next
+  key the dictionary creates takes from the head, most recently freed first, and
+  two lifts before either wear comes back is what the rule needs: with one slot
+  free a re-added key returns to its own slot under every candidate rule. The
+  list and its counter are both private, so the rule is measured on .NET 10.0.15
+  and recorded in [docs/found/Q899.md](../../docs/found/Q899.md) rather than
+  reasoned from the source.
 - **Save, change, change back.** Each case is the pin's own wide copy —
   `new AvatarAppearance(source)`, the constructor at 229 that passes
   `copyWearables: true, copyBaked: true` — and the change-back case is compared

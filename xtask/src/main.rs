@@ -1264,9 +1264,11 @@ fn main() -> ExitCode {
         ["stand-pose", "verify"] => access_oracle::run("stand-pose", "StandPoseOracle", false),
         // Q899 (P5.47c1): the wide copy and the stored row, the same shape again
         // — the pin's own `AvatarAppearance` copied, packed and unpacked at Pin10,
-        // over two outfits that differ in one wearable layer and one attachment
-        // record, with every item and asset id compared across save, change and
-        // change back.
+        // over three outfits: two that differ in one wearable layer and one
+        // attachment record, with every item and asset id compared across save,
+        // change and change back, and a third that reaches its points out of
+        // ascending order and lifts two of them, so the recorded sequence is the
+        // pin's enumeration and not a sorted walk's.
         ["outfit", "generate"] => access_oracle::run("outfit", "OutfitOracle", true),
         ["outfit", "verify"] => access_oracle::run("outfit", "OutfitOracle", false),
         // Q511b (P4.G14.1b): the local teleport's velocity, the same shape again —

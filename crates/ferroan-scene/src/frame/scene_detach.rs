@@ -148,7 +148,7 @@ impl AppearanceAttachments {
 
     /// The points' lists in [`Self::slots`] order, skipping a slot a removal
     /// freed and a key the map has lost. The invariant above says neither
-    /// happens while the two fields agree, and the skip is what makes a break
+    /// happens while the three fields agree, and the skip is what makes a break
     /// of it cost a missing record rather than a panic on a frame thread.
     fn ordered(&self) -> impl Iterator<Item = &Vec<AttachmentRecord>> {
         self.slots

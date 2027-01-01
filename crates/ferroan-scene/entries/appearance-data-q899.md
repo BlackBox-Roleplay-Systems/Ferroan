@@ -149,9 +149,10 @@ What this module adds is the form and the bounds, so the door that lands writes
 through one and the read that lands reads with one.
 
 The form is witnessed rather than asserted. [tools/outfit-oracle](../../../tools/outfit-oracle/README.md)
-runs the pin's own `Pack` and `Unpack` over two outfits that differ in one
-wearable layer and one attachment record and records the row each writes beside
-the ids each reads back out of it, and
+runs the pin's own `Pack` and `Unpack` over three outfits — two that differ in
+one wearable layer and one attachment record, and a third whose attachment
+records answer 8, 4, 6 in the pin's enumeration order and not in a numeric one —
+and records the row each writes beside the ids each reads back out of it, and
 `crates/ferroan-scene/tests/outfit_recording.rs` holds `unpack` against the pin's
 serialized row and `pack` against its key order, its two binaries and its ids.
 The key order the recording shows is the one this module writes: `serial`,

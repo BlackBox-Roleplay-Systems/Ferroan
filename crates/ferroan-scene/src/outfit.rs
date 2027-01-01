@@ -152,10 +152,10 @@ pub fn wearable_layers(layers: &[Vec<AppearanceItem>]) -> Vec<WearableLayers> {
 /// the presence.
 ///
 /// The sequence the answer carries is the pin's enumeration order and not a
-/// sorted one: the model keeps [`AppearanceAttachments::order`] beside its map
-/// for exactly that, and a row written from this projection reads back the way
-/// the pin's own `Unpack` (1049–1062) appends, which is in the order the array
-/// holds them (Q899 FIX 7).
+/// sorted one: the model keeps [`AppearanceAttachments::slots`], the pin's own
+/// entry array, beside its map for exactly that, and a row written from this
+/// projection reads back the way the pin's own `Unpack` (1049–1062) appends,
+/// which is in the order the array holds them (Q899 FIX 7).
 pub fn worn_attachments(rows: &[crate::attachments::StoredAttachment]) -> Vec<AttachmentRecord> {
     let mut model = crate::frame::scene_detach::AppearanceAttachments::default();
     model.load(rows);

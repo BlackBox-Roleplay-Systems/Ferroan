@@ -12,9 +12,12 @@ through `Unpack` (939-1069).
 `cargo xtask outfit verify` holds it against the pin, so a pin move fails until
 someone re-runs `generate` and confirms the copy still carries both halves.
 
-`outfits.txt` is three `case` blocks over two outfits that differ in exactly one
-wearable layer and exactly one attachment record, run through save, change and
-change back. Every id in it is drawn, so the fixture carries no account's.
+`outfits.txt` is four `case` blocks over three outfits. Two of them differ in
+exactly one wearable layer and exactly one attachment record and run through
+save, change and change back; the third reaches its points out of ascending
+order and lifts two of them, and its case is the one that carries a sequence a
+sorted walk cannot answer. Every id in it is drawn, so the fixture carries no
+account's.
 
 Three header figures come off the bare constructor and decide whether `Pack`
 takes its early return at 789-790:
@@ -58,10 +61,12 @@ change_back_matches_save true
 
 - **`case` names the copy.** Each is `new AvatarAppearance(source)` — the
   constructor at 229 that passes `copyWearables: true, copyBaked: true` — over
-  outfit A (`save`, `change-back`) or outfit B (`change`). `change-back` exists
-  to be compared with `save`: the program compares the two serialized rows
-  itself and throws rather than recording a copy that lost an id, so the trailing
-  flag is the C# run's verdict and not a figure the reader computes.
+  outfit A (`save`, `change-back`), outfit B (`change`) or outfit C (`order`).
+  `change-back` exists to be compared with `save`: the program compares the two
+  serialized rows itself and throws rather than recording a copy that lost an id,
+  so the trailing flag is the C# run's verdict and not a figure the reader
+  computes. `order` is recorded last, so the three cases above it keep the
+  indices the consuming test's vacuity guard names them by.
 - **`serial`, `height`, `aphz`, `visual_params`** are the four fields a viewer
   packet reads and the wide copy carries beside them. `height` is the `R` format
   of an `f32`, so it reads `1.9` where the row's own `<real>` reads
@@ -78,11 +83,23 @@ change_back_matches_save true
   `layer` lines always agree and the consuming test's count assertion is not
   vacuous.
 - **`attachpoint <point> ...`** is `GetAttachments()` (568-580) read point by
-  point. Two records: point 4, which the two outfits differ in, and point 6,
-  which every case carries identically **with its item and asset in the other
-  order** — `cccc…:bbbb…` is the asset first. That inversion is deliberate and is
-  the fixture's guard against a pack or a read that swaps the two columns, which
-  a pair of correctly ordered records would not notice.
+  point. The first three cases carry two records: point 4, which the two outfits
+  differ in, and point 6, which all three carry identically **with its item and
+  asset in the other order** — `cccc…:bbbb…` is the asset first. That inversion
+  is deliberate and is the fixture's guard against a pack or a read that swaps
+  the two columns, which a pair of correctly ordered records would not notice.
+  The `order` case carries three and they answer **8, 4, 6**, which is the figure
+  the whole recording turns on: outfit C wears points 6, 4 and 8 in that order,
+  lifts 6 and 8 and wears them again, and the pin's
+  `Dictionary<int, List<AvatarAttachment>>` enumerates by its own entry array and
+  not by its buckets. A `Remove` (645-646) hands the freed slot back on a free
+  list the next key the dictionary creates takes from the head, most recently
+  freed first, so 8 takes the slot 6 left and 6 takes the slot 8 left. Two lifts
+  before either wear comes back is what the rule needs — with one slot free a
+  re-added key returns to its own slot under every candidate rule — and
+  [docs/found/Q899.md](../../docs/found/Q899.md) carries the measurement, made on
+  .NET 10.0.15. A walk in numeric order answers 4, 6, 8 here, and the other three
+  cases carry nothing that tells those two readers apart.
 - **`xml`** is `OSDParser.SerializeLLSDXmlString(copy.Pack(new EntityTransferContext()))`,
   one line because a serialized row carries no newline and a fixture line that
   did would not survive the compare. Its key order is the evidence: `serial`,
@@ -112,7 +129,11 @@ second builds the equivalent `AvatarLook` from the same recorded ids and the
 pin's own two binaries, packs it, and holds the key order and the ids against the
 pin's document. The third is the vacuity guard for both: the change differs from
 the save in exactly layer 4 and exactly the point-4 record, and not in anything
-else. The fourth holds `change-back`'s row byte for byte against `save`'s.
+else. The fourth holds `change-back`'s row byte for byte against `save`'s. The
+fifth is the order case: it holds the recorded sequence 8, 4, 6 against both the
+row and the pin's own read of that row, and then sorts the same three records to
+show that 8, 4, 6 is not what a walk in numeric order answers, which no other
+case in the fixture can show.
 
 What no row here witnesses. The two binaries and the layer count are witnessed:
 `crate::appearance_data`'s `default_texture` and `default_wearables`, beside
@@ -124,7 +145,7 @@ an empty outfit (Q899 FIX 6). What no row witnesses is the reverse leg. Nothing
 here packs a *short* row, so no recorded document shows the pin's own `Unpack`
 reading one back and answering the defaults, and `fixtures/avatar/appearance.json`'s
 `constructor` read is the avatar service's view of the same appearance and not a
-`Unpack` of a column. A short row is owed to `generate` as a fourth case.
+`Unpack` of a column. A short row is owed to `generate` as a fifth case.
 
 No row here witnesses an imported serial or a baked cache either. Every case's
 `serial` line is `default_serial`' zero and its document carries neither

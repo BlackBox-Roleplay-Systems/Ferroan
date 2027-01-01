@@ -18,12 +18,16 @@
 // takes `Pack`'s `sendPV8` branch (781-845): `te8` rather than the `textures`
 // face list, and `wrbls8` past `MAXWEARABLE_PV7`.
 //
-// The recording is two outfits that differ in exactly one wearable layer and
-// one attachment record, run through save, change and change back, with every
-// item and asset id compared: the wide copy of each, the LLSD its `Pack`
-// produces, and the ids a fresh appearance's `Unpack` reads back out of it. The
-// change-back case is compared against the save case by this program and by the
-// consuming test, so a copy that loses an id reddens here and not only in Rust.
+// The recording is three outfits. The first two differ in exactly one wearable
+// layer and one attachment record and run through save, change and change back;
+// the third reaches its points 6, 4 and 8 out of ascending order and lifts two
+// of them before wearing them again, so the sequence `GetAttachments` answers,
+// `Pack` writes and `Unpack` reads back is 8, 4, 6 and not a sorted walk's
+// 4, 6, 8. Every item and asset id is compared: the wide copy of each, the LLSD
+// its `Pack` produces, and the ids a fresh appearance's `Unpack` reads back out
+// of it. The change-back case is compared against the save case by this program
+// and by the consuming test, so a copy that loses an id reddens here and not
+// only in Rust.
 //
 //   cargo xtask outfit generate   (writes fixtures/outfit/outfits.txt)
 //   cargo xtask outfit verify     (compares against the committed file;
@@ -67,6 +71,18 @@ static class Program
     const int HudPointA = 4;
     const int HudPointB = 6;
 
+    // Outfit C's three points, which the order case reaches out of ascending
+    // order. The ids are drawn as the rest are.
+    const int OrderPointA = 6;
+    const int OrderPointB = 4;
+    const int OrderPointC = 8;
+    static readonly UUID OrderItemA = new("d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1");
+    static readonly UUID OrderAssetA = new("d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2");
+    static readonly UUID OrderItemB = new("d3d3d3d3-d3d3-4d3d-8d3d-d3d3d3d3d3d3");
+    static readonly UUID OrderAssetB = new("d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4");
+    static readonly UUID OrderItemC = new("d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5");
+    static readonly UUID OrderAssetC = new("d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6");
+
     static int Main(string[] args)
     {
         if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
@@ -100,11 +116,60 @@ static class Program
         AvatarAppearance appearance = new AvatarAppearance();
         appearance.SetWearable(AvatarWearable.BODY, new AvatarWearable(BodyItem, BodyAsset));
         appearance.SetWearable(AvatarWearable.SHIRT, new AvatarWearable(shirtItem, shirtAsset));
-        if (!appearance.SetAttachment(HudPointA, hudItem, hudAsset))
-            throw new InvalidOperationException("SetAttachment refused at " + HudPointA);
-        if (!appearance.SetAttachment(HudPointB, FixedAsset, FixedItem))
-            throw new InvalidOperationException("SetAttachment refused at " + HudPointB);
+        Wear(appearance, HudPointA, hudItem, hudAsset);
+        // The two columns the other way round, which is the guard below.
+        Wear(appearance, HudPointB, FixedAsset, FixedItem);
         return appearance;
+    }
+
+    /// Outfit C, the order case. It reaches three points out of ascending order
+    /// and lifts two of them before wearing them again, so the sequence
+    /// `GetAttachments` answers — and `Pack` writes and `Unpack` reads back — is
+    /// 8, 4, 6 and not a sorted walk's 4, 6, 8. The lift is what makes the third
+    /// figure the pin's and not merely an insertion order: `Remove` (645-646)
+    /// hands each freed slot back on the dictionary's free list, most recently
+    /// freed first, so 8 takes the slot 6 left and 6 takes the slot 8 left. A
+    /// model that filled the first free slot answers 6, 4, 8 here and one that
+    /// gave a re-added key a new slot at the end answers 4, 6, 8, which is a
+    /// sorted walk's own answer. Both lifts happen before either wear comes
+    /// back, because two slots on the free list is what tells a last-in first-out
+    /// list from a first-free one.
+    ///
+    /// The SHIRT layer is outfit A's, because this case is about the attachment
+    /// sequence and not about a layer, and each point's second wear reuses its
+    /// own ids: the removed record is gone from the row either way, so the lift's
+    /// only observable effect in a row is the order the records come back in.
+    static AvatarAppearance OrderOutfit()
+    {
+        AvatarAppearance appearance = new AvatarAppearance();
+        appearance.SetWearable(AvatarWearable.BODY, new AvatarWearable(BodyItem, BodyAsset));
+        appearance.SetWearable(AvatarWearable.SHIRT, new AvatarWearable(ShirtA, ShirtAssetA));
+        Wear(appearance, OrderPointA, OrderItemA, OrderAssetA);
+        Wear(appearance, OrderPointB, OrderItemB, OrderAssetB);
+        Wear(appearance, OrderPointC, OrderItemC, OrderAssetC);
+        Lift(appearance, OrderPointA);
+        Lift(appearance, OrderPointC);
+        Wear(appearance, OrderPointA, OrderItemA, OrderAssetA);
+        Wear(appearance, OrderPointC, OrderItemC, OrderAssetC);
+        return appearance;
+    }
+
+    /// `SetAttachment(point, item, asset)`, the wear write (634-688), which
+    /// answers whether anything changed and this program throws on a refusal
+    /// rather than record one.
+    static void Wear(AvatarAppearance appearance, int point, UUID item, UUID asset)
+    {
+        if (!appearance.SetAttachment(point, item, asset))
+            throw new InvalidOperationException("SetAttachment refused at " + point);
+    }
+
+    /// `SetAttachment(point, UUID.Zero, UUID.Zero)`, the nil-item branch (645-646)
+    /// `IAvatarService.ToAvatarAppearance` posts at 406 to lift a stored row's
+    /// point before it writes the row's own.
+    static void Lift(AvatarAppearance appearance, int point)
+    {
+        if (!appearance.SetAttachment(point, UUID.Zero, UUID.Zero))
+            throw new InvalidOperationException("SetAttachment lifted nothing at " + point);
     }
 
     static string Capture(string revision)
@@ -115,6 +180,8 @@ static class Program
         body.Append("# Two outfits differing in one wearable layer (SHIRT) and one attachment (point 4);");
         body.Append("\n");
         body.Append("# save, change, change back, every item and asset id compared.");
+        body.Append("\n");
+        body.Append("# A third reaching its points 6, 4, 8 and lifting 6 and 8, whose records come back 8, 4, 6.");
         body.Append("\n");
         body.Append("# Regenerate with `cargo xtask outfit generate`; verify with `cargo xtask outfit verify`.\n");
         body.Append("# pin ").Append(revision).Append('\n');
@@ -129,10 +196,14 @@ static class Program
 
         AvatarAppearance outfitA = Outfit(ShirtA, ShirtAssetA, HudA, HudAssetA);
         AvatarAppearance outfitB = Outfit(ShirtB, ShirtAssetB, HudB, HudAssetB);
+        AvatarAppearance outfitC = OrderOutfit();
 
         string saved = Record(body, "save", new AvatarAppearance(outfitA));
         Record(body, "change", new AvatarAppearance(outfitB));
         string back = Record(body, "change-back", new AvatarAppearance(outfitA));
+        // The order case, recorded last so the three cases above keep the
+        // indices the consuming test's vacuity guard names them by.
+        Record(body, "order", new AvatarAppearance(outfitC));
 
         // The comparison the brief asks for, made here as well as in Rust: a
         // copy that dropped an id would leave the two blocks apart.

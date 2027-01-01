@@ -1159,7 +1159,10 @@ mod tests {
                 rows
             );
         }
-        assert!(rows >= 3, "the fixture carries three cases, found {rows}");
+        assert!(
+            rows >= 3,
+            "the fixture carries at least three cases, found {rows}"
+        );
 
         // The fifteen slots, against the capture rather than against
         // `DEFAULT_ITEMS`: `ferroan-region`'s own read of the same file holds

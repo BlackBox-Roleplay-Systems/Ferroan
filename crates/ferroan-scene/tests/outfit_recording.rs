@@ -34,13 +34,17 @@
 //! attachment record's three — because the ids are read out of both sides by
 //! name and only the order tells those two writers apart.
 //!
-//! The two outfits differ in one wearable layer and one attachment record, and
-//! the recording runs save, change and change back, so the last two tests are
-//! the ones the brief asks for: the change differs from the save in exactly one
-//! layer and one record and not in anything else, and the change back is the
-//! save byte for byte. `tools/outfit-oracle` asserts the same comparison
-//! itself and throws rather than recording a copy that lost an id, so the flag
-//! at the end of the file is the C# run's verdict and not this file's.
+//! Two outfits differ in one wearable layer and one attachment record and the
+//! recording runs them through save, change and change back, so two of the tests
+//! are the ones the brief asks for: the change differs from the save in exactly
+//! one layer and one record and not in anything else, and the change back is the
+//! save byte for byte. `tools/outfit-oracle` asserts the same comparison itself
+//! and throws rather than recording a copy that lost an id, so the flag at the
+//! end of the file is the C# run's verdict and not this file's. A third outfit
+//! reaches its points 6, 4 and 8 out of ascending order and lifts two of them
+//! before wearing them again, and its case carries the one figure here a sorted
+//! walk cannot answer: the pin enumerates 8, 4, 6 and a read that ordered the
+//! points by value answers 4, 6, 8 against the same document.
 //!
 //! What the recording cannot carry, and is not claimed to. The pin's
 //! `AvatarAppearance` default constructor fills six wearable slots
@@ -165,7 +169,7 @@ fn cases() -> Vec<Case> {
     if let Some(finished) = current.take() {
         out.push(finished);
     }
-    assert_eq!(out.len(), 3, "the recording carries three cases");
+    assert_eq!(out.len(), 4, "the recording carries four cases");
     assert!(
         bakes > 0,
         "the bare constructor's texture bakes to bytes, so `Pack` does not take its early return"
@@ -577,4 +581,73 @@ fn the_change_back_is_the_save_byte_for_byte() {
     );
     assert_eq!(back.layers, save.layers);
     assert_eq!(back.attaches, save.attaches);
+}
+
+/// The order case, and the one figure in the recording a sorted walk cannot
+/// answer. Outfit C reaches points 6, 4 and 8 out of ascending order and lifts 6
+/// and 8 before wearing them again, so the pin's `GetAttachments` (568–580)
+/// answers them in the order its dictionary's entry array holds them and not in
+/// numeric order: `Remove` (645–646) hands each freed slot back on the
+/// dictionary's free list, most recently freed first, so 8 takes the slot 6 left
+/// and 6 takes the slot 8 left, and the row carries 8, 4, 6.
+///
+/// This is the figure the read-back test's sequence assertions compare, and the
+/// reason they are not vacuous. On the other three cases every `attachpoint`
+/// line is ascending — 4 and then 6 — so a reader that ordered the points by
+/// value would answer the same lines and pass all of it; here it answers 4, 6, 8
+/// against a document the pin wrote 8, 4, 6. Both sides are the pin's: the row
+/// came off `AvatarAppearance`'s own dictionary and its own `Pack`, and the
+/// `unpack_attachpoint` lines are what the pin's own `Unpack` answered, which
+/// goes back in through `SetAttachment` (1049–1062) and so through the same
+/// dictionary a second time.
+///
+/// What the fixture does not carry is the free list's own rule. The row records
+/// one appearance's order, and a single lift and re-wear returns a key to the
+/// slot it left under every candidate rule; two pending lifts are what tell a
+/// last-in first-out list from a first-free one, and that is measured on the
+/// pin's own runtime and recorded in `docs/found/Q899.md`. The model's own
+/// witness is `frame::scene_detach::tests::a_lift_returns_its_point_to_its_own_slot_and_a_pair_of_lifts_swap`,
+/// whose three cases are the move, the pair of lifts and the clear, and the
+/// projection this fixture's rows go through is `crate::outfit::worn_attachments`.
+#[test]
+fn the_order_case_carries_the_pins_sequence_and_not_a_sorted_one() {
+    let cases = cases();
+    let order = cases
+        .iter()
+        .find(|case| case.name == "order")
+        .expect("the recording carries an order case");
+    let points = |records: &[AttachmentRecord]| -> Vec<i32> {
+        records.iter().map(|record| record.point).collect()
+    };
+
+    assert_eq!(
+        points(&order.attaches),
+        vec![8, 4, 6],
+        "the row the pin's copy wrote, in the order its dictionary enumerated"
+    );
+    assert_eq!(
+        points(&order.reread_attaches),
+        vec![8, 4, 6],
+        "and the pin's own read of that row answered the same sequence"
+    );
+    assert_eq!(
+        order.attach_count, 3,
+        "one record per point, so no lift left one behind"
+    );
+    assert_eq!(
+        order.reread_attach_count, 3,
+        "and the pin's read answered three"
+    );
+
+    // The guard for the four assertions above and for the read-back test's two
+    // sequence comparisons: the recorded sequence is not the one a sorted walk
+    // answers, so those comparisons hold a figure and not a coincidence.
+    let mut sorted = order.attaches.clone();
+    sorted.sort_by_key(|record| record.point);
+    assert_ne!(
+        points(&order.attaches),
+        points(&sorted),
+        "8, 4, 6 is not what a walk in numeric order answers, and the other \
+         three cases carry nothing that tells those two readers apart"
+    );
 }
