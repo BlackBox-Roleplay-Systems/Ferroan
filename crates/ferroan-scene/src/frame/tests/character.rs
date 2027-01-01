@@ -7011,7 +7011,8 @@ enum Q981Paused {
     /// `Request::Teleport`, the port of `TeleportWithMomentum`
     /// (`ScenePresence.cs` 1872-1891), whose `RemoveFromPhysicalScene` and
     /// `AddToPhysicalScene` pair (1885, 1888) Ferroan stands with
-    /// `Body::clear_contact` and nothing else.
+    /// `Body::clear_contact` and `Body::drop_jump_press`, the arm's carry door
+    /// writing the momentum 1889 gives beside the two.
     Teleport,
     /// A sit target, the third seat writer and the one `PrimSit` does not reach:
     /// `Body::set_sit` writes the seat the engine's own answers with, and the
@@ -7460,10 +7461,11 @@ fn a_press_outlives_a_sit_on_a_prim_across_a_pause() {
 }
 
 /// The same across one teleport: `TeleportWithMomentum` (1885, 1888) destroys
-/// and rebuilds the actor and Ferroan stands that pair with `Body::clear_contact`
-/// alone, keeping the seat and its handle, so the body is still stepping when
-/// the resume runs. The pin's fresh actor has no latch, so the press dies with
-/// the old one.
+/// and rebuilds the actor, and Ferroan stands that pair with `Body::clear_contact`
+/// and `Body::drop_jump_press`, the arm's carry door writing the momentum 1889
+/// gives beside them. The seat and its handle are kept, so the body is still
+/// stepping when the resume runs. The pin's fresh actor has no latch, so the
+/// press dies with the old one.
 #[test]
 fn a_press_outlives_a_teleport_across_a_pause() {
     let (resumed, ground) = q981_across_a_pause(0x981_0009, Q981Paused::Teleport);
