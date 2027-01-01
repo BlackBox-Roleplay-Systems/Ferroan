@@ -266,10 +266,10 @@ pub struct Messaging {
     /// "[INVENTORY TRANSFER]: No Message transfer module found, transfers will
     /// be local only" at 88 and drops the subscription 78 made at 93. True means
     /// the inventory arm is subscribed and an answer arriving from another region
-    /// reaches the recipient's viewer; the two offers do not, `crate::grid_arms`
-    /// refusing them until the row that reads the recipient's own copy lands. Its
-    /// flag starts true (48), so this is off only when a section names another
-    /// handler, or when the transfer module is off.
+    /// reaches the recipient's viewer, and so does each of the two offers, whose
+    /// read of the recipient's own copy [`crate::offer_drive`]'s worker owes
+    /// after the raise. Its flag starts true (48), so this is off only when a
+    /// section names another handler, or when the transfer module is off.
     pub inventory_subscriber: bool,
     /// `LureModule.Initialise` 48-58's own gate, folded with [`Self::enabled`]
     /// and with `lure_module_enabled`'s two transfer-module names by that

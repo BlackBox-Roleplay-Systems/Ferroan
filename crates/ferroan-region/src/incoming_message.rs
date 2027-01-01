@@ -56,12 +56,12 @@
 //! both edits with it — so the filter lives in the subscription and not in the
 //! handler. `InventoryTransferModule.cs` 78 and `LureModule.cs` 69-70 subscribe
 //! the other two this tree builds, and [`crate::grid_arms`] is the pair: Q907
-//! ported the inventory arm's four answer dialogs (507-512) and the lure arm's
-//! three invitations (203-213), and left the arm's two offer cases (429-506) to
-//! the row `docs/found/Q907.md` names. No dialog the text subscriber passes is
-//! one either of them takes, so an incoming message no built subscription took
-//! leaves one warning line carrying its dialog number
-//! (`crate::grid_instant_message`).
+//! ported the inventory arm's four answer dialogs (507-512), the lure arm's
+//! three invitations (203-213) and the arm's two offer cases (429-506), the last
+//! of which [`crate::offer_drive`]'s worker finishes after the raise. No dialog
+//! the text subscriber passes is one either of them takes, so an incoming
+//! message no built subscription took leaves one warning line carrying its
+//! dialog number (`crate::grid_instant_message`).
 //! `GroupsMessagingModule.cs` 170 and `CallingCardModule.cs` 71 subscribe in
 //! optional modules this tree does not load, and `OnUnhandledInstantMessage`
 //! 411 — the raise 412-422 makes when no scene held a recipient — has no
