@@ -75,10 +75,10 @@ one list, sharing one queue, one policy and one configured figure with the (367)
 `State::take_member_blocks`; the two lists differ in the block they cut and in the
 id the readout names, so a readout says which request waited. Both requests join
 [client.group-requests](../../../docs/limits/client.group-requests.md) at eight
-bridges in flight per circuit, an unchanged bound whose C# column enumerates the
-registrations Q758 and Q762 added and not these two — that file is another entry's
-and is not edited here; the pin's own list runs to 8685 and these two are its
-last.
+bridges in flight per circuit, an unchanged bound whose C# column this row
+completes: it had enumerated the registrations Q758 and Q762 added inside the
+block and not these two, and now runs to the pin's own list, 8680-8685, these two
+being its last.
 
 **What witnesses it.** On the client,
 `every_recorded_role_case_leaves_as_the_pins_datagram` replays the
