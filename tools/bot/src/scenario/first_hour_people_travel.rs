@@ -1306,6 +1306,12 @@ mod tests {
         /// the pin's same-region path takes when an exception follows
         /// `SendTeleportStart` (`EntityTransferModule.cs` 688 at Pin10).
         FailAfterAnnounce,
+        /// Acks every reliable packet, sends the announce, and lands the walker
+        /// nowhere: the leg is left without the one packet that can answer it. The
+        /// shape the leftover test needs -- the only landing the outbound leg can be
+        /// answered by is the one already sitting in the inbox, so a step that reads
+        /// one is reading a packet the region never sent for that request.
+        Silence,
         /// `TeleportStart` and then `TeleportLocal` at one fixed place, whatever the
         /// request asked for: the pin's own substitution `(128, 128, 128)` (709-713),
         /// which is a landing the step never asked for.
@@ -1315,6 +1321,147 @@ mod tests {
         /// succeeds. Each leg's request carries that leg's own place, so the region
         /// answers the round trip without being told about the two legs.
         LandWhereAsked,
+    }
+
+    /// How long a test drives the walker's circuit before the step runs, to put a
+    /// leftover landing on it. Bounded, and the bound is the assertion: a run in
+    /// which the leftover never arrived would otherwise pass by missing it.
+    const PRELOAD: Duration = Duration::from_secs(5);
+
+    /// The slack [`region_budget`] leaves over the step's own waits: room for the
+    /// region to see the requests the step sent before the step's last wait ran
+    /// out, and not a budget of its own.
+    const REGION_SLACK: Duration = Duration::from_secs(1);
+
+    /// How long a loopback region keeps answering: the step's own waits, the
+    /// preload that puts a leftover on the circuit, and [`REGION_SLACK`].
+    ///
+    /// A wall clock of its own is what this replaces. A fixed 120 s had no relation
+    /// to any step's budget -- the most a step can spend is the drain's half
+    /// second, the outbound wait's fifteen and the return's five -- so the region
+    /// outlived the step it was answering by minutes and went on reading and acking
+    /// a socket no test drove any more. [`Region`] aborts the task when the test's
+    /// assertions are done; this bound is the backstop for a region whose handle was
+    /// lost, and the reason a step's own waits are named here is that a region
+    /// inside its budget is a region the step can still be answered by.
+    ///
+    /// A function and not a `const`, because adding two `Duration`s is not const.
+    fn region_budget() -> Duration {
+        SETTLE + first_hour::STEP_WAIT + RETURN_WAIT + PRELOAD + REGION_SLACK
+    }
+
+    /// A landing the region puts on the walker's circuit before the step runs, and
+    /// the flag that says it went out.
+    struct Leftover {
+        /// The packet itself: a `TeleportLocal` naming the walker at the place the
+        /// map step's outbound leg asks for, which is an answer to that leg and not
+        /// traffic.
+        packet: TeleportLocal,
+        /// Set once the region has sent it, so a test can require that the leftover
+        /// really was on the circuit and not merely expected to be.
+        sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    /// A loopback region this test owns: the task answering it, and the socket it
+    /// answers from, held by both.
+    ///
+    /// The handle is kept and not dropped at the `spawn`. A detached region runs to
+    /// the end of its own budget whatever the test does, and a test that has
+    /// finished its assertions has stopped driving the circuit that region is
+    /// reading. The socket is shared and not moved, so aborting the task leaves the
+    /// port bound: a request sent afterwards is then one a region still running
+    /// would read and a stopped one cannot, and the difference measured is a region
+    /// that stopped reading and not a port that went away.
+    struct Region {
+        task: tokio::task::JoinHandle<()>,
+        socket: std::sync::Arc<tokio::net::UdpSocket>,
+    }
+
+    impl Region {
+        /// Start a region for `answer`, keeping its handle and the socket it reads.
+        async fn start(
+            socket: tokio::net::UdpSocket,
+            answer: RegionAnswer,
+            seen: std::sync::Arc<std::sync::atomic::AtomicU32>,
+            leftover: Option<Leftover>,
+        ) -> Self {
+            let socket = std::sync::Arc::new(socket);
+            let task = tokio::spawn(answer_teleports(
+                std::sync::Arc::clone(&socket),
+                answer,
+                seen,
+                region_budget(),
+                leftover,
+            ));
+            Self { task, socket }
+        }
+
+        /// Stop the region and require that it answers nothing afterwards.
+        ///
+        /// This is the witness for the kept handle: a region left detached and
+        /// inside its own budget keeps reading the circuit the test stopped driving,
+        /// and the request below is one it would count.
+        async fn stopped(&self, owner: &mut Session, seen: &std::sync::atomic::AtomicU32) {
+            self.task.abort();
+            assert!(
+                self.socket.local_addr().is_ok(),
+                "the region's port went away, so the request below proves nothing"
+            );
+            let before = seen.load(std::sync::atomic::Ordering::SeqCst);
+            let request = world::teleport_to(owner.agent(), home_handle(), AWAY);
+            let _ = owner.send(&request, true).await;
+            let _ = owner.drive(Duration::from_millis(400)).await;
+            assert_eq!(
+                seen.load(std::sync::atomic::Ordering::SeqCst),
+                before,
+                "the region answered a request sent after the step was over"
+            );
+        }
+    }
+
+    impl Drop for Region {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// The region handle the map step teleports to: the harness's own home tiles,
+    /// read the way [`super::map`] reads them and not as a second constant.
+    fn home_handle() -> u64 {
+        let harness = harness_with_neighbour();
+        let neighbour = harness
+            .neighbour
+            .as_ref()
+            .expect("the test harness names a home region");
+        region_handle(neighbour.home_x, neighbour.home_y)
+    }
+
+    /// Drive `owner` until the leftover landing is on its circuit.
+    ///
+    /// The step reads the inbox before it sends anything, so the leftover has to be
+    /// there when the step starts: a drain that runs after the packet arrives is the
+    /// drain under test, and one that runs before it proves nothing. The region puts
+    /// the leftover out with the first packet it reads and the ack for that packet
+    /// after it, so once the circuit has seen a datagram one more slice is enough
+    /// for the leftover to be in the inbox -- loopback does not reorder -- and
+    /// [`PRELOAD`] bounds the wait and the assertion together.
+    async fn preload(owner: &mut Session, sent: &std::sync::atomic::AtomicBool) {
+        let deadline = Instant::now() + PRELOAD;
+        while Instant::now() < deadline && owner.received() == 0 {
+            drive_or_panic(owner).await;
+        }
+        drive_or_panic(owner).await;
+        assert!(
+            sent.load(std::sync::atomic::Ordering::SeqCst),
+            "the region never put the leftover landing on the walker's circuit"
+        );
+    }
+
+    /// One drive slice, and a circuit that broke is the test's own fault.
+    async fn drive_or_panic(owner: &mut Session) {
+        if let Err(error) = owner.drive(SLICE).await {
+            panic!("the walker's circuit broke while the leftover was put on it: {error}");
+        }
     }
 
     async fn send_packet<M: Msg>(
@@ -1330,18 +1477,21 @@ mod tests {
         region.send_to(&bytes, peer).await.unwrap();
     }
 
-    /// Answer every teleport request until the budget runs out, counting them.
+    /// Answer every teleport request until [`REGION_BUDGET`] runs out, counting
+    /// them, and put `leftover` on the circuit with the first packet it reads.
     ///
     /// The region acks what it receives reliably, because a circuit that is never
     /// acked resends and the walk would then read the same answer twice.
     async fn answer_teleports(
-        region: tokio::net::UdpSocket,
+        region: std::sync::Arc<tokio::net::UdpSocket>,
         answer: RegionAnswer,
         seen: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        budget: Duration,
+        leftover: Option<Leftover>,
     ) {
         let mut buf = [0u8; 4096];
         let mut seq = 1u32;
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             let Ok(Ok((len, from))) =
                 tokio::time::timeout(Duration::from_millis(200), region.recv_from(&mut buf)).await
@@ -1351,6 +1501,17 @@ mod tests {
             let Ok(packet) = ferroan_protocol::parse_packet(&buf[..len]) else {
                 continue;
             };
+            // Before the ack for the packet that woke the region, so a circuit that
+            // has seen an ack has seen the leftover too and [`preload`] needs no
+            // order of its own to reason about. Unreliable, because a leftover is
+            // traffic the region did not answer for and a circuit resends what it
+            // considers owed.
+            if let Some(leftover) = &leftover {
+                if !leftover.sent.load(std::sync::atomic::Ordering::SeqCst) {
+                    leftover.sent.store(true, std::sync::atomic::Ordering::SeqCst);
+                    send_packet(&region, from, &mut seq, &leftover.packet, false).await;
+                }
+            }
             if packet.reliable() {
                 let mut ack = PacketAck::default();
                 ack.packets
@@ -1378,6 +1539,10 @@ mod tests {
                 RegionAnswer::LandAtFixedPlace(at) => {
                     send_packet(&region, from, &mut seq, &landing(walker(), at), true).await;
                 }
+                // The announce above is all this region sends: 73 carries no agent
+                // id and says only that a teleport began, so the leg is left without
+                // the one packet that could answer it.
+                RegionAnswer::Silence => {}
                 RegionAnswer::LandWhereAsked => {
                     // The place is read out of the request and not taken from a
                     // constant, so the region answers each leg with that leg's own
@@ -1417,12 +1582,13 @@ mod tests {
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let counting = seen.clone();
-        tokio::spawn(answer_teleports(
+        let region = Region::start(
             owner_region,
             RegionAnswer::FailAfterAnnounce,
-            counting,
-        ));
+            seen.clone(),
+            None,
+        )
+        .await;
         let mut built = Built::default();
         let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
             Knock::Heard(heard) => heard,
@@ -1448,6 +1614,7 @@ mod tests {
             1,
             "the walk asked for a round trip the region had already refused"
         );
+        region.stopped(&mut owner, &seen).await;
     }
 
     #[tokio::test]
@@ -1459,12 +1626,8 @@ mod tests {
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let counting = seen.clone();
-        tokio::spawn(answer_teleports(
-            owner_region,
-            RegionAnswer::LandWhereAsked,
-            counting,
-        ));
+        let region = Region::start(owner_region, RegionAnswer::LandWhereAsked, seen.clone(), None)
+            .await;
         let mut built = Built::default();
         let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
             Knock::Heard(heard) => heard,
@@ -1481,6 +1644,7 @@ mod tests {
             2,
             "the round trip was not two requests"
         );
+        region.stopped(&mut owner, &seen).await;
     }
 
     #[tokio::test]
@@ -1492,12 +1656,13 @@ mod tests {
         let (mut owner, owner_region) = loopback_session().await;
         let (mut chat, _chat_region) = loopback_session().await;
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let counting = seen.clone();
-        tokio::spawn(answer_teleports(
+        let region = Region::start(
             owner_region,
             RegionAnswer::LandAtFixedPlace(Vec3::new(128.0, 128.0, 128.0)),
-            counting,
-        ));
+            seen.clone(),
+            None,
+        )
+        .await;
         let mut built = Built::default();
         let heard = match map(&harness_with_neighbour(), &mut owner, &mut chat, &mut built).await {
             Knock::Heard(heard) => heard,
@@ -1513,5 +1678,56 @@ mod tests {
             note.contains("m from the place"),
             "the note does not say the landing was elsewhere: {note}"
         );
+        region.stopped(&mut owner, &seen).await;
+    }
+
+    #[tokio::test]
+    async fn a_leftover_landing_does_not_answer_a_map_step_the_region_never_answered() {
+        // `SETTLE`'s whole reason, witnessed. Every other region test here starts
+        // with an empty inbox, so deleting the drain left them all green; this one
+        // holds a 64 naming the walker at [`AWAY`] -- the place the outbound leg asks
+        // for, so it is an answer to that leg and not traffic -- on the circuit before
+        // the step runs, against a region that announces and lands nowhere.
+        //
+        // Without the drain the leftover answers the outbound leg, the walk then asks
+        // for a way back from a teleport the region never made, and the row is a FAIL
+        // blaming the region for silence on a request it never got: two requests
+        // counted where the step sent one. The step is entered through [`knock`] and
+        // not through [`map`], because the drain is the former's and the latter has
+        // none.
+        let (mut owner, owner_region) = loopback_session().await;
+        let (mut chat, _chat_region) = loopback_session().await;
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let region = Region::start(
+            owner_region,
+            RegionAnswer::Silence,
+            seen.clone(),
+            Some(Leftover {
+                packet: landing(walker(), AWAY),
+                sent: sent.clone(),
+            }),
+        )
+        .await;
+        preload(&mut owner, &sent).await;
+        let step = crate::first_hour::Step::find("teleport-map")
+            .expect("the walk names a teleport-map step");
+        let mut built = Built::default();
+        let heard =
+            match knock(&harness_with_neighbour(), &mut owner, &mut chat, step, &mut built).await {
+                Knock::Heard(heard) => heard,
+                _ => panic!("the map step ran no wait"),
+            };
+        let (verdict, note) = super::super::resolve(&heard);
+        assert!(
+            !matches!(verdict, first_hour::Verdict::Pass),
+            "the map step recorded a PASS off a landing the region never sent: {note}"
+        );
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the walk asked for a way back from a teleport the region never made"
+        );
+        region.stopped(&mut owner, &seen).await;
     }
 }
