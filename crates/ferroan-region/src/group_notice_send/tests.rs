@@ -4388,6 +4388,16 @@ async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     );
     assert_eq!(form_value(held, "SalePrice"), "0", "712 carries no sale");
     assert_eq!(form_value(held, "SaleType"), "0");
+    // The fifth field 694-711's initialiser leaves alone. `InventoryItemBase.cs` 409
+    // is `m_experienceID = UUID.Zero`, the doc at 393-395 reads "the Experience a
+    // script item was compiled into, or UUID.Zero", and 694-711 assigns no Experience
+    // — so this is the one default the copy takes and the one nothing read back. The
+    // connector's `AddItem` puts it on the wire at 442 and 15a records it.
+    assert_eq!(
+        form_value(held, "ExperienceID"),
+        case.value("held_experience_id"),
+        "409's `UUID.Zero`, which 694-711 never assigns and 712 therefore sends"
+    );
     assert_ne!(
         form_value(held, "CreationDate"),
         "0",
