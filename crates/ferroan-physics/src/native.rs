@@ -38015,7 +38015,15 @@ mod tests {
     /// would otherwise read the next key's value as this one's.
     fn parse_avatar_rider(words: &[&str]) -> AvatarRider {
         const KEYS: [&str; 9] = [
-            "px", "py", "pz", "vx", "vy", "vz", "ground", "terrain", "supported",
+            "px",
+            "py",
+            "pz",
+            "vx",
+            "vy",
+            "vz",
+            "ground",
+            "terrain",
+            "supported",
         ];
         assert_eq!(words.len(), 2 + KEYS.len() * 2, "rider shape");
         for (slot, key) in KEYS.iter().enumerate() {
@@ -38808,7 +38816,10 @@ mod tests {
         name: &str,
         states: &'states [SceneCharacterState],
         rider_data: u32,
-    ) -> (&'states SceneCharacterState, Option<&'states SceneCharacterState>) {
+    ) -> (
+        &'states SceneCharacterState,
+        Option<&'states SceneCharacterState>,
+    ) {
         assert_eq!(
             states.len(),
             usize::from(rider_data != 0) + 1,
@@ -39339,11 +39350,7 @@ mod tests {
         };
         let hit = physics
             .scene_ray(
-                [
-                    final_state.marker[0],
-                    final_state.marker[1],
-                    ceiling,
-                ],
+                [final_state.marker[0], final_state.marker[1], ceiling],
                 [0.0, 0.0, -1.0],
                 10.0,
                 QUERY_AVATAR,
@@ -44754,7 +44761,11 @@ mod tests {
             .position(|state| f32::from_bits(state.position[0]) == held_x)
             .expect("the tail is not at a value the run reached");
         assert_eq!(first_held, 4, "the walker holds from another state");
-        assert_eq!(rec.frames - first_held, 128, "the hold is not the rest of the run");
+        assert_eq!(
+            rec.frames - first_held,
+            128,
+            "the hold is not the rest of the run"
+        );
         for (index, state) in rec.states.iter().enumerate().skip(first_held) {
             assert_eq!(
                 f32::from_bits(state.position[0]),
@@ -44788,9 +44799,15 @@ mod tests {
         // body here instead, with `supported` clear.
         for (index, rider) in rec.riders.iter().enumerate() {
             assert_eq!(rider.ground, None, "rider {index} names a ground body");
-            assert!(!rider.terrain, "rider {index} claims a terrain it is not on");
+            assert!(
+                !rider.terrain,
+                "rider {index} claims a terrain it is not on"
+            );
             if index == 0 {
-                assert!(!rider.supported, "rider 0 is supported before the first step");
+                assert!(
+                    !rider.supported,
+                    "rider 0 is supported before the first step"
+                );
             } else {
                 assert!(rider.supported, "rider {index} unsupported on the head");
             }
@@ -44844,7 +44861,10 @@ mod tests {
             );
         }
         for index in 6..=last {
-            assert_eq!(rec.riders[index].velocity[0], 0, "rider {index} still moving");
+            assert_eq!(
+                rec.riders[index].velocity[0], 0,
+                "rider {index} still moving"
+            );
         }
 
         // The pair, and its limit. The two recordings share the spawn and the
@@ -44860,17 +44880,18 @@ mod tests {
         let alone = AvatarRecording::parse(low_step_spec().fixture);
         for index in 0..2 {
             assert_eq!(
-                alone.states[index].position,
-                rec.states[index].position,
+                alone.states[index].position, rec.states[index].position,
                 "state {index} of the two channels is not the same walker"
             );
             assert_eq!(
-                alone.states[index].ground,
-                rec.states[index].ground,
+                alone.states[index].ground, rec.states[index].ground,
                 "state {index} of the two channels is not on the same body"
             );
         }
-        assert_eq!(alone.frames, 66, "the rider-free channel is not the six-second run");
+        assert_eq!(
+            alone.frames, 66,
+            "the rider-free channel is not the six-second run"
+        );
         let climbed: Vec<usize> = alone
             .states
             .iter()
