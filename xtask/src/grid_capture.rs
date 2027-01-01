@@ -1574,6 +1574,23 @@ pub(super) fn compare_logout_region(
 /// the same form.
 const PRESENCE_CALL_LOG_ENTRIES: usize = 32;
 
+/// How many characters of one call's `METHOD` the line prints (Q974,
+/// `probe.presence-call-log`).
+///
+/// `METHOD` is outside input and nothing above this line bounds its width:
+/// `parse_query_string` bounds the whole form to `ferroan_http`'s
+/// `MAX_QUERY_BYTES` (1 MiB) and its field count to `MAX_FIELDS` (4096), and not
+/// one field's value, so a capture holding thirty-two calls each posting a
+/// megabyte-long method would otherwise put thirty-two megabytes into a settle
+/// error. Twenty-four is the width of every method the pin's handler names --
+/// `PresenceServerPostHandler.cs` 73-91 takes `login`, `logout`, `logoutregion`,
+/// `report`, `getagent` and `getagents`, the longest of them twelve characters --
+/// with room for the ones a viewer or a tool invents, and past it the entry is
+/// marked as truncated rather than silently shortened, because a method the pin
+/// does not name is itself worth seeing and the pin logs it as unknown
+/// (`PresenceServerPostHandler.cs` 94).
+const PRESENCE_METHOD_CHARS: usize = 24;
+
 /// One run of consecutive presence calls that posted the same form, as the
 /// capture holds it (Q974).
 ///
@@ -1588,6 +1605,8 @@ struct PresenceRun {
     /// id inside a form is a credential, so the line carries only
     /// [`call_identities`]' 8-character prefixes.
     form: String,
+    /// The call's method as [`call_method`] holds it for the line: bounded in
+    /// width, and marked when the capture posted more than that.
     method: String,
     identities: String,
     /// When the run started and stopped, both relative to the first presence
@@ -1703,14 +1722,13 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
         // calls and then a poll would fold that poll into whichever listed
         // entry happened to post the same form, and print a span and a count
         // straddling calls the line does not name.
-        if contiguous {
-            if let Some(run) = runs.last_mut() {
-                if run.form == text {
-                    run.last = elapsed;
-                    run.count += 1;
-                    continue;
-                }
-            }
+        if contiguous
+            && let Some(run) = runs.last_mut()
+            && run.form == text
+        {
+            run.last = elapsed;
+            run.count += 1;
+            continue;
         }
         if runs.len() == PRESENCE_CALL_LOG_ENTRIES {
             dropped += 1;
@@ -1719,7 +1737,11 @@ pub(super) fn presence_call_readout(directory: &Path) -> String {
         }
         runs.push(PresenceRun {
             form: text.clone(),
-            method: method.to_string(),
+            // The line's method and the writes test above read the call's method
+            // from different places on purpose: what the call posted decides
+            // whether it changed state, and what the line prints is bounded
+            // whatever the call posted.
+            method: call_method(&fields),
             identities: call_identities(&fields),
             first: elapsed,
             last: elapsed,
@@ -1798,6 +1820,23 @@ fn call_field<'a>(fields: &'a FieldMap, key: &str) -> Option<&'a str> {
         Some(Field::Str(value)) => Some(value.as_str()),
         Some(Field::List(values)) => values.first().map(String::as_str),
         _ => None,
+    }
+}
+
+/// One call's method as the line prints it, at most
+/// [`PRESENCE_METHOD_CHARS`] characters and marked with an ellipsis when the
+/// capture posted more. A method is the one part of an entry that is not an id,
+/// so it is not one of the 8-character prefixes [`call_identities`] takes; it is
+/// outside input all the same, and the ellipsis is what tells a reader that the
+/// method they are looking at is not the whole of it.
+fn call_method(fields: &FieldMap) -> String {
+    let method = call_field(fields, "METHOD").unwrap_or_default();
+    let total = method.chars().count();
+    let short: String = method.chars().take(PRESENCE_METHOD_CHARS).collect();
+    if total > PRESENCE_METHOD_CHARS {
+        format!("{short}…")
+    } else {
+        short
     }
 }
 
@@ -2896,6 +2935,49 @@ mod tests {
             assert!(!readout.contains(&id(index)), "{readout}");
         }
         assert!(readout.len() < 16 * 1024, "{} bytes", readout.len());
+    }
+
+    #[test]
+    fn the_method_of_a_call_is_printed_within_its_width() {
+        // `METHOD` is the one part of an entry that is not an id, so the
+        // 8-character prefixes do not bound it, and `parse_query_string` bounds
+        // the whole form and its field count but not one field's value. A capture
+        // holding a wide method would otherwise print that method into the settle
+        // error thirty-two times over, and the line the limit row calls a fixed
+        // shape would not be one. The twenty-four here is the width the row
+        // records, written out rather than read from the constant so that changing
+        // the constant fails this test and the row together.
+        let dir = ferroan_testkit::TempDir::new("presence-call-method-width");
+        let wide = "w".repeat(1024);
+        let records = vec![
+            presence_request(
+                0,
+                &format!("METHOD={wide}&SessionID=deadbeef-0000-4000-8000-000000000000"),
+            ),
+            presence_request(
+                1,
+                "METHOD=logoutregion&RegionID=cafe0000-0000-4000-8000-000000000000",
+            ),
+        ];
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            write_capture(&records).unwrap(),
+        )
+        .unwrap();
+        let readout = presence_call_readout(dir.path());
+        assert!(
+            readout.contains(&format!("{}…", "w".repeat(24))),
+            "the wide method was not printed to the width and marked: {readout}"
+        );
+        assert!(
+            !readout.contains(&"w".repeat(25)),
+            "the wide method was printed whole: {readout}"
+        );
+        assert!(
+            readout.contains("logoutregion region=cafe0000"),
+            "a method inside the width was marked as truncated: {readout}"
+        );
+        assert!(readout.len() < 1024, "{} bytes", readout.len());
     }
 
     #[test]
