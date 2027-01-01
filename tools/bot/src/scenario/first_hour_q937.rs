@@ -124,7 +124,7 @@
 //! not a clothing item. `fetch_caps::upload_kind` (2207) has no wearable branch,
 //! so Ferroan refuses `inventory_type: "wearable"` at the offer with `"this upload
 //! type is not served by this capability"` while the pin serves it
-//! (`BunchOfCaps.cs` 718-730 maps `wearable` + `clothing` to `InventoryType
+//! (`BunchOfCaps.cs` 720-732 maps `wearable` + `clothing` to `InventoryType
 //! .Wearable` and `AssetType.Clothing`). Uploading clothing would therefore have
 //! made the two columns incomparable — one region handing the step an item and the
 //! other never knocking on its door. The refusal is recorded here and in
@@ -1590,7 +1590,7 @@ const SHIRT_NAME_TEXT: &str = "Q937 shirt";
 /// the asset half a texture item cannot witness, and it is why the clothes step
 /// wears a seeded shirt instead: the pair it compares is a pair of wearable ids.
 /// The other route -- offering `inventory_type: "wearable"` and
-/// `asset_type: "clothing"` to the capability, which `BunchOfCaps.cs` 718-730 does
+/// `asset_type: "clothing"` to the capability, which `BunchOfCaps.cs` 720-732 does
 /// serve -- is refused by Ferroan at `crates/ferroan-region/src/fetch_caps.rs`
 /// 962-965, which would end the step at the offer hop and destroy the measurement
 /// the row exists to make. `ADDITEM` through the inventory service needs neither,

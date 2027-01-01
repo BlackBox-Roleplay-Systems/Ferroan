@@ -3710,8 +3710,8 @@ fn rust_service_port(uri: &str) -> Result<u16, String> {
 const FORM_CONTENT: &str = "application/x-www-form-urlencoded";
 
 /// The content type an `AssetBase` document carries. Neither server reads it:
-/// `AssetServerPostHandler.cs` 74 deserializes the raw stream with an
-/// `XmlSerializer`, and Ferroan's `/assets` route checks no header, so the
+/// `AssetServerPostHandler.cs` 74 builds an `XmlSerializer` and 78 deserializes
+/// the raw stream with it, and Ferroan's `/assets` route checks no header, so the
 /// value is the one `fsasset_live.rs`'s own asset post already sends.
 #[cfg(target_os = "linux")]
 const XML_CONTENT: &str = "text/xml";
@@ -3956,7 +3956,7 @@ const SHIRT_INV_TYPE: i32 = 18;
 #[cfg(target_os = "linux")]
 const SHIRT_WORN_FLAGS: u32 = 4;
 
-/// `PermissionMask.All` (`Util.cs` 54-92: `0x8e000`, and the comment there
+/// `PermissionMask.All` (`Util.cs` 54-91: `0x8e000`, and the comment there
 /// records that `All` does not contain `Export`). The pin's default shirt sets
 /// all five permission fields to it (`UserAccountService.cs` 937-941).
 #[cfg(target_os = "linux")]
@@ -3965,7 +3965,7 @@ const PERMISSION_ALL: u32 = 0x0008_e000;
 /// The seeded item's `CreationDate`, in the seconds `int.Parse` reads it as.
 /// The pin's `InventoryItemBase` initialises `m_creationDate` to
 /// `(int)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds`
-/// (`InventoryItemBase.cs` 390) and `CreateDefaultAppearanceEntries` never
+/// (`InventoryItemBase.cs` 391) and `CreateDefaultAppearanceEntries` never
 /// assigns it, so the pin's own shirt carries the second it was built. Unix
 /// seconds fit an i32 until 2038, which is what the field's own width already
 /// promises.
@@ -3979,7 +3979,7 @@ fn shirt_creation_date() -> String {
 }
 
 /// The `ADDITEM` body for the seeded shirt: the pin's 23 terms in
-/// `XInventoryServicesConnector.AddItem`'s order (412-445), with the values
+/// `XInventoryServicesConnector.AddItem`'s order (413-446), with the values
 /// `UserAccountService.CreateDefaultAppearanceEntries`'s own shirt carries
 /// (930-943) — the five permissions at `PermissionMask.All`, `Flags` at
 /// `WearableType.Shirt`, `CreatorId` the owner, no group. The item's `Name`,
@@ -4183,7 +4183,7 @@ fn clothing_folder(
 ///
 /// The asset is `POST /assets` of the pin's document with its name line and one
 /// parameter value changed, and the answer is the `<string>` naming the id
-/// (`AssetServerPostHandler.cs` 82-86, `AssetService.Store` 170-186) — checked
+/// (`AssetServerPostHandler.cs` 106-112, `AssetService.Store` 170-189) — checked
 /// by reading that element and not by comparing whole documents, because the
 /// two servers write the declaration with writers of their own. The item is
 /// `METHOD=ADDITEM` under the id, in the folder the service was asked for,
@@ -7977,7 +7977,7 @@ mod tests {
     /// the pin's own default shirt carries.
     ///
     /// The key list is transcribed from `XInventoryServicesConnector.AddItem` at
-    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` 412-445 -- the literal keys
+    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` 413-446 -- the literal keys
     /// of the dictionary it builds, in the order it writes them -- and the values from
     /// `UserAccountService.CreateDefaultAppearanceEntries`'s shirt (930-943) together
     /// with `InventoryItemBase`'s own defaults for the six fields the pin never
@@ -8102,7 +8102,7 @@ mod tests {
         assert_eq!(SHIRT_ASSET_TYPE, 5);
         assert_eq!(SHIRT_INV_TYPE, 18);
         assert_eq!(SHIRT_WORN_FLAGS, 4);
-        // `PermissionMask.All`, `Util.cs` 54-92: `0x8e000`, and the comment there
+        // `PermissionMask.All`, `Util.cs` 54-91: `0x8e000`, and the comment there
         // records that `All` does not contain `Export`. Five fields, at 937-941.
         for key in [
             "NextPermissions",
@@ -8127,7 +8127,7 @@ mod tests {
         assert_eq!(value("SalePrice"), Some("0"));
         assert_eq!(value("SaleType"), Some("0"));
         // `CreationDate` is the second the form was built, which is what
-        // `m_creationDate`'s own initialiser produces (`InventoryItemBase.cs` 390).
+        // `m_creationDate`'s own initialiser produces (`InventoryItemBase.cs` 391).
         let created: i64 = value("CreationDate")
             .unwrap_or_else(|| panic!("the body carries no CreationDate"))
             .parse()
