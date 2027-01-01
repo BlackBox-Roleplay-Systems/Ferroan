@@ -2197,8 +2197,26 @@ mod tests {
         // And a later block renews neither first, which is the rule `observed`
         // already had and the one that keeps a fall from recording the floor. The
         // farthest is a maximum and not a first, so this block moves it: the same X
-        // and Y with Z a further way down is 21.8 mm farther from the leg's start,
-        // and the figure is this block's.
+        // and Y with Z 21.795 mm further down, and the figure is this block's.
+        //
+        // The 21.795 mm is the drop in Z and not the distance the drop adds, and the
+        // difference between the two is the whole of the margin the maximum turns on,
+        // so it is measured and not argued. Both blocks sit 127.5 m from the leg's
+        // start, where the true distance grows by 5.2567 micrometres and `f32`
+        // resolves it no finer than one ulp of 127.5, 7.629394531e-06 m: the two
+        // lengths come out 1124007922 and 1124007923, one ulp apart, and
+        // `reached > kept` is true by that single ulp and not by the geometry. The
+        // assertion under this comment states the margin in those terms, so a figure
+        // change that put the two on one value reddens on the ulp and not on the
+        // field the note is about.
+        let from_start = |at: [f32; 3]| (Vec3::from_array(at) - Vec3::from_array(started)).length();
+        assert!(
+            from_start(later) > from_start(there),
+            "the two blocks are one `f32` ulp apart from the leg's start and the \
+             maximum did not turn: `later` is not the farther of the two, so a \
+             figure change has put them on one value and the assertion below the \
+             note is reading rounding rather than a fall"
+        );
         drain.note(
             &terse_update_of(vec![terse_avatar_block(7, later)]),
             &mut observer,
