@@ -19356,18 +19356,6 @@ fn answer(
                 scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
             }
         },
-        Request::ViewerPackets { to, packets } => {
-            // Q972: the batch a friendship door wrote for one viewer, in the
-            // order it wrote it. One post and not one per packet, for the reason
-            // `Request::OfferDelivered`'s comment gives — the channel is one
-            // unbounded ordered channel, so a batch applied here is the order the
-            // pin's `OutPacket` calls ran in. Every packet is written to the same
-            // feed, and a viewer the registry holds no feed for takes none of
-            // them, as `Scene::send` answers for each one on its own.
-            for packet in packets {
-                scene.send(&to, packet);
-            }
-        }
         Request::ViewerChat {
             chat,
             places,
@@ -19404,6 +19392,18 @@ fn answer(
                     .get(&agent)
                     .map(|viewer| viewer.link.god.user_level()),
             );
+        }
+        Request::ViewerPackets { to, packets } => {
+            // Q972: the batch a friendship door wrote for one viewer, in the
+            // order it wrote it. One post and not one per packet, for the reason
+            // `Request::OfferDelivered`'s comment gives — the channel is one
+            // unbounded ordered channel, so a batch applied here is the order the
+            // pin's `OutPacket` calls ran in. Every packet is written to the same
+            // feed, and a viewer the registry holds no feed for takes none of
+            // them, as `Scene::send` answers for each one on its own.
+            for packet in packets {
+                scene.send(&to, packet);
+            }
         }
         Request::Wake => {}
         Request::WanderWithin {
