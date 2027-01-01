@@ -42,8 +42,9 @@
 //!
 //! # What one leg records
 //!
-//! Six things, of which the first four are the four the item asks for and the
-//! fifth and sixth are the two a refusal cannot do without:
+//! Seven things, of which the first three and the last are the four the item asks
+//! for, the fourth and fifth are the two a refusal cannot do without, and the
+//! sixth is the one the review's fourth finding added:
 //!
 //! * the position **before**, which is either the arrival the region posted in
 //!   `AgentMovementComplete` or the position the previous leg's own packet
@@ -88,6 +89,18 @@
 //!   after it, and writes a row the control writes to the byte: the mutated warm
 //!   row and the unmodified control's warm row of that day are identical, all 225
 //!   bytes of them, answer and absent teleport packet and observed figure alike.
+//! * the **farthest observed position**, which is the greatest distance from the
+//!   position **before** that **any** block the region read inside the bound put
+//!   the avatar, kept as the position that reached it and not as the distance. The
+//!   two above are each the **first** block of a window, and the post-answer window
+//!   stays open for [`SETTLE_AFTER_ANSWER`] after the object's line, so the review's
+//!   fourth finding is a settling block 17 ms after the answer followed by a moved
+//!   block 108 ms after it with Y and Z unchanged: the first fills the field above
+//!   with `128.00021`, the second is discarded, and the row a refusal writes carries
+//!   eleven millimetres of settling over a metre of travel. A maximum over the whole
+//!   window is never below either first, so
+//!   [`refuse_a_refusal_that_witnessed_a_move`] reads this one and not the pair,
+//!   and the guard cannot be hidden behind a settle.
 //! * the **script's answer**, the fixed line the object says after the call
 //!   returned.
 //!
@@ -105,24 +118,27 @@
 //! the avatar is in flight: the warm leg's door says `150 128 30` and the
 //! region's first block for the avatar reads `150 128 29.455175`, half a metre
 //! below, because the avatar is falling. [`crate::local_teleport::compare`]
-//! judges the field only where neither side's door moved the avatar, and it turns
-//! the two of them on together under that one condition: where a packet was sent
+//! judges them only where neither side's door moved the avatar, and it turns the
+//! three of them on together under that one condition: where a packet was sent
 //! the avatar is in flight on both sides of the answer, so a figure on either side
 //! is where it fell to and not what the door decided.
 //!
 //! The witness named there is a rule and not only an absence, and the rule is the
 //! driver's: a leg whose door sent no packet is a leg whose avatar was still for
-//! the whole of its window, so the block the region read inside it has to sit
-//! within [`STILL_MILLIMETRES`] of the figure the leg started from, and
+//! the whole of its window, so the farthest block the region read inside it has to
+//! sit within [`STILL_MILLIMETRES`] of the figure the leg started from, and
 //! [`refuse_a_refusal_that_witnessed_a_move`] refuses a silent leg whose own
-//! figure travelled further than that. It refuses on the side that recorded it and
-//! not on a pair [`crate::local_teleport::compare`] would have to build, because
-//! `compare` turns both observed fields off wherever either door sent a packet and
-//! the refused case -- the only one that records `none` twice -- is the one pair
-//! the harness refuses before it reaches the comparator. A review's private build
-//! is the shape it catches: a metre east under a refusing door, the window's first
-//! block taken before the call and the block that carried the move taken after it,
-//! and a recorder that kept only the first wrote the control's own row.
+//! farthest figure travelled further than that. It refuses on the side that
+//! recorded it and not on a pair [`crate::local_teleport::compare`] would have to
+//! build, because `compare` turns the observed fields off wherever either door sent
+//! a packet and the refused case -- the only one that records `none` twice -- is
+//! the one pair the harness refuses before it reaches the comparator. A review's
+//! private build is the shape it catches: a metre east under a refusing door, the
+//! window's first block taken before the call and the block that carried the move
+//! taken after it, and a recorder that kept only the first wrote the control's own
+//! row. A second review found the same metre hidden the other way round, a settling
+//! block 17 ms after the answer and the moved block 91 ms after that one inside the
+//! same open window, which is the shape the farthest field is for.
 //!
 //! # Why the object stands where it stands
 //!
@@ -221,6 +237,14 @@ const SLACK: f32 = 2.0;
 /// leg's `before` and the first block inside its window is 10.1 mm, in Z, and it
 /// is the avatar settling and not the door, so the bound is fifty times the
 /// largest healthy figure and the guard's own test drives the measured figure.
+///
+/// That lower end is measured over **first** blocks and the figure the guard reads
+/// is the maximum over every block of the window, so 10.1 mm is a lower bound on
+/// what the guard sees and not the figure itself. The margin is what carries the
+/// difference, and the recording is what would show it: `observed_furthest` is a
+/// field of the row, `live compare` prints it on both sides, and a leg whose
+/// region reported the avatar drifting further inside its own window than its first
+/// block showed is now a leg whose drift is written down.
 /// Above it, a review's private build moved the avatar **one metre** east under a
 /// door that refused, and a metre is the smallest move this row has to catch: half
 /// a metre catches it where a metre would not, because the comparison is strict.
@@ -377,26 +401,36 @@ impl Observer {
 }
 
 /// What one leg's drive loop keeps while it runs, and the one boundary that
-/// divides its two observed figures.
+/// divides two of its three observed figures.
 ///
 /// The leg is a send and a loop; everything the loop *decides* is here, and it is
 /// here as a type so that the decision can be read over encoded packets without a
 /// session, a region or a clock. [`leg`] keeps the send, the drive and the
 /// assembly of the [`Leg`], and this keeps the reading.
 ///
-/// The type exists for the sixth field. `observed` is the first block of the
-/// window and `observed_after_answer` the first at or after the object's answer
-/// line, and the two differ by nothing but the instant the object spoke: on a
-/// refusal the region writes the pose and returns **before** the send gate at
+/// The type exists for the three region figures. `observed` is the first block of
+/// the window and `observed_after_answer` the first at or after the object's
+/// answer line, and the two differ by nothing but the instant the object spoke: on
+/// a refusal the region writes the pose and returns **before** the send gate at
 /// `ScenePresence.cs` 1955, so a block from before the call cannot establish what
 /// the call did and a block from after it can. Both are read out of the one window
-/// and the answer is the boundary between them.
+/// and the answer is the boundary between them. `observed_furthest` is the third
+/// and it is a maximum over the whole window rather than a first of either half:
+/// the window stays open for [`SETTLE_AFTER_ANSWER`] after the answer, so a region
+/// that reports a settling position and then a moved one fills
+/// `observed_after_answer` with the settling and discards the move, and only a
+/// figure taken over every block sees both.
 struct Drain {
     /// The object whose line divides the window in two.
     object: uuid::Uuid,
     /// That line, compared exactly against every `ChatFromSimulator` the window
     /// holds.
     answer: String,
+    /// Where the avatar stood when the ask went out, and the figure
+    /// `observed_furthest` measures every block against. Held here and not passed
+    /// to [`note`] because the leg's `before` is the same figure and a drain that
+    /// had to be told it again per packet could be told a second one.
+    before: Vec3,
     /// The `TeleportLocal` the door sent, and the last of them should the window
     /// hold more than one: one ask is one call and one call is one packet, so the
     /// last is where the avatar came to and not where it started.
@@ -410,6 +444,14 @@ struct Drain {
     /// said nothing inside the window -- which is not the absence of a move but
     /// the absence of a boundary to measure one against.
     observed_after_answer: Option<Vec3>,
+    /// The avatar block of the window that sits farthest from [`Drain::before`],
+    /// and `None` when the window holds no block this observer could attribute.
+    ///
+    /// One position and not a distance, and not a collection: the farthest is kept
+    /// while a strictly farther block replaces it, so the figure is bounded by the
+    /// leg's own bound whatever the region sends inside it, and the block itself is
+    /// kept so that the row a refusal writes names a position the region sent.
+    observed_furthest: Option<Vec3>,
     /// The object's answer line, heard once and renewed by no later one.
     heard: Option<String>,
     /// The window's own end, which the first answer renews once: see [`Window`].
@@ -417,16 +459,18 @@ struct Drain {
 }
 
 impl Drain {
-    /// A drain for the leg whose ask went out at `now` and whose object answers
-    /// with `answer`.
-    fn new(now: Instant, object: uuid::Uuid, answer: &str) -> Self {
+    /// A drain for the leg whose ask went out at `now` from `before` and whose
+    /// object answers with `answer`.
+    fn new(now: Instant, before: Vec3, object: uuid::Uuid, answer: &str) -> Self {
         Self {
             object,
             answer: answer.to_string(),
+            before,
             landed: None,
             failed: None,
             observed: None,
             observed_after_answer: None,
+            observed_furthest: None,
             heard: None,
             window: Window::new(now),
         }
@@ -465,14 +509,32 @@ impl Drain {
         if let Some(reason) = world::teleport_failure(packet) {
             self.failed = Some(reason);
         }
-        // One call feeds both figures, so the two can never come from different
-        // blocks, and it is not guarded on `observed`: a packet that carries no
-        // block of its own still carries the id, and the id is what the next
-        // packet's blocks are matched by.
+        // One call feeds all three figures, so none of them can come from a block
+        // the other two did not see, and it is not guarded on `observed`: a packet
+        // that carries no block of its own still carries the id, and the id is what
+        // the next packet's blocks are matched by.
         let seen = observer.note(packet);
         self.observed = self.observed.or(seen);
         if self.heard.is_some() {
             self.observed_after_answer = self.observed_after_answer.or(seen);
+        }
+        // The third figure is a maximum over every block of the window and not a
+        // first of either half of it, which is the fact the review measured: the
+        // window stays open a second and a half past the answer, so a settling
+        // block at 17 ms and a moved block at 108 ms fill `observed_after_answer`
+        // with the settling and discard the move, and the guard that reads it sees
+        // an avatar that never left its starting position. Strictly greater and not
+        // greater or equal, so a tie keeps the earlier block and the figure is a
+        // function of what the region sent and not of the order two equal figures
+        // were read in.
+        if let Some(position) = seen {
+            let reached = (position - self.before).length();
+            let farther = self
+                .observed_furthest
+                .is_none_or(|kept| reached > (kept - self.before).length());
+            if farther {
+                self.observed_furthest = Some(position);
+            }
         }
     }
 
@@ -484,8 +546,9 @@ impl Drain {
 
 /// One leg of [`run`]: send the ask from wherever the avatar stands, then drive
 /// the session until the answer has arrived or the bound passes, keeping every
-/// `TeleportLocal` the window holds and the first avatar block it carries, on
-/// either side of the answer.
+/// `TeleportLocal` the window holds, the first avatar block it carries on either
+/// side of the answer, and the farthest block of the whole window measured from
+/// where the ask went out.
 ///
 /// The packet is collected for the whole window and the window runs on for
 /// [`SETTLE_AFTER_ANSWER`] past the answer line, because the call is synchronous
@@ -502,7 +565,12 @@ impl Drain {
 /// send, and the second is what a review's private build produced when the avatar
 /// was moved a metre east by hand with no packet. See [`Observer`]. What the first
 /// block cannot carry on its own is *which side of the call* it arrived on, and
-/// that is what [`Drain`] reads the answer for.
+/// that is what [`Drain`] reads the answer for. What neither first can carry is a
+/// move the region reported **second**: the review measured a settling block 17 ms
+/// after the answer and a moved block 108 ms after it, and a recorder that keeps
+/// the first of each half writes the control's own row over a metre of travel.
+/// Hence [`Leg::observed_furthest`], which is the maximum over every block of the
+/// window and not a first of either half of it.
 async fn leg(
     session: &mut Session,
     name: &'static str,
@@ -518,7 +586,7 @@ async fn leg(
         .send(&request, true)
         .await
         .map_err(|error| error.to_string())?;
-    let mut drain = Drain::new(Instant::now(), object, answer);
+    let mut drain = Drain::new(Instant::now(), before, object, answer);
     while !drain.expired(Instant::now()) {
         session
             .drive(STEP)
@@ -544,6 +612,9 @@ async fn leg(
             .map(|observed| [observed.x, observed.y, observed.z]),
         observed_after_answer: drain
             .observed_after_answer
+            .map(|observed| [observed.x, observed.y, observed.z]),
+        observed_furthest: drain
+            .observed_furthest
             .map(|observed| [observed.x, observed.y, observed.z]),
         packet: drain.landed.is_some(),
         answer: drain.heard,
@@ -758,7 +829,7 @@ fn refuse_a_landing_that_moved_nothing(name: &str, legs: &[Leg]) -> Result<(), S
 
 /// The silent legs whose own observed figures moved, and the refusal they raise.
 ///
-/// Q893's third finding is the shape the sixth field exists to catch, and it
+/// Q893's third finding is the shape the observed fields exist to catch, and it
 /// reaches the comparison as an agreement. A review's private build was given
 /// 750 ms between hearing the ask and calling the door on a warm refusal, and the
 /// region logged X changing from `128.00021` to `129.00021` under a door that then
@@ -771,7 +842,7 @@ fn refuse_a_landing_that_moved_nothing(name: &str, legs: &[Leg]) -> Result<(), S
 /// `[Chat] say_distance` of 20 m.
 ///
 /// Nothing else in the row can see it. [`crate::local_teleport::compare`] turns the
-/// two observed fields on only where neither side's door sent a packet, and
+/// observed fields on only where neither side's door sent a packet, and
 /// `script-teleport-refuse` is the one case that records `none` twice -- the one
 /// whose pair the harness refuses before it reaches `compare`, having no C# side.
 /// [`refuse_a_landing_that_moved_nothing`] reads `after`, which a refusal leaves
@@ -781,12 +852,29 @@ fn refuse_a_landing_that_moved_nothing(name: &str, legs: &[Leg]) -> Result<(), S
 /// region read inside it therefore has to sit within [`STILL_MILLIMETRES`] of the
 /// figure the leg started from.
 ///
-/// Both figures are read and not only the second, because the finding is that the
-/// **first** can predate the call: `ScenePresence.LocalTeleport` returns at
-/// `ScenePresence.cs` 1940 on a refusal, before it writes the pose and before the
-/// send gate at 1955, so a block taken before the call is a block taken before the
-/// refusal happened. On the measured run it is the second figure that carries the
-/// move, 17 ms after the answer line; on the unfixed run's test leg it is the first.
+/// The two figures this guard used to read and the one it reads now, and the
+/// reason is Q893's fourth finding: the third reached the grid as a green in the
+/// same way. Both of them are the **first** block of a window, and the post-answer
+/// window stays open for [`SETTLE_AFTER_ANSWER`] after the object's line, so a
+/// region that reports a settling position and then a moved one fills
+/// `observed_after_answer` with the settling and discards the move. The review
+/// measured it on the live refused leg -- an encoded answer, X `128.00021` 17 ms
+/// after it and X `129.00021` 108 ms after it, Y and Z unchanged on both, no
+/// local-teleport packet at all -- and the row the recorder wrote carried X
+/// `128.00021` twice over a metre of travel, which is the same eleven millimetres
+/// of settling the healthy recordings show and then the same metre the third
+/// finding's private build produced.
+///
+/// [`Leg::observed_furthest`] is the maximum over every block of the window
+/// instead, and a maximum is never below either first taken from the same window,
+/// so reading it is strictly stronger than reading the pair and not a third
+/// condition beside them: every leg the pair let through is a leg this lets
+/// through, and the legs it refuses are the legs one of the two firsts could not
+/// see. The first is still read and still recorded, because the finding it catches
+/// -- a block taken before the call, `ScenePresence.LocalTeleport` having returned
+/// at `ScenePresence.cs` 1940 before the pose was written -- is a fact about a
+/// block's timing and not only about its position, and the recording is the
+/// evidence the refusal names.
 ///
 /// Pure over the legs and not inline in [`run`], for the reason [`refuse_silence`]
 /// gives, and reported under [`ferroan_diag::BOT_LOCAL_TELEPORT_STILL`] because a
@@ -798,44 +886,43 @@ fn refuse_a_refusal_that_witnessed_a_move(name: &str, legs: &[Leg]) -> Result<()
         // A leg whose door sent a packet is in flight for its whole window and its
         // first block reads below the figure the door wrote: 0.545 m at the landing
         // itself, which is 45 mm past [`STILL_MILLIMETRES`], and 8.3 m by the end of
-        // the narrowing's warm window.
+        // the narrowing's warm window. A maximum over the window is further still,
+        // so the skip is not a relaxation of it but the condition the bound is
+        // measured under.
         if leg.packet {
             continue;
         }
-        for (field, figure) in [
-            ("observed", leg.observed),
-            ("observed_after_answer", leg.observed_after_answer),
-        ] {
-            let Some(figure) = figure else {
-                continue;
-            };
-            let travelled_mm = ((Vec3::from_array(figure) - Vec3::from_array(leg.before)).length()
-                * 1000.0)
-                .ceil() as u64;
-            if travelled_mm <= STILL_MILLIMETRES {
-                continue;
-            }
-            ferroan_diag::refuse(
-                ferroan_diag::BOT_LOCAL_TELEPORT_STILL,
-                ferroan_diag::Kind::Hard,
-                STILL_MILLIMETRES,
-                travelled_mm,
-                "local-teleport.still",
-            );
-            return Err(format!(
-                "{name}: the {} leg's door sent no TeleportLocal and the region's own {field} \
-                 block put the avatar {:.1} m from where the leg started, {} to {}, past the {} mm \
-                 a silent leg allows; ScenePresence.LocalTeleport returns at 1940 on a refusal, \
-                 before it writes the pose and before the send gate at 1955, so the block is the \
-                 one witness that does not come from the packet under test and the avatar moved \
-                 with nothing else in the row recording that it did",
-                leg.name,
-                travelled_mm as f64 / 1000.0,
-                point(leg.before),
-                point(figure),
-                STILL_MILLIMETRES,
-            ));
+        let Some(figure) = leg.observed_furthest else {
+            continue;
+        };
+        let travelled_mm = ((Vec3::from_array(figure) - Vec3::from_array(leg.before)).length()
+            * 1000.0)
+            .ceil() as u64;
+        if travelled_mm <= STILL_MILLIMETRES {
+            continue;
         }
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_LOCAL_TELEPORT_STILL,
+            ferroan_diag::Kind::Hard,
+            STILL_MILLIMETRES,
+            travelled_mm,
+            "local-teleport.still",
+        );
+        return Err(format!(
+            "{name}: the {} leg's door sent no TeleportLocal and the farthest of the region's own \
+             avatar blocks inside its window put the avatar {:.1} m from where the leg started, {} \
+             to {}, past the {} mm a silent leg allows. The figure is `observed_furthest`, the \
+             maximum over every block of the window and not the first of either half of it, so a \
+             settling report cannot hide the move behind it. ScenePresence.LocalTeleport returns \
+             at 1940 on a refusal, before it writes the pose and before the send gate at 1955, so \
+             the blocks are the one witness that does not come from the packet under test. The \
+             recording beside it holds the block",
+            leg.name,
+            travelled_mm as f64 / 1000.0,
+            point(leg.before),
+            point(figure),
+            STILL_MILLIMETRES,
+        ));
     }
     Ok(())
 }
@@ -1452,10 +1539,11 @@ mod tests {
             before: [128.0, 128.0, 26.0],
             after: None,
             // A shape and not a measurement: [`refuse_silence`] reads the answer
-            // and nothing else, so the three positions after `before` are absent
-            // on both legs and the guard cannot be talking about a leg that moved.
+            // and nothing else, so every position after `before` is absent on both
+            // legs and the guard cannot be talking about a leg that moved.
             observed: None,
             observed_after_answer: None,
+            observed_furthest: None,
             packet: false,
             answer: answer.map(str::to_string),
         };
@@ -1508,6 +1596,7 @@ mod tests {
             after: Some(after),
             observed: None,
             observed_after_answer: None,
+            observed_furthest: None,
             packet: true,
             answer: Some(ANSWER_WARM.to_string()),
         };
@@ -1562,6 +1651,7 @@ mod tests {
                 after: None,
                 observed: None,
                 observed_after_answer: None,
+                observed_furthest: None,
                 packet: false,
                 answer: Some(ANSWER_WARM.to_string()),
             },
@@ -1571,6 +1661,7 @@ mod tests {
                 after: None,
                 observed: None,
                 observed_after_answer: None,
+                observed_furthest: None,
                 packet: false,
                 answer: Some(ANSWER_TEST.to_string()),
             },
@@ -1591,11 +1682,21 @@ mod tests {
     /// reads the second figure and not the first. That is Q893's third finding in one
     /// line: the first block **can** predate the call, because the pin writes the pose
     /// and returns at `ScenePresence.cs` 1940 before the send gate at 1955.
+    ///
+    /// The guard reads one field of the three and not the pair, and the rule the four
+    /// leg sets follow is that each leg's `observed_furthest` is the furthest of the
+    /// blocks that leg set holds for it. Two mutations die on that rule and between
+    /// them: a guard that read `observed` alone would pass the fixed run's warm leg at
+    /// its settling figure and name the **test** leg, which the `warm` assertion below
+    /// kills; a guard that read `observed_after_answer` alone would find nothing at all
+    /// in the unfixed run's two legs, neither of which recorded a block at or after an
+    /// answer, and return `Ok` over a metre of travel, which the `unfixed` leg set's
+    /// `expect_err` kills.
     #[test]
     fn a_refusal_that_witnessed_a_move_is_an_error_on_the_side_that_recorded_it() {
         let legs = crate::local_teleport::LEGS;
         // The arrival figure all four legs sets start from, and the one figure the
-        // two observed fields of a run are measured against.
+        // three observed fields of a run are measured against.
         let arrived = [128.0001, 128.0001, 26.059996];
         let leg = |name: &'static str, answer: Option<&str>| Leg {
             name,
@@ -1603,6 +1704,7 @@ mod tests {
             after: None,
             observed: None,
             observed_after_answer: None,
+            observed_furthest: None,
             packet: false,
             answer: answer.map(str::to_owned),
         };
@@ -1623,6 +1725,7 @@ mod tests {
         let control = [
             Leg {
                 observed: Some(settling),
+                observed_furthest: Some(settling),
                 ..leg(legs[0], Some(ANSWER_WARM))
             },
             leg(legs[1], Some(ANSWER_TEST)),
@@ -1632,25 +1735,27 @@ mod tests {
             "a refusal that moved nothing was refused"
         );
 
-        // The mutated run of the fixed recorder, whose sixth field caught the move. The
-        // guard reads that second field and not the first, and it is the warm leg that
-        // carries it, so a guard that read only the first figure would find the test
-        // leg's move and name the wrong leg.
+        // The mutated run of the fixed recorder, whose second figure caught the move.
+        // The guard reads the farthest and not the first, and it is the warm leg that
+        // carries it, so a guard that read only `observed` would find the test leg's
+        // move and name the wrong leg.
         let moved = [
             Leg {
                 observed: Some(settling),
                 observed_after_answer: Some(edge),
+                observed_furthest: Some(edge),
                 ..leg(legs[0], Some(ANSWER_WARM))
             },
             Leg {
                 observed: Some(falling),
+                observed_furthest: Some(falling),
                 ..leg(legs[1], None)
             },
         ];
         let error = refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &moved)
             .expect_err("a refusal that moved the avatar is an error");
         assert!(error.contains(&format!("the {} leg", legs[0])), "{error}");
-        assert!(error.contains("observed_after_answer block"), "{error}");
+        assert!(error.contains("observed_furthest"), "{error}");
         assert!(error.contains("255.5 128.00021 26.040142"), "{error}");
         assert!(error.contains("127.5 m"), "{error}");
 
@@ -1659,24 +1764,28 @@ mod tests {
         // when the ask went out. The same move in the first figure, on a leg
         // `refuse_silence` would refuse for its silence too: [`run`] raises this one
         // first, because the move is the cause.
+        //
+        // Neither of this run's legs recorded a block at or after an answer, so the
+        // warm leg's farthest is the settling figure it did record and sits inside the
+        // bound, and the guard names the test leg. A leg set the recorder this round
+        // fixed wrote carries the fall block on the warm leg too and names that one
+        // instead -- the same move one leg earlier, which is what a maximum over the
+        // window buys over a first of either half of it.
         let unfixed = [
             Leg {
                 observed: Some(settling),
+                observed_furthest: Some(settling),
                 ..leg(legs[0], Some(ANSWER_WARM))
             },
             Leg {
                 observed: Some(lower),
+                observed_furthest: Some(lower),
                 ..leg(legs[1], None)
             },
         ];
         let error = refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &unfixed)
             .expect_err("a refusal that moved the avatar is an error");
         assert!(error.contains(&format!("the {} leg", legs[1])), "{error}");
-        assert!(error.contains("observed block"), "{error}");
-        assert!(
-            !error.contains("observed_after_answer"),
-            "the leg's first figure named the second one's field: {error}"
-        );
         assert!(error.contains("255.5 128.00021 13.1364975"), "{error}");
         assert!(error.contains("128.2 m"), "{error}");
 
@@ -1718,6 +1827,7 @@ mod tests {
             after: None,
             observed: None,
             observed_after_answer: None,
+            observed_furthest: None,
             packet: false,
             answer: Some(ANSWER_WARM.to_string()),
         };
@@ -1726,7 +1836,7 @@ mod tests {
         // bound has not travelled past it, and a `>=` here reddens this line and no
         // other.
         let at_the_bound = Leg {
-            observed: Some([128.5, 128.0, 26.0]),
+            observed_furthest: Some([128.5, 128.0, 26.0]),
             ..leg.clone()
         };
         assert!(
@@ -1737,7 +1847,7 @@ mod tests {
 
         // The review's private build: one metre east under a door that refused.
         let moved = Leg {
-            observed: Some([129.0, 128.0, 26.0]),
+            observed_furthest: Some([129.0, 128.0, 26.0]),
             ..leg.clone()
         };
         let error = refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &[moved])
@@ -1748,7 +1858,7 @@ mod tests {
         // arrival figure and not from a round one: 10.1 mm, in Z, the avatar settling.
         let settling = Leg {
             before: [128.0001, 128.0001, 26.059996],
-            observed: Some([128.00021, 128.00021, 26.049849]),
+            observed_furthest: Some([128.00021, 128.00021, 26.049849]),
             ..leg.clone()
         };
         assert!(
@@ -1766,7 +1876,7 @@ mod tests {
         let flight = Leg {
             before: [128.0001, 128.0001, 26.059996],
             after: Some([150.0, 128.0, 30.0]),
-            observed: Some([150.0, 128.0, 29.455175]),
+            observed_furthest: Some([150.0, 128.0, 29.455175]),
             packet: true,
             ..leg.clone()
         };
@@ -2011,6 +2121,9 @@ mod tests {
     fn a_block_before_the_answer_and_one_after_it_travel_apart() {
         let me = uuid::Uuid::from_u128(0x893);
         let object = uuid::Uuid::from_u128(0x89300001);
+        // The arrival the leg was asked from, and the figure the farthest block is
+        // measured against.
+        let started = [128.0001, 128.0001, 26.059996];
         let here = [128.00021, 128.00021, 26.049849];
         let there = [255.5, 128.00021, 26.040142];
         let later = [255.5, 128.00021, 26.018347];
@@ -2022,7 +2135,7 @@ mod tests {
         let mut observer = Observer::new(me);
         observer.note(&update_of(vec![avatar_block(7, me, here)]));
 
-        let mut drain = Drain::new(now, object, ANSWER_WARM);
+        let mut drain = Drain::new(now, Vec3::from_array(started), object, ANSWER_WARM);
         drain.note(
             &terse_update_of(vec![terse_avatar_block(7, here)]),
             &mut observer,
@@ -2033,6 +2146,11 @@ mod tests {
             drain.observed_after_answer, None,
             "the object had not answered yet, and a block from before the call is \
              not evidence about the call"
+        );
+        assert_eq!(
+            drain.observed_furthest,
+            Some(Vec3::from_array(here)),
+            "the one block of the window was not kept as the farthest"
         );
 
         // The answer line, with no block in the same packet -- which is the only
@@ -2062,9 +2180,20 @@ mod tests {
             "the first figure was replaced by the second, so a row cannot tell the \
              block from before the call from the one after it"
         );
+        // The farthest moves to it, which is the field that survives the two firsts
+        // being taken from the same window: 10.1 mm of settling against 127.5 m at
+        // the east edge.
+        assert_eq!(
+            drain.observed_furthest,
+            Some(Vec3::from_array(there)),
+            "the farthest block of the window was left at the settling figure"
+        );
 
-        // And a later block renews neither, which is the rule `observed` already
-        // had and the one that keeps a fall from recording the floor.
+        // And a later block renews neither first, which is the rule `observed`
+        // already had and the one that keeps a fall from recording the floor. The
+        // farthest is a maximum and not a first, so this block moves it: the same X
+        // and Y with Z a further way down is 21.8 mm farther from the leg's start,
+        // and the figure is this block's.
         drain.note(
             &terse_update_of(vec![terse_avatar_block(7, later)]),
             &mut observer,
@@ -2072,6 +2201,13 @@ mod tests {
         );
         assert_eq!(drain.observed, Some(Vec3::from_array(here)));
         assert_eq!(drain.observed_after_answer, Some(Vec3::from_array(there)));
+        assert_eq!(
+            drain.observed_furthest,
+            Some(Vec3::from_array(later)),
+            "the farthest block of the window did not move to a block farther from \
+             the leg's start, so a fall is recorded at its first block and the guard \
+             reads a figure the window had already passed"
+        );
     }
 
     /// **A leg whose object said nothing records no figure after the answer**, and
@@ -2084,12 +2220,13 @@ mod tests {
     fn a_leg_with_no_answer_records_no_block_after_it() {
         let me = uuid::Uuid::from_u128(0x893);
         let object = uuid::Uuid::from_u128(0x89300001);
+        let started = [128.0001, 128.0001, 26.059996];
         let there = [255.5, 128.00021, 26.040142];
         let now = Instant::now();
 
         let mut observer = Observer::new(me);
         observer.note(&update_of(vec![avatar_block(7, me, there)]));
-        let mut drain = Drain::new(now, object, ANSWER_TEST);
+        let mut drain = Drain::new(now, Vec3::from_array(started), object, ANSWER_TEST);
         drain.note(
             &terse_update_of(vec![terse_avatar_block(7, there)]),
             &mut observer,
@@ -2120,6 +2257,19 @@ mod tests {
             drain.observed_after_answer, None,
             "a block was recorded after an answer that never came"
         );
+        // The farthest does not depend on the answer, because it has no boundary to
+        // measure against: 127.5 m east of the leg's start is the figure the guard
+        // reads even though the two firsts leave the answer empty. That is the
+        // 1 January 2027 run's test leg -- no answer, a refused avatar on the edge --
+        // and the shape a leg of the same figure but one metre from the start would
+        // not survive.
+        assert_eq!(
+            drain.observed_furthest,
+            Some(Vec3::from_array(there)),
+            "a leg with no answer lost the farthest block of its window, which is \
+             the only one of the three the region's blocks can fill when the object \
+             stays silent"
+        );
     }
 
     /// **The drain renews the window at the answer and only at the answer**, which
@@ -2133,8 +2283,14 @@ mod tests {
         let object = uuid::Uuid::from_u128(0x89300001);
         let mut observer = Observer::new(me);
         let started = Instant::now();
+        // No avatar block reaches either drain in this test, so the figure the third
+        // observed field holds is `None` on both and the value of `before` is not
+        // what is being measured. It is a real position and not the origin because a
+        // drain built from an origin would pass every assertion here and still report
+        // a move from the map's corner on a window that holds a block.
+        let before = Vec3::new(128.0, 128.0, 26.0);
 
-        let mut foreign = Drain::new(started, object, ANSWER_WARM);
+        let mut foreign = Drain::new(started, before, object, ANSWER_WARM);
         foreign.note(
             &chat_of(uuid::Uuid::from_u128(0x974), ANSWER_WARM),
             &mut observer,
@@ -2150,8 +2306,13 @@ mod tests {
             started + LEG,
             "a line that is not this leg's answer renewed the window"
         );
+        assert_eq!(
+            foreign.observed_furthest, None,
+            "a chat line was read as an avatar block, and a window holding no block \
+             recorded one"
+        );
 
-        let mut drain = Drain::new(started, object, ANSWER_WARM);
+        let mut drain = Drain::new(started, before, object, ANSWER_WARM);
         drain.note(
             &chat_of(object, ANSWER_WARM),
             &mut observer,
@@ -2175,20 +2336,25 @@ mod tests {
         );
     }
 
-    /// **The door's two figures keep the last of their kind in the window and the
-    /// region's two keep the first.** The split is [`leg`]'s own from before the
-    /// drain was lifted out of it, and it is witnessed here rather than argued
-    /// because no live run can reach either branch: the door sends one
-    /// `TeleportLocal` at 1987-1988 and returns at 1940-1941 on a refusal without
-    /// one (`ScenePresence.cs` 1909-2000 at Pin10), so a window holding two of
-    /// either is a window no grid produces, and a guard no grid can reach is killed
-    /// by a test over encoded packets or by nothing.
+    /// **The door's two figures keep the last of their kind in the window, and of
+    /// the region's three figures two keep the first and one keeps the farthest.**
+    /// The split is [`leg`]'s own from before the drain was lifted out of it, and it
+    /// is witnessed here rather than argued because no live run can reach either
+    /// branch: the door sends one `TeleportLocal` at 1987-1988 and returns at
+    /// 1940-1941 on a refusal without one (`ScenePresence.cs` 1909-2000 at Pin10),
+    /// so a window holding two of either is a window no grid produces, and a guard no
+    /// grid can reach is killed by a test over encoded packets or by nothing.
     ///
     /// The region keeps the first for the reason the row is about: its blocks repeat
     /// every 91 ms, and the first at or after the answer is where the avatar came to
     /// rest while the ones after it are the fall.
+    ///
+    /// The farthest is the rule Q893's fourth finding added, and it is measured
+    /// against the same two blocks as the two firsts and not against a third pair:
+    /// one of the two is a metre from the leg's start and the other is not, so a
+    /// window that kept only the first wrote a metre of travel as zero.
     #[test]
-    fn the_window_keeps_the_last_door_packet_and_the_first_avatar_block() {
+    fn the_window_keeps_the_last_door_packet_the_first_avatar_block_and_the_farthest() {
         let me = uuid::Uuid::from_u128(0x893);
         let object = uuid::Uuid::from_u128(0x89300001);
         let now = Instant::now();
@@ -2210,7 +2376,11 @@ mod tests {
             packet_of(TeleportFailed::ID, &packet)
         };
 
-        let mut drain = Drain::new(now, object, ANSWER_WARM);
+        // The leg's start, and the first region block's own position: the second is
+        //   a metre east of it, which is the figure the farthest is measured against
+        //   and the first is not.
+        let started = Vec3::new(128.0, 128.0, 26.0);
+        let mut drain = Drain::new(now, started, object, ANSWER_WARM);
         drain.note(&landed_at(150.0), &mut observer, now);
         drain.note(&landed_at(128.5), &mut observer, now);
         assert_eq!(
@@ -2228,9 +2398,9 @@ mod tests {
              reported a reason the region had already replaced"
         );
 
-        // And the region's figures keep the first, over the same window, so that the
-        //   two halves of the split are one witness and not two that could each be
-        //   made to pass alone.
+        // And the region's three figures read the same two blocks over the same
+        //   window, so that the halves of the split are one witness and not three
+        //   that could each be made to pass alone.
         drain.note(
             &terse_update_of(vec![terse_avatar_block(7, [128.0, 128.0, 26.0])]),
             &mut observer,
@@ -2246,6 +2416,12 @@ mod tests {
             Some(Vec3::new(128.0, 128.0, 26.0)),
             "the window kept the region's second block, so a fall would be recorded \
              as where the avatar came to rest"
+        );
+        assert_eq!(
+            drain.observed_furthest,
+            Some(Vec3::new(129.0, 128.0, 26.0)),
+            "the window kept the region's first block as the farthest, which is a \
+             metre of travel the first figure reports as zero"
         );
     }
 
@@ -2275,12 +2451,13 @@ mod tests {
         body
     }
 
-    /// The two observed fields' capture path is wired at five places, and no test
+    /// The three observed fields' capture path is wired at six places, and no test
     /// of [`Observer`] can see any of them: [`Observer::note`] is a pure function
     /// over a packet and its own test feeds it packets by hand, so deleting the
-    /// call in [`leg`], deleting the one in [`Drain::note`], detaching the observer
-    /// from [`arrival`], building the observer before the session is in the region,
-    /// or leaving a leg unfed, leaves every test in the crate green while the
+    /// call in [`leg`], deleting the one in [`Drain::note`], building the drain from
+    /// anything but the position the ask went out from, detaching the observer from
+    /// [`arrival`], building the observer before the session is in the region, or
+    /// leaving a leg unfed, leaves every test in the crate green while the
     /// recordings come back with the fields empty and a refusal indistinguishable
     /// from a leg whose avatar never moved -- the two statements the fields exist
     /// to tell apart. The wiring is read here at its call sites and not at the
@@ -2292,7 +2469,11 @@ mod tests {
     /// warm leg holds `128.00021 128.00021 26.049849` under a `packet` of `none`,
     /// and on the side whose refusal moved the avatar `255.5 128.00021 26.040142`
     /// after the answer, and a run that lost either call would hold `- - -` there
-    /// and compare green against a pair that missed it the same way.
+    /// and compare green against a pair that missed it the same way. The farthest is
+    /// the figure the third guard reads and the one no kept recording holds yet, and
+    /// its absence is a `continue` and not a refusal: a leg whose drain never asked
+    /// for the maximum reads as a leg the region said nothing about, so the wiring
+    /// lost here is a refusal that passes rather than a row that is short.
     #[test]
     fn the_observer_reaches_every_leg_and_the_arrival() {
         let source = include_str!("script_local_teleport.rs");
@@ -2317,11 +2498,23 @@ mod tests {
             leg.contains("drain.note(&packet, observer, Instant::now())"),
             "leg drains its window and never asks the drain about the packets in it"
         );
+        assert!(
+            leg.contains("Drain::new(Instant::now(), before, object, answer)"),
+            "leg builds its drain from anything but the position the ask went out \
+             from, so the third figure is a distance from the map's origin and not \
+             from the leg's own start"
+        );
+        assert!(
+            leg.contains("observed_furthest: drain"),
+            "leg holds the third figure and never reads it out of the drain that \
+             kept it, so every recording carries `- - -` there"
+        );
 
         let drain = fn_body(source, "impl Drain {");
         assert!(
             drain.contains("fn note(&mut self, packet: &IncomingPacket, observer: &mut Observer"),
-            "the drain's reader takes no observer, so both observed fields can only be empty"
+            "the drain's reader takes no observer, so all three observed fields can \
+             only be empty"
         );
         assert!(
             drain.contains("let seen = observer.note(packet);"),
@@ -2339,6 +2532,18 @@ mod tests {
         assert!(
             drain.contains("self.observed_after_answer = self.observed_after_answer.or(seen);"),
             "the drain never assigns the second figure"
+        );
+        assert!(
+            drain.contains("self.observed_furthest = Some(position);"),
+            "the drain keeps the block farthest from the leg's start and never \
+             assigns the figure, which is the third rule Q893's fourth finding asked \
+             for"
+        );
+        assert!(
+            drain.contains(".is_none_or(|kept| reached > (kept - self.before).length());"),
+            "the drain's comparison against the block it holds is not strictly \
+             greater, so a tie replaces the earlier block and the figure a window \
+             reports depends on the order two equal blocks were read in"
         );
         assert!(
             drain.contains("self.window.answer(now);"),
@@ -2432,6 +2637,113 @@ mod tests {
         assert!(
             moved > written,
             "the move refusal is raised before the recording is on the disk"
+        );
+    }
+
+    /// **A settling block followed by a moved one inside the same post-answer window
+    /// is the move the two firsts hide**, which is Q893's fourth finding and the
+    /// shape the review reproduced on the final leg: an encoded answer, then two
+    /// avatar updates for the same local id, the first 17 ms after the answer at
+    /// 11 mm from the leg's start and the second 108 ms after it a metre east with Y
+    /// and Z unchanged, and no `TeleportLocal` at all. Pin10 returns from a land
+    /// refusal at `ScenePresence.cs` 1940-1941 before it writes the pose and before
+    /// the send gate at 1955, so the blocks are the only witness a refusal leaves,
+    /// and a recorder that keeps the first of each half of the window writes the
+    /// settling figure twice and a guard reading those two figures returns success on
+    /// a leg whose own window holds a metre of travel.
+    ///
+    /// The two figures straddle the bound on their own arithmetic and not by a
+    /// choice of tolerance: 11 mm against 500 against 1001. The first two asserts are
+    /// the finding and the third is the fix, and all three read one pair of blocks so
+    /// that a drain which kept the farthest and lost a first would not pass here.
+    #[test]
+    fn a_settling_block_followed_by_a_moved_one_in_the_same_window_is_refused() {
+        let me = uuid::Uuid::from_u128(0x893);
+        let object = uuid::Uuid::from_u128(0x89300001);
+        let arrived = [128.0001, 128.0001, 26.059996];
+        let settling = [128.00021, 128.00021, 26.049849];
+        let moved = [129.00021, 128.00021, 26.049849];
+        let now = Instant::now();
+
+        let mut observer = Observer::new(me);
+        observer.note(&update_of(vec![avatar_block(7, me, arrived)]));
+        let mut drain = Drain::new(now, Vec3::from_array(arrived), object, ANSWER_WARM);
+        drain.note(&chat_of(object, ANSWER_WARM), &mut observer, now);
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, settling)]),
+            &mut observer,
+            now + Duration::from_millis(17),
+        );
+        drain.note(
+            &terse_update_of(vec![terse_avatar_block(7, moved)]),
+            &mut observer,
+            now + Duration::from_millis(108),
+        );
+
+        // The finding, on the two figures the guard read before this round: both hold
+        // the settling block, so the metre the region reported 91 ms later is in
+        // neither of them and the distance from the leg's start is 11 mm against a
+        // bound of 500.
+        assert_eq!(
+            drain.observed,
+            Some(Vec3::from_array(settling)),
+            "the window kept no block before the answer"
+        );
+        assert_eq!(
+            drain.observed_after_answer,
+            Some(Vec3::from_array(settling)),
+            "the block 17 ms after the answer was not the first at or after it"
+        );
+        // The fix: the same pair of blocks, and the farthest is the second one.
+        assert_eq!(
+            drain.observed_furthest,
+            Some(Vec3::from_array(moved)),
+            "the window kept the settling block as the farthest, so a metre of \
+             travel reported 91 ms after the answer is a metre the guard cannot see"
+        );
+
+        let leg = Leg {
+            name: crate::local_teleport::LEGS[0],
+            before: arrived,
+            after: None,
+            observed: drain.observed.map(|v| [v.x, v.y, v.z]),
+            observed_after_answer: drain.observed_after_answer.map(|v| [v.x, v.y, v.z]),
+            observed_furthest: drain.observed_furthest.map(|v| [v.x, v.y, v.z]),
+            packet: drain.landed.is_some(),
+            answer: drain.heard,
+        };
+        assert!(
+            !leg.packet,
+            "the door sent a packet, and the guard skips it"
+        );
+        let error = refuse_a_refusal_that_witnessed_a_move(
+            "script-teleport-refuse",
+            std::slice::from_ref(&leg),
+        )
+        .expect_err("a refusal whose window holds a metre is an error");
+        assert!(
+            error.contains("the warm leg's door sent no TeleportLocal"),
+            "the refusal names neither the leg nor the door: {error}"
+        );
+        assert!(
+            error.contains("1.0 m from where the leg started"),
+            "the refusal does not name the distance the farthest block reached: {error}"
+        );
+        assert!(
+            error.contains(&format!("{} to {}", point(arrived), point(moved))),
+            "the refusal does not name both positions, so the block the figure came \
+             from cannot be found in the recording beside it: {error}"
+        );
+        assert!(
+            error.contains(&format!(
+                "past the {STILL_MILLIMETRES} mm a silent leg allows"
+            )),
+            "the refusal does not name the bound it read: {error}"
+        );
+        assert!(
+            error.contains("`observed_furthest`"),
+            "the refusal does not name the field it read, so a reader cannot tell \
+             which of the three figures produced the metre: {error}"
         );
     }
 }
