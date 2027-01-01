@@ -7894,11 +7894,38 @@ mod tests {
             );
 
             let rows = fixture_array(expected, "createUpdates", &what);
+            // The asset id the item has to carry. The recording names it where the
+            // store answered with one of its own; where the store left the drawn one
+            // alone only the mock knows what that was, so the posted asset's own id
+            // is the value. Asserting the recording's `assetIdDrawn` flag on its own
+            // would let a create write any id — including the zero an empty answer
+            // stands for — onto the item after the store had left it alone, which is
+            // the fact that case was recorded to pin.
+            let stored_id = rows.first().map(|row| match &row["assetId"] {
+                serde_json::Value::Null => mock.stored_asset().id,
+                _ => fixture_uuid(&fixture_text(row, "assetId", &what)),
+            });
             match end {
-                CreateEnd::Nothing => assert!(
-                    rows.is_empty(),
-                    "{what}: the pin made no item and sent nothing, and neither did Ferroan"
-                ),
+                CreateEnd::Nothing => {
+                    assert!(
+                        rows.is_empty(),
+                        "{what}: the pin made no item and sent nothing, and neither did Ferroan"
+                    );
+                    assert!(
+                        fixture_array(expected, "agentAlerts", &what).is_empty(),
+                        "{what}: and a create that made no item raised no alert"
+                    );
+                    // A recording whose add threw has to end here and not merely stop
+                    // calling: 1775 has no `catch`, so the throw leaves the method and
+                    // the creator is told nothing at all, neither the 267 nor 1781's
+                    // alert. Without this the case binds only its call timeline and a
+                    // worker that went on to answer the viewer would pass it.
+                    assert!(
+                        !fixture_flag(expected, "threw", &what)
+                            || fixture_flag(input, "addThrows", &what),
+                        "{what}: and the throw came from the add and not from elsewhere"
+                    );
+                }
                 CreateEnd::Refused(_) => {
                     let alerts = fixture_array(expected, "agentAlerts", &what);
                     assert_eq!(
@@ -7910,10 +7937,27 @@ mod tests {
                 }
                 CreateEnd::Made(item) => {
                     assert!(
+                        !fixture_flag(expected, "threw", &what),
+                        "{what}: a recording whose add threw ends with no item, so a made \
+                         item here would mean Ferroan answered a create the pin abandoned"
+                    );
+                    assert!(
+                        !rows.is_empty(),
+                        "{what}: a made item is answered by a recorded reply, and an empty \
+                         list here would leave the comparisons below vacuous"
+                    );
+                    assert!(
                         fixture_array(expected, "agentAlerts", &what).is_empty(),
                         "{what}: and a made item raises no alert"
                     );
                     let answer = create_update_item(&item);
+                    if let Some(want) = stored_id {
+                        assert_eq!(
+                            answer.asset_id, want,
+                            "{what}: the 267 carries the id the store left on the asset, \
+                             whether that was the drawn one or the answer's"
+                        );
+                    }
                     for row in &rows {
                         assert_create_update(&answer, row, &what);
                     }
@@ -7994,6 +8038,14 @@ mod tests {
                                 fixture_text(row, "assetId", &what),
                                 "{what}: the add carries the id the store left on the asset"
                             ),
+                        }
+                        if let Some(want) = stored_id {
+                            assert_eq!(
+                                one("AssetID"),
+                                want.to_string(),
+                                "{what}: and the posted term is the id the mock's own asset \
+                                 carries, which is what the recording's null stands for"
+                            );
                         }
                         let dates = values(&fields, "CreationDate");
                         assert_eq!(dates.len(), 1, "{what}: the add carries one creation date");
