@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use ferroan_protocol::msgs::{
-    AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromSimulator,
+    AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromSimulator, ForceObjectSelect,
     ImprovedInstantMessage as InstantMessagePacket, ImprovedTerseObjectUpdate, ObjectDuplicate,
     ObjectLink, ObjectUpdate, avatar_properties_request, improved_instant_message,
     object_duplicate, object_link,
@@ -33,7 +33,9 @@ use ferroan_protocol::{IncomingPacket, Msg, MsgId, field_str, message_info};
 use glam::{Quat, Vec3};
 use uuid::Uuid;
 
-use super::{Harness, Session, edit_transform::near, first_hour_objects, world};
+use super::{
+    Harness, Session, edit_transform::near, first_hour_inventory, first_hour_objects, world,
+};
 use crate::first_hour::{self, Observed, Step, Verdict};
 use crate::session::Agent;
 
@@ -41,9 +43,49 @@ use crate::session::Agent;
 /// arrives at once is recorded at once, long enough that the walk does not spin.
 const SLICE: Duration = Duration::from_millis(50);
 
+/// How often a fetch-witness step posts its `FetchInventoryDescendents2`.
+///
+/// Ten times a slice, because the two waits are not the same wait. A circuit is
+/// driven every [`SLICE`] so the packets that arrive while the walk waits for an
+/// inventory service do not pile up in a receive buffer and are noted into
+/// [`Built`] like every other read of a circuit; an inventory folder changes
+/// more slowly than that, and posting a capability request every 50 ms would put
+/// three hundred of them on the wire in one [`first_hour::STEP_WAIT`] to learn
+/// nothing new. [`super::attach`] polls the same folder at the same 500 ms for
+/// the same reason.
+const FETCH_POLL: Duration = Duration::from_millis(500);
+
 /// Where the two viewers stand. The same spot the `build` scenario uses, so the
 /// ground under it is the one the harness already knows about.
 const HERE: Vec3 = Vec3::new(128.0, 128.0, 24.0);
+
+/// The parcel `select-land` selects on: the sim-wide default, local id 1.
+///
+/// A number and not a lookup, because the walk has no CAPS land read to make and
+/// the region it walks is the one both harnesses seed. The default parcel goes to
+/// the estate owner (`LandManagementModule.cs` 321 at Pin10 `7dbaf74dd6`), both
+/// grid regions are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs`), and
+/// [docs/LIVE.md](../../../../docs/LIVE.md) records the stored land tables of this
+/// row's own live run holding that uuid as **parcel 1's** `OwnerUUID` and not group
+/// owned -- so the walking account owns the parcel, the place [`HERE`] is in is on
+/// it, and [`LandChannel.LAND_SELECT_OBJECTS_OWNER`] is the request type that
+/// admits the prims it owns (`LandChannel.cs` 49, read at `LandObject.cs` 1756).
+///
+/// An unknown local id is not an error the walk can see: the pin's dispatch indexes
+/// `m_landList[local_id]` with no lookup (1707) and throws before any selection is
+/// sent, so a wrong number here records [`Verdict::Missing`] and not a refusal.
+const PARCEL: i32 = 1;
+
+/// `LandChannel.LAND_SELECT_OBJECTS_OWNER` (`LandChannel.cs` 49 at Pin10
+/// `7dbaf74dd6`).
+///
+/// The request type that filters on the parcel's own owner rather than on a group
+/// or on somebody else's prims, and the one the walking account is admitted by:
+/// `obj.OwnerID.Equals(LandData.OwnerID)` at `LandObject.cs` 1756 is true for every
+/// prim this walk rezzes, because the account that rezzes them owns the parcel they
+/// land on. Two and not the group's four or a stranger's eight, both of which the
+/// walk has no group and no stranger to ask about.
+const SELECT_OWNER: u32 = 2;
 
 /// How far apart the two viewers stand, and how far the walking one goes.
 const APART: f32 = 4.0;
@@ -90,6 +132,24 @@ const MOVED: f32 = 0.25;
 /// nowhere in the tree, so `UseClientAgentPosition` is never true and the claim
 /// is read for its camera axes only.
 const LEAD: Duration = Duration::from_millis(500);
+
+/// How long both circuits are driven between `select-land`'s two packets.
+///
+/// A turn, and not a wait for an answer. The two packets go out on one circuit in
+/// order and the region handles them in that order, so the recount is not the
+/// reason for this: `EventManager.TriggerParcelPrimCountUpdate` (1447-1461 at Pin10
+/// `7dbaf74dd6`) invokes its handlers directly and `EventManagerOnParcelPrimCountUpdate`
+/// (1195-1211) resets `primsOverMe` and re-adds every entity of the region
+/// synchronously, all inside the one packet's handling. What the turn is for is
+/// letting the region *read* the first packet before the second arrives, and the
+/// 250 ms is a few of the region's frames -- `FrameTime` is 0.0909 s at the shipped
+/// 180 -- which is ample for one datagram and short enough that the step's own
+/// [`first_hour::STEP_WAIT`] is still mostly its wait.
+///
+/// It drives and notes rather than reads: the `ParcelObjectOwners` answer the
+/// recount ends with is not in [`answers`] for this step, and a packet this file
+/// does not name for a step is traffic, so reading it here could only misfile it.
+const LAND_TURN: Duration = Duration::from_millis(250);
 
 /// The option that gives the walk a fixed seed, for a replay and for a test.
 ///
@@ -309,6 +369,36 @@ const IM_FROM_AVATAR: u8 = 0;
 /// why.
 const REFUSAL_FROM: &str = "System";
 
+/// What the four inventory steps name the things they make, in the same
+/// "first hour \<Qid\> \<what\>" shape [`CHAT_TEXT`] and [`IM_TEXT`] use.
+///
+/// Names and not ids, for the four fetch-witness steps whose subject is a folder
+/// or a name: `create-folder`'s witness is a folder *called* this under the root,
+/// and `rename-item`'s is an item *called* this in it. The two item steps that
+/// are answered on the circuit are named for the record they leave, and
+/// `copy-item`'s is named because the move and the delete steps act on the copy
+/// and a reader of a recording has to be able to tell which item that was.
+const FOLDER_NAME: &str = "first hour 967 folder";
+const NOTE_NAME: &str = "first hour 967 notecard";
+const SCRIPT_NAME: &str = "first hour 967 script";
+const RENAMED_NAME: &str = "first hour 967 renamed";
+const COPY_NAME: &str = "first hour 967 copy";
+
+/// The `CallbackID` each of the three circuit-answered creates names.
+///
+/// Three numbers, all non-zero and all different from each other, and that is the
+/// whole of the requirement. Non-zero because a take's answer to the same message
+/// carries zero -- `CopyBundleToInventory` calls
+/// `SendInventoryItemCreateUpdate(item, 0)` at `Scene.Inventory.cs` 635 -- and a
+/// create step that named zero would read a late take as its own answer. Different
+/// from each other because the walk asks all three in one run and
+/// [`first_hour_inventory::create_read`] tells one create's answer from another's
+/// by this number alone: a block carrying a different one is traffic, and the
+/// step whose wait it belongs to has already ended.
+const NOTE_CALLBACK: u32 = 901;
+const SCRIPT_CALLBACK: u32 = 902;
+const COPY_CALLBACK: u32 = 903;
+
 /// The messages that answer one step, by number. The name the recording prints
 /// comes from the template, not from here, so a step's answer list cannot drift
 /// from the message it names.
@@ -330,6 +420,23 @@ static CHAT_ANSWERS: [MsgId; 1] = [ChatFromSimulator::ID];
 static OBJECT_ANSWERS: [MsgId; 2] = [ObjectUpdate::ID, ImprovedTerseObjectUpdate::ID];
 static PROFILE_ANSWERS: [MsgId; 1] = [AvatarPropertiesReply::ID];
 static MESSAGE_ANSWERS: [MsgId; 1] = [InstantMessagePacket::ID];
+/// What answers `select-land`, and the only thing that does.
+///
+/// `LandObject.SendForceObjectSelect` (1743-1780 at Pin10 `7dbaf74dd6`) ends with
+/// `remote_client.SendForceClientSelectObjects(resultLocalIDs)`, and
+/// `LLClientView.SendForceClientSelectObjects` (6920-6962) writes a
+/// `ForceObjectSelect` -- Low 205, unencoded, a header and up to 251 local ids a
+/// packet -- to the client that asked. Nothing else sends the message, so the
+/// circuit that asked is the whole answer.
+///
+/// **An empty selection sends nothing at all**, which is the fact this step's
+/// shape rests on: the pin's `while (ObjectIDs.Count > 0)` (6925) never runs for an
+/// empty list, so a region whose `primsOverMe` is stale is indistinguishable on the
+/// wire from one that refused, and both record [`Verdict::Missing`] rather than a
+/// wrong answer. [`first_hour_inventory`]'s two create lists and this one are the
+/// three the walk reads off a circuit; the four fetch steps name nothing because
+/// the pin sends them nothing to name.
+static SELECT_ANSWERS: [MsgId; 1] = [ForceObjectSelect::ID];
 
 /// The circuit an answer may arrive on.
 ///
@@ -384,6 +491,25 @@ impl Where {
 /// The circuit each knocked step's answer may arrive on. A step outside
 /// [`answers`] is never asked, and the walk's own [`Where`] for it is unused.
 fn circuit_of(id: &str) -> Where {
+    // The inventory family's circuit-answered half, which is the list
+    // [`first_hour_inventory::knocked`] holds and no arm below.
+    //
+    // `InventoryAccessModule.CreateNewInventoryItem` writes a create's answer to
+    // the client that asked -- `SendInventoryItemCreateUpdate` at
+    // `Scene.Inventory.cs` 1775-1777, the same call a copy reaches through 1625 --
+    // and `SceneObjectPartInventory.SendTaskInventory` reaches
+    // `LLClientView.SendTaskInventory` (2971-2989) on the part's own client.
+    // Neither message is broadcast, so polling the observer's circuit for one is how
+    // another agent's create came to satisfy a row.
+    //
+    // Read from the predicate and not spelled out here so that the family's two
+    // halves are one list in one place: [`first_hour_inventory::fetched`] names the
+    // four whose witness is a fetch, this names the four whose answer is a packet,
+    // and a step moved from one half to the other cannot be left answering on the
+    // wrong circuit.
+    if first_hour_inventory::knocked(id) {
+        return Where::Owner;
+    }
     match id {
         // The region relays a chat to a viewer other than the one that sent it,
         // and only that viewer's circuit is the answer.
@@ -402,6 +528,13 @@ fn circuit_of(id: &str) -> Where {
         // of where the answer is and not an instruction to [`slice`]; it is here so
         // that a step converted to [`Knock::Sent`] later reads the right circuit.
         "take-object" => Where::Owner,
+        // The four steps of [`first_hour_inventory::knocked`] have no arm: they are
+        // answered above, on the circuit that asked, and an arm here would be a
+        // second list to keep in step with the first.
+        // `LandObject.SendForceObjectSelect` (1743-1780) ends with
+        // `remote_client.SendForceClientSelectObjects`, and `remote_client` is the
+        // one that asked. Nothing else sends the message.
+        "select-land" => Where::Owner,
         _ => Where::Either,
     }
 }
@@ -457,6 +590,43 @@ enum Seek {
     /// (3380-3397 at Pin10) writes the requester into `AgentData.AgentID` and the
     /// asked-about avatar into `AgentData.AvatarID`.
     Profile { who: Uuid, avatar: Uuid },
+    /// A `ForceObjectSelect` naming `local`, the prim the select step asked for.
+    ///
+    /// The one seek in this enum that asks for a *member* of a list rather than a
+    /// property of one packet, and the reason is the pin's: a selection is sent as
+    /// up to 251 local ids per packet with `ResetList` on the first
+    /// (`SendForceClientSelectObjects` 6920-6962), so a region may answer one
+    /// select with several packets and the walk has to find its own prim among
+    /// them rather than accept the first. A packet that names another prim is
+    /// [`Read::Other`] and the wait carries on, which is the safe half of that:
+    /// the parcel holds every prim the walker owns and not only the one this step
+    /// rezzed, so "some other prim was forced" is not "this step was answered
+    /// wrongly", and reading it as a wrong answer would put a FAIL on a region
+    /// that did select. What is left is the silence: a selection that never names
+    /// `local` runs the wait out and records [`Verdict::Missing`], the verdict a
+    /// gaps line excuses, because an empty `primsOverMe` sends nothing at all and
+    /// that silence is the whole of what a stale selection list looks like.
+    Selected { local: u32 },
+    /// A `ReplyTaskInventory` for `task`, the prim `open-object-contents` asked
+    /// about by its **full** id.
+    ///
+    /// The one asymmetry in this family and the reason the request and the reply
+    /// cannot be matched on one field: `RequestTaskInventory` (289) names a prim by
+    /// its local id and `HandleRequestTaskInventory` (`LLClientView.cs`
+    /// 10592-10596) raises that local id alone, while `SendTaskInventory` is called
+    /// with `m_part.UUID` at every one of the four roads through
+    /// `SceneObjectPartInventory.RequestInventoryFile` (1532, 1539, 1575, 1674) and
+    /// writes it into the reply's `TaskID`. [`Rezzed`] holds both ids for this
+    /// reason.
+    ///
+    /// The predicate is [`first_hour_inventory::task_read`] and not one of this
+    /// file's own readers, because it reads a fact -- a task id -- that has to be
+    /// compared against the prim this step asked about and no [`Read`] carries a
+    /// payload. A reply for another task is a [`Read::Wrong`] here and for the
+    /// opposite reason a create's callback is a [`Read::Other`] there: the walk runs
+    /// one task request at a time, so a reply naming another prim is this question
+    /// answered with somebody else's contents.
+    TaskInventory { task: Uuid },
 }
 
 /// What an arriving packet is to one step's wait.
@@ -507,6 +677,20 @@ enum Knock {
     /// This walk does not do the step: it has no builder for the door, or the
     /// door's answer is not bounded yet. Nothing went out, on either server.
     Untried(&'static str),
+    /// The viewer's packet went out and the step's witness is an inventory fetch
+    /// rather than a packet on a circuit, so [`fetch_witness`] ran the wait
+    /// inside [`knock`] and the `Heard` says what the fetch showed.
+    ///
+    /// A fourth variant and not a [`Knock::Heard`], for one reason and only one:
+    /// [`resolve`] opens with "the region answered {name}", and the name it would
+    /// be given here is a folder listing and not a message. The four steps this
+    /// carries are the four the pin sends nothing on the circuit for -- the
+    /// citations are in [`first_hour_inventory`]'s module documentation -- so for
+    /// them the fetch *is* the answer, and a note that said "the region answered"
+    /// beside a packet name would be describing an exchange that never happened.
+    /// [`resolve_fetch`] keeps the other three-quarters of [`resolve`] and changes
+    /// the one sentence.
+    Fetched(Heard),
     /// This walk does do the step, but it had nothing to work with when it came to
     /// it -- an earlier step left no local id to link, copy or take, or [`Draws`]
     /// found no free place to ask for -- so the packet never went out.
@@ -573,6 +757,44 @@ struct Built {
     /// [`Verdict::Missing`]: no packet went out for it, and MISSING is the region's
     /// silence and not the walk's own empty hand.
     taken: Option<Uuid>,
+    /// The folder the folder step made, which the four item steps write into.
+    ///
+    /// The walk chose this id and not the region, so it is known the moment the
+    /// packet goes out and the four fields below are not. `CreateInventoryFolder`
+    /// (273) sends nothing back on the circuit -- `HandleCreateInventoryFolder`
+    /// (`Scene.PacketHandlers.cs` 639-650) stores the folder the packet named and
+    /// raises no event -- so a region that drew its own id would leave the chain
+    /// with no way to learn it, and this is the one link in it that does not have
+    /// to wait for an answer.
+    folder: Option<Uuid>,
+    /// The notecard the notecard step made, which the rename step renames.
+    notecard: Option<Uuid>,
+    /// The script the script step made, which the copy step copies.
+    script: Option<Uuid>,
+    /// The copy the copy step made, which the move step moves and the delete step
+    /// deletes.
+    ///
+    /// The one item two steps act on, and the reason the chain ends here rather
+    /// than at the notecard: a move and a delete each need an item whose removal
+    /// or relocation the fetch witness can see, and the copy is the item no later
+    /// step reads again.
+    copy: Option<Uuid>,
+    /// A prim the walking account owns and the region still holds, set by the first
+    /// of the two steps that need one and read by the second.
+    ///
+    /// Both doors are on a prim, and neither of the two the walk already holds is:
+    /// [`Built::first`] was taken and deleted by `take-object`, [`Built::taken`] is
+    /// an inventory item and not a prim, and the prim `rez-object` made is on no
+    /// packet the walk reads -- that step's answer is the object update and its arm
+    /// hands the prim to no field at all. So the two steps that need a standing prim
+    /// -- `open-object-contents` at position 33 and `select-land` at 34 -- each ask
+    /// for one through [`standing_box`], and the first of them to ask pays for the
+    /// rez and the second reads what it recorded.
+    ///
+    /// Held as a whole [`Rezzed`] and not as a local id, because `open-object-contents`
+    /// needs the **full** id to match the reply on and `select-land` needs the local
+    /// id to match the selection on, and the two are the one place both are in hand.
+    standing: Option<Rezzed>,
     known: BTreeSet<Uuid>,
     /// Every prim place the region has reported and the walk has noted, keyed by
     /// the prim's id and holding the place of its **latest** report.
@@ -613,21 +835,35 @@ struct Built {
     walker: Walker,
 }
 
-/// The prim the build step rezzed: the local id the region allocated it and the
-/// place the region reported it at.
+/// The prim the build step rezzed: the local id the region allocated it, the full
+/// id it allocated alongside it, and the place the region reported it at.
 ///
-/// Both halves, because the copy step needs the first to name what to copy and the
-/// second to say where it is. The offset it sends is the drawn place minus this
-/// one, and `SceneGraph.cs` 2199-2200 at Pin10 `7dbaf74dd6` creates the copy at
-/// `copy.AbsolutePosition += offset` with no clamp and no occupancy check, so an
-/// offset built from the place the walk *asked* for would land the copy up to
-/// [`PLACE_TOLERANCE`] short of the place the walk then asks its answer for.
+/// The first and the last are what the copy step needs -- the first to name what
+/// to copy and the last to say where it is. The offset it sends is the drawn
+/// place minus this one, and `SceneGraph.cs` 2199-2200 at Pin10 `7dbaf74dd6`
+/// creates the copy at `copy.AbsolutePosition += offset` with no clamp and no
+/// occupancy check, so an offset built from the place the walk *asked* for would
+/// land the copy up to [`PLACE_TOLERANCE`] short of the place the walk then asks
+/// its answer for.
 ///
 /// Copy, because the build step hands one to the copy step through
 /// [`Built::first`] and the arm that reads it also holds `built` mutably.
 #[derive(Clone, Copy)]
 struct Rezzed {
     local: u32,
+    /// The prim's **full** id, the one the region allocated and the one a reply
+    /// about it carries.
+    ///
+    /// Held beside the local id because the two are not interchangeable and no
+    /// packet carries both. `RequestTaskInventory` (289) names a prim by its
+    /// local id and `ReplyTaskInventory` (290) answers by its full id --
+    /// `SendTaskInventory` is called with `m_part.UUID` at every road through
+    /// `SceneObjectPartInventory.RequestInventoryFile` (1532, 1539, 1575, 1674)
+    /// -- so `open-object-contents` has to send one and match on the other, and
+    /// the pair is the only place both are in hand at once. `first_hour_objects`
+    /// did not need it: a take's answer carries an item id and a rez names a
+    /// place, and neither names a prim by its full id.
+    full: Uuid,
     at: Vec3,
 }
 
@@ -776,7 +1012,10 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     // Before either viewer logs in, so a seed the option cannot be read as is the
     // run's error and not a walk that has to log two viewers back out again.
     let mut draws = Draws::fresh()?;
-    let (mut owner, _) = super::enter(http, harness, &harness.owner, "last").await?;
+    // The walking account's login reply is kept for its inventory root and not
+    // thrown away as the observer's is: the four fetch-witness steps ask for a
+    // folder under that root, and no circuit packet carries it.
+    let (mut owner, owner_login) = super::enter(http, harness, &harness.owner, "last").await?;
     let (mut chat, _) = match super::enter(http, harness, &harness.chat, "last").await {
         Ok(pair) => pair,
         Err(error) => {
@@ -785,7 +1024,8 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
         }
     };
 
-    let walked = walk(harness, &mut owner, &mut chat, &mut draws).await;
+    let context = read_context(http.clone(), owner_login.inventory_root);
+    let walked = walk(harness, &mut owner, &mut chat, &mut draws, &context).await;
     let owner_logout =
         super::leave_while_driving(harness, &mut owner, &harness.owner, &mut chat).await;
     let chat_logout = super::leave(harness, &mut chat, &harness.chat).await;
@@ -819,8 +1059,8 @@ async fn walk(
     owner: &mut Session,
     chat: &mut Session,
     draws: &mut Draws,
+    context: &Context,
 ) -> Result<(), String> {
-    let lists = read_lists();
     let mut built = Built::default();
     // The walk's own witness is matched on this id, and it is the id the region
     // writes into an avatar block's `FullID`: `ObserverSession` matches the other
@@ -828,7 +1068,7 @@ async fn walk(
     built.walker.who = Some(harness.owner.principal_id);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
-        let row = step_once(harness, owner, chat, step, &lists, &mut built, draws).await;
+        let row = step_once(harness, owner, chat, step, context, &mut built, draws).await;
         observed.push(row);
     }
 
@@ -879,24 +1119,48 @@ fn read_fixture_list<T>(
     read(&path).unwrap_or_default()
 }
 
-/// The two lists a row's note is read from, both read from the repository once a
-/// walk and neither read again per step.
+/// Everything a step reads that is not a circuit: the two lists a row's note is
+/// read from, the HTTP client the inventory capabilities are posted on, and the
+/// walking account's inventory root.
 ///
-/// They travel together because they are read together and used together:
-/// [`read_gaps`] excuses a MISSING and [`read_untried`] names what teaches an
-/// UNTRIED, and no verdict depends on either. Bundled here so that [`step_once`]
-/// carries the walk's state as one value rather than as a slice per list: the
-/// random source it was handed at draw time made it eight, and clippy's default
-/// allows seven.
-struct Lists {
+/// The two lists travel together because they are read together and used
+/// together: [`read_gaps`] excuses a MISSING and [`read_untried`] names what
+/// teaches an UNTRIED, and no verdict depends on either. The HTTP client and the
+/// root travel with them for a narrower reason and serve four steps only -- the
+/// four whose witness is a fetch and not a packet, which are the only steps of
+/// the walk that post a capability at all.
+///
+/// All four are bundled here so that [`step_once`] and [`knock`] carry the walk's
+/// state as one value rather than as one argument per fact: the random source
+/// [`step_once`] was handed at draw time made it eight, and clippy's default
+/// allows seven. Adding a second bundled argument for the capability would have
+/// made it nine, which is why the root and the client joined the lists rather
+/// than standing beside them.
+struct Context {
     gaps: Vec<first_hour::Gap>,
     untried: Vec<first_hour::Untried>,
+    /// The client the seed's capabilities are posted on, the one `super::enter`
+    /// logged in with and [`super::fetch_folder`] posts through.
+    ///
+    /// Owned and not borrowed. `reqwest::Client` is a cheap clone -- it shares one
+    /// connection pool and one TLS session cache -- so bundling it by value costs a
+    /// refcount per step and buys a `Context` with no lifetime parameter, which is
+    /// what lets a [`knock`] test build one without a borrow that outlives the
+    /// test's own locals.
+    http: reqwest::Client,
+    /// The walking account's inventory root, the folder `CreateInventoryFolder`
+    /// (273) takes as its parent and the folder `move-item` and `delete-item`
+    /// fetch under. `LoginResponse.inventory_root` (`crate::login`), read off the
+    /// login reply and not drawn.
+    root: Uuid,
 }
 
-fn read_lists() -> Lists {
-    Lists {
+fn read_context(http: reqwest::Client, root: Uuid) -> Context {
+    Context {
         gaps: read_gaps(),
         untried: read_untried(),
+        http,
+        root,
     }
 }
 
@@ -908,20 +1172,22 @@ async fn step_once(
     owner: &mut Session,
     chat: &mut Session,
     step: &'static Step,
-    lists: &Lists,
+    context: &Context,
     built: &mut Built,
     draws: &mut Draws,
 ) -> Observed {
-    let knock = knock(harness, owner, chat, step, built, draws).await;
+    let knock = knock(harness, owner, chat, step, context, built, draws).await;
     // The one arm that has to talk to a region: a step whose packet went out and
     // whose answer the knock did not already have in hand. Every other arm was
     // decided before a byte left the bot, so no wait is run for it and [`row_of`]
-    // below can be tested without a session.
+    // below can be tested without a session. A [`Knock::Fetched`] arm is the
+    // second kind: its wait ran inside [`knock`], because the witness it waits for
+    // is not a packet on a circuit and [`wait_for_answer`] cannot look for one.
     let waited = match &knock {
         Knock::Sent(seek) => wait_for_answer(owner, chat, step.id, seek, built).await,
         _ => Heard::default(),
     };
-    row_of(step, knock, waited, &lists.gaps, &lists.untried)
+    row_of(step, knock, waited, &context.gaps, &context.untried)
 }
 
 /// Turn what the knock returned, and what the wait behind it heard, into the row
@@ -944,6 +1210,7 @@ fn row_of(
 ) -> Observed {
     let (verdict, note) = match (knock, waited) {
         (Knock::Heard(heard), _) | (Knock::Sent(_), heard) => resolve(&heard),
+        (Knock::Fetched(heard), _) => resolve_fetch(&heard),
         (Knock::Untried(how), _) => (
             Verdict::Untried,
             format!("the walk does not do this step yet: {how}"),
@@ -1039,6 +1306,47 @@ fn both_of(wrong: &str, error: &str) -> String {
     )
 }
 
+/// Read what a fetch witness heard as the row's verdict: [`resolve`] with the one
+/// sentence that is not true of a folder listing changed.
+///
+/// [`resolve`] opens with "the region answered {name}", and the name a fetch
+/// produces is a description of what the folder shows and not a message the region
+/// sent. The other three-quarters are [`resolve`]'s own and are kept for the
+/// reasons its documentation gives: a failure of the fetch is a failure of the
+/// service and not server silence, and only the absence of both an answer and a
+/// failure earns the one verdict a gaps line excuses.
+///
+/// **There is no wrong-answer arm here, and that is not an omission.**
+/// [`fetch_witness`] sets `heard.answer` when the folder shows the witness and
+/// `heard.error` when the circuit or the capability fails, and nothing else: a
+/// fetch that comes back and does *not* show the witness keeps polling, because
+/// the write may not have landed yet and a region that lands it late has answered.
+/// What is left at the deadline is silence, and silence is [`Verdict::Missing`].
+/// A witness that could produce a wrong answer -- one that read a folder and found
+/// the item under the wrong parent, say -- would have to say so through `error` or
+/// stop being a fetch step, and [`Knock::Fetched`] would have to grow the arm.
+fn resolve_fetch(heard: &Heard) -> (Verdict, String) {
+    if let Some(witness) = &heard.answer {
+        return (
+            Verdict::Pass,
+            format!("the inventory fetch shows {witness}"),
+        );
+    }
+    match &heard.error {
+        Some(error) => (
+            Verdict::Fail,
+            format!("the inventory fetch failed: {error}"),
+        ),
+        None => (
+            Verdict::Missing,
+            format!(
+                "no change in the folder within {} s",
+                first_hour::STEP_WAIT.as_secs()
+            ),
+        ),
+    }
+}
+
 /// Send one step's viewer packet.
 ///
 /// Every packet here is one the region's own dispatch already carries, read off
@@ -1049,15 +1357,20 @@ async fn knock(
     owner: &mut Session,
     chat: &mut Session,
     step: &'static Step,
+    context: &Context,
     built: &mut Built,
     draws: &mut Draws,
 ) -> Knock {
-    // One authority for "is this step knocked on": a step whose answer is not
-    // bounded is not tried, whatever the match below says. A step added to
-    // [`answers`] without an arm here therefore records UNTRIED with the note
-    // `no reason recorded for this step`, which the judge refuses as an unlisted
-    // step rather than letting it pass quietly.
-    if answers(step.id).is_empty() {
+    // One authority for "is this step knocked on", and it asks two lists rather
+    // than one. A step whose answer is not bounded **and** whose witness is not a
+    // fetch is not tried, whatever the match below says: a step added to [`answers`]
+    // without an arm here records UNTRIED with the note `no reason recorded for this
+    // step`, which the judge refuses as an unlisted step rather than letting it pass
+    // quietly. The second half is the four steps of [`first_hour_inventory`]'s fetch
+    // family, which the pin sends nothing on the circuit for and so name no message
+    // in [`answers`]; without it the guard would read their emptiness as "not
+    // knocked" and no arm of this function would ever run for them.
+    if answers(step.id).is_empty() && !first_hour_inventory::fetched(step.id) {
         return Knock::Untried(no_builder(step));
     }
     let agent = owner.agent();
@@ -1276,6 +1589,242 @@ async fn knock(
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
+        // --- the inventory family, Q967 ------------------------------------------------
+        //
+        // Seven steps in the order the brief lists them, and the chain runs through
+        // [`Built`]: the folder the first makes is the parent the next three write
+        // into, the notecard the second makes is the item the fourth renames, the
+        // script the third makes is the item the fifth copies, and the copy the
+        // fifth makes is the item the sixth moves and the seventh deletes. Every
+        // arm that acts on something an earlier arm made returns
+        // [`Knock::Unready`] when it is gone, which is a FAIL and not a MISSING for
+        // the reason [`Knock::Unready`] gives: nothing left the circuit, so there is
+        // no answer to be missing and blaming the region for this bot's empty hand
+        // is what the verdict exists to prevent.
+        //
+        // Three of the seven are answered on the circuit and four are not, and the
+        // split is the pin's and not this file's: `CreateNewInventoryItem` ends with
+        // `SendInventoryItemCreateUpdate` (1775-1777 at Pin10 `7dbaf74dd6`) for a
+        // create and a copy of the walker's own item reaches it at 1625, while
+        // `HandleCreateInventoryFolder` (`Scene.PacketHandlers.cs` 639-650),
+        // `Scene.UpdateInventoryItem` without `sendUpdate`, `Scene.MoveInventoryItem`
+        // (1685-1700, whose answer is `SendBulkUpdateInventory` and not a packet) and
+        // `Scene.RemoveInventoryItem` (1855-1863) send nothing on the circuit at all.
+        // The citations per step are in [`first_hour_inventory`]'s module
+        // documentation and in each step's own line of
+        // [`crate::first_hour::UNTRIED_PATH`]'s successor list.
+        "create-folder" => {
+            // The walk chooses the id and not the region, which is the one link in
+            // the chain that does not have to wait for an answer to learn what it
+            // made: `HandleCreateInventoryFolder` (`LLClientView.cs` 10372-10379)
+            // raises `FolderData.FolderID` unchanged and `Scene.PacketHandlers.cs`
+            // 639-650 builds the folder from it, so the id sent here is the id the
+            // six steps below name as their parent. A region that drew its own would
+            // leave the chain nothing to name.
+            let folder = Uuid::new_v4();
+            let request =
+                first_hour_inventory::create_folder(agent, context.root, folder, FOLDER_NAME);
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    built.folder = Some(folder);
+                    // The witness is the root, not the new folder: the folder is a
+                    // child of the root and [`first_hour_inventory::read_fetch`] reads
+                    // the entry it was asked for *and* the folders directly under it,
+                    // so one fetch of the root shows whether the child arrived and
+                    // under what parent.
+                    let want = first_hour_inventory::Shown::Folder {
+                        name: FOLDER_NAME,
+                        parent: context.root,
+                    };
+                    Knock::Fetched(
+                        fetch_witness(context, owner, chat, built, context.root, &want).await,
+                    )
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "create-notecard" => {
+            let Some(folder) = built.folder else {
+                return Knock::Unready("the folder step left no folder to make the notecard in");
+            };
+            let request = first_hour_inventory::create_item(
+                agent,
+                folder,
+                NOTE_CALLBACK,
+                NOTE_NAME,
+                first_hour_inventory::ASSET_NOTECARD,
+                first_hour_inventory::INV_NOTECARD,
+            );
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    // The item's id is on no packet but the region's own answer, so
+                    // this wait *is* the step's wait and nothing runs behind it.
+                    let created = created_item(owner, built, agent.agent_id, NOTE_CALLBACK).await;
+                    built.notecard = created.item;
+                    Knock::Heard(created.heard)
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "create-script" => {
+            let Some(folder) = built.folder else {
+                return Knock::Unready("the folder step left no folder to make the script in");
+            };
+            let request = first_hour_inventory::create_item(
+                agent,
+                folder,
+                SCRIPT_CALLBACK,
+                SCRIPT_NAME,
+                first_hour_inventory::ASSET_SCRIPT,
+                first_hour_inventory::INV_SCRIPT,
+            );
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    let created = created_item(owner, built, agent.agent_id, SCRIPT_CALLBACK).await;
+                    built.script = created.item;
+                    Knock::Heard(created.heard)
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "rename-item" => {
+            let Some((item, folder)) = built.notecard.zip(built.folder) else {
+                return Knock::Unready("the notecard step left no item to rename");
+            };
+            // The item's own asset and inventory type go back with it, because a
+            // rename block that left both at zero would ask the region to rewrite
+            // the item as something it is not and the fetch would then be witnessing
+            // a second write this step never made.
+            let request = first_hour_inventory::rename_item(
+                agent,
+                item,
+                folder,
+                RENAMED_NAME,
+                first_hour_inventory::ASSET_NOTECARD,
+                first_hour_inventory::INV_NOTECARD,
+            );
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    let want = first_hour_inventory::Shown::Named { name: RENAMED_NAME };
+                    Knock::Fetched(fetch_witness(context, owner, chat, built, folder, &want).await)
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "copy-item" => {
+            let Some((old, folder)) = built.script.zip(built.folder) else {
+                return Knock::Unready("the script step left no item to copy");
+            };
+            // Copied within the folder it is in, and the witness is the circuit and
+            // not a fetch: a copy is a create by another road, and the pin reaches
+            // the same `SendInventoryItemCreateUpdate` (1625-1629) with the request's
+            // own callback.
+            let request =
+                first_hour_inventory::copy_item(agent, COPY_CALLBACK, old, folder, COPY_NAME);
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    let created = created_item(owner, built, agent.agent_id, COPY_CALLBACK).await;
+                    built.copy = created.item;
+                    Knock::Heard(created.heard)
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "move-item" => {
+            let Some((item, _)) = built.copy.zip(built.folder) else {
+                return Knock::Unready("the copy step left no item to move");
+            };
+            // Moved out of the folder and into the root, and the witness reads the
+            // root. The copy sits in `folder` from the moment it is made, so a
+            // witness that looked for it there would pass on a region that never
+            // moved anything at all -- the one vacuous pass in this family, and the
+            // reason the destination is the root and not a second folder.
+            let request = first_hour_inventory::move_item(agent, item, context.root, COPY_NAME);
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    let want = first_hour_inventory::Shown::Present(item);
+                    Knock::Fetched(
+                        fetch_witness(context, owner, chat, built, context.root, &want).await,
+                    )
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "delete-item" => {
+            let Some(item) = built.copy else {
+                return Knock::Unready("the copy step left no item to delete");
+            };
+            // The same folder the move step's witness read, one step later: that step
+            // proved the item is in the root and this one proves it is out of it
+            // again, which is a before and an after on one list and not two
+            // unrelated emptinesses.
+            let request = first_hour_inventory::remove_item(agent, item);
+            match owner.send(&request, true).await {
+                Ok(()) => {
+                    let want = first_hour_inventory::Shown::Absent(item);
+                    Knock::Fetched(
+                        fetch_witness(context, owner, chat, built, context.root, &want).await,
+                    )
+                }
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "open-object-contents" => {
+            // A prim of the walk's own, rezzed for this step if the walk has none:
+            // [`Built::first`] was taken and deleted at position 29 and the prim
+            // `rez-object` made at 30 is on no field, so neither is a standing prim
+            // and this arm pays for one through [`standing_box`].
+            let rezzed = match standing_box(owner, built, draws, agent).await {
+                Standing::Prim(rezzed) => rezzed,
+                Standing::NoPlace => return Knock::Unready(NO_PLACE_DRAWN),
+                Standing::Unanswered(heard) => return Knock::Heard(heard),
+            };
+            let request = first_hour_inventory::task_inventory(agent, rezzed.local);
+            match owner.send(&request, true).await {
+                // An empty object is answered too, and that is the whole reason this
+                // step is knocked: `RequestInventoryFile` sends
+                // `SendTaskInventory(m_part.UUID, 0, empty)` at 1532 and 1539 for a
+                // prim with no inventory at all, so a region that answers a box with
+                // silence has not handled the door and a region that answers it with
+                // nothing has.
+                Ok(()) => Knock::Sent(Seek::TaskInventory { task: rezzed.full }),
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
+        "select-land" => {
+            // The same prim `open-object-contents` asked about, and the reason
+            // [`Built::standing`] is a field and not a local inside one arm: the two
+            // steps are adjacent in the list and the second would otherwise pay for a
+            // second rez of a box the region is still holding.
+            let rezzed = match standing_box(owner, built, draws, agent).await {
+                Standing::Prim(rezzed) => rezzed,
+                Standing::NoPlace => return Knock::Unready(NO_PLACE_DRAWN),
+                Standing::Unanswered(heard) => return Knock::Heard(heard),
+            };
+            // The recount first, because `primsOverMe` is refilled only by a prim
+            // count update and an empty selection sends nothing at all
+            // (`LLClientView.cs` 6925): a select on its own can be answered by
+            // silence from a region that is working correctly, and
+            // `ClientOnParcelObjectOwnerRequest` (`LandManagementModule.cs`
+            // 1711-1727) is the packet that triggers it.
+            let recount = world::parcel_owners(agent, PARCEL);
+            if let Err(error) = owner.send(&recount, true).await {
+                return Knock::Refused(error.to_string());
+            }
+            if let Err(error) = drive_both(owner, chat, built, LAND_TURN).await {
+                return Knock::Heard(Heard {
+                    error: Some(error),
+                    ..Default::default()
+                });
+            }
+            let request = world::parcel_select(agent, PARCEL, SELECT_OWNER);
+            match owner.send(&request, true).await {
+                Ok(()) => Knock::Sent(Seek::Selected {
+                    local: rezzed.local,
+                }),
+                Err(error) => Knock::Refused(error.to_string()),
+            }
+        }
         _ => Knock::Untried(NO_REASON),
     }
 }
@@ -1287,6 +1836,35 @@ const NO_REASON: &str = "no reason recorded for this step";
 
 /// Why the walk does not do a step. One sentence per reason, so the recording
 /// says which of them it is without a reader having to open this file.
+///
+/// **Q967 took nine steps out of this list** and they are not here any more: the
+/// seven of the inventory family -- `create-folder`, `create-notecard`,
+/// `create-script`, `rename-item`, `copy-item`, `move-item`, `delete-item` -- plus
+/// `open-object-contents` and `select-land`. Three of the nine carried a reason
+/// that was false when it was written, and item 7 of the brief asks for that to be
+/// said rather than the line quietly deleted:
+///
+/// * `move-item`'s said the pin "answers a move with a bulk update the walk does
+///   not read yet", and the transport was wrong. `Scene.MoveInventoryItem`
+///   (`Scene.Inventory.cs` 1685-1700 at Pin10 `7dbaf74dd6`) ends with
+///   `remoteClient.SendBulkUpdateInventory(n)`, which is the **HTTP event-queue
+///   channel** -- `IEventQueue.Enqueue` through
+///   `EventQueueGetHandlers.SendBulkUpdateInventoryItem` (466-516) -- and not a UDP
+///   circuit packet, so there was no packet for the walk to fail to read. The
+///   witness is a fetch, and [`first_hour_inventory::fetched`] names the step.
+/// * `rename-item`'s said the pin answers a rename "only where it sets
+///   `sendUpdate`, which an ordinary one does not". True of the pin and no reason
+///   at all: a step whose door sends nothing on the circuit is witnessed by a
+///   fetch, and the walk has had `fetch_folder` since `attach.rs` first used it.
+/// * `open-object-contents`' and `select-land`'s both said the door was handled and
+///   the walk still did not knock. `open-object-contents` needed a standing prim,
+///   which is what [`Built::standing`] and [`standing_box`] are for, and
+///   `select-land` needed the recount and the owner request type, which are
+///   [`PARCEL`], [`SELECT_OWNER`] and [`world::parcel_owners`].
+///
+/// What is left below is a step the walk genuinely does not do, and each reason is
+/// one sentence because the recording carries it and a reader should not have to
+/// open this file to read it.
 fn no_builder(step: &Step) -> &'static str {
     match step.id {
         "fly" => "the viewer's fly control bit is not bounded from the pin yet",
@@ -1294,63 +1872,55 @@ fn no_builder(step: &Step) -> &'static str {
         "change-clothes" => {
             "the appearance blob belongs to the set-appearance row, which owns its fixture"
         }
+        // Q967's item 4, named in its hand-in and not taught: the doors are bounded
+        // already, in `scenario/attach.rs`, and what the walk would have to carry
+        // over is the ordering rather than the packets. A wear is answered by an
+        // `ObjectUpdate` carrying a prim whose full id is new, which
+        // [`Seek::NewPrim`]'s place gate would read as a wrong answer since an
+        // attachment does not report a place; and `Built::taken` is `None` at
+        // position 5, so the arm would have to rez and take an object of its own
+        // first. `tools/bot/src/scenario/attach.rs` holds the builders and they are
+        // private to it.
         "wear-attachment" | "take-off-attachment" => {
             "the attachment doors are bounded already, in `scenario/attach.rs`, and this walk has not carried them over"
         }
-        // Not one reason, and the one this block used to carry -- that an inventory
-        // write answers only by a later fetch, which this crate does not do -- is
-        // false twice over: the pin answers three of the seven on the circuit, and
-        // `fetch_folder` is in this crate, in `scenario.rs` and used by `attach.rs`
-        // and `perm_deny.rs`. The pin's own answer per step, each with its citation,
-        // is in `fixtures/first-hour/untried.txt`.
-        "create-notecard" | "create-script" | "copy-item" => {
-            "the pin answers these on the circuit with the `UpdateCreateInventoryItem` (267) the take reads, so no fetch is owed"
-        }
-        "create-folder" | "delete-item" => {
-            "the pin sends nothing on the circuit for these, and the witness is a caps fetch this crate already makes"
-        }
-        "rename-item" => {
-            "the pin answers a rename only where it sets `sendUpdate`, which an ordinary one does not"
-        }
-        "move-item" => "the pin answers a move with a bulk update the walk does not read yet",
         "teleport-map" | "teleport-landmark" | "teleport-home" | "teleport-offer" => {
             "a teleport leaves the region the rest of the walk needs"
         }
         "make-friendship" | "end-friendship" | "find-person" | "create-group" | "join-group"
         | "leave-group" => "the door's answer is not bounded from the pin yet",
+        // Q967's item 6, named in its hand-in and not taught: putting a script into
+        // an object and taking it out again need an asset upload and a task
+        // inventory file exchange, and the walk records circuits.
         "script-into-object" | "script-out-of-object" => "the door's answer is not bounded yet",
-        "open-object-contents" => {
-            "the pin always answers this with `ReplyTaskInventory`, and Ferroan handles the request"
-        }
-        // Not a reason the walk could outgrow by bounding an answer, and not the
-        // reason this arm used to carry either. The walking account owns the
-        // parcel: the sim-wide default parcel goes to the estate owner
-        // (`LandManagementModule.cs` 321 at Pin10 `7dbaf74dd6`), both grid regions
-        // are seeded with `ESTATE_OWNER` (`xtask/src/grid.rs`), and the stored land
-        // tables hold that uuid as parcel 1's `OwnerUUID` and not group owned.
-        // `CanEditParcelProperties` therefore passes on its first test
-        // (`PermissionsModule.cs` 1140), so the gate at `LandObject.cs` 1745 opens
-        // and the send at 1780 runs. What a select on its own may find is an empty
-        // `primsOverMe`, and an empty list sends nothing (`LLClientView.cs` 6928);
-        // `ParcelObjectOwnersRequest` (56) triggers the recount that refills it
-        // (`LandManagementModule.cs` 1722-1726), and Ferroan handles both packets
-        // already, in `crates/ferroan-client/src/circuit.rs`. So this is bot work
-        // and not a land grant, and Q967 carries it.
-        "select-land" => {
-            "the parcel's owner is the walking account, and a select on its own may find an empty selection list"
-        }
         "upload-texture" | "upload-mesh" => {
             "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
         }
         "log-out-in" => "logging out ends the walk; the run's own teardown does it",
         "edit-shirt-save" => "Q931 owns editing a shirt, and this walk does not edit one",
-        // Reached by nothing today: the test below holds this to [`answers`].
+        // Reached by nothing today: the test below holds this to the same two
+        // halves [`knock`]'s guard asks, [`answers`] and
+        // [`first_hour_inventory::fetched`].
         _ => NO_REASON,
     }
 }
 
-/// The messages that answer one step. An empty list is unreachable: [`knock`]
-/// returns [`Knock::Sent`] only for a step named here.
+/// The messages that answer one step **on a circuit**, and an empty list is two
+/// different facts rather than one.
+///
+/// It means the walk does not do the step, and [`knock`] then returns
+/// [`Knock::Untried`] with [`no_builder`]'s reason. It also means the step is
+/// knocked and its witness is not a packet at all: the four fetch steps
+/// ([`first_hour_inventory::fetched`]) are answered by nothing on the circuit, so
+/// they name no message here and [`knock`]'s guard asks both halves --
+/// `answers(step.id).is_empty() && !first_hour_inventory::fetched(step.id)` --
+/// and the match below carries them down an arm of their own. An empty list is
+/// therefore *not*
+/// unreachable for a knocked step, which is what it used to be, and the test at
+/// the bottom of this file holds the two halves together.
+///
+/// [`Knock::Sent`] is still returned only for a step named here, because a step
+/// whose witness is a fetch returns [`Knock::Fetched`] and never reaches a wait.
 fn answers(id: &str) -> &'static [MsgId] {
     match id {
         "walk" => &OBJECT_ANSWERS,
@@ -1366,8 +1936,21 @@ fn answers(id: &str) -> &'static [MsgId] {
         // Held beside the predicate that reads it, in the module the two steps of
         // the object family live in. See [`first_hour_objects::TAKE_ANSWERS`].
         "take-object" => &first_hour_objects::TAKE_ANSWERS,
+        // The three creates the pin answers on the circuit, all three through the
+        // one call: `CreateNewInventoryItem` ends with `SendInventoryItemCreateUpdate`
+        // carrying the request's own callback (`Scene.Inventory.cs` 1775-1777 at
+        // Pin10 `7dbaf74dd6`), and a copy of the walker's own item reaches that same
+        // call at 1625-1629. Held beside the predicate that reads it, for the reason
+        // `first_hour_objects::TAKE_ANSWERS` gives.
+        "create-notecard" | "create-script" | "copy-item" => &first_hour_inventory::CREATE_ANSWERS,
+        // `open-object-contents` is answered by `ReplyTaskInventory` (290) on every
+        // road through `RequestInventoryFile`, an empty object included, so this is
+        // the one door in the family where silence means the region did not handle
+        // the request and not that the object held nothing.
+        "open-object-contents" => &first_hour_inventory::TASK_ANSWERS,
         "look-at-profile" => &PROFILE_ANSWERS,
         "instant-message" => &MESSAGE_ANSWERS,
+        "select-land" => &SELECT_ANSWERS,
         _ => &[],
     }
 }
@@ -1409,6 +1992,24 @@ fn read_of(packet: &IncomingPacket, id: &str, seek: &Seek, built: &Built) -> Rea
         Seek::Chat { who, text } => chat_read(packet, *who, text),
         Seek::Message { who, to, text } => message_read(packet, *who, *to, text),
         Seek::Profile { who, avatar } => profile_read(packet, *who, *avatar),
+        Seek::Selected { local } => selected_read(packet, *local),
+        Seek::TaskInventory { task } => task_read(packet, *task),
+    }
+}
+
+/// [`Seek::TaskInventory`]'s read: [`first_hour_inventory::task_read`] in the three
+/// words this file's waits use.
+///
+/// A translation and not a second predicate. The question -- is this reply's task
+/// the prim this step asked about -- is asked in the module that holds the request
+/// builder, the answer list and the reason an empty object is still an answer, and
+/// restating it here would give the family two readers that could drift apart
+/// without either failing to compile.
+fn task_read(packet: &IncomingPacket, task: Uuid) -> Read {
+    match first_hour_inventory::task_read(packet, task) {
+        first_hour_inventory::TaskRead::Answer => Read::Answer,
+        first_hour_inventory::TaskRead::Wrong(reason) => Read::Wrong(reason),
+        first_hour_inventory::TaskRead::Other => Read::Other,
     }
 }
 
@@ -1673,6 +2274,31 @@ fn profile_read(packet: &IncomingPacket, who: Uuid, avatar: Uuid) -> Read {
     Read::Answer
 }
 
+/// The select's answer: a forced selection naming the prim this step rezzed.
+///
+/// One question, and it is the list rather than the packet. [`Seek::Selected`]
+/// gives the reason a selection that names another prim is [`Read::Other`] and not
+/// a wrong answer: the parcel holds every prim the walker owns, so a region that
+/// forced the walker's own box and also a seeded one has answered correctly, and
+/// only the absence of *this* prim from every packet the wait reads is the
+/// silence [`Knock::Fetched`]'s four steps and this one both record as
+/// [`Verdict::Missing`].
+///
+/// A packet that would not decode is a wrong answer and not traffic. The message
+/// number has already been checked by [`is_answer_to`], so this is a `ForceObjectSelect`
+/// whose body is short or whose blocks are malformed -- a region that answered on
+/// the door and said something the bot cannot read, which is the same fact
+/// [`chat_read`] and [`profile_read`] call a wrong answer for their own messages.
+fn selected_read(packet: &IncomingPacket, local: u32) -> Read {
+    let Ok(select) = packet.decode::<ForceObjectSelect>() else {
+        return Read::Wrong("a forced selection the bot could not decode".to_owned());
+    };
+    if select.data.iter().any(|block| block.local_id == local) {
+        return Read::Answer;
+    }
+    Read::Other
+}
+
 /// The name the recording prints for an arriving packet, taken from the message
 /// template and not from a list that could drift from it.
 fn name_of(packet: &IncomingPacket) -> String {
@@ -1797,6 +2423,86 @@ async fn drive_both(
     Ok(())
 }
 
+/// Drive both circuits and the inventory capabilities until a folder fetch shows
+/// what `want` asks for, and say what the fetch showed.
+///
+/// The one wait in this file that is not a wait for a packet, and the reason it
+/// runs inside [`knock`] rather than behind [`wait_for_answer`] is that the four
+/// steps it serves send nothing on the circuit: there is no message for
+/// [`wait_for_answer`] to look for, and a [`Knock::Sent`] arm would be a wait for
+/// an answer that cannot come. Their witness is a `FetchInventoryDescendents2`
+/// posted to the inventory capability after the write, read the way `attach.rs` and
+/// `perm_deny.rs` already read one -- and read by
+/// [`first_hour_inventory::read_fetch`], which refuses a reply with no entry for
+/// the folder asked for rather than reading it as an empty folder. That refusal is
+/// what keeps [`first_hour_inventory::Shown::Absent`] from passing a delete the
+/// region never performed.
+///
+/// Both circuits are driven between fetches and not only the walker's, for the
+/// reason [`drive_both`] gives: a region reports every prim it serves, and a prim
+/// first seen here and not noted would be read as new by the object steps behind
+/// it.
+///
+/// The circuits are driven every [`SLICE`] and the fetch is posted every
+/// [`FETCH_POLL`], because the two waits are not the same wait. A folder changes
+/// more slowly than a circuit does, and three hundred capability requests in one
+/// [`first_hour::STEP_WAIT`] to learn nothing new is a cost the walk would pay for
+/// a packet it is not waiting for.
+///
+/// A failure of either half ends the wait and is recorded as one, for the reason
+/// [`slice`] gives: recording it as silence would earn a [`Verdict::Missing`] a
+/// gaps line could excuse, and a broken capability is not a door the server never
+/// opened. A fetch that comes back and does *not* show the witness is neither --
+/// the write may not have landed yet, and a region that lands it late has answered
+/// -- so the wait carries on and [`resolve_fetch`] reads the deadline as silence.
+async fn fetch_witness(
+    context: &Context,
+    owner: &mut Session,
+    chat: &mut Session,
+    built: &mut Built,
+    folder: Uuid,
+    want: &first_hour_inventory::Shown,
+) -> Heard {
+    let who = owner.agent().agent_id;
+    let deadline = Instant::now() + first_hour::STEP_WAIT;
+    let mut heard = Heard::default();
+    let mut next = Instant::now();
+    while Instant::now() < deadline {
+        if let Err(error) = drive_both(owner, chat, built, SLICE).await {
+            heard.error.get_or_insert_with(|| error.to_string());
+            return heard;
+        }
+        if Instant::now() < next {
+            continue;
+        }
+        next = Instant::now() + FETCH_POLL;
+        match super::fetch_folder(&context.http, owner, folder, who).await {
+            Err(error) => {
+                heard.error.get_or_insert_with(|| error.to_string());
+                return heard;
+            }
+            Ok(reply) => {
+                // A reply carrying no entry for the folder asked for is not a miss
+                // and not a hit: [`first_hour_inventory::read_fetch`] refuses to
+                // read a listing out of it, so an
+                // [`first_hour_inventory::Shown::Absent`] witness cannot pass on a
+                // fetch the region never answered for this folder. The wait carries
+                // on and the deadline decides, which is the same reading a listing
+                // that simply does not show the witness yet gets.
+                let listing = match first_hour_inventory::read_fetch(&reply, folder) {
+                    first_hour_inventory::Fetch::Got(listing) => listing,
+                    first_hour_inventory::Fetch::Unasked => continue,
+                };
+                if first_hour_inventory::shows(&listing, want) {
+                    heard.answer = Some(first_hour_inventory::describe(want));
+                    return heard;
+                }
+            }
+        }
+    }
+    heard
+}
+
 /// The position the region reported for the walker before it was told to move,
 /// or `None` when it reported none inside [`LEAD`].
 ///
@@ -1848,6 +2554,7 @@ fn built_in(built: &mut Built, packet: &IncomingPacket, at: Vec3) -> Option<Rezz
             fill_known(built, std::slice::from_ref(&object));
             return Some(Rezzed {
                 local: object.local_id,
+                full: object.full_id,
                 // Where the region *put* the prim and not the place `at` asked for:
                 // the two differ by up to [`PLACE_TOLERANCE`], and the copy step
                 // measures its offset from this one so that the copy lands where
@@ -1919,9 +2626,16 @@ async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Rez 
     }
 }
 
-/// What [`taken_item`] found: the item the region numbered for the take, and what
-/// the wait that looked for it heard.
-struct Taker {
+/// What a wait for an inventory number found: the item the region numbered, and
+/// what that wait heard.
+///
+/// One struct for the four steps whose answer is a number rather than a packet,
+/// and for the same reason they share a shape: in each, the item's id is on no
+/// packet but the region's own, so the wait that looks for it *is* the step's wait
+/// and nothing runs behind it. [`taken_item`] reads a take and [`created_item`]
+/// reads a create, and both hand the number to [`Built`] and the heard to
+/// [`Knock::Heard`].
+struct Numbered {
     /// The inventory item's id, `None` when no create named one.
     item: Option<Uuid>,
     /// What the wait heard.
@@ -1951,7 +2665,7 @@ struct Taker {
 /// `heard.answer` names the message that carried the item, and for this step that
 /// message *is* the step's answer, so the caller hands the `Heard` straight to
 /// [`Knock::Heard`].
-async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Taker {
+async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Numbered {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     let mut heard = Heard::default();
     while Instant::now() < deadline {
@@ -1960,7 +2674,7 @@ async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Take
             // for the reason [`slice`] gives: recording it as silence would earn a
             // MISSING that a gaps line could excuse.
             heard.error.get_or_insert_with(|| error.to_string());
-            return Taker { item: None, heard };
+            return Numbered { item: None, heard };
         }
         while let Some(packet) = session.poll_inbox() {
             built.walker.note(&packet, built.walker.who);
@@ -1969,7 +2683,7 @@ async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Take
             match first_hour_objects::take_read(&packet, who) {
                 first_hour_objects::TakeRead::Answer(taken) => {
                     heard.answer = Some(name_of(&packet));
-                    return Taker {
+                    return Numbered {
                         item: Some(taken.item),
                         heard,
                     };
@@ -1981,7 +2695,134 @@ async fn taken_item(session: &mut Session, built: &mut Built, who: Uuid) -> Take
             }
         }
     }
-    Taker { item: None, heard }
+    Numbered { item: None, heard }
+}
+
+/// Drive the walker's circuit until the region answers a create with the item it
+/// numbered, and say what that wait heard.
+///
+/// [`taken_item`] for a create, and for the same two reasons: the item's id is on
+/// no packet but the region's own answer, so a wait behind this one would be
+/// waiting a second time for an answer in hand; and the chain this walk runs needs
+/// the number, because the notecard, the script and the copy are each named by a
+/// later step and no fetch shows which id a create stored.
+///
+/// Only this circuit is driven, which is the circuit [`circuit_of`] names for the
+/// three steps and the one `InventoryAccessModule.CreateNewInventoryItem` writes
+/// to: `SendInventoryItemCreateUpdate` at `Scene.Inventory.cs` 1775-1777 at Pin10
+/// `7dbaf74dd6` is called on the requester's own client, and a copy of the
+/// walker's own item reaches the same call at 1625-1629.
+///
+/// The predicate is [`first_hour_inventory::create_read`] and it carries `callback`
+/// as well as `who`, because the walk asks three creates in one run and each names
+/// its own number. A block carrying another number is traffic and not this step's
+/// wrong answer -- it is this walk's own earlier create arriving late, or the take
+/// at position 29 whose call passes zero -- and reading it as a wrong answer would
+/// put a FAIL on a region that answered correctly. What the callback does buy is
+/// the absence: a region that answers a create with no block carrying *this* number
+/// has not answered it, the wait runs out, and the row records a
+/// [`Verdict::Missing`] a gaps line can excuse.
+async fn created_item(
+    session: &mut Session,
+    built: &mut Built,
+    who: Uuid,
+    callback: u32,
+) -> Numbered {
+    let deadline = Instant::now() + first_hour::STEP_WAIT;
+    let mut heard = Heard::default();
+    while Instant::now() < deadline {
+        if let Err(error) = session.drive(SLICE).await {
+            // A receive failure is the wait's own end and not a reason to drive on,
+            // for the reason [`slice`] gives.
+            heard.error.get_or_insert_with(|| error.to_string());
+            return Numbered { item: None, heard };
+        }
+        while let Some(packet) = session.poll_inbox() {
+            built.walker.note(&packet, built.walker.who);
+            // After the read and never before it, for the reason [`slice`] gives.
+            note_known(built, &packet);
+            match first_hour_inventory::create_read(&packet, who, callback) {
+                first_hour_inventory::CreateRead::Answer(created) => {
+                    heard.answer = Some(name_of(&packet));
+                    return Numbered {
+                        item: Some(created.item),
+                        heard,
+                    };
+                }
+                first_hour_inventory::CreateRead::Wrong(reason) => {
+                    heard.wrong.get_or_insert(reason);
+                }
+                first_hour_inventory::CreateRead::Other => {}
+            }
+        }
+    }
+    Numbered { item: None, heard }
+}
+
+/// What [`standing_box`] found: a prim the walking account owns and the region
+/// still holds.
+enum Standing {
+    /// The prim, whether this call rezzed it or an earlier one recorded it.
+    Prim(Rezzed),
+    /// [`Draws`] found no free place, so no box went out.
+    NoPlace,
+    /// The box went out and the region did not report it, with what the wait heard.
+    Unanswered(Heard),
+}
+
+/// The prim the two doors that need one ask about, rezzing one when the walk has
+/// none.
+///
+/// Both are `open-object-contents` at position 33 and `select-land` at 34, and
+/// neither of the two the walk already holds is a standing prim: [`Built::first`]
+/// was taken and deleted by `take-object` at 29 -- `Scene.DeRezObjects` hands the
+/// group to the deleter with `permissionToDelete` true (`Scene.Inventory.cs`
+/// 3015-3019 at Pin10 `7dbaf74dd6`), so the box is gone and not merely unlisted --
+/// [`Built::taken`] is an inventory item and not a prim, and the prim `rez-object`
+/// made at 30 is on no field, that step's arm handing its answer to the object
+/// update alone. So the first of the two pays for a rez of its own and the second
+/// reads what [`Built::standing`] recorded.
+///
+/// A box and not the rez step's prim, because the walk cannot reach that one and a
+/// door on a prim does not care which prim: `RequestTaskInventory` asks what an
+/// object holds and `SendForceObjectSelect` lists the prims over the parcel its
+/// owner holds, and a box rezzed by the walking account on the parcel the walking
+/// account owns satisfies both.
+///
+/// The three outcomes are three different verdicts and the caller turns each into
+/// its own. [`Standing::NoPlace`] is [`Knock::Unready`] and a FAIL, because no
+/// packet went out; [`Standing::Unanswered`] is [`Knock::Heard`] and a MISSING,
+/// because the box did go out and the region did not report it; and
+/// [`Standing::Prim`] is the step's own packet going out behind it.
+async fn standing_box(
+    owner: &mut Session,
+    built: &mut Built,
+    draws: &mut Draws,
+    agent: Agent,
+) -> Standing {
+    if let Some(rezzed) = built.standing {
+        return Standing::Prim(rezzed);
+    }
+    let Some(at) = draws.draw(&built.places) else {
+        return Standing::NoPlace;
+    };
+    let box_at = world::box_at(agent, at, Vec3::splat(1.0));
+    if let Err(error) = owner.send(&box_at, true).await {
+        return Standing::Unanswered(Heard {
+            error: Some(error.to_string()),
+            ..Default::default()
+        });
+    }
+    // The wait for the box *is* this call's wait, and [`built_local`] is the one
+    // that reads it: the update that names the prim is also the update that
+    // answers the rez, so a second wait behind this one would be waiting for an
+    // answer in hand.
+    let rez = built_local(owner, built, at).await;
+    let Some(rezzed) = rez.rezzed else {
+        return Standing::Unanswered(rez.heard);
+    };
+    built.standing = Some(rezzed);
+    Standing::Prim(rezzed)
 }
 
 /// The `ObjectLink` the link step sends: the root the build step reported, then
@@ -2091,19 +2932,21 @@ fn instant_message(agent: Agent, from: &str, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        APART, Built, CHAT_TEXT, CLEAR_SQUARED, DRAW_ATTEMPTS, DRAW_CENTRE, DRAW_HALF, Draws, HERE,
-        Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_PLACE_DRAWN, NO_REASON,
-        PLACE_TOLERANCE, Read, Rezzed, SEED_OPTION, SLICE, Seek, Session, Verdict, Where, advanced,
-        answers, built_in, circuit_of, drive_both, duplicate_of, knock, link_of, no_builder,
-        note_known, read_gaps, read_of, read_on, read_untried, resolve, row_of, slice,
+        APART, Built, CHAT_TEXT, CLEAR_SQUARED, Context, DRAW_ATTEMPTS, DRAW_CENTRE, DRAW_HALF,
+        Draws, HERE, Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_PLACE_DRAWN,
+        NO_REASON, PLACE_TOLERANCE, Read, Rezzed, SEED_OPTION, SELECT_ANSWERS, SLICE, Seek,
+        Session, Verdict, Where, advanced, answers, built_in, circuit_of, drive_both, duplicate_of,
+        first_hour_inventory, knock, link_of, no_builder, note_known, read_gaps, read_of, read_on,
+        read_untried, resolve, resolve_fetch, row_of, selected_read, slice,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
     use crate::world;
     use ferroan_protocol::msgs::{
-        AvatarPropertiesReply, ChatFromSimulator, DeRezObject,
+        AvatarPropertiesReply, ChatFromSimulator, DeRezObject, ForceObjectSelect,
         ImprovedInstantMessage as InstantMessagePacket, ObjectUpdate, RezObject,
-        UpdateCreateInventoryItem, object_update, update_create_inventory_item,
+        UpdateCreateInventoryItem, force_object_select, object_update,
+        update_create_inventory_item,
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer, parse_packet};
     use glam::Vec3;
@@ -2678,6 +3521,7 @@ mod tests {
         // region put it, and its root's full id known to the walk.
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local: 4,
                 at: first,
             }),
@@ -3489,16 +4333,34 @@ mod tests {
     /// declares, and every step outside it has a reason that is not the
     /// catch-all. A step in one list and not the other is a step the walk would
     /// record without saying why.
+    ///
+    /// **The filter asks two halves since Q967, and the first draft of this test
+    /// asked only one and so was wrong in the direction that hides things.** A step
+    /// whose witness is a fetch names no message in [`answers`], so filtering on
+    /// `!answers(id).is_empty()` alone left the four fetch steps out and compared a
+    /// fourteen-step list against an eighteen-step [`crate::first_hour::KNOCKED`].
+    /// That failure is the loud one. The quiet one is what happens when `KNOCKED` is
+    /// left alone too: the test then passes while [`knock`]'s own guard, which asks
+    /// `answers(step.id).is_empty() && !first_hour_inventory::fetched(step.id)`, has
+    /// already sent those four to their own arms, and the list under test no longer
+    /// describes the walk. The predicate here is the guard's, character for
+    /// character, so the test and the code cannot drift apart.
+    ///
+    /// Fourteen and eighteen: nine steps were knocked before Q967, five more are
+    /// answered on the circuit and were added with the family (three creates and a
+    /// copy, the task inventory, the land select), and the four fetch steps are the
+    /// ones only the second half of the guard names.
     #[test]
     fn the_knocked_steps_and_the_reasons_agree() {
+        let does_knock = |id: &str| !answers(id).is_empty() || first_hour_inventory::fetched(id);
         let knocked: Vec<&str> = crate::first_hour::STEPS
             .iter()
             .map(|step| step.id)
-            .filter(|id| !answers(id).is_empty())
+            .filter(|id| does_knock(id))
             .collect();
         assert_eq!(knocked, crate::first_hour::KNOCKED);
         for step in crate::first_hour::STEPS {
-            if answers(step.id).is_empty() {
+            if !does_knock(step.id) {
                 assert_ne!(
                     no_builder(step),
                     NO_REASON,
@@ -3507,6 +4369,235 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The two halves of [`knock`]'s guard agree with the two lists of
+    /// [`first_hour_inventory`], and neither list holds a step the walk has no arm
+    /// for.
+    ///
+    /// [`first_hour_inventory::knocked`] and [`first_hour_inventory::fetched`] are
+    /// the module's own account of the nine steps Q967 teaches, kept beside each
+    /// other so the two lists are read together. This holds each of them against
+    /// [`answers`]: a step in `fetched` must name **no** message, because the pin
+    /// sends it nothing and a message named here would be a message the walk waits
+    /// for and never sees; a step in `knocked` must name one, because a step whose
+    /// answer list is empty is not knocked and would fall to the guard's first
+    /// half. A step in neither must have a reason in [`no_builder`].
+    #[test]
+    fn the_inventory_family_is_split_the_way_the_pin_answers_it() {
+        for step in crate::first_hour::STEPS {
+            let id = step.id;
+            if first_hour_inventory::fetched(id) {
+                assert!(
+                    answers(id).is_empty(),
+                    "{id} is a fetch step and names {} on the circuit",
+                    answers(id).len()
+                );
+            }
+            if first_hour_inventory::knocked(id) {
+                assert!(
+                    !answers(id).is_empty(),
+                    "{id} is a circuit step and names no answer"
+                );
+                assert!(
+                    !first_hour_inventory::fetched(id),
+                    "{id} is in both halves of the family"
+                );
+            }
+        }
+        // The eight of the family, by name and in the order the walk does them, so a
+        // step renamed or moved out of the family fails here rather than quietly
+        // becoming an untried step with a reason that is true and stale.
+        let family: Vec<&str> = crate::first_hour::STEPS
+            .iter()
+            .map(|step| step.id)
+            .filter(|id| first_hour_inventory::fetched(id) || first_hour_inventory::knocked(id))
+            .collect();
+        assert_eq!(
+            family,
+            [
+                "create-folder",
+                "create-notecard",
+                "create-script",
+                "rename-item",
+                "copy-item",
+                "move-item",
+                "delete-item",
+                "open-object-contents",
+            ]
+        );
+        // `select-land` is the ninth step Q967 teaches and the one in neither half
+        // of the family: its witness is a `ForceObjectSelect` and not an inventory
+        // write, so [`first_hour_inventory::knocked`] does not claim it and
+        // [`answers`] carries its message. Held here so that a change to either
+        // list cannot leave the step knocked with no arm, which is the shape
+        // [`knock`]'s `_` turns into the untried note the judge refuses.
+        assert!(
+            !answers("select-land").is_empty(),
+            "select-land names no answer of its own"
+        );
+        assert_eq!(
+            answers("select-land"),
+            SELECT_ANSWERS,
+            "select-land is answered by a message other than the one its arm reads"
+        );
+        assert!(
+            !first_hour_inventory::fetched("select-land")
+                && !first_hour_inventory::knocked("select-land"),
+            "select-land is in the inventory family and should not be"
+        );
+        assert!(
+            crate::first_hour::Step::find("select-land").is_some(),
+            "select-land is not a step of the walk"
+        );
+    }
+
+    /// The nine steps Q967 teaches each name the door the pin answers them with, and
+    /// each is answered on the circuit that asked.
+    ///
+    /// [`answers`] and [`circuit_of`] are two lists read by two different halves of
+    /// the wait, and a step that is in one and not the other is a step that sends and
+    /// never listens: the wait looks for a message number the arm does not read, or
+    /// reads a circuit the answer never arrives on. The four fetch steps are held to
+    /// the other half of that -- they name **no** message, because the pin sends
+    /// them none on the circuit -- and [`select-land`] is held beside them because it
+    /// is the ninth step and the one with no fetch behind it.
+    #[test]
+    fn the_nine_steps_name_the_door_the_pin_answers_them_with() {
+        let circuit = [
+            ("create-notecard", first_hour_inventory::CREATE_ANSWERS),
+            ("create-script", first_hour_inventory::CREATE_ANSWERS),
+            ("copy-item", first_hour_inventory::CREATE_ANSWERS),
+            ("open-object-contents", first_hour_inventory::TASK_ANSWERS),
+            ("select-land", SELECT_ANSWERS),
+        ];
+        for (id, expected) in circuit {
+            assert_eq!(answers(id), expected, "{id} names the wrong door");
+            assert_eq!(circuit_of(id), Where::Owner, "{id} is answered elsewhere");
+        }
+        for id in ["create-folder", "rename-item", "move-item", "delete-item"] {
+            assert!(
+                answers(id).is_empty(),
+                "{id} names {} on a circuit the pin sends it nothing over",
+                answers(id).len()
+            );
+            assert_eq!(
+                circuit_of(id),
+                Where::Either,
+                "{id} is a fetch step and has no circuit to be answered on"
+            );
+        }
+    }
+
+    /// A fetch witness has three outcomes, and a wrong answer is not one of them.
+    ///
+    /// [`fetch_witness`] fills `Heard::answer` when the folder shows the witness and
+    /// `Heard::error` when the fetch or the circuit failed, and never `wrong`: a
+    /// folder listing is not a reply to a numbered request, so there is no "answered
+    /// but wrongly" for it to carry. An arm for `wrong` in [`resolve_fetch`] would be
+    /// dead code that reads as coverage, which is why the function has none and this
+    /// says so.
+    ///
+    /// The ordering is the part worth a test. A step whose folder showed the witness
+    /// and whose *next* poll then failed is a step the region answered, and reading
+    /// the failure first would turn a PASS into a FAIL on a region that did the work.
+    #[test]
+    fn a_fetch_witness_resolves_to_three_outcomes_and_no_more() {
+        let answered = resolve_fetch(&Heard {
+            answer: Some("a folder called first hour 967 folder under its parent".to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(answered.0, Verdict::Pass, "{}", answered.1);
+        assert!(
+            answered.1.contains("first hour 967 folder"),
+            "the row does not name what the fetch showed: {}",
+            answered.1
+        );
+
+        let both = resolve_fetch(&Heard {
+            answer: Some("the item in the folder".to_owned()),
+            error: Some("the seed has no FetchInventoryDescendents2".to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(
+            both.0,
+            Verdict::Pass,
+            "a late failure overwrote the answer: {}",
+            both.1
+        );
+
+        let failed = resolve_fetch(&Heard {
+            error: Some("the seed has no FetchInventoryDescendents2".to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(failed.0, Verdict::Fail, "{}", failed.1);
+        assert!(
+            failed.1.contains("FetchInventoryDescendents2"),
+            "the row lost the cause: {}",
+            failed.1
+        );
+
+        // Silence inside the wait is MISSING and not FAIL. MISSING is the one verdict
+        // a `gaps.txt` line excuses, and a write the region never landed is exactly
+        // what that list is for; a FAIL would blame the walk for the server's door.
+        let silent = resolve_fetch(&Heard::default());
+        assert_eq!(silent.0, Verdict::Missing, "{}", silent.1);
+        assert!(
+            silent.1.contains("no change in the folder"),
+            "the row does not say what was waited for: {}",
+            silent.1
+        );
+    }
+
+    /// A forced selection answers only for the prim the step asked about.
+    ///
+    /// `ForceObjectSelect` (205) carries a list, and `LandObject`
+    /// `SendForceObjectSelect` (1750-1772 at Pin10 `7dbaf74dd6`) fills it with the
+    /// parcel's prims of the requested type. A read that accepted any block would let
+    /// a select about another agent's prim satisfy the row, which is the same shape as
+    /// the create step's stale-callback problem and just as quiet.
+    #[test]
+    fn a_forced_select_answers_only_for_the_prim_it_names() {
+        let select = |blocks: &[u32]| {
+            let mut message = ForceObjectSelect::default();
+            message.header.reset_list = true;
+            message.data.extend(
+                blocks
+                    .iter()
+                    .map(|local| force_object_select::Data { local_id: *local }),
+            );
+            packet_of(ForceObjectSelect::ID, &message)
+        };
+        assert!(
+            matches!(selected_read(&select(&[7, 41]), 41), Read::Answer),
+            "the prim the step asked about is in the list and the row would not read it"
+        );
+        assert!(
+            matches!(selected_read(&select(&[7, 41]), 42), Read::Other),
+            "a select about another prim answered this step"
+        );
+        assert!(
+            matches!(selected_read(&select(&[]), 41), Read::Other),
+            "an empty list is what the pin sends when it sends nothing, and it is not \
+             an answer about this prim"
+        );
+        // A selection with no blocks in its body is not an answer about this prim,
+        // whichever way the decoder reads it. The first draft of this assertion asked
+        // for `Read::Wrong` and the run said otherwise: a body with no bytes decodes
+        // as an empty list rather than failing, so the packet lands in `Other` and the
+        // wait carries on to the deadline. Both readings are not-an-answer, and which
+        // one a truncated body takes belongs to the decoder and not to this predicate,
+        // so the assertion is the one that cannot go stale when it changes.
+        let empty = selected_read(&empty_body(ForceObjectSelect::ID), 41);
+        assert!(
+            !matches!(empty, Read::Answer),
+            "a selection carrying no blocks answered the step"
+        );
+        assert!(
+            matches!(empty, Read::Other),
+            "a selection with an empty body is read as an answer or a wrong answer, \
+             not as in-flight traffic"
+        );
     }
 
     /// A step the walk never sent is a `Fail` and not a `Missing`, and its note is
@@ -3803,6 +4894,29 @@ mod tests {
         }
     }
 
+    /// The [`Context`] a [`knock`] test hands the walk.
+    ///
+    /// Every step these tests knock on decides its row from the circuit and not from
+    /// a capability, so both lists are empty on purpose: reading the shipped
+    /// fixtures here would make a test's verdict depend on a file another item
+    /// edits, and the two lists are held to each other by
+    /// [`read_untried_reaches_the_shipped_list`] instead. The root is the nil id,
+    /// which no step under test asks for.
+    ///
+    /// The client is real and points at nothing. A test that reaches a fetch fails on
+    /// the connection rather than passing quietly on an empty list, which is the
+    /// difference between a red test and a vacuous one.
+    fn knock_context() -> Context {
+        Context {
+            gaps: Vec::new(),
+            untried: Vec::new(),
+            http: reqwest::Client::builder()
+                .build()
+                .expect("a client builds without contacting anything"),
+            root: Uuid::nil(),
+        }
+    }
+
     /// A prim the region reported before the build went out is not the box the
     /// build rezzed, however exactly it sits at the place the box was sent to.
     ///
@@ -4015,6 +5129,7 @@ mod tests {
         let standing = 9u32;
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local: 4,
                 at: HERE + Vec3::Y * 2.0,
             }),
@@ -4041,11 +5156,13 @@ mod tests {
         );
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        let context = knock_context();
         let knocked = knock(
             &harness(),
             &mut owner,
             &mut chat,
             step,
+            &context,
             &mut built,
             &mut draws,
         )
@@ -4125,6 +5242,7 @@ mod tests {
         let bound = bound_prims();
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local: 4,
                 at: HERE + Vec3::Y * 2.0,
             }),
@@ -4148,11 +5266,13 @@ mod tests {
         );
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        let context = knock_context();
         let knocked = knock(
             &harness(),
             &mut owner,
             &mut chat,
             step,
+            &context,
             &mut built,
             &mut draws,
         )
@@ -4222,6 +5342,7 @@ mod tests {
         let bound = bound_prims();
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local: 4,
                 at: HERE + Vec3::Y * 2.0,
             }),
@@ -4232,11 +5353,13 @@ mod tests {
         let mut draws = Draws::new(0x922);
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
+        let context = knock_context();
         let knocked = knock(
             &harness(),
             &mut owner,
             &mut chat,
             step,
+            &context,
             &mut built,
             &mut draws,
         )
@@ -4302,6 +5425,7 @@ mod tests {
         let local = 4u32;
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local,
                 at: HERE + Vec3::Y * 2.0,
             }),
@@ -4324,8 +5448,9 @@ mod tests {
         region.send_to(&bytes, peer).await.unwrap();
 
         let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
+        let context = knock_context();
         match knock(
-            &harness, &mut owner, &mut chat, step, &mut built, &mut draws,
+            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws,
         )
         .await
         {
@@ -4342,7 +5467,7 @@ mod tests {
                 );
             }
             Knock::Unready(how) => panic!("the take step was not knocked on: {how}"),
-            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) => {
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) | Knock::Fetched(_) => {
                 panic!("the take step did not run its own wait")
             }
         }
@@ -4403,6 +5528,7 @@ mod tests {
         let item = Uuid::from_u128(0x17);
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local: 4,
                 at: HERE + Vec3::Y * 2.0,
             }),
@@ -4435,8 +5561,9 @@ mod tests {
         region.send_to(&bytes, peer).await.unwrap();
 
         let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
+        let context = knock_context();
         match knock(
-            &harness, &mut owner, &mut chat, step, &mut built, &mut draws,
+            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws,
         )
         .await
         {
@@ -4453,7 +5580,7 @@ mod tests {
                 );
             }
             Knock::Unready(how) => panic!("the take step was not knocked on: {how}"),
-            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) => {
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) | Knock::Fetched(_) => {
                 panic!("the take step did not run its own wait")
             }
         }
@@ -4489,11 +5616,13 @@ mod tests {
         };
         let mut draws = Draws::new(0x935);
         let step = crate::first_hour::Step::find("rez-object").expect("the walk knocks on it");
+        let context = knock_context();
         let at = match knock(
             &harness(),
             &mut owner,
             &mut chat,
             step,
+            &context,
             &mut built,
             &mut draws,
         )
@@ -4502,7 +5631,7 @@ mod tests {
             Knock::Sent(Seek::NewPrim { at }) => at,
             Knock::Sent(_) => panic!("the rez step asked for something other than a new prim"),
             Knock::Unready(how) => panic!("the rez step was not knocked on: {how}"),
-            Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+            Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) | Knock::Fetched(_) => {
                 panic!("the rez step did not send a request")
             }
         };
@@ -4559,6 +5688,7 @@ mod tests {
         let (mut chat, _observer) = loopback().await;
         let mut built = Built::default();
         let mut draws = Draws::new(0x935);
+        let context = knock_context();
         for id in ["take-object", "rez-object"] {
             let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
             match knock(
@@ -4566,6 +5696,7 @@ mod tests {
                 &mut owner,
                 &mut chat,
                 step,
+                &context,
                 &mut built,
                 &mut draws,
             )
@@ -4575,7 +5706,11 @@ mod tests {
                     !how.is_empty(),
                     "{id} sent nothing and named no reason for it"
                 ),
-                Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                Knock::Sent(_)
+                | Knock::Heard(_)
+                | Knock::Untried(_)
+                | Knock::Refused(_)
+                | Knock::Fetched(_) => {
                     panic!("{id} sent a packet with nothing to act on")
                 }
             }
@@ -5141,6 +6276,7 @@ mod tests {
         let mut draws = Draws::new(0x922);
         let mut built = Built {
             first: Some(Rezzed {
+                full: Uuid::nil(),
                 local: 4,
                 at: HERE + Vec3::Y * 2.0,
             }),
@@ -5151,6 +6287,7 @@ mod tests {
             ..Default::default()
         };
 
+        let context = knock_context();
         for id in ["build-object", "link-objects", "copy-object"] {
             let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
             let knocked = knock(
@@ -5158,6 +6295,7 @@ mod tests {
                 &mut owner,
                 &mut chat,
                 step,
+                &context,
                 &mut built,
                 &mut draws,
             )
@@ -5167,7 +6305,11 @@ mod tests {
                     how, NO_PLACE_DRAWN,
                     "{id} gave a reason other than the draw's own for not sending"
                 ),
-                Knock::Sent(_) | Knock::Heard(_) | Knock::Refused(_) | Knock::Untried(_) => {
+                Knock::Sent(_)
+                | Knock::Heard(_)
+                | Knock::Refused(_)
+                | Knock::Untried(_)
+                | Knock::Fetched(_) => {
                     panic!("{id} went on to act with no free place to send its request to")
                 }
             }

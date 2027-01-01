@@ -13,6 +13,7 @@ pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
 mod first_hour;
+mod first_hour_inventory;
 mod first_hour_objects;
 mod group_activate;
 mod material_override;
