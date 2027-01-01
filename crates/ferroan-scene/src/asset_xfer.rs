@@ -311,8 +311,11 @@ pub fn is_library_texture(
 /// The pin starts at `0x7fffffff` (548) and narrows it with the permissions each
 /// referenced texture carries, returning 0 when any of them fails the full mask
 /// at 572. The `AnimationSet` branch (552-567) is not ported. It needs the pin's
-/// `AnimationSet.Validate` (`Source/OpenSim/Framework/AnimationSet.cs` 144 and
-/// 167, the two overloads) over the asset's own binary layout, and Ferroan's
+/// `AnimationSet.Validate` (`Source/OpenSim.Framework/AnimationSet.cs` 167, the
+/// one live overload — the `bool` predecessor at 144-165 sits inside the pin's
+/// own comment block, and its delegate at 32 is commented out beside the `uint`
+/// one at 33, so it could not bind at all) over the asset's own binary
+/// layout, and Ferroan's
 /// `AnimationSet` (`crates/ferroan-scene/src/animation.rs` 840-870) is a
 /// different and smaller port of it — accessors over `Anim` fields, with neither
 /// `Validate` nor `enforceItemPermitions` (59) — so an `AnimationSet` upload
