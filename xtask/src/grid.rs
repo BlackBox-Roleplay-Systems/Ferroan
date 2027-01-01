@@ -3912,12 +3912,25 @@ const SHIRT_ASSET_DESCRIPTION: &str = "seeded by the first-hour walk";
 #[cfg(target_os = "linux")]
 const SHIRT_ASSET_TYPE: i8 = 5;
 
-/// The seeded asset's `Flags`. `AssetService.Store` writes the document as it
-/// is and the step never fetches the asset back, so the flag is the zero the
-/// pin's own document carries in its `permissions` line and not a named
-/// `AssetFlags` value.
+/// The seeded asset's `Flags`, spelled `AssetFlags.Normal` and not `0`. The
+/// pin's `XmlSerializer` reads a `[Flags]` enum by name and by no other form, in
+/// either direction: a body carrying `<Flags>0</Flags>` throws
+/// `InvalidOperationException: Instance validation error: '0' is not a valid
+/// value for global::OpenSim.Framework.AssetFlags`, and writing a bit with no
+/// name back throws the same from `XmlCustomFormatter.FromEnum`, which is the
+/// write half TB1 records. The committed witness is
+/// `fixtures/asset/asset/texture.xml`, the body `tools/asset-oracle` got from
+/// Tranquillity's own `ServerUtils.SerializeResult` at Pin10, whose manifest
+/// case records `"flags": 0` beside that text.
+///
+/// The first live run of this seed posted the number and Robust answered
+/// `400 BadRequest` on both legs, out of the `catch` around `xs.Deserialize` at
+/// `AssetServerPostHandler.cs` 78-84, which logs nothing. The probe under
+/// `.scratch/probe-asset-xml/` isolated the field by swapping it alone in the
+/// pin's own fixture body: the number threw, the name read back
+/// `Flags Normal = 0` with the document's 597 bytes, the seeded id and `Type 5`.
 #[cfg(target_os = "linux")]
-const SHIRT_ASSET_FLAGS: &str = "0";
+const SHIRT_ASSET_FLAGS: &str = "Normal";
 
 /// `FolderType.Clothing`, asked for by `GETFOLDERFORTYPE` and not guessed.
 /// Both servers create it with this type and the pin's name:
@@ -4006,6 +4019,23 @@ fn seeded_shirt_form(owner: &str, folder: &str, item: &str, asset: &str) -> Stri
     ])
 }
 
+/// The `POST /assets` body for the seeded shirt: the pin's document under an id
+/// this run chose, with the name, description, type and flag of the constants
+/// above. Split out of [`seed_second_shirt`] so that the test reading the body
+/// against the pin's own fixture reads the same expression the run does, and
+/// not a second copy of the argument list beside it.
+#[cfg(target_os = "linux")]
+fn seeded_shirt_asset_body(id: &str, document: &[u8]) -> Vec<u8> {
+    crate::fsasset_live::asset_xml(
+        id,
+        SHIRT_NAME,
+        SHIRT_ASSET_DESCRIPTION,
+        SHIRT_ASSET_TYPE,
+        SHIRT_ASSET_FLAGS,
+        document,
+    )
+}
+
 /// The pin's `newshirt.dat` read at run time and changed in two lines: the
 /// name line and one parameter value. Both changes are load-bearing and the
 /// function refuses the file rather than posting something it did not read.
@@ -4021,9 +4051,14 @@ fn second_shirt_bytes() -> Result<Vec<u8>, String> {
         "the pin's newshirt.dat",
     )?;
     let document = second_shirt_document(&source)?;
+    // Both figures, because they differ and the difference is the seed's own
+    // work: the name line grows and the first parameter's value shrinks, and
+    // every other byte is the file's. A line carrying one of the two
+    // unlabelled reads as a claim about the file it was read from.
     println!(
-        "live: second shirt document from {}, {} bytes",
+        "live: second shirt document from {}, {} source bytes and {} posted bytes",
         path.display(),
+        source.len(),
         document.len()
     );
     Ok(document)
@@ -4172,14 +4207,7 @@ fn seed_second_shirt(
     let asset_text = asset.to_string();
     let item_text = item.to_string();
     let document = second_shirt_bytes()?;
-    let posted = crate::fsasset_live::asset_xml(
-        &asset_text,
-        SHIRT_NAME,
-        SHIRT_ASSET_DESCRIPTION,
-        SHIRT_ASSET_TYPE,
-        SHIRT_ASSET_FLAGS,
-        &document,
-    );
+    let posted = seeded_shirt_asset_body(&asset_text, &document);
     let stored = post_bytes(
         rust_service_address(asset_uri, private_port)?,
         "/assets",
@@ -8363,5 +8391,119 @@ mod tests {
             expected.as_str(),
             "the good document is not the input with two lines changed"
         );
+    }
+
+    /// The posted asset body against the pin's own, which is the half of the seed
+    /// no test covered. `asset_xml` in `fsasset_live.rs` had been exercised only
+    /// against Ferroan's Rust asset service, and that service's `parse_flags`
+    /// (`crates/ferroan-services/src/asset/xml.rs` 375-379) reads a `<Flags>`
+    /// element as a number *or* as a name, so a body Robust's C# handler refuses
+    /// with `400 BadRequest` was indistinguishable there from one it accepts.
+    ///
+    /// The reference is the committed fixture pair `tools/asset-oracle` generated
+    /// at Pin10 by calling Tranquillity's own `ServerUtils.SerializeResult` for
+    /// `AssetBase`: `fixtures/asset/manifest.json` names the pin and records the
+    /// `asset/texture` case's `"flags": 0`, and `fixtures/asset/asset/texture.xml`
+    /// is that asset's body carrying `<Flags>Normal</Flags>`. Neither half of the
+    /// pair is decoration. The value says which flag the pin means and the wire
+    /// form says the only spelling its deserializer accepts, and this step reads
+    /// neither back: the handler 400s on a number and stores the name.
+    ///
+    /// The element order is compared as well as the names, because the shape is
+    /// what the pin's serializer writes and a hand-built body can drift from it
+    /// while every value it carries stays right. The document is the pin's first
+    /// two lines and nothing else, so the base64 below is `base64` of those 34
+    /// bytes and not a figure read back out of the builder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_seeded_shirt_asset_body_is_the_shape_the_pin_s_serializer_writes() {
+        /// The names of the elements a document opens, in order, skipping the
+        /// declaration, the closing tags and any attribute text.
+        fn open_tags(text: &str) -> Vec<String> {
+            let mut names = Vec::new();
+            let mut rest = text;
+            while let Some(at) = rest.find('<') {
+                rest = &rest[at + 1..];
+                let end = rest.find(|c: char| c == '>' || c == ' ' || c == '/' || c == '\n');
+                let end = end.unwrap_or(rest.len());
+                let name = &rest[..end];
+                if !name.is_empty()
+                    && !name.starts_with('/')
+                    && !name.starts_with('?')
+                    && !name.starts_with('!')
+                {
+                    names.push(name.to_string());
+                }
+            }
+            names
+        }
+
+        let root = crate::repo_root();
+        let manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("fixtures/asset/manifest.json"))
+                .unwrap_or_else(|error| panic!("could not read the asset manifest: {error}")),
+        )
+        .expect("the asset manifest is json");
+        assert_eq!(
+            manifest["tranquillity"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the fixture pair was not generated at the pin this row uses"
+        );
+        let case = manifest["cases"]
+            .as_array()
+            .expect("the manifest lists cases")
+            .iter()
+            .find(|case| case["id"].as_str() == Some("asset/texture"))
+            .expect("the manifest lists the asset/texture case");
+        assert_eq!(
+            case["flags"].as_i64(),
+            Some(0),
+            "the witness case is not the asset whose flags are zero"
+        );
+        let file = case["file"]
+            .as_str()
+            .expect("the case names the file its body is in");
+        let reference = fs::read_to_string(root.join("fixtures/asset").join(file))
+            .unwrap_or_else(|error| panic!("could not read {file}: {error}"));
+
+        let posted = seeded_shirt_asset_body(
+            "00000000-9937-1111-024e-222222111199",
+            b"LLWearable version 22\r\nNew Shirt\r\n",
+        );
+        let posted = std::str::from_utf8(&posted).expect("the body is utf-8");
+
+        assert_eq!(
+            open_tags(posted),
+            open_tags(&reference),
+            "the body does not open the elements the pin's own body opens, in its order"
+        );
+        assert_eq!(
+            xml_text_of(posted, "Flags").as_deref(),
+            xml_text_of(&reference, "Flags").as_deref(),
+            "the flags text is not the name the pin's serializer writes for value 0"
+        );
+        assert_eq!(
+            xml_text_of(posted, "Data").as_deref(),
+            Some("TExXZWFyYWJsZSB2ZXJzaW9uIDIyDQpOZXcgU2hpcnQNCg=="),
+            "the body does not carry the document it was given"
+        );
+        assert_eq!(
+            xml_text_of(posted, "Type").as_deref(),
+            Some("5"),
+            "AssetType.Clothing is 5"
+        );
+        assert_eq!(
+            xml_text_of(posted, "Name").as_deref(),
+            Some(SHIRT_NAME),
+            "the body does not carry the name the item will be told it wears"
+        );
+        for element in ["ID", "Guid"] {
+            assert_eq!(
+                xml_text_of(posted, element).as_deref(),
+                Some("00000000-9937-1111-024e-222222111199"),
+                "<{element}> is not the id the body was given: the pin reads FullID \
+                 from the nested Guid and ID from the flat element"
+            );
+        }
     }
 }
