@@ -120,14 +120,19 @@
 //! widens by more than three times, and repeating that one code point 256 times keeps
 //! the ratio at exactly three — 1024 bytes to 3072 — so three is the figure a whole
 //! name reaches and not one a single code point reaches on its way to more.
-//! [`culture_lower`] widens nothing at all, because the one code point in the range
-//! whose lower-casing is more than one code point is U+0130 and [`CASE_DELTA`] maps it
-//! to a single U+0069, and the strip only removes. A query key is therefore at most
-//! 765 bytes — three times the 255 `AvatarPickerRequest.Data.Name` carries as a
-//! `Variable 1` field, `crates/ferroan-protocol/message_template.msg` 537-540 — and a
-//! name key at most three times the name's own UTF-8 length; both are derived from
-//! bounds already reported and neither adds one. `notice/q953-name-prefix-normalization.md`
-//! records the probe beside the figure. The rows one answer may carry stay cut at
+//! [`culture_lower`] widens nothing at all, and the measurement behind that is the
+//! pin's own API and not a character's. `UserManagementModule.cs` 310 and 317 call
+//! `String.ToLower()`, which returns a string and can widen; `char.ToLower` returns a
+//! `char` and cannot, so a map built with it witnesses nothing about widening. Taken
+//! over every code point in U+0000..U+10FFFF under the culture the pin installs,
+//! **zero** of them widen, and the one code point the workspace's pinned 1.100.0
+//! widens is U+0130, which [`CASE_DELTA`] maps to a single U+0069; the strip only
+//! removes. A query key is therefore at most 765 bytes — three times the 255
+//! `AvatarPickerRequest.Data.Name` carries as a `Variable 1` field,
+//! `crates/ferroan-protocol/message_template.msg` 537-540 — and a name key at most
+//! three times the name's own UTF-8 length; both are derived from bounds already
+//! reported and neither adds one. `notice/q953-name-prefix-normalization.md` records
+//! the probe beside the figure. The rows one answer may carry stay cut at
 //! `MAX_PICKER_ROWS`, reported, which is where the pin's own unbounded cache scan is
 //! bounded.
 
@@ -572,7 +577,9 @@ mod tests {
         for pair in pairs {
             let name = pair["name"].as_str().expect("the pair's name");
             for side in ["first", "query"] {
-                let text = pair[side].as_str().unwrap_or_else(|| panic!("{name}: no `{side}`"));
+                let text = pair[side]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: no `{side}`"));
                 let recorded = pair[format!("lower_{side}")]
                     .as_str()
                     .unwrap_or_else(|| panic!("{name}: no `lower_{side}`"));
@@ -629,9 +636,14 @@ mod tests {
         assert_eq!(ranges.len(), IGNORABLE.len(), "the same number of ranges");
         let mut code_points = 0u64;
         for (index, range) in ranges.iter().enumerate() {
-            let pair = range.as_array().unwrap_or_else(|| panic!("range {index} is not a pair"));
+            let pair = range
+                .as_array()
+                .unwrap_or_else(|| panic!("range {index} is not a pair"));
             assert_eq!(pair.len(), 2, "range {index} is not a pair");
-            let (low, high) = (pair[0].as_u64().expect("the low"), pair[1].as_u64().expect("the high"));
+            let (low, high) = (
+                pair[0].as_u64().expect("the low"),
+                pair[1].as_u64().expect("the high"),
+            );
             assert_eq!(
                 (IGNORABLE[index].0 as u64, IGNORABLE[index].1 as u64),
                 (low, high),
@@ -639,19 +651,31 @@ mod tests {
             );
             code_points += high - low + 1;
         }
-        assert_eq!(code_points, 962, "the ranges add up to the count beside them");
+        assert_eq!(
+            code_points, 962,
+            "the ranges add up to the count beside them"
+        );
 
         // The lookup, at both ends of a range and in the gaps between them.
         assert!(ignorable(0x200C), "the zero-width non-joiner");
         assert!(ignorable(0x034F), "the combining grapheme joiner");
         assert!(ignorable(0xE0100), "a variation selector above U+FFFF");
-        assert!(!ignorable(0x2010), "the gap just above the range at 0x200B-0x200F");
-        assert!(!ignorable(0x0301), "the combining acute is weighed, which is why an accent is a difference");
+        assert!(
+            !ignorable(0x2010),
+            "the gap just above the range at 0x200B-0x200F"
+        );
+        assert!(
+            !ignorable(0x0301),
+            "the combining acute is weighed, which is why an accent is a difference"
+        );
         assert!(!ignorable(0x0300), "nor is the combining grave");
         assert!(!ignorable(0x005A), "nor is the Z the probe excluded");
         assert!(!ignorable(0x007A), "nor the z");
         assert!(!ignorable(0x00E9), "nor a precomposed accented letter");
-        assert!(!ignorable(0x0645), "nor an Arabic letter, which is what the Persian pairs are made of");
+        assert!(
+            !ignorable(0x0645),
+            "nor an Arabic letter, which is what the Persian pairs are made of"
+        );
     }
 
     /// The order of the two steps, on the one pair that decides it.
