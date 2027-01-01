@@ -39,14 +39,65 @@ The snapshot and the live value are not the same thing and this module does not
 pretend they are. The pin has one dictionary on one appearance; Ferroan has the
 presence's model plus the copy the look was built with, so a wear or a take-off
 after the arrival moves the model and not the snapshot. What the snapshot is for
-is the door that reads a look rather than a presence — the outfit save and the two
+is the door that reads a look rather than a presence — the outfit save and the
 bot doors — and for those the pin's own source is the appearance the look was
-copied from. `TerrainFrame::presence_look` is the region's door onto that
-snapshot, added in Q899's first-pass review so the arrival's own read has a
-witness: it answers the look a presence carries — an NPC's seat, else its
-viewer's link, in `Scene::presence_look`'s order and without `Scene::root_look`'s
-`!IsChildAgent` test — and `TerrainFrame::stored_attachment_rows` answers the
-presence's live model beside it, the two being one read's halves and not kept in
-step. Q899b is the row that rezzes an NPC's records and keeps the two
-together; [docs/found/Q899.md](../../../docs/found/Q899.md) records why the
-overlay was rejected.
+copied from; the wearable half of that stopped being true on this branch's review
+round (Q899 FIX 2, below), where the two owner doors read the window's live rows
+instead. `TerrainFrame::presence_look` is the region's door onto that snapshot,
+added in Q899's first-pass review so the arrival's own read has a witness: it
+answers the look a presence carries — an NPC's seat, else its viewer's link, in
+`Scene::presence_look`'s order and without `Scene::root_look`'s `!IsChildAgent`
+test — and `TerrainFrame::stored_attachment_rows` answers the presence's live
+model beside it, the two being one read's halves and not kept in step. Q899b is
+the row that rezzes an NPC's records and keeps the two together;
+[docs/found/Q899.md](../../../docs/found/Q899.md) records why the overlay was
+rejected.
+
+The two owner doors read the presence and not the snapshot, and they did not
+before (Q899 FIX 2). The review's claim was that the copy at `src/bot.rs`'s
+`look_appearance` reads the look last seated or carried forward at
+`src/frame.rs`'s `save_outfit_look`, and the packet it names is the one the row
+above has no name for: the pin dispatches `AgentIsNowWearing` at
+`LLClientView.cs` 9379, `AvatarFactoryModule` merges the listed slots into the
+presence's own appearance at 1331 and assigns the merged result back at 1344, and
+`BotManager.cs` then copies *that object* twice — 513 for a bot create from the
+owner and 1610 for the outfit save. Ferroan holds one appearance in three places
+and both doors read only the first, so a shirt the viewer replaced came back in
+the saved outfit and in every bot cloned from the owner, and a slot the viewer
+cleared came back filled. `Scene::owned_appearance` is the read both take now:
+`crate::bot::look_appearance` over the look, with the live rows
+[`OutfitWindow::get`](../src/outfit_window.rs) holds for the owner laid over its
+`outfit.wearables`. The look stays a fallback and not dead code, because the
+window is seeded only between an attach and an arrival — the region's
+`stored_wearables` door, `circuit_dispatch.rs`'s only caller — so an NPC seat,
+which no circuit seeds, and a viewer whose entry `take_or_hold_departed_outfit`
+(`frame/scene_state.rs`, [now-wearing.md](now-wearing.md)) took with the presence
+answer the look they arrived in, which is the same fallback the circuit's
+wearables reply already takes at the pin's null-presence leg
+(`AvatarFactoryModule.cs` 1286-1287). `BotManager.cs` 1638's save of a *bot's*
+own outfit is deliberately
+not changed: 1638 reads `sp.Appearance`, the bot's own presence, and
+[`frame/scene_bot_outfits_tags.rs`]'s `save_bot_outfit` already reads that bot's
+seat look. The attachment half is still the snapshot and stays so until Q899b,
+which is why the overlay [docs/found/Q899.md](../../../docs/found/Q899.md)'s
+third bullet records as rejected belongs to that half and not to this one.
+
+The three cases are `src/frame/tests/outfit_save_q899.rs`, on a hand-built `Scene`
+rather than a `TerrainFrame` because both doors and the fold are `Scene` methods,
+so the three writes the pin makes across one session happen in one thread with no
+queue between them and the store is read back off the scene. Every case also
+asserts the look's own snapshot still holds the arrival's shirt, which is what
+makes the comparison mean anything: a door that read the look would agree with
+the snapshot and disagree with the fold. `a_shirt_the_viewer_replaced_is_the_one_the_outfit_save_stores`
+folds a replacement into slot 4 and requires the stored outfit to carry it with
+the five unlisted slots untouched;
+`a_slot_the_viewer_cleared_stays_cleared_in_the_stored_outfit` folds
+`UUID.Zero` into the same slot and requires the stored slot to hold nothing while
+slot 0 keeps its row, the pin's own clear (`AvatarWearable.Add` ignores zero,
+`AvatarFactoryModule.cs` 1401's comment); and
+`a_bot_cloned_from_the_owner_wears_the_shirt_the_viewer_replaced` clones a bot
+from the owner after the same fold and reads the seat's look back at `0x21` in
+slot 4 and as wide as the seeded row. Reducing `owned_appearance` to the look
+alone fails all three with this row's own figures — the two replacement cases
+with `[14141414-1414-1414-1414-141414141414]` against `[21212121-2121-2121-2121-212121212121]`
+and the clear with the shirt still in it — so none is vacuous.

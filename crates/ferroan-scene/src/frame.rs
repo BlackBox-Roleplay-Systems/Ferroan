@@ -23634,9 +23634,13 @@ impl Scene {
         // 507–514: the owner's own appearance, cloned. The pin reads
         // `ownerSP.Appearance` when the owner is seated as a root agent
         // (`!ownerSP.IsChildAgent`); Ferroan's look rides the viewer's link or
-        // the NPC seat, and `root_look` applies the same root test.
+        // the NPC seat, and `root_look` applies the same root test. The clone
+        // reads the presence's live wearable rows beside that look and not the
+        // look's own snapshot (Q899 FIX 2, [`Self::owned_appearance`]), because
+        // the pin's 513 copies an appearance the viewer's own packets have since
+        // written.
         if let Some(look) = self.root_look(owner) {
-            return crate::bot::look_appearance(&look);
+            return self.owned_appearance(owner, &look);
         }
         // 515–527: the avatar service, for an owner who is a child agent or not
         // present. Ferroan holds no `IAvatarService` door yet, so the pin's
@@ -23660,6 +23664,36 @@ impl Scene {
             return Some(Arc::clone(&viewer.link.look));
         }
         avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look))
+    }
+
+    /// The appearance the pin's two owner doors copy off the presence —
+    /// `BotManager.cs` 507–514's clone of `ownerSP.Appearance` for a bot create
+    /// and 1610's `new AvatarAppearance(ownerSP.Appearance, true)` for the
+    /// outfit save (Q899 FIX 2).
+    ///
+    /// [`Self::root_look`] answers the look the arrival seated, and the pin has
+    /// no such object: its presence holds one appearance for the whole session,
+    /// so `AgentIsNowWearing` merges into it (`AvatarFactoryModule.cs` 1331) and
+    /// assigns the merged result back (1344), and the save copies that same
+    /// object at `BotManager.cs` 1610. Ferroan keeps the arrival's snapshot on
+    /// the look and the live rows in [`Self::now_wearing`], so copying the look
+    /// alone copies the outfit the resident *arrived* wearing: a shirt the
+    /// viewer replaced is replaced in the window and not here, and the next
+    /// outfit save and every bot cloned from the owner wears the old one back.
+    ///
+    /// The window is the live half and the look is the fallback. An entry stands
+    /// for every viewer the region seeded between its attach and its arrival, so
+    /// a seated root viewer always has one; what has none is an NPC seat, which
+    /// no circuit seeds, and a viewer whose entry
+    /// [`take_or_hold_departed_outfit`](Self::take_or_hold_departed_outfit) took
+    /// with the presence, and both answer the look they arrived in rather than
+    /// nothing.
+    fn owned_appearance(&self, owner: Uuid, look: &AvatarLook) -> crate::npc::NpcAppearance {
+        let mut appearance = crate::bot::look_appearance(look);
+        if let Some(rows) = self.now_wearing.get(owner) {
+            appearance.outfit.wearables = rows;
+        }
+        appearance
     }
 
     /// The name the collision refusal logs (`NPCModule.cs` 173–174's
@@ -40470,9 +40504,16 @@ impl Scene {
     /// `!ownerSP.IsChildAgent`, which is the same flag
     /// [`Self::presence_is_root`] answers, so the save path reads its look
     /// through the presence rule it already applied to the owner.
+    ///
+    /// The appearance it copies is [`Self::owned_appearance`]'s and not
+    /// [`crate::bot::look_appearance`]'s (Q899 FIX 2): the pin's 1610 copies the
+    /// presence's own appearance, which the viewer's `AgentIsNowWearing`
+    /// rewrote at `AvatarFactoryModule.cs` 1344, so the save reads the live rows
+    /// and the look is only where a presence the window holds no entry for — an
+    /// NPC seat — answers.
     fn save_outfit_look(&self, owner: Uuid) -> Option<crate::npc::NpcAppearance> {
         self.root_look(owner)
-            .map(|look| crate::bot::look_appearance(&look))
+            .map(|look| self.owned_appearance(owner, &look))
     }
 
     /// `BotManager.SaveOutfitToDatabase` (`BotManager.cs` 1594-1625) with the
@@ -46261,6 +46302,10 @@ mod tests {
     // beside it carries, as Q532's `ossl_health` and `ossl_health_replay` set.
     mod ossl_wind;
     mod ossl_wind_replay;
+    // Q899 FIX 2's two owner doors over a seated viewer: the outfit save and the
+    // bot clone read the presence's live wearable rows and not the look the
+    // arrival seated.
+    mod outfit_save_q899;
     mod parcel_experience_entries;
     mod parcel_freeze_eject_replay;
     mod parcel_join;
