@@ -943,6 +943,21 @@ pub(super) fn scene_call_with_address(
             // `Missing` is what the pin's own nothing looks like from here.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         }
+        SceneCall::TerminateFriendship { .. } => {
+            // Q972: the same routing again, for the same reason.
+            // `FriendsModule.RemoveFriendship` (804-832) answers the caller a
+            // (300) and the friend one through the frame, and neither comes off
+            // the scene's own state, so a call reached here directly has no module
+            // to write either from.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::GrantUserRights { .. } => {
+            // Q972: the same routing again. `FriendsModule.GrantRights`
+            // (891-946) reads the caller's list out of the module's own cache and
+            // writes the caller a (321), so the frame holds nothing to answer it
+            // with either.
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
         SceneCall::AvatarPicker { .. } => {
             // Q920: the login-scene closure routes this call to the people-search
             // bridge before it reaches the frame, as
