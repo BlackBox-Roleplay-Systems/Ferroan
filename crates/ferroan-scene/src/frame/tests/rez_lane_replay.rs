@@ -27,10 +27,18 @@
 //! `ScriptSleep(100)` is in `fixtures/script-oracle/script-rez.txt` and none ever
 //! will be. The pauses are therefore read where they land and not where they are
 //! produced: `LaneOutcome::delay_ms` becomes `host.sleep(held_id, now +
-//! delay_ms, Wake::None)` in the lane step, so on a frozen clock a held session
-//! reads [`RunState::Sleeping`] and the statement after the call has not run, and
-//! both move once the clock passes the mark. A body that answered at once, and a
-//! lane that dropped the delay, are red on the first drive and not on a digest.
+//! delay_ms, Wake::None)` in the lane step, so on a frozen clock the sleep heap
+//! holds a wake at the mark, a pump sitting on the mark does not spend it, and a
+//! pump past it resumes the script and its `state_entry` completes. Three readings
+//! carry that and each is needed. `RunState` has two variants only — `Waiting`
+//! means "idle or queued", so a session still parked inside the call answers the
+//! same word as a resumed one — so the resume is witnessed by the `state_entry`
+//! completion the sink is handed and not by the state. And the mark is waited for
+//! and not assumed: the frame answers on its own thread, the body wakes and hands
+//! the outcome back, and the thread drains it on a pass of its own, so a test that
+//! read the state straight after the answer was racing all three. A body that
+//! answered at once, and a lane that dropped the delay, arm no wake and time out
+//! at [`rz_asleep`] rather than passing on a state word.
 //!
 //! What the recording does carry is compared against the recording's own bytes:
 //! the fixture is read whole, its digest checked and its pin line asserted before
@@ -79,7 +87,7 @@ use super::*;
 use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::inventory_rez::RezAsset;
 use crate::script_rez::{Refusal, RezJob, RezScriptStart, ScriptRezAnswer};
-use ferroan_scripting::{RegionNote, RunState};
+use ferroan_scripting::{RanEvent, RegionNote, RunState, SessionState};
 use std::sync::Mutex;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`), as the
@@ -423,8 +431,10 @@ fn rz_thread(frame: &TerrainFrame) -> Arc<ScriptThread> {
 /// (`script.region-start-slices`, Q630a) stops it first, which is why
 /// `iw_inventory_replay.rs`'s `start_li_script` reads the two flags as a pair and
 /// not as a run's verdict. What this file claims is read after the start instead:
-/// [`rz_runstate`] for the held session and [`rz_settled`] for the run's own
-/// lines, both of which the sink and the scheduler hand over on later drives.
+/// [`rz_asleep`] for the sleep the call owes and the mark it wrote,
+/// [`rz_wait_resumed`] for the completion that proves the script ran on, and
+/// [`rz_settled`] for the run's own lines, all three of which the sink and the
+/// scheduler hand over on later drives.
 fn rz_start(frame: &TerrainFrame, source: &str, sink: RegionSink) -> Arc<ScriptThread> {
     let thread = rz_thread(frame);
     rz_drive(&thread, RZ_BASE_MS, "the rez start");
@@ -455,8 +465,15 @@ fn rz_start(frame: &TerrainFrame, source: &str, sink: RegionSink) -> Arc<ScriptT
 }
 
 /// One drive on the frozen clock, as `damage_health_replay.rs`'s settle does: the
-/// pump runs the passes the clock admits, and the reading that follows is not a
-/// race.
+/// pump runs the passes the clock admits inside this one command, so the
+/// scheduler's state after it is the state at `now` and not one still being
+/// worked towards.
+///
+/// What the drive does **not** promise is that everything a test wants to read has
+/// arrived. The lane's drain is one of those passes, and a pass the thread runs on
+/// its own may have run it already or may not have run it yet — which is why the
+/// two readings that depend on it, [`rz_asleep`] and [`rz_wait_resumed`], poll and
+/// this one does not.
 fn rz_drive(thread: &ScriptThread, now: u64, what: &str) {
     let report = thread
         .set_region_clock(Some(now))
@@ -468,25 +485,82 @@ fn rz_drive(thread: &ScriptThread, now: u64, what: &str) {
     );
 }
 
-/// The run state the caller's held session reads, as the pin spells it
-/// (`RunState.name`).
-fn rz_runstate(thread: &ScriptThread, what: &str) -> String {
+/// The caller's held session's state as the thread reads it: the run state, the
+/// sleep-heap wake and the clock reading the observation was taken at.
+fn rz_state(thread: &ScriptThread, what: &str) -> SessionState {
     thread
         .session_state(Uuid::from_u128(RZ_CALLER_ITEM))
         .unwrap_or_else(|error| panic!("the {what} session could not be read: {error}"))
-        .map(|state| state.runstate.name().to_owned())
         .unwrap_or_else(|| panic!("the {what} session is not held"))
+}
+
+/// The run state the caller's held session reads, as the pin spells it
+/// (`RunState.name`).
+fn rz_runstate(thread: &ScriptThread, what: &str) -> String {
+    rz_state(thread, what).runstate.name().to_owned()
+}
+
+/// Wait for the held session to be asleep with the sleep heap's earliest wake at
+/// `mark`, and hand back the observation.
+///
+/// **The wait is the claim's foundation and not a convenience**, and the first
+/// version of this file did not have it: a test that answered a job and then read
+/// the session assumed the lane's outcome had already reached the script thread
+/// and been drained. The frame answers on its own thread, the body then wakes and
+/// hands the outcome back, and the thread drains it on a pass of its own, so the
+/// three are in step with nobody holding them. Read too early the session is
+/// still parked inside the call — and `RunState` has two variants, `Waiting`
+/// meaning "idle or queued: not in a handler and not parked in a sleep", so a
+/// parked session and a resumed one answer the same word. That is not
+/// hypothetical: five runs in twenty reddened on it at a host load average near
+/// 40, and `--test-threads=1` reddened none in fifteen, the interference being
+/// this file's own five tests' threads competing for the host.
+///
+/// What is waited for is the stronger of the two readings: the wake the sleep
+/// heap holds, which is the mark the return wrote and nothing else could put
+/// there. A body that answered at once, and a lane that dropped the delay, never
+/// arm a wake and time out here rather than passing on a state word.
+fn rz_asleep(thread: &ScriptThread, mark: u64, what: &str) -> SessionState {
+    let deadline = Instant::now() + RZ_WAIT;
+    loop {
+        let state = rz_state(thread, what);
+        if state.runstate == RunState::Sleeping && state.wake == Some(mark) {
+            return state;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "{what}: the session read {} with wake {:?} at clock {}, and no sleep was armed at {mark}",
+                state.runstate.name(),
+                state.wake,
+                state.now
+            );
+        }
+        std::thread::sleep(RZ_POLL);
+    }
 }
 
 /// Every say a drive handed over, in order, as `(channel, message bytes)`.
 type RzSays = Arc<Mutex<Vec<(i32, Vec<u8>)>>>;
 
-/// A sink handing every note to one log, as the pin's harness keeps one list per
+/// Every event completion a drive handed over, in the pin's order, as the event
+/// and whether its handler ran to completion.
+type RzRan = Arc<Mutex<Vec<(RanEvent, bool)>>>;
+
+/// A sink handing every note to two logs, as the pin's harness keeps one list per
 /// harness and reads it at the settle. A fault or a kill is reported rather than
 /// swallowed: a rez that faulted would otherwise read as a rez that was quiet.
-fn rz_sink() -> (RzSays, RegionSink) {
+///
+/// The completions are collected and not dropped, which the first version of this
+/// file did. `RegionNote::Ran`'s `state_entry` completion is the one observable
+/// here that tells a session **resumed** from one still parked inside the call,
+/// and `RunState` cannot, having two variants — so without it "the call did not
+/// pause" is a claim no reading in this file can make. A resumed handler keeps
+/// the event it started, so the completion lands on the drive that finished it.
+fn rz_sink() -> (RzSays, RzRan, RegionSink) {
     let log: RzSays = Arc::new(Mutex::new(Vec::new()));
+    let ran: RzRan = Arc::new(Mutex::new(Vec::new()));
     let sink_log = Arc::clone(&log);
+    let ran_log = Arc::clone(&ran);
     let sink: RegionSink = Box::new(move |note: RegionNote| match note {
         RegionNote::Says(says) => {
             let mut log = sink_log.lock().unwrap_or_else(|error| error.into_inner());
@@ -494,12 +568,14 @@ fn rz_sink() -> (RzSays, RegionSink) {
                 log.push((say.channel, say.message));
             }
         }
-        // The event trace rides the same sink and is not a say.
-        RegionNote::Ran(_) => {}
+        RegionNote::Ran(ran) => {
+            let mut log = ran_log.lock().unwrap_or_else(|error| error.into_inner());
+            log.extend(ran);
+        }
         RegionNote::Fault(text) => panic!("the rez drive faulted: {text}"),
         RegionNote::Killed { message } => panic!("the rez session was killed: {message}"),
     });
-    (log, sink)
+    (log, ran, sink)
 }
 
 /// The says the log holds, in order.
@@ -507,6 +583,34 @@ fn rz_takes(log: &RzSays) -> Vec<(i32, Vec<u8>)> {
     log.lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
+}
+
+/// Whether the caller's `state_entry` has been handed over as run to completion,
+/// which is to say whether the script resumed and ran on past the call.
+fn rz_resumed(ran: &RzRan) -> bool {
+    ran.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .any(|(event, completed)| *event == RanEvent::StateEntry && *completed)
+}
+
+/// The count of completions the log holds, for a failure's own readout.
+fn rz_ran_count(ran: &RzRan) -> usize {
+    ran.lock().unwrap_or_else(|error| error.into_inner()).len()
+}
+
+/// Wait for the caller's `state_entry` to be handed over as run to completion.
+fn rz_wait_resumed(ran: &RzRan, what: &str) {
+    let deadline = Instant::now() + RZ_WAIT;
+    while !rz_resumed(ran) {
+        assert!(
+            Instant::now() < deadline,
+            "{what}: the state entry never completed, so the call never resumed the script, \
+             and {} completions arrived",
+            rz_ran_count(ran)
+        );
+        std::thread::sleep(RZ_POLL);
+    }
 }
 
 /// Wait for the log to hold exactly `want`, and hand back what it holds.
@@ -814,9 +918,10 @@ fn rz_answer_one(
 /// returns before `World.RezObject` and before `FindInventoryItem` both, and the
 /// recording's `added 0` with its `source items` still holding `box` is the same
 /// zero from the other side. And the call did not pause: 6469 returns before the
-/// `ScriptSleep(100)` at 6476, so the session is back on the run queue on the
-/// first drive and reads `Waiting`, where the missing-item test below reads
-/// `Sleeping`. `far` is not the only refusal that leaves no pause — of the five,
+/// `ScriptSleep(100)` at 6476, so the body's `delay_ms` is 0, the lane enqueues
+/// the session instead of sleeping it, and its `state_entry` completes with no
+/// wake ever armed — the missing-item test below reading 6476 the other way.
+/// `far` is not the only refusal that leaves no pause — of the five,
 /// 6463's, 6483's and 6494's returns sit before 6476 too, and the missing item
 /// and the success are the two that leave one — and the claim here is not that it
 /// is. It is that the recording now holds a refusal that resumes at once beside
@@ -872,7 +977,7 @@ fn the_over_distance_rez_says_what_the_recording_says_places_nothing_and_pauses_
         .expect("the frame is running")
         .blocking_wait()
         .expect("the scene-chat sink was not installed");
-    let (log, sink) = rz_sink();
+    let (log, ran, sink) = rz_sink();
     let thread = rz_start(&frame, RZ_FAR_SOURCE, sink);
 
     // The recording's two doors, each against the lines it carried: the script's
@@ -884,12 +989,24 @@ fn the_over_distance_rez_says_what_the_recording_says_places_nothing_and_pauses_
     // Zero placements, from both sides the scene and the queue can show it.
     rz_placed_nothing(&frame, &mut inbox, "the over-distance rez");
 
-    // And the absence of the pause, on the first drive.
+    // And the absence of the pause, whose witness is the completion and not the
+    // state word: `RunState` has two variants, so a session still parked inside
+    // the call reads `Waiting` exactly as a resumed one does. A `state_entry`
+    // completion with no wake ever armed is the claim — 6469 returns before the
+    // `ScriptSleep(100)` at 6476, so the body's `delay_ms` is 0, the lane
+    // enqueues the session instead of sleeping it, and the script runs to the end
+    // of its state.
     rz_drive(&thread, RZ_BASE_MS, "the over-distance rez");
+    rz_wait_resumed(&ran, "the over-distance rez");
+    assert_eq!(
+        rz_state(&thread, "the over-distance rez").wake,
+        None,
+        "the over-distance call armed a sleep, and 6469 returns before the ScriptSleep at 6476"
+    );
     assert_eq!(
         rz_runstate(&thread, "the over-distance rez"),
         RunState::Waiting.name(),
-        "the over-distance call paused, and 6469 returns before the ScriptSleep at 6476"
+        "the resumed session is not on the run queue"
     );
 }
 
@@ -921,7 +1038,7 @@ fn the_missing_item_rez_says_what_the_recording_says_and_pauses_for_the_pins_hun
         .expect("the frame is running")
         .blocking_wait()
         .expect("the scene-chat sink was not installed");
-    let (log, sink) = rz_sink();
+    let (log, ran, sink) = rz_sink();
     let thread = rz_start(&frame, RZ_MISSING_SOURCE, sink);
 
     rz_settled(&log, &rz_script_says(&recorded), "the missing-item rez");
@@ -929,15 +1046,24 @@ fn the_missing_item_rez_says_what_the_recording_says_and_pauses_for_the_pins_hun
     rz_spoke_from(&shouted);
     rz_placed_nothing(&frame, &mut inbox, "the missing-item rez");
 
-    // The call's return is drained on this drive, so the sleep is armed to
-    // `RZ_BASE_MS + 100` and a drive sitting on the mark leaves it parked.
+    // The pause, with its mark waited for and not assumed: `rz_asleep` holds
+    // until the sleep heap carries a wake at `RZ_BASE_MS + 100`, which is 6476's
+    // `ScriptSleep(100)` read as a mark on the frame's clock and not as the
+    // constant the code under test defines. A pump sitting on the mark does not
+    // spend it and the state entry has not completed; a pump past it does both.
+    rz_asleep(&thread, RZ_BASE_MS + 100, "the missing-item rez");
     rz_drive(&thread, RZ_BASE_MS, "the missing-item rez");
     assert_eq!(
         rz_runstate(&thread, "the missing-item rez"),
         RunState::Sleeping.name(),
-        "the missing-item call did not pause, and 6476 sleeps 100 ms on it"
+        "a pump at the mark spent a sleep whose wake is 100 ms past it"
+    );
+    assert!(
+        !rz_resumed(&ran),
+        "the state entry completed inside a 100 ms sleep, and 6476 leaves the pause on it"
     );
     rz_drive(&thread, RZ_BASE_MS + 150, "the missing-item rez");
+    rz_wait_resumed(&ran, "the missing-item rez");
     assert_eq!(
         rz_runstate(&thread, "the missing-item rez"),
         RunState::Waiting.name(),
@@ -957,9 +1083,11 @@ fn the_missing_item_rez_says_what_the_recording_says_and_pauses_for_the_pins_hun
 /// placement test reads it.
 ///
 /// The pause is read on the frame's clock for the reason the file's header gives:
-/// no recording carries it. The session reads `Sleeping` on a drive at the clock
-/// the answer landed on, the statement after the call is unsaid there, and both
-/// move once the clock passes the mark.
+/// no recording carries it. The sleep heap carries a wake at `RZ_BASE_MS + 100`,
+/// which is 6496's hundred milliseconds read as a mark on the clock and not as the
+/// constant the assertion above names; a pump at the mark leaves the session
+/// asleep, the statement after the call unsaid and the state entry uncompleted;
+/// and a pump past it resumes all three.
 #[test]
 fn the_rez_lands_the_object_and_the_call_pauses_for_the_pins_hundred_milliseconds() {
     let frame = rz_frame();
@@ -970,7 +1098,7 @@ fn the_rez_lands_the_object_and_the_call_pauses_for_the_pins_hundred_millisecond
         .expect("the frame is running")
         .blocking_wait()
         .expect("the scene-chat sink was not installed");
-    let (log, sink) = rz_sink();
+    let (log, ran, sink) = rz_sink();
     let thread = rz_start(&frame, RZ_LAND_SOURCE, sink);
 
     let (job, answer, hand_off) = rz_answer_one(
@@ -1038,14 +1166,21 @@ fn the_rez_lands_the_object_and_the_call_pauses_for_the_pins_hundred_millisecond
     rz_placed_one(&frame, answer.roots[0], "the landing rez");
     assert!(inbox.try_recv().is_err(), "the queue holds a second job");
 
-    // The pause, on the clock. The answer landed and the drain that turns it into
-    // a sleep is the next drive, so the sleep is armed to `RZ_BASE_MS + 100` and a
-    // drive on the mark leaves it parked.
+    // The pause, on the clock, with its mark waited for and not assumed — see
+    // `rz_asleep` for why the wait is the claim's foundation. The answer's own
+    // `sleep_ms` is the frame's figure and the wake is the mark the lane wrote,
+    // and the two are read apart so a body that dropped the delay in crossing is
+    // red here and not merely different.
+    rz_asleep(&thread, RZ_BASE_MS + 100, "the landing rez");
     rz_drive(&thread, RZ_BASE_MS, "the landing rez");
     assert_eq!(
         rz_runstate(&thread, "the landing rez"),
         RunState::Sleeping.name(),
-        "the call did not pause, and 6496 sleeps 100 ms on success"
+        "a pump at the mark spent a sleep whose wake is 100 ms past it"
+    );
+    assert!(
+        !rz_resumed(&ran),
+        "the state entry completed inside a 100 ms sleep, and 6496 leaves the pause on it"
     );
     assert!(
         !rz_takes(&log)
@@ -1054,8 +1189,10 @@ fn the_rez_lands_the_object_and_the_call_pauses_for_the_pins_hundred_millisecond
         "the statement after the call ran before the pause ended"
     );
 
-    // Past the mark the session is back and the statement has run.
+    // Past the mark the session is back, the state entry has completed and the
+    // statement has run.
     rz_drive(&thread, RZ_BASE_MS + 150, "the landing rez");
+    rz_wait_resumed(&ran, "the landing rez");
     assert_eq!(
         rz_runstate(&thread, "the landing rez"),
         RunState::Waiting.name(),
@@ -1103,7 +1240,7 @@ fn the_at_root_call_carries_the_opposite_flag_and_lands_the_same_object() {
         .expect("the frame is running")
         .blocking_wait()
         .expect("the scene-chat sink was not installed");
-    let (log, sink) = rz_sink();
+    let (log, ran, sink) = rz_sink();
     let thread = rz_start(&frame, RZ_AT_ROOT_SOURCE, sink);
 
     let (job, answer, _) = rz_answer_one(
@@ -1145,14 +1282,21 @@ fn the_at_root_call_carries_the_opposite_flag_and_lands_the_same_object() {
     // The script ran and said its one line, and the run spoke nothing else.
     rz_settled(&log, &[(0, b"start".to_vec())], "the at-root rez");
 
-    // The pause, on the clock the landing test reads it on.
+    // The pause, on the clock the landing test reads it on, with the mark waited
+    // for and not assumed for the reason `rz_asleep` gives.
+    rz_asleep(&thread, RZ_BASE_MS + 100, "the at-root rez");
     rz_drive(&thread, RZ_BASE_MS, "the at-root rez");
     assert_eq!(
         rz_runstate(&thread, "the at-root rez"),
         RunState::Sleeping.name(),
-        "the at-root call did not pause, and 6496 sleeps 100 ms on it"
+        "a pump at the mark spent a sleep whose wake is 100 ms past it"
+    );
+    assert!(
+        !rz_resumed(&ran),
+        "the state entry completed inside a 100 ms sleep, and 6496 leaves the pause on it"
     );
     rz_drive(&thread, RZ_BASE_MS + 150, "the at-root rez");
+    rz_wait_resumed(&ran, "the at-root rez");
     assert_eq!(
         rz_runstate(&thread, "the at-root rez"),
         RunState::Waiting.name(),
@@ -1214,8 +1358,8 @@ fn the_placement_refusal_is_spoken_from_the_calling_prim_and_the_recording_holds
         .expect("the frame is running")
         .blocking_wait()
         .expect("the scene-chat sink was not installed");
-    let (log, sink) = rz_sink();
-    rz_start(&frame, RZ_NOASSET_SOURCE, sink);
+    let (log, ran, sink) = rz_sink();
+    let thread = rz_start(&frame, RZ_NOASSET_SOURCE, sink);
 
     let (job, answer, _) = rz_answer_one(
         &frame,
@@ -1266,4 +1410,16 @@ fn the_placement_refusal_is_spoken_from_the_calling_prim_and_the_recording_holds
     rz_settled(&log, &rz_script_says(&recorded), "the placement refusal");
 
     rz_placed_nothing(&frame, &mut inbox, "the placement refusal");
+
+    // The refusal resumed the script without a pause, which is what 6494 shares
+    // with 6469 and differs from 6476: the completion arrives and no wake was
+    // ever armed. Read off the completion and not off the state word, for the
+    // reason `rz_asleep`'s own comment gives.
+    rz_drive(&thread, RZ_BASE_MS, "the placement refusal");
+    rz_wait_resumed(&ran, "the placement refusal");
+    assert_eq!(
+        rz_state(&thread, "the placement refusal").wake,
+        None,
+        "the asset refusal armed a sleep, and 6494 returns before the ScriptSleep at 6476"
+    );
 }
