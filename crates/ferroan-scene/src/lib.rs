@@ -262,7 +262,7 @@ pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
-pub use appearance_data::{AppearanceDataError, Stored};
+pub use appearance_data::{AppearanceDataError, BakedCacheRecord, Imported, Stored};
 pub use arrival::{IncomingCreate, IncomingCreateOutcome};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS, PacketCategory};
 pub use buy::{

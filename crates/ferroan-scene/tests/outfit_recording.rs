@@ -22,9 +22,8 @@
 //! pin's own `te8` and `visualparams` bytes is packed by [`pack`], and the key
 //! order, the two binaries byte for byte and the ids are compared with the
 //! pin's document, both sides read out of their own document by one helper.
-//! `pack`
-//! writes `serial`, `height`, `aphz`, `wearables`, `te8`, `visualparams` and
-//! `attachments` — the PV8 branch, which the default context takes because
+//! `pack` writes `serial`, `height`, `aphz`, `wearables`, `te8`, `visualparams`
+//! and `attachments` — the PV8 branch, which the default context takes because
 //! `VersionInfo.SimulationServiceVersionSupportedMax` is 0.8
 //! (`EntityTransferContext.cs` 34-40, `VersionInfo.cs` 79) — and carries no
 //! `wrbls8` because fifteen layers is not past `MAXWEARABLE_PV7`. The fixture
@@ -48,16 +47,22 @@
 //! (`SetDefaultWearables` 327-330) and Ferroan's `Outfit::default` is the empty
 //! pair, standing in for the defaults as `crate::bot::empty_appearance` records
 //! (Q631); the fixture's fifteen layers with six of them filled are the pin's
-//! and not Ferroan's. `AvatarLook` carries no serial, so `pack` writes the zero
-//! an appearance Ferroan built never set. And `bakedcache` and `bc8` are absent
-//! from the pin's row because its `m_cacheitems` is null (847-855), which is the
-//! same absence Ferroan's look has and not a comparison of two values.
+//! and not Ferroan's. `AvatarLook` carries no serial and no cache, so `pack` is
+//! handed `Imported::default` here and writes the zero an appearance Ferroan
+//! built never set and neither cache key. The recording witnesses that both
+//! absences are the pin's own and not only this crate's: every case's `serial`
+//! line is `default_serial`' zero and its document carries no `bakedcache` and
+//! no `bc8` because its `m_cacheitems` is null (845-853), so `unpack` reading
+//! them back as `None` is a comparison of two values. A row that does carry
+//! either is not in this fixture and is read in
+//! `the_imported_serial_and_cache_survive_the_load_and_the_save` in
+//! `crates/ferroan-scene/src/appearance_data.rs`, which Q899 FIX 5 added.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_llsd::{Llsd, Map, from_xml};
 use ferroan_scene::AvatarLook;
-use ferroan_scene::appearance_data::{pack, unpack};
+use ferroan_scene::appearance_data::{Imported, pack, unpack};
 use ferroan_scene::outfit::{AppearanceItem, AttachmentRecord, Outfit, wearable_layers};
 use uuid::Uuid;
 
@@ -370,7 +375,14 @@ fn the_pins_own_row_reads_back_through_ferroans_unpack() {
     for case in cases() {
         let read = unpack(case.xml.as_bytes())
             .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
-        assert_eq!(read.serial, case.serial, "case {}", case.name);
+        assert_eq!(read.imported.serial, case.serial, "case {}", case.name);
+        assert_eq!(
+            read.imported.baked_cache, None,
+            "case {}: the pin's own `m_cacheitems` is null, so its row carries \
+             neither cache key and the read answers the null the field \
+             declaration leaves (70)",
+            case.name
+        );
         assert_eq!(read.height, case.height, "case {}", case.name);
         assert_eq!(read.hover, case.hover, "case {}", case.name);
         assert_eq!(
@@ -441,7 +453,7 @@ fn the_pins_own_row_reads_back_through_ferroans_unpack() {
 fn the_key_order_ferroan_packs_is_the_one_the_pin_writes() {
     for case in cases() {
         let look = look_from(&case);
-        let mine = pack(&look);
+        let mine = pack(&look, &Imported::default());
         let pin_keys = key_order(case.xml.as_bytes());
         let mine_keys = key_order(&mine);
         assert_eq!(

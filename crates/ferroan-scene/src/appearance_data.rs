@@ -26,10 +26,13 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/AvatarAppearance.cs
 //     (Pack 781-869, Unpack 939-1069, SetDefaultWearables 327-330,
-//      SetDefaultParams 352-355, SetDefaultTexture 366-369, MAXWEARABLE_PV7 60,
-//      BAKE_INDICES 63, TEXTURE_COUNT_PV7 58, BAKES_COUNT_PV7 59)
+//      SetDefaultParams 352-355, SetDefaultTexture 366-369, the wide copy
+//      238-295, Serial 77, WearableCacheItems 172-176, TEXTURE_COUNT 57,
+//      MAXWEARABLE_PV7 60, BAKE_INDICES 63, TEXTURE_COUNT_PV7 58,
+//      BAKES_COUNT_PV7 59)
 //   Source/OpenSim.Framework/WearableCacheItem.cs
-//     (GetDefaultCacheItem 42-51, BakedToOSD 129-154, BakedFromOSD 155-172)
+//     (the record 33-39, GetDefaultCacheItem 42-49, BakedToOSD 129-153,
+//      BakedFromOSD 155-172)
 //   Source/OpenSim.Framework/AvatarWearable.cs (Add 151-165, Pack 119-132)
 //   Source/OpenSim.Framework/AvatarAttachment.cs (Pack 58-66)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -46,11 +49,19 @@
 //! as `DeserializeLLSDXml` into a `new AvatarAppearance()` whose `Unpack` fills
 //! it (1074–1091, `AvatarAppearance.Unpack` 939–1069). `Pack` is the wide form:
 //! beside the serial, the height and the hover it writes `wearables` layer by
-//! layer through `AvatarWearable.Pack` (`AvatarWearable.cs` 119–132) and
-//! `attachments` through `AvatarAttachment.Pack` (`AvatarAttachment.cs` 58–66),
-//! so a bot's stored look carries what it wears and what it has on. A column
-//! Ferroan writes has to carry them too, and a column the pin wrote has to read
-//! back into them.
+//! layer through `AvatarWearable.Pack` (`AvatarWearable.cs` 119–132),
+//! `attachments` through `AvatarAttachment.Pack` (`AvatarAttachment.cs` 58–66)
+//! and the baked texture cache under `bakedcache` and `bc8` when `m_cacheitems`
+//! is not null (845–853), so a bot's stored look carries what it wears, what it
+//! has on and what its skins were baked from. A column Ferroan writes has to
+//! carry them too, and a column the pin wrote has to read back into them.
+//!
+//! Two of those fields are in [`Stored`] and not in [`crate::avatars::AvatarLook`],
+//! which holds the four the viewer packets read and the two halves [`crate::outfit`]
+//! carries and nothing else. [`Imported`] is the pair a caller that loaded a row
+//! and then re-saves it holds beside the look and hands to [`pack`], so a serial
+//! and a cache survive the round trip the way the pin's wide copy (256, 278–281)
+//! carries them across a save (Q899 FIX 5).
 //!
 //! The context the pin builds is the one that decides the shape:
 //! `new EntityTransferContext()` takes `OutboundVersion =
@@ -109,6 +120,26 @@ const DEFAULT_LAYER_SLOTS: usize = 15;
 /// `Stored::height` records.
 const DEFAULT_HEIGHT: f32 = 1.9;
 
+/// `AvatarAppearance.TEXTURE_COUNT` (`AvatarAppearance.cs` 57 at Pin10), the
+/// length of the array `WearableCacheItem.GetDefaultCacheItem()` builds
+/// (`WearableCacheItem.cs` 42–49) and the bound `Unpack` skips an
+/// out-of-range `textureindex` against (1016, 1029). The pin's is a `readonly
+/// static int` and not a `const`, so it is a value a loaded assembly could
+/// carry; this repository reads the pinned one.
+const TEXTURE_COUNT: i32 = 45;
+
+/// `AvatarAppearance.BAKES_COUNT_PV7` (`AvatarAppearance.cs` 59), where `Pack`
+/// splits the cache between `bakedcache` and `bc8` (847, 850) and the `end` both
+/// of its two `BakedToOSD` calls use — the second passes `-1`, which
+/// `WearableCacheItem.cs` 134–135 takes for the whole index list.
+const BAKES_COUNT_PV7: usize = 6;
+
+/// `AvatarAppearance.BAKE_INDICES` (`AvatarAppearance.cs` 63): the cache slot
+/// each of the eleven records `Pack` can write stands for, in the order it
+/// writes them. The pin's is a `byte[]`, so the values are widened rather than
+/// converted and no length is lost.
+const BAKE_INDICES: [u8; 11] = [8, 9, 10, 11, 19, 20, 40, 41, 42, 43, 44];
+
 /// The `avatar.rows` bound (`docs/limits/avatar.rows.md`) as a count: 4,096, the
 /// number the avatar service puts on the `Wearable <type>:<index>` key it writes
 /// and on a read's row count. `ferroan-http` is not a dependency of this crate,
@@ -140,33 +171,104 @@ pub enum AppearanceDataError {
     /// throw on and its catch would take for this.
     #[error("appearance_data is not an LLSD map")]
     NotAMap,
-    /// The document carries past [`MAX_ROWS`] wearable layers or attachment
-    /// records. The pin's `Unpack` bounds neither — it resizes to
-    /// `wears.Count + wears8Count` (978) and appends every element of the
-    /// attachments array (1053–1056) — so this is Ferroan's bound and it
-    /// reports through `avatar.rows`.
+    /// The document carries past [`MAX_ROWS`] wearable layers, attachment
+    /// records or baked-cache entries. The pin's `Unpack` bounds none of the
+    /// three — it resizes to `wears.Count + wears8Count` (978), appends every
+    /// element of the attachments array (1053–1056) and walks every element of
+    /// both cache arrays (1013–1021, 1026–1034) — so this is Ferroan's bound and
+    /// it reports through `avatar.rows`.
     #[error("the stored appearance carries past its bound")]
     Bound,
     /// A key holds a value the pin's `Unpack` would not read: a `serial` that is
     /// not a number, a `height` or an `aphz` that is not a real, a wearable
     /// *layer* that is not an array (981, 985), an element inside one that is
     /// not a map of two uuids, an attachment that is not a map of a point and
-    /// two uuids. The pin throws inside its one `try` (960–1063) and the catch
-    /// leaves the appearance half unpacked, which is not an answer this crate
-    /// can hand back as a look, so it is an error here.
+    /// two uuids, a `bakedcache` or `bc8` element that is not a map of an index
+    /// and two uuids (1013, 1026). The pin throws inside its one `try`
+    /// (960–1063) and the catch leaves the appearance half unpacked, which is
+    /// not an answer this crate can hand back as a look, so it is an error here.
     #[error("a stored appearance key holds a value the pin would not read")]
     Value,
+}
+
+/// One `WearableCacheItem` (`WearableCacheItem.cs` 33–39 at Pin10) as a row
+/// carries it: the three fields `BakedToOSD` writes (147–149) and `Unpack`
+/// reads back (1018–1019, 1031–1032). The record's fourth field,
+/// `TextureAsset`, is not here because no row can carry one and no read can
+/// leave one — `BakedToOSD` never writes it, and `Unpack` sets it to null on
+/// every record it touches (1020, 1033), the way `BakedFromOSD` does (168).
+///
+/// `TextureIndex` is a `uint` in C# (36) and [`Imported::baked_cache`] holds it
+/// as an [`i32`], because Ferroan's LLSD carries one signed integer
+/// ([`ferroan_llsd::Llsd::Integer`]) and every value the pin produces is a slot
+/// index under [`TEXTURE_COUNT`]. A row whose `textureindex` overflows that read
+/// answers a negative number and is skipped at 1016 and 1029 exactly as an
+/// out-of-range unsigned one is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BakedCacheRecord {
+    /// The cache slot the record stands for: `WearableCacheItem.TextureIndex`
+    /// (36), the value `GetDefaultCacheItem` sets to its own index (47) and
+    /// `BakedToOSD` writes first (147).
+    pub texture_index: i32,
+    /// `WearableCacheItem.CacheId` (37), the baked asset the entry names, and
+    /// what `Unpack` writes at 1018 and 1031.
+    pub cache_id: Uuid,
+    /// `WearableCacheItem.TextureID` (38), the face the bake was baked from, and
+    /// what `Unpack` writes at 1019 and 1032.
+    pub texture_id: Uuid,
+}
+
+/// The two `AvatarAppearance` fields a row carries and [`crate::avatars::AvatarLook`]
+/// does not: `m_serial` and `m_cacheitems` (Q899 FIX 5).
+///
+/// The look holds the four fields the viewer packets read — the name, the two
+/// binaries, the height and the hover — and the two halves [`crate::outfit`]
+/// carries. The pin's row carries two more, and it reads and writes both: `Serial`
+/// (77) at 785 and 953–955, and `WearableCacheItems` (172–176) under
+/// `bakedcache` and `bc8` at 845–853 and 1007–1036. The wide copy carries them
+/// too — 256 for the serial, and 278–281 for the cache under `copyBaked` — so a
+/// save that copied an appearance and rewrote it lost both unless something
+/// carried them between the read and the write.
+///
+/// They are not fields of the look: 134 `AvatarLook` literals across the crate
+/// and the region would each have to name two fields one stored row carries, and
+/// a look Ferroan *built* has neither — `m_serial` starts at zero (184) and
+/// `m_cacheitems` is left null by the parameterless constructor, which never
+/// touches it (70). [`Default`] is therefore that appearance, and [`pack`] over
+/// it writes what the pin writes for one: the zero serial and neither cache key.
+///
+/// A caller that loaded a row hands [`pack`] the [`Stored::imported`] it read,
+/// which is the pin's own three legs in Rust: `Unpack` fills both (953–955,
+/// 1010–1035), the wide copy carries both across (256, 278–281) and `Pack`
+/// writes both back (785, 845–853).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Imported {
+    /// `AvatarAppearance.Serial`, `m_serial` (65) through the `Serial` property
+    /// (77): `Pack` writes it first (785) and `Unpack` reads it outside the `try`
+    /// at 953–955, so a row whose `serial` is not a number throws before the
+    /// appearance is half unpacked. The zero an appearance Ferroan built has is
+    /// the constructor's own (184).
+    pub serial: i32,
+    /// `AvatarAppearance.WearableCacheItems`, `m_cacheitems` (70): the
+    /// [`TEXTURE_COUNT`] entries `GetDefaultCacheItem` builds
+    /// (`WearableCacheItem.cs` 42–49) with the two ids each row's `bakedcache`
+    /// and `bc8` overwrite, and `None` for the null the field declaration leaves
+    /// and the parameterless constructor never fills. `Pack` omits both keys
+    /// when it is null (845) and writes each only when its own array is not
+    /// empty (848, 851).
+    pub baked_cache: Option<Vec<BakedCacheRecord>>,
 }
 
 /// What one stored `appearance_data` row holds, read back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stored {
-    /// `AvatarAppearance.Serial`, which `Pack` writes at 785 and `Unpack` reads
-    /// at 953–955. [`crate::avatars::AvatarLook`] carries no serial, so a look
-    /// this crate packs writes the zero an appearance it built never set and
-    /// reading one back gives nothing to put on a look; the field is here
-    /// because the pin's row has it and a row written elsewhere may carry it.
-    pub serial: i32,
+    /// The two fields the row carries and [`crate::avatars::AvatarLook`] does not,
+    /// read whole so a caller that re-saves hands them back to [`pack`] and does
+    /// not have to name them (Q899 FIX 5). Before this the row's `serial` was a
+    /// field of its own that `pack` always wrote as the zero an appearance Ferroan
+    /// built never set, so rewriting an imported appearance lost the serial and
+    /// dropped the baked cache the same read had taken.
+    pub imported: Imported,
     /// `AvatarAppearance.AvatarHeight`, the Z of `AvatarSize`
     /// (`AvatarAppearance.cs` 958–959, through `SetSize`). A row without the key
     /// answers [`DEFAULT_HEIGHT`], the constructor's own 1.9 (189), and not the
@@ -200,17 +302,24 @@ pub struct Stored {
 ///
 /// The three keys `Pack` writes before its texture test come first and in the
 /// pin's order, and an empty [`crate::avatars::AvatarLook::texture`] takes the
-/// early return at 788–789 — Ferroan's look has no null texture, so the empty
+/// early return at 789–790 — Ferroan's look has no null texture, so the empty
 /// vector stands in for the one the pin's `m_texture` can be. Past it the PV8
 /// branch writes `wrbls8` for the layers past [`PV7_WEARABLES`] and then
-/// `wearables` for the first sixteen, `te8` for the bake bytes, `visualparams`
-/// and `attachments`. `bakedcache` and `bc8` are left out because the look
-/// carries no `m_cacheitems` and the pin omits both when that is null
-/// (847–855).
-pub fn pack(look: &crate::avatars::AvatarLook) -> Vec<u8> {
+/// `wearables` for the first sixteen, `te8` for the bake bytes, `bakedcache` and
+/// `bc8` for the cache and then `visualparams` and `attachments`, which is the
+/// order the pin writes them in (835, 845–853, 856–857).
+///
+/// The serial and the cache come from [`Imported`] and not from the look: 785
+/// writes `m_serial` and 845–853 writes `m_cacheitems`, and neither is a field of
+/// [`crate::avatars::AvatarLook`]. A caller holding only a look passes
+/// [`Imported::default`], which is the appearance the parameterless constructor
+/// builds — the zero serial (184) and the null cache (70) — and the row then
+/// carries the zero and neither cache key, exactly as the pin's own does for one
+/// of those appearances. A caller that loaded a row passes what it read, which
+/// is what makes the round trip lose nothing (Q899 FIX 5).
+pub fn pack(look: &crate::avatars::AvatarLook, imported: &Imported) -> Vec<u8> {
     let mut entries = Map::new();
-    // Ferroan's look carries no serial to write; see `Stored::serial`.
-    entries.insert("serial".to_owned(), Llsd::Integer(0));
+    entries.insert("serial".to_owned(), Llsd::Integer(imported.serial));
     entries.insert("height".to_owned(), Llsd::Real(f64::from(look.height)));
     entries.insert("aphz".to_owned(), Llsd::Real(f64::from(look.hover)));
     if look.texture.is_empty() {
@@ -229,6 +338,18 @@ pub fn pack(look: &crate::avatars::AvatarLook) -> Vec<u8> {
         Llsd::Array(layers[..head].iter().map(pack_layer).collect()),
     );
     entries.insert("te8".to_owned(), Llsd::Binary(look.texture.clone()));
+    // 845-853, between the `te8` and the `visualparams` as the pin writes them:
+    // both keys only when `m_cacheitems` is not null, and each only when its own
+    // array is not empty. `Imported::default` has no cache, so a look built here
+    // writes neither and the row is the shape `fixtures/outfit` recorded.
+    if let Some(cache) = &imported.baked_cache {
+        if let Some(rows) = baked_to_osd(cache, 0, BAKES_COUNT_PV7) {
+            entries.insert("bakedcache".to_owned(), Llsd::Array(rows));
+        }
+        if let Some(rows) = baked_to_osd(cache, BAKES_COUNT_PV7, BAKE_INDICES.len()) {
+            entries.insert("bc8".to_owned(), Llsd::Array(rows));
+        }
+    }
     entries.insert(
         "visualparams".to_owned(),
         Llsd::Binary(look.visual_params.clone()),
@@ -274,6 +395,48 @@ fn pack_attachment(record: &AttachmentRecord) -> Llsd {
     Llsd::Map(attached)
 }
 
+/// `WearableCacheItem.BakedToOSD(pcacheItems, start, end)`
+/// (`WearableCacheItem.cs` 129–153): one map per cache slot the range names,
+/// each with `textureindex`, `cacheid` and `textureid` in that order (147–149),
+/// and `None` for the one answer the pin gives instead of an array — `start >
+/// end` (136–137), which [`pack`] omits the key on at 848 and 851.
+///
+/// The range is over [`BAKE_INDICES`] and not over the cache, which is the point
+/// of the function: `BAKE_INDICES[i]` is the slot the *i*-th written record
+/// stands for (141), so the six records `Pack` puts under `bakedcache` are the
+/// cache's slots 8, 9, 10, 11, 19 and 20 and not its first six. An empty run is
+/// `Some` and not `None`, because the pin's own test is `baked.Count > 0` and
+/// not "the array came back" (848, 851), and the caller makes that test.
+fn baked_to_osd(cache: &[BakedCacheRecord], start: usize, end: usize) -> Option<Vec<Llsd>> {
+    // 132-137: `start` below zero is zero and an `end` at or past the index
+    // list is the list's end, which is what `Pack`'s second call's `-1` (850)
+    // becomes. Both are usize here, so the first leg is unreachable and the
+    // second is the `.min`.
+    let start = start.min(BAKE_INDICES.len());
+    let end = end.min(BAKE_INDICES.len());
+    if start > end {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for index in &BAKE_INDICES[start..end] {
+        // 142-144: a slot past the cache is skipped and not refused. Every
+        // value in `BAKE_INDICES` is under `TEXTURE_COUNT`, so this fires only
+        // on a cache a caller built shorter than the pin's own forty-five.
+        let Some(record) = cache.get(usize::from(*index)) else {
+            continue;
+        };
+        let mut itemmap = Map::new();
+        itemmap.insert(
+            "textureindex".to_owned(),
+            Llsd::Integer(record.texture_index),
+        );
+        itemmap.insert("cacheid".to_owned(), Llsd::Uuid(record.cache_id));
+        itemmap.insert("textureid".to_owned(), Llsd::Uuid(record.texture_id));
+        rows.push(Llsd::Map(itemmap));
+    }
+    Some(rows)
+}
+
 /// `SpawnBot`'s read of one row (1074–1091): the LLSD XML back to the appearance
 /// it came from, through `Unpack`'s own keys and order.
 ///
@@ -285,7 +448,11 @@ fn pack_attachment(record: &AttachmentRecord) -> Llsd {
 /// [`ferroan_types::DEFAULT_VISUAL_PARAMS`] for the two binaries,
 /// [`DEFAULT_HEIGHT`] for the height, and the zero the parameterless
 /// constructor's `m_serial` and `AvatarPreferencesHoverZ` already hold
-/// (Q899 FIX 6). Before this the read answered an empty vector and a zero where
+/// (Q899 FIX 6). [`Imported::baked_cache`] is the one field with no default to
+/// fall back to: neither 941–944 nor the parameterless constructor (180–191)
+/// touches `m_cacheitems`, so a row without `bakedcache` reads back the null the
+/// field declaration leaves (70) and `Pack` writes neither cache key on it
+/// (845). Before this the read answered an empty vector and a zero where
 /// the pin would leave `SetDefaultTexture`'s entry and `SetDefaultParams`'
 /// parameters, on the ground that [`crate::bot::empty_appearance`] records the
 /// divergence (Q631, docs/found/Q631.md); that ground holds for a look this
@@ -370,6 +537,57 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
     if layers.is_empty() {
         layers = default_wearables();
     }
+    // 1007-1036, and the pin's nesting is the part worth carrying: `bc8` is read
+    // only *inside* the `bakedcache` branch, so a row carrying `bc8` and no
+    // `bakedcache` leaves `m_cacheitems` null and both keys are dropped together
+    // rather than the second one populating a cache of its own. Both loops start
+    // from `GetDefaultCacheItem()`'s forty-five entries (1010) and overwrite by
+    // `textureindex`, skipping an index outside `0..TEXTURE_COUNT` (1016, 1029)
+    // rather than refusing it — the pin's `continue` — and nulling `TextureAsset`
+    // on every record they touch (1020, 1033), which is why `BakedCacheRecord`
+    // carries no such field. `BakedFromOSD` (155-172) is the pin's own second
+    // copy of the same loop over one array.
+    let baked_cache = match map.get("bakedcache") {
+        Some(value) if value.is_array() => {
+            let mut cache = default_cache();
+            for key in ["bakedcache", "bc8"] {
+                let Some(value) = map.get(key) else {
+                    continue;
+                };
+                // 1007 and 1023 type-test the key before either loop casts it, so
+                // a `bakedcache` that is not an array takes the whole branch past
+                // and a `bc8` that is not one is skipped and not refused.
+                if !value.is_array() {
+                    continue;
+                }
+                let array = value.as_array();
+                // The bound is on the element count the loop walks, which the pin
+                // walks with nothing to stop it (1013, 1026). Nothing here sizes
+                // an allocation — `cache` holds forty-five entries whatever the
+                // array carries — so unlike the layers above this bound buys the
+                // walk and not the memory, and it is charged under the same id
+                // for the same reason AGENTS §6 gives: an outside count the pin
+                // reads without one is a count a document can set.
+                if array.len() as u64 > MAX_ROWS {
+                    return refuse(array.len());
+                }
+                for element in array {
+                    let Some(item) = element.as_map() else {
+                        return Err(AppearanceDataError::Value);
+                    };
+                    let index = number(cell(item, "textureindex"))?;
+                    if index < 0 || index >= TEXTURE_COUNT {
+                        continue;
+                    }
+                    let slot = &mut cache[index as usize];
+                    slot.cache_id = uuid_of(cell(item, "cacheid"))?;
+                    slot.texture_id = uuid_of(cell(item, "textureid"))?;
+                }
+            }
+            Some(cache)
+        }
+        _ => None,
+    };
     let mut attachments = Vec::new();
     for element in array_of(map, "attachments")? {
         if attachments.len() as u64 >= MAX_ROWS {
@@ -385,7 +603,10 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
         });
     }
     Ok(Stored {
-        serial: number(cell(map, "serial"))?,
+        imported: Imported {
+            serial: number(cell(map, "serial"))?,
+            baked_cache,
+        },
         height: real_or(cell(map, "height"), DEFAULT_HEIGHT)?,
         hover: real(cell(map, "aphz"))?,
         visual_params: bytes_of(cell(map, "visualparams"))?
@@ -513,6 +734,25 @@ fn default_texture() -> Vec<u8> {
     ferroan_types::TextureEntry::new(crate::set_appearance::DEFAULT_AVATAR_TEXTURE).to_bakes_bytes()
 }
 
+/// `WearableCacheItem.GetDefaultCacheItem()` (`WearableCacheItem.cs` 42–49):
+/// [`TEXTURE_COUNT`] entries, each the nil pair of ids and its own slot as
+/// `TextureIndex` (47), which is `UUID.Zero` for both ids. `Unpack` 1010
+/// installs it before it reads a row's first cache key and the loop at
+/// 1013–1021 overwrites only the slots a record names, so a row carrying one
+/// entry answers forty-five records with forty-four of them the nil pair. That
+/// is what makes [`Imported::baked_cache`]'s `None` and a `Some` of this differ
+/// and not one answer written two ways: `Pack` omits both keys on the null
+/// (845) and writes forty-five slots' worth of them on the array.
+fn default_cache() -> Vec<BakedCacheRecord> {
+    (0..TEXTURE_COUNT)
+        .map(|index| BakedCacheRecord {
+            texture_index: index,
+            cache_id: Uuid::nil(),
+            texture_id: Uuid::nil(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +799,35 @@ mod tests {
         }
     }
 
+    /// One `bakedcache` or `bc8` element: the map `BakedToOSD` writes
+    /// (`WearableCacheItem.cs` 147–149) and `Unpack` reads at 1015–1019.
+    fn cache_element(index: i32, cache: u8, texture: u8) -> String {
+        format!(
+            "<map><key>textureindex</key><integer>{index}</integer>\
+             <key>cacheid</key><uuid>{}</uuid>\
+             <key>textureid</key><uuid>{}</uuid></map>",
+            id(cache),
+            id(texture)
+        )
+    }
+
+    /// The look a caller that loaded a row and then re-saved it builds: the
+    /// seven fields [`crate::avatars::AvatarLook`] carries come off the read and
+    /// the two the look cannot carry stay in [`Imported`], which is the split
+    /// Q899 FIX 5 made explicit.
+    fn look_from(read: &Stored) -> crate::avatars::AvatarLook {
+        crate::avatars::AvatarLook {
+            first_name: "Bot".to_owned(),
+            last_name: "One".to_owned(),
+            title: String::new(),
+            visual_params: read.visual_params.clone(),
+            texture: read.texture.clone(),
+            height: read.height,
+            hover: read.hover,
+            outfit: read.outfit.clone(),
+        }
+    }
+
     /// A packed look reads back as the look it came from: every wearable item
     /// and asset and every attachment record, in the order the pin's own `Pack`
     /// writes them and the order `Unpack` reads them. This is the round trip
@@ -566,13 +835,20 @@ mod tests {
     #[test]
     fn a_packed_look_reads_back_as_the_look_it_came_from() {
         let original = look();
-        let read = unpack(&pack(&original)).expect("the row this module wrote");
+        let read =
+            unpack(&pack(&original, &Imported::default())).expect("the row this module wrote");
 
         assert_eq!(read.height, original.height);
         assert_eq!(read.hover, original.hover);
         assert_eq!(read.visual_params, original.visual_params);
         assert_eq!(read.texture, original.texture);
-        assert_eq!(read.serial, 0, "the look carries no serial to write");
+        assert_eq!(
+            read.imported,
+            Imported::default(),
+            "the pair an appearance Ferroan built carries: the zero `m_serial` \
+             (184) and the null `m_cacheitems` (70), so `pack` writes the zero \
+             serial and neither cache key"
+        );
         assert_eq!(
             read.outfit.attachments, original.outfit.attachments,
             "point, item and asset, in the order `GetAttachments` answers them"
@@ -603,7 +879,8 @@ mod tests {
             .collect();
         original.outfit.wearables = crate::outfit::wearable_layers(&many);
 
-        let xml = String::from_utf8(pack(&original)).expect("the pin writes UTF-8");
+        let xml =
+            String::from_utf8(pack(&original, &Imported::default())).expect("the pin writes UTF-8");
         assert!(xml.contains("wrbls8"), "the tail is under its own key");
         assert!(xml.contains("te8"), "the bake bytes, not a face list");
         assert!(
@@ -611,7 +888,8 @@ mod tests {
             "and not the PV7 face array, which the look cannot hold"
         );
 
-        let read = unpack(&pack(&original)).expect("the row this module wrote");
+        let read =
+            unpack(&pack(&original, &Imported::default())).expect("the row this module wrote");
         assert_eq!(read.outfit.wearables.len(), 18);
         assert_eq!(
             read.outfit.wearables[16].items(),
@@ -621,7 +899,7 @@ mod tests {
     }
 
     /// A row the pin wrote for a presence with no texture takes `Pack`'s early
-    /// return (788–789): the three keys and nothing else. A read of it answers
+    /// return (789–790): the three keys and nothing else. A read of it answers
     /// the constructor appearance and not an empty one, because all three keys
     /// that would carry a layer, a `te8` or a `visualparams` are absent and
     /// `Unpack` 941–943 installed their defaults before it read anything (Q899
@@ -634,15 +912,16 @@ mod tests {
         bare.texture = Vec::new();
         bare.outfit = Outfit::default();
 
-        let xml = String::from_utf8(pack(&bare)).expect("the pin writes UTF-8");
+        let xml =
+            String::from_utf8(pack(&bare, &Imported::default())).expect("the pin writes UTF-8");
         assert!(
             !xml.contains("wearables"),
             "the early return writes no layer"
         );
         assert!(!xml.contains("attachments"));
 
-        let read = unpack(&pack(&bare)).expect("three keys are a row");
-        assert_eq!(read.serial, 0);
+        let read = unpack(&pack(&bare, &Imported::default())).expect("three keys are a row");
+        assert_eq!(read.imported, Imported::default());
         assert_eq!(read.height, bare.height, "the row carries its own height");
         assert_eq!(read.texture, default_texture(), "SetDefaultTexture stands");
         assert_eq!(
@@ -697,6 +976,128 @@ mod tests {
             read.outfit.wearables[0].items(),
             &[DEFAULT_ITEMS[0]],
             "at index zero, which is where `wears8[0]` lands when `wears.Count` is zero"
+        );
+    }
+
+    /// Q899 FIX 5, and the three legs the FIX names in one test: `Unpack` reads
+    /// the serial at 953–955 and both cache arrays at 1007–1036, the wide copy
+    /// carries them across a save (256, 278–281), and `Pack` writes them back
+    /// (785, 845–853). Before the FIX `pack` took the look alone and wrote the
+    /// zero an appearance Ferroan built never set, so a row read out of the
+    /// column and saved again lost the serial it had just read and dropped the
+    /// cache with it.
+    #[test]
+    fn an_imported_serial_and_cache_survive_the_load_and_the_save() {
+        let row = format!(
+            "<llsd><map>\
+             <key>serial</key><integer>7</integer>\
+             <key>bakedcache</key><array>{}{}</array>\
+             <key>bc8</key><array>{}</array>\
+             </map></llsd>",
+            cache_element(8, 0xaa, 0xbb),
+            cache_element(9, 0xcc, 0xdd),
+            cache_element(40, 0xee, 0xff),
+        );
+        let read = unpack(row.as_bytes()).expect("the row this module reads");
+        assert_eq!(read.imported.serial, 7, "953–955 reads the serial");
+
+        // 1010 builds `GetDefaultCacheItem`'s forty-five entries and 1013–1034
+        // overwrite the three slots the two arrays name, so a read that answered
+        // only the records it found and one that answered forty-five nil pairs
+        // would each be wrong and this is neither.
+        let cache = read
+            .imported
+            .baked_cache
+            .clone()
+            .expect("the row carries one");
+        assert_eq!(cache.len(), TEXTURE_COUNT as usize);
+        assert_eq!(
+            cache[8],
+            BakedCacheRecord {
+                texture_index: 8,
+                cache_id: id(0xaa),
+                texture_id: id(0xbb),
+            },
+            "the first half's record lands at the slot it names"
+        );
+        assert_eq!(
+            cache[40].cache_id,
+            id(0xee),
+            "and `bc8`'s record at its own, 1031"
+        );
+        assert_eq!(
+            cache[0],
+            BakedCacheRecord {
+                texture_index: 0,
+                cache_id: Uuid::nil(),
+                texture_id: Uuid::nil(),
+            },
+            "and a slot no record names keeps the nil pair 47 built"
+        );
+
+        // The save. The look comes off the read and the pair comes beside it,
+        // which is the whole of the FIX: `AvatarLook` has no field for either.
+        let look = look_from(&read);
+        let saved = pack(&look, &read.imported);
+        let reread = unpack(&saved).expect("the row this module wrote reads");
+        assert_eq!(
+            reread.imported, read.imported,
+            "the pair survives the round trip"
+        );
+        assert_eq!(reread.outfit, read.outfit, "and so does the look beside it");
+    }
+
+    /// The three rules the cache read has that a flat reader would get wrong, all
+    /// of them the pin's and none of them a refusal: `bc8` is read only *inside*
+    /// the `bakedcache` branch (1023), so a row carrying `bc8` and no
+    /// `bakedcache` leaves `m_cacheitems` null and both keys dropped together; an
+    /// index outside `0..TEXTURE_COUNT` is skipped (1016, 1029) and not refused;
+    /// and a `bakedcache` that is not an array takes the whole branch past (1007)
+    /// rather than answering `Value`, which is the one place in this reader where
+    /// a wrong-typed key is not an error.
+    #[test]
+    fn the_cache_read_follows_the_pins_nesting_and_skips_what_is_out_of_range() {
+        let alone = format!(
+            "<llsd><map><key>bc8</key><array>{}</array></map></llsd>",
+            cache_element(40, 0xee, 0xff)
+        );
+        let read = unpack(alone.as_bytes()).expect("a row is a row");
+        assert_eq!(
+            read.imported.baked_cache, None,
+            "the pin never reaches 1023 without 1007's test"
+        );
+
+        let wrong = format!(
+            "<llsd><map><key>bakedcache</key><integer>3</integer>\
+             <key>bc8</key><array>{}</array></map></llsd>",
+            cache_element(40, 0xee, 0xff)
+        );
+        assert_eq!(
+            unpack(wrong.as_bytes())
+                .expect("a wrong-typed key is not an error")
+                .imported
+                .baked_cache,
+            None,
+            "and a `bakedcache` that is not an array takes `bc8` with it"
+        );
+
+        let mixed = format!(
+            "<llsd><map><key>bakedcache</key><array>{}{}{}</array></map></llsd>",
+            cache_element(TEXTURE_COUNT, 0xaa, 0xbb),
+            cache_element(-1, 0xcc, 0xdd),
+            cache_element(TEXTURE_COUNT - 1, 0xee, 0xff),
+        );
+        let read = unpack(mixed.as_bytes()).expect("an out-of-range index is skipped");
+        let cache = read.imported.baked_cache.expect("the in-range one is read");
+        assert_eq!(cache.len(), TEXTURE_COUNT as usize);
+        assert_eq!(cache[44].cache_id, id(0xee), "slot 44, the last one");
+        assert_eq!(
+            cache
+                .iter()
+                .filter(|record| record.cache_id != Uuid::nil())
+                .count(),
+            1,
+            "and 45 and -1 leave their slots at the nil pair"
         );
     }
 
@@ -774,7 +1175,7 @@ mod tests {
         assert_eq!(
             constructor["appearance"]["serial"].as_i64(),
             Some(0),
-            "and `m_serial` starts at zero, which is what `Stored::serial` \
+            "and `m_serial` starts at zero, which is what `Imported::serial` \
              answers for a row without the key"
         );
         // The capture writes an `f32` in the `R` format, which reads `1.9` where
@@ -839,7 +1240,7 @@ mod tests {
              </map></llsd>";
 
         let read = unpack(row.as_bytes()).expect("the pin's own form");
-        assert_eq!(read.serial, 7);
+        assert_eq!(read.imported.serial, 7);
         assert_eq!(read.height, 1.9);
         assert_eq!(read.hover, 0.5);
         assert_eq!(read.visual_params, vec![1, 2, 3]);
@@ -1039,6 +1440,58 @@ mod tests {
             read.outfit.attachments.len(),
             MAX_ROWS as usize,
             "every record the bound allows is read, in the order it arrived"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),
+            before + 1,
+            "and an admitted read is silent"
+        );
+    }
+
+    /// The third of the array counts `avatar.rows` bounds, and the one that buys
+    /// the walk and not the memory: neither cache loop sizes an allocation,
+    /// because `GetDefaultCacheItem`'s forty-five entries stand whatever the
+    /// array holds (1010), so the count a document sets bounds only how long the
+    /// loop runs. The pin bounds none of the three and walks all three (978,
+    /// 1053–1056, 1013–1021, 1026–1034); AGENTS §6 asks for the bound whichever
+    /// of the two it buys, and the two arrays are counted apart and not against
+    /// one another because — unlike the layers, which 978 concatenates into the
+    /// one resize — neither count is an allocation the other shares.
+    #[test]
+    fn a_row_asking_for_more_cache_entries_than_the_bound_is_refused() {
+        let _lock = crate::parcels::limits_lock();
+        let row = format!(
+            "<llsd><map><key>bakedcache</key><array>{}</array></map></llsd>",
+            cache_element(0, 0xaa, 0xbb).repeat(MAX_ROWS as usize + 1)
+        );
+        let before = crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse");
+        assert!(
+            matches!(unpack(row.as_bytes()), Err(AppearanceDataError::Bound)),
+            "one cache entry past the bound is refused"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),
+            before + 1,
+            "and the refusal reports once"
+        );
+
+        // Each array at the bound is admitted, and the second overwrites the
+        // first's slot rather than joining it: both loops write into the same
+        // forty-five entries, which is why `bc8` nests inside `bakedcache`'s
+        // branch and not beside it.
+        let both = format!(
+            "<llsd><map><key>bakedcache</key><array>{}</array>\
+             <key>bc8</key><array>{}</array></map></llsd>",
+            cache_element(0, 0xaa, 0xbb).repeat(MAX_ROWS as usize),
+            cache_element(0, 0xcc, 0xdd).repeat(MAX_ROWS as usize),
+        );
+        let read = unpack(both.as_bytes()).expect("each array at the bound is admitted");
+        let cache = read.imported.baked_cache.expect("and both are read");
+        assert_eq!(cache.len(), TEXTURE_COUNT as usize);
+        assert_eq!(
+            cache[0].texture_id,
+            id(0xdd),
+            "so `bc8`'s last record is the one that stands"
         );
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),

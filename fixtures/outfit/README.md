@@ -17,7 +17,7 @@ wearable layer and exactly one attachment record, run through save, change and
 change back. Every id in it is drawn, so the fixture carries no account's.
 
 Three header figures come off the bare constructor and decide whether `Pack`
-takes its early return at 788-789:
+takes its early return at 789-790:
 
 ```
 default_layers 15
@@ -92,7 +92,7 @@ change_back_matches_save true
   (`EntityTransferContext.cs` 34-40, `VersionInfo.cs` 79). So `te8` and not the
   PV7 `textures` face list, no `wrbls8` because fifteen layers is not past
   `MAXWEARABLE_PV7`, and no `bakedcache` or `bc8` because `m_cacheitems` is null
-  (847-855). `OSDMap` carries no key enumerator the program can reach, so the
+  (845-853). `OSDMap` carries no key enumerator the program can reach, so the
   order is not listed as a line; the consuming test reads it out of the document.
   The `<binary>` values are base64.
 - **`unpack_*`** is the row read back the way `SpawnBot` reads it:
@@ -125,7 +125,17 @@ here packs a *short* row, so no recorded document shows the pin's own `Unpack`
 reading one back and answering the defaults, and `fixtures/avatar/appearance.json`'s
 `constructor` read is the avatar service's view of the same appearance and not a
 `Unpack` of a column. A short row is owed to `generate` as a fourth case.
-`AvatarLook` carries no serial, so `pack` writes the zero an appearance Ferroan
-built never set. And nothing in production calls `crate::appearance_data` yet; the
-module's own doc says so, and the row this fixture witnesses is the shape the
-column will hold when something does.
+
+No row here witnesses an imported serial or a baked cache either. Every case's
+`serial` line is `default_serial`' zero and its document carries neither
+`bakedcache` nor `bc8`, because the appearance the oracle packed never set a
+serial and its `m_cacheitems` is the null the field declaration leaves (70). So
+the consuming test hands `pack` `Imported::default`, and the two fields Q899 FIX 5
+put beside the look — `Stored::imported.serial` and
+`Stored::imported.baked_cache` — are witnessed only in the module's own tests,
+where a row carrying a non-zero serial and both cache arrays is read, saved and
+read again. A case that set either is owed to `generate` with the short row.
+
+And nothing in production calls `crate::appearance_data` yet; the module's own doc
+says so, and the row this fixture witnesses is the shape the column will hold when
+something does.
