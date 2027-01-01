@@ -512,17 +512,45 @@ pub(super) fn copy_item(
 }
 
 /// The `UpdateInventoryItem` the rename step sends: `item` renamed, in `folder`,
-/// still the type it was created as.
+/// still the inventory type it was created as.
 ///
-/// Every field the pin's own handler reads is filled and the ones it does not
-/// read stay at their defaults. `Scene.UpdateInventoryItem` (1016-1166) reads
-/// `ItemID` to find the item, then `Name`, `Description`, `FolderID`, `Type`,
-/// `InvType`, `Flags`, the sale pair and the permission masks. That matters for
-/// the witness and not only for politeness: a block that left `Type` and
-/// `InvType` at zero would ask the region to rewrite the item as something it is
-/// not, and the fetch would then show a second change this step never made --
-/// the witness would be witnessing the wrong write. So the caller passes the
-/// item's own `asset` and `inv` back.
+/// The block fills five of the fifteen fields the pin raises, and the ten it
+/// leaves at their defaults are not skipped, so what this documents is what the
+/// rename costs and not what it leaves out. `HandleUpdateInventoryItem`
+/// (`LLClientView.cs` 10479-10509 at Pin10 `7dbaf74dd6`) raises `ItemID`,
+/// `FolderID`, `GroupID`, `GroupMask`, `EveryoneMask`, `NextOwnerMask`,
+/// `GroupOwned`, `TransactionID`, `InvType`, `Flags`, `SaleType`, `SalePrice`,
+/// `Name`, `Description` and `CreationDate`, and none of `CallbackID`,
+/// `CreatorID`, `OwnerID`, `BaseMask`, `OwnerMask`, `Type` or `CRC`.
+/// `Scene.UpdateInventoryItem` (1016-1166) writes `Name`, `Description` and the
+/// low byte of `Flags` whatever the packet carries (1035, 1054-1055), writes the
+/// seven group, sale and permission fields only inside
+/// `itemUpd.NextPermissions != 0` (1062), which [`PERMISSION_ALL`] satisfies, and
+/// calls `UpdateItem` at 1141.
+///
+/// Nine of the ten defaults are written to the item and the tenth, `TransactionID`,
+/// is read once at 1144 to pick the branch and written nowhere. Of the nine,
+/// `CreationDate` is the one the rename really changes and cannot help changing:
+/// the walk sends zero, never learns the item's real creation date and 1120-1121
+/// stamps the item with now, as it stamps a viewer that sends zero. `Description`
+/// is the zero `create_item` sent and the region passed straight through (10420).
+/// The other seven -- `Flags`' low byte, the two masks, the group pair and the sale
+/// pair -- are fields neither packet carries, `HandleCreateInventoryItem`
+/// (10411-10427) raising none of them, so the item holds what the region's own
+/// create path left there and this step writes zeroes over it. No witness in this
+/// chain reads any of the seven -- `rename-item` asks for a name, `move-item` and
+/// `delete-item` for an item id, and `create-notecard`, `create-script` and
+/// `copy-item` wait for the region's own answer to carry one -- so no row reports
+/// the write either way.
+///
+/// `InvType` is filled from the item's own value, and that matters for the witness
+/// and not only for politeness: 1127 writes it from the packet, so a block that left
+/// it at zero would ask the region to rewrite the notecard as an inventory type it
+/// is not, and the fetch would then show a second change this step never made -- the
+/// witness would be witnessing the wrong write. `Type` is filled because a viewer
+/// fills it, and the pin never raises it. `FolderID` is the folder the item is
+/// already in and is inert, because 10498 raises it onto `itemUpd.Folder` and
+/// 1125-1126 is a commented-out TODO: a rename does not move an item.
 ///
 /// `TransactionID` is zero, as it is on every road through this packet except a
 /// landmark move.
