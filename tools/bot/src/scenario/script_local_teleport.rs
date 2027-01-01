@@ -110,6 +110,20 @@
 //! the avatar is in flight on both sides of the answer, so a figure on either side
 //! is where it fell to and not what the door decided.
 //!
+//! The witness named there is a rule and not only an absence, and the rule is the
+//! driver's: a leg whose door sent no packet is a leg whose avatar was still for
+//! the whole of its window, so the block the region read inside it has to sit
+//! within [`STILL_MILLIMETRES`] of the figure the leg started from, and
+//! [`refuse_a_refusal_that_witnessed_a_move`] refuses a silent leg whose own
+//! figure travelled further than that. It refuses on the side that recorded it and
+//! not on a pair [`crate::local_teleport::compare`] would have to build, because
+//! `compare` turns both observed fields off wherever either door sent a packet and
+//! the refused case -- the only one that records `none` twice -- is the one pair
+//! the harness refuses before it reaches the comparator. A review's private build
+//! is the shape it catches: a metre east under a refusing door, the window's first
+//! block taken before the call and the block that carried the move taken after it,
+//! and a recorder that kept only the first wrote the control's own row.
+//!
 //! # Why the object stands where it stands
 //!
 //! Chat is bounded by distance: `WorldCommModule.cs` 103 at Pin10 carries
@@ -195,6 +209,33 @@ const ARRIVAL: Duration = Duration::from_secs(15);
 /// the same figure is used here so that an object at the edge of range is refused
 /// by both halves on the same number rather than by one of them a metre early.
 const SLACK: f32 = 2.0;
+
+/// How far a leg whose door sent no packet may have its own observed figure move
+/// and still be a leg whose avatar stood still, in millimetres, beside the
+/// `u64` form `ferroan_diag` reports under [`ferroan_diag::BOT_LOCAL_TELEPORT_STILL`],
+/// the way `scenario.rs` keeps `HOP_STILL_LIMIT` and its millisecond form beside
+/// each other for the same reason.
+///
+/// The band is measured at both ends and neither end is a tolerance. Below it, the
+/// largest drift any of the four kept recordings of 1 January 2027 shows between a
+/// leg's `before` and the first block inside its window is 10.1 mm, in Z, and it
+/// is the avatar settling and not the door, so the bound is fifty times the
+/// largest healthy figure and the guard's own test drives the measured figure.
+/// Above it, a review's private build moved the avatar **one metre** east under a
+/// door that refused, and a metre is the smallest move this row has to catch: half
+/// a metre catches it where a metre would not, because the comparison is strict.
+/// The region's own enforcement works in the same 0.5 m --
+/// `Scene.GetNearestRegionEdgePosition` (`Scene.cs` 6259-6287) puts a refused
+/// avatar on the nearer edge pair at 0.5 m inside it -- and the move it made
+/// measured 127.5 m.
+///
+/// The one healthy figure above the bound belongs to a leg that **sent** a packet
+/// and is why those legs are skipped: the narrowing's warm leg lands at
+/// `150 128 30` and the region's first block for the avatar reads
+/// `150 128 29.455175`, 0.545 m below it and therefore 45 mm past this bound,
+/// because the avatar is in flight. A leg asked from the air is the only other
+/// route into the guard's domain and neither committed seed asks one.
+const STILL_MILLIMETRES: u64 = 500;
 
 /// How long a leg runs on after the answer line, in milliseconds, beside the
 /// `Duration` below so that [`LEG_BUDGET`] can be the sum of the two in a `const`.
@@ -596,11 +637,12 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     let path = crate::local_teleport::recording_path(&harness.region_log);
     // Held until after the write below, so the evidence outlives the refusal, and
     // until after `logged_out?`, so a leave that failed is reported as the first
-    // thing wrong with the run. Both are raised after the recording is on the
+    // thing wrong with the run. All three are raised after the recording is on the
     // disk, because a recording that shows two legs in one place is the evidence
     // for the refusal that says so.
     let silence = refuse_silence(name, &legs, legs_asked, &path);
     let landed = refuse_a_landing_that_moved_nothing(name, &legs);
+    let moved = refuse_a_refusal_that_witnessed_a_move(name, &legs);
     let recording = Recording {
         case: name.to_string(),
         side: if harness.home_ferroan {
@@ -617,6 +659,12 @@ pub async fn run(name: &str, http: &reqwest::Client, harness: &Harness) -> Resul
     std::fs::write(&path, recording.render())
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     logged_out?;
+    // The move before the silence, because it is the cause of the silence it can
+    // produce: the avatar a refusal left at the region edge is some 115 m from the
+    // object and outside the pin's 20 m `[Chat] say_distance`, so the next ask goes
+    // unanswered and the run would otherwise report a leg whose script never spoke
+    // while the recording beside it says what silenced it.
+    moved?;
     silence?;
     landed?;
     Ok(format!(
@@ -703,6 +751,90 @@ fn refuse_a_landing_that_moved_nothing(name: &str, legs: &[Leg]) -> Result<(), S
                     point(*first_at)
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// The silent legs whose own observed figures moved, and the refusal they raise.
+///
+/// Q893's third finding is the shape the sixth field exists to catch, and it
+/// reaches the comparison as an agreement. A review's private build was given
+/// 750 ms between hearing the ask and calling the door on a warm refusal, and the
+/// region logged X changing from `128.00021` to `129.00021` under a door that then
+/// refused: the capture held X=128.00021 at 342 ms, the script's answer at 751 ms
+/// and X=255.5 at 797 ms, and the recorder discarded that later update and every
+/// update after it. The mutated run's warm row was then byte-identical to the
+/// control's under the same delay and an unmodified region, all 225 bytes of it,
+/// and the run failed only on the *next* ask going unanswered -- because the avatar
+/// the move left at 255.5 is some 115 m from the object and outside the pin's
+/// `[Chat] say_distance` of 20 m.
+///
+/// Nothing else in the row can see it. [`crate::local_teleport::compare`] turns the
+/// two observed fields on only where neither side's door sent a packet, and
+/// `script-teleport-refuse` is the one case that records `none` twice -- the one
+/// whose pair the harness refuses before it reaches `compare`, having no C# side.
+/// [`refuse_a_landing_that_moved_nothing`] reads `after`, which a refusal leaves
+/// `- - -`. [`refuse_silence`] reads the answer line, which the object says either
+/// way. So the guard is on the side that recorded it: a leg whose door sent nothing
+/// is a leg whose avatar was still for the whole of its window, and the block the
+/// region read inside it therefore has to sit within [`STILL_MILLIMETRES`] of the
+/// figure the leg started from.
+///
+/// Both figures are read and not only the second, because the finding is that the
+/// **first** can predate the call: `ScenePresence.LocalTeleport` returns at
+/// `ScenePresence.cs` 1940 on a refusal, before it writes the pose and before the
+/// send gate at 1955, so a block taken before the call is a block taken before the
+/// refusal happened. On the measured run it is the second figure that carries the
+/// move, 17 ms after the answer line; on the unfixed run's test leg it is the first.
+///
+/// Pure over the legs and not inline in [`run`], for the reason [`refuse_silence`]
+/// gives, and reported under [`ferroan_diag::BOT_LOCAL_TELEPORT_STILL`] because a
+/// leg's block is outside input. The report is the one thing in the guard that is
+/// not a function of its arguments, and a bound whose hit leaves no readout is a
+/// bound a deletion takes away without a trace.
+fn refuse_a_refusal_that_witnessed_a_move(name: &str, legs: &[Leg]) -> Result<(), String> {
+    for leg in legs {
+        // A leg whose door sent a packet is in flight for its whole window and its
+        // first block reads below the figure the door wrote: 0.545 m at the landing
+        // itself, which is 45 mm past [`STILL_MILLIMETRES`], and 8.3 m by the end of
+        // the narrowing's warm window.
+        if leg.packet {
+            continue;
+        }
+        for (field, figure) in [
+            ("observed", leg.observed),
+            ("observed_after_answer", leg.observed_after_answer),
+        ] {
+            let Some(figure) = figure else {
+                continue;
+            };
+            let travelled_mm = ((Vec3::from_array(figure) - Vec3::from_array(leg.before)).length()
+                * 1000.0)
+                .ceil() as u64;
+            if travelled_mm <= STILL_MILLIMETRES {
+                continue;
+            }
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_LOCAL_TELEPORT_STILL,
+                ferroan_diag::Kind::Hard,
+                STILL_MILLIMETRES,
+                travelled_mm,
+                "local-teleport.still",
+            );
+            return Err(format!(
+                "{name}: the {} leg's door sent no TeleportLocal and the region's own {field} \
+                 block put the avatar {:.1} m from where the leg started, {} to {}, past the {} mm \
+                 a silent leg allows; ScenePresence.LocalTeleport returns at 1940 on a refusal, \
+                 before it writes the pose and before the send gate at 1955, so the block is the \
+                 one witness that does not come from the packet under test and the avatar moved \
+                 with nothing else in the row recording that it did",
+                leg.name,
+                travelled_mm as f64 / 1000.0,
+                point(leg.before),
+                point(figure),
+                STILL_MILLIMETRES,
+            ));
         }
     }
     Ok(())
@@ -1446,6 +1578,214 @@ mod tests {
         assert!(refuse_a_landing_that_moved_nothing("script-teleport-refuse", &refused).is_ok());
     }
 
+    /// **The two controls of 1 January 2027 pass the guard and the two of the
+    /// review's private build fail it**, each on the leg that moved and on the figure
+    /// that carries the move. The four leg sets are the kept recordings of that day,
+    /// read off their UDP captures beside the files: the control of the unfixed
+    /// recorder, the mutated run of the unfixed recorder, the mutated run of the
+    /// fixed one and the control of the fixed one.
+    ///
+    /// The pair that decides it is the mutated run's warm leg. Its first block is the
+    /// settling one, 10.1 mm from where the leg started, and its second -- 17 ms after
+    /// the object's answer -- is the enforcement move at the east edge, so the guard
+    /// reads the second figure and not the first. That is Q893's third finding in one
+    /// line: the first block **can** predate the call, because the pin writes the pose
+    /// and returns at `ScenePresence.cs` 1940 before the send gate at 1955.
+    #[test]
+    fn a_refusal_that_witnessed_a_move_is_an_error_on_the_side_that_recorded_it() {
+        let legs = crate::local_teleport::LEGS;
+        // The arrival figure all four legs sets start from, and the one figure the
+        // two observed fields of a run are measured against.
+        let arrived = [128.0001, 128.0001, 26.059996];
+        let leg = |name: &'static str, answer: Option<&str>| Leg {
+            name,
+            before: arrived,
+            after: None,
+            observed: None,
+            observed_after_answer: None,
+            packet: false,
+            answer: answer.map(str::to_owned),
+        };
+        // The block 314 ms after the ask and before the script called the door: the
+        // avatar settling, and the same figure on all four runs.
+        let settling = [128.00021, 128.00021, 26.049849];
+        // The block 17 ms after the object's answer on the run whose refusal moved
+        // the avatar: the region's own enforcement, at the east edge.
+        let edge = [255.5, 128.00021, 26.040142];
+        // The two further blocks of that day, each of them the same X and Y with the
+        // avatar a further way down.
+        let falling = [255.5, 128.00021, 14.511852];
+        let lower = [255.5, 128.00021, 13.1364975];
+
+        // The two controls. Both legs silent, both answered, one settling block on the
+        // warm leg and none on the test leg's: the shape the row expects and the shape
+        // the guard has to leave alone.
+        let control = [
+            Leg {
+                observed: Some(settling),
+                ..leg(legs[0], Some(ANSWER_WARM))
+            },
+            leg(legs[1], Some(ANSWER_TEST)),
+        ];
+        assert!(
+            refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &control).is_ok(),
+            "a refusal that moved nothing was refused"
+        );
+
+        // The mutated run of the fixed recorder, whose sixth field caught the move. The
+        // guard reads that second field and not the first, and it is the warm leg that
+        // carries it, so a guard that read only the first figure would find the test
+        // leg's move and name the wrong leg.
+        let moved = [
+            Leg {
+                observed: Some(settling),
+                observed_after_answer: Some(edge),
+                ..leg(legs[0], Some(ANSWER_WARM))
+            },
+            Leg {
+                observed: Some(falling),
+                ..leg(legs[1], None)
+            },
+        ];
+        let error = refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &moved)
+            .expect_err("a refusal that moved the avatar is an error");
+        assert!(error.contains(&format!("the {} leg", legs[0])), "{error}");
+        assert!(error.contains("observed_after_answer block"), "{error}");
+        assert!(error.contains("255.5 128.00021 26.040142"), "{error}");
+        assert!(error.contains("127.5 m"), "{error}");
+
+        // The mutated run of the unfixed recorder, whose test leg heard no answer at
+        // all because the avatar its warm leg's refusal had moved was still falling
+        // when the ask went out. The same move in the first figure, on a leg
+        // `refuse_silence` would refuse for its silence too: [`run`] raises this one
+        // first, because the move is the cause.
+        let unfixed = [
+            Leg {
+                observed: Some(settling),
+                ..leg(legs[0], Some(ANSWER_WARM))
+            },
+            Leg {
+                observed: Some(lower),
+                ..leg(legs[1], None)
+            },
+        ];
+        let error = refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &unfixed)
+            .expect_err("a refusal that moved the avatar is an error");
+        assert!(error.contains(&format!("the {} leg", legs[1])), "{error}");
+        assert!(error.contains("observed block"), "{error}");
+        assert!(
+            !error.contains("observed_after_answer"),
+            "the leg's first figure named the second one's field: {error}"
+        );
+        assert!(error.contains("255.5 128.00021 13.1364975"), "{error}");
+        assert!(error.contains("128.2 m"), "{error}");
+
+        // The refusal reports and does not only refuse. Nothing else in this crate
+        // reports this id, so the line below is the witness that the report survived a
+        // deletion, and the `Err` text alone would not be: it names the bound and the
+        // figure but leaves the id, the route and the kind to be made up.
+        let readout = ferroan_diag::render();
+        let line = readout
+            .lines()
+            .find(|line| line.starts_with("limit bot.local-teleport-still "))
+            .unwrap_or_else(|| panic!("the readout holds no line for the still bound:\n{readout}"));
+        assert!(
+            line.contains(&format!(
+                "hard refuse configured={STILL_MILLIMETRES} observed="
+            )),
+            "{line}"
+        );
+        assert!(
+            line.contains(" route=local-teleport.still server="),
+            "{line}"
+        );
+    }
+
+    /// [`STILL_MILLIMETRES`] is a measured band and not a tolerance, and each figure
+    /// below is one end of it: the settle every kept recording shows and sits inside
+    /// it, a figure exactly at the bound and does not fire because the comparison is
+    /// strict, the review's own one-metre move and sits outside it, and the
+    /// narrowing's warm leg -- 22.3 m from its own `before`, and 0.545 m past the
+    /// bound measured from the landing its door wrote -- is skipped because its door
+    /// sent a packet. The last two are one leg read twice and the packet is the only
+    /// difference, which is the whole of what the skip buys.
+    #[test]
+    fn the_still_bound_is_the_measured_band_and_not_a_tolerance() {
+        let legs = crate::local_teleport::LEGS;
+        let leg = Leg {
+            name: legs[0],
+            before: [128.0, 128.0, 26.0],
+            after: None,
+            observed: None,
+            observed_after_answer: None,
+            packet: false,
+            answer: Some(ANSWER_WARM.to_string()),
+        };
+
+        // Exactly the bound. The comparison is strict, so a leg that travelled the
+        // bound has not travelled past it, and a `>=` here reddens this line and no
+        // other.
+        let at_the_bound = Leg {
+            observed: Some([128.5, 128.0, 26.0]),
+            ..leg.clone()
+        };
+        assert!(
+            refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &[at_the_bound])
+                .is_ok(),
+            "a leg that travelled the bound itself was refused"
+        );
+
+        // The review's private build: one metre east under a door that refused.
+        let moved = Leg {
+            observed: Some([129.0, 128.0, 26.0]),
+            ..leg.clone()
+        };
+        let error = refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &[moved])
+            .expect_err("a metre under a refusing door is an error");
+        assert!(error.contains("1.0 m"), "{error}");
+
+        // The largest drift any of the four kept recordings shows, measured from the
+        // arrival figure and not from a round one: 10.1 mm, in Z, the avatar settling.
+        let settling = Leg {
+            before: [128.0001, 128.0001, 26.059996],
+            observed: Some([128.00021, 128.00021, 26.049849]),
+            ..leg.clone()
+        };
+        assert!(
+            refuse_a_refusal_that_witnessed_a_move("script-teleport-refuse", &[settling]).is_ok(),
+            "the avatar settling was refused"
+        );
+
+        // A leg whose door sent a packet is skipped however far its block is, and the
+        // same leg with the packet taken away fires: the skip is the whole difference
+        // between the narrowing and a refusal that moved the avatar. The leg below is
+        // the narrowing's own warm leg, whose block reads 0.545 m under the landing its
+        // door wrote and so 45 mm past the bound, and the avatar is in flight for the
+        // whole of the window, so a guard without the skip refuses the row this item is
+        // about.
+        let flight = Leg {
+            before: [128.0001, 128.0001, 26.059996],
+            after: Some([150.0, 128.0, 30.0]),
+            observed: Some([150.0, 128.0, 29.455175]),
+            packet: true,
+            ..leg.clone()
+        };
+        let error = refuse_a_refusal_that_witnessed_a_move(
+            "script-teleport-narrow",
+            &[Leg {
+                after: None,
+                packet: false,
+                ..flight.clone()
+            }],
+        )
+        .expect_err("the same leg with no packet is a refusal that moved the avatar");
+        assert!(error.contains("22.3 m"), "{error}");
+        assert!(
+            refuse_a_refusal_that_witnessed_a_move("script-teleport-narrow", &[flight]).is_ok(),
+            "a leg in flight was refused for a block below its own landing"
+        );
+    }
+
     /// The leg's wait ends on an instant, and a region that keeps saying the answer
     /// line cannot hold the drive loop past [`LEG_BUDGET`].
     ///
@@ -2042,6 +2382,56 @@ mod tests {
             run.matches("&mut observer").count(),
             2,
             "the arrival and a leg are the two feeds, and one of them is gone"
+        );
+    }
+
+    /// The guard is called, held until the recording is on the disk and raised before
+    /// the silence it can cause: the three things no test of
+    /// [`refuse_a_refusal_that_witnessed_a_move`] can see, because that function is
+    /// pure over the legs and [`run`] is the only caller. The order is the measured
+    /// one. The avatar a refusal left at 255.5 is some 115 m from the object and
+    /// outside the pin's 20 m `[Chat] say_distance`, so the next ask goes unanswered,
+    /// and the run of 1 January 2027 failed on a leg whose script never spoke while
+    /// the move that silenced it sat in the recording unwitnessed. Raised after the
+    /// silence instead, the same run would have reported the silence and left the
+    /// cause to a reader who had the capture beside it.
+    #[test]
+    fn the_move_refusal_is_raised_before_the_silence_the_move_causes() {
+        let source = include_str!("script_local_teleport.rs");
+
+        // The reader finds a body, and a signature it does not have finds none.
+        assert!(
+            fn_body(source, "async fn nowhere(").is_empty(),
+            "the reader returned a body for a function this module does not hold"
+        );
+
+        let run = fn_body(source, "pub async fn run(");
+        let call = "refuse_a_refusal_that_witnessed_a_move(name, &legs)";
+        let called = run
+            .find(call)
+            .expect("run no longer asks the guard about the legs' own blocks");
+        let written = run
+            .find("std::fs::write(&path")
+            .expect("run no longer writes the recording");
+        assert!(
+            called < written,
+            "the guard runs before the recording is on the disk, so a refusal it \
+             raises cannot name the file the recording is at"
+        );
+        let moved = run
+            .find("moved?;")
+            .expect("run no longer raises the move refusal");
+        let silenced = run
+            .find("silence?;")
+            .expect("run no longer raises the silence refusal");
+        assert!(
+            moved < silenced,
+            "the move is raised after the silence it causes, and the run reports a \
+             script that never spoke instead of an avatar that moved"
+        );
+        assert!(
+            moved > written,
+            "the move refusal is raised before the recording is on the disk"
         );
     }
 }

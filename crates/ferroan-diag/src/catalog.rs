@@ -2675,6 +2675,21 @@ pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
 /// unknown, repeated or reordered leg is refused, so the leg list is the row
 /// bound and a count above it could never be reached.
 pub const BOT_LOCAL_TELEPORT_RECORD_BYTES: &str = "bot.local-teleport-record-bytes";
+/// How far a leg whose door sent no `TeleportLocal` may have its own observed
+/// figure move and still be a leg whose avatar stood still, in millimetres, beside
+/// the `f32` form in `script_local_teleport.rs` so that a refusal can report the
+/// bound and the figure that crossed it as the integers this helper takes, the way
+/// `scenario.rs`'s `HOP_STILL_LIMIT_MS` and its `Duration` do. A rule and not a
+/// capacity: the configured value is the bound and the observed value is the
+/// distance that leg's own block travelled from the figure the leg started from.
+///
+/// What makes the leg worth judging is `ScenePresence.LocalTeleport` at Pin10
+/// (`ScenePresence.cs` 1909-2000), which returns at 1940 on a refusal before it
+/// writes the pose and before the send gate at 1955, so a block the region read
+/// inside such a leg's window is the one witness that does not come from the
+/// packet under test. The pin has no counterpart: the block is the region's own
+/// measure of the avatar and the rule is the driver's reading of it.
+pub const BOT_LOCAL_TELEPORT_STILL: &str = "bot.local-teleport-still";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
