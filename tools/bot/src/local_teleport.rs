@@ -784,7 +784,9 @@ impl std::fmt::Display for Verdict {
 /// whenever every leg before it sent no packet (`from_arrival`), the shape a
 /// refusal records. Every other field of every leg is compared, in both orders,
 /// and `the_arrival_is_left_out_and_everything_else_is_not` says so over a pair
-/// that parts in each of them.
+/// that parts in each of them -- in the exact fields each of the five parts in and
+/// no others, which is the only way to tell a field that was judged from one that
+/// was excluded and reported a difference beside it.
 ///
 /// The second left out is the pair of observed positions, and they are left out
 /// together on the legs that moved rather than on the ones that did not -- the
@@ -998,6 +1000,93 @@ mod tests {
         }
     }
 
+    /// The refused shape of [`recording`]: both legs silent, both answered, and the
+    /// case named for the side that recorded it.
+    ///
+    /// A leg whose door sent a packet is judged on `after` and `packet`; a leg whose
+    /// door sent none is judged on the two observed fields as well, and this is the
+    /// only shape [`compare`] turns them on for. Three tests want it -- one for the
+    /// pair a refusal records, one for the arrival leg's five judged fields and one
+    /// for the test leg's `before` -- so it is a helper and not a closure inside any
+    /// of them.
+    fn refusal(side: &str) -> Recording {
+        Recording {
+            case: "script-teleport-refuse".to_string(),
+            legs: vec![
+                leg("warm", None, Some(ANSWER_WARM)),
+                leg("test", None, Some(ANSWER_TEST)),
+            ],
+            ..recording(side, "script-teleport-refuse")
+        }
+    }
+
+    /// The verdict of a pair that must part, and the exact fields it parts in.
+    ///
+    /// "Is a difference" is what the entries of
+    /// `the_arrival_is_left_out_and_everything_else_is_not` used to ask, and it is
+    /// what a wrong exclusion also answers: an entry whose own field was never
+    /// judged still reports a difference when any other field of the same leg is
+    /// incoherent, which is what the `after` entry is. The field list is the claim
+    /// that the field the entry is named for is the field that was read.
+    fn assert_judged(verdict: &Verdict, name: &str, judged: &[(&str, &str)]) {
+        let Verdict::Differ(differences) = verdict else {
+            panic!("the {name} of the arrival leg is judged: {verdict:?}");
+        };
+        let fields: Vec<_> = differences.iter().map(|one| (one.leg, one.field)).collect();
+        assert_eq!(
+            fields.as_slice(),
+            judged,
+            "the {} of the arrival leg is judged, in these fields and no others: \
+             {differences:?}",
+            name
+        );
+    }
+
+    /// One of the two bound tests at a time.
+    ///
+    /// Both read a process-wide counter, so without this the two interleave and each
+    /// delta is a race rather than a measure. `scenario.rs` holds the same guard for
+    /// the same reason over its own window tests, and its doc records that a narrow
+    /// window did open under release timing.
+    fn bound_guard() -> std::sync::MutexGuard<'static, ()> {
+        static BOUND: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        BOUND
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// How many times one bound has refused, counted out of the readout's own
+    /// `metrics`. Same shape as `ferroan-region`'s `give_drive.rs`, which reads its
+    /// own bound's refusals out of the same line.
+    ///
+    /// The id is passed as a literal and not out of the catalog, because the catalog
+    /// constant is one of the two things the mutation this witnesses replaces: a
+    /// constant swapped for a made-up string leaves the `Err` text -- which names the
+    /// bound and not the id -- green, and only a lookup written out in full reddens.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The readout's own line for one bound, or a panic holding the whole readout.
+    ///
+    /// The line is the one `ferroan_diag` pushes for a key the first time it is hit
+    /// inside a minute and rate-limits after that, so exactly one line survives per
+    /// bound however many refusals the tests below push, and the figures that differ
+    /// between them -- the length each input held -- are deliberately not asserted.
+    fn bound_refusal_readout(limit: &str) -> String {
+        let readout = ferroan_diag::render();
+        let prefix = format!("limit {limit} ");
+        readout
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("the readout holds no line for {limit}:\n{readout}"))
+            .to_owned()
+    }
+
     /// The pair travels: render, read, and the recording that comes back is the
     /// one that went in. Every field, both branches of `-`, and the two answers
     /// with their spaces.
@@ -1192,10 +1281,22 @@ mod tests {
     }
 
     /// The arrival leg loses one field and not the leg: its `before` is the only
-    /// difference the verdict does not turn on, in either order, and its other
-    /// four fields and the next leg's `before` are each still judged. The
-    /// measured pair this was written for differs in exactly that field, and it is
-    /// the login arrival and not the door: row P3.15k owns it.
+    /// difference the verdict does not turn on, in either order, and its other five
+    /// fields and the next leg's `before` are each still judged. The measured pair
+    /// this was written for differs in exactly that field, and it is the login
+    /// arrival and not the door: row P3.15k owns it.
+    ///
+    /// The five are judged over two bases and not one, and the split is the reason
+    /// the comparator excludes the observed pair. A leg whose door sent a packet is
+    /// judged on `after` and `packet`, and the first three entries part on the
+    /// narrowing's own shape; the two observed fields are turned on only where
+    /// neither side's door sent one, so they part on the refused shape and name one
+    /// field each. Judging all five on the narrowing left the two observed entries
+    /// reporting the same two fields as the `after` entry -- `after` and `packet`,
+    /// with the observed figure never read -- and a loop that asked only whether the
+    /// verdict was a difference could not tell the two apart, which is what this
+    /// entry's own comment used to claim it could. Each entry now asserts the exact
+    /// fields it parts in, and the two observed entries assert that they part in one.
     #[test]
     fn the_arrival_is_left_out_and_everything_else_is_not() {
         let base = |side: &str| recording(side, "script-teleport-narrow");
@@ -1221,7 +1322,7 @@ mod tests {
         // The `packet` variant is a pair `parse` would refuse, and that is not what
         // is under test: `compare` reads the fields it is given and does not
         // re-read them, so the incoherence buys a difference in one field alone.
-        for (name, moved) in [
+        for (name, moved, judged) in [
             (
                 "after",
                 Leg {
@@ -1229,6 +1330,7 @@ mod tests {
                     packet: false,
                     ..arrived_leg.clone()
                 },
+                vec![("warm", "after"), ("warm", "packet")],
             ),
             (
                 "packet",
@@ -1236,6 +1338,7 @@ mod tests {
                     packet: false,
                     ..arrived_leg.clone()
                 },
+                vec![("warm", "packet")],
             ),
             (
                 "answer",
@@ -1243,42 +1346,43 @@ mod tests {
                     answer: None,
                     ..arrived_leg.clone()
                 },
-            ),
-            // `observed` is judged only where neither side's door moved the
-            // avatar, so this entry is a refused leg like the `after` one above
-            // and parts in one field more than that one does.
-            (
-                "observed",
-                Leg {
-                    after: None,
-                    packet: false,
-                    observed: Some([128.00021, 128.00021, 26.049849]),
-                    ..arrived_leg.clone()
-                },
-            ),
-            // The second observed figure is judged under the same condition and is
-            // no more the arrival than the first is: the leg answered and moved
-            // nothing, so the block at or after the answer is the only statement
-            // left about what the refusal did to the avatar.
-            (
-                "observed_after_answer",
-                Leg {
-                    after: None,
-                    packet: false,
-                    observed_after_answer: Some(AFTER_ANSWER_OBSERVED),
-                    ..arrived_leg.clone()
-                },
+                vec![("warm", "answer")],
             ),
         ] {
             let mut record = base("ferroan");
             record.legs[ARRIVAL_LEG] = moved;
-            let verdict = compare(&base("csharp"), &record);
-            assert_eq!(
-                kind(&verdict),
-                "differ",
-                "the {} of the arrival leg is judged: {verdict}",
-                name
-            );
+            assert_judged(&compare(&base("csharp"), &record), name, &judged);
+        }
+
+        // The two observed fields are turned on where neither side's door sent a
+        // packet, which is the refused shape and not the narrowing's, so the two
+        // entries below are judged on a pair the narrowing cannot produce. The
+        // second is judged under the same condition and is no more the arrival than
+        // the first is: the leg answered and moved nothing, so the block at or after
+        // the answer is the only statement left about what the refusal did to the
+        // avatar.
+        let refused_leg = refusal("ferroan").legs[ARRIVAL_LEG].clone();
+        for (name, moved, judged) in [
+            (
+                "observed",
+                Leg {
+                    observed: Some(WARM_OBSERVED),
+                    ..refused_leg.clone()
+                },
+                vec![("warm", "observed")],
+            ),
+            (
+                "observed_after_answer",
+                Leg {
+                    observed_after_answer: Some(AFTER_ANSWER_OBSERVED),
+                    ..refused_leg.clone()
+                },
+                vec![("warm", "observed_after_answer")],
+            ),
+        ] {
+            let mut record = refusal("ferroan");
+            record.legs[ARRIVAL_LEG] = moved;
+            assert_judged(&compare(&refusal("csharp"), &record), name, &judged);
         }
     }
 
@@ -1290,26 +1394,18 @@ mod tests {
     /// finding of this row, on a pair whose two halves agree about the door.
     #[test]
     fn a_refusal_on_both_legs_leaves_the_test_legs_before_out_too() {
-        let refused = |side: &str| Recording {
-            case: "script-teleport-refuse".to_string(),
-            legs: vec![
-                leg("warm", None, Some(ANSWER_WARM)),
-                leg("test", None, Some(ANSWER_TEST)),
-            ],
-            ..recording(side, "script-teleport-refuse")
-        };
-        let csharp = refused("csharp");
+        let csharp = refusal("csharp");
         assert_eq!(
-            kind(&compare(&refused("ferroan"), &csharp)),
+            kind(&compare(&refusal("ferroan"), &csharp)),
             "agree",
             "two refusals of the same door agree"
         );
-        assert_eq!(kind(&compare(&csharp, &refused("ferroan"))), "agree");
+        assert_eq!(kind(&compare(&csharp, &refusal("ferroan"))), "agree");
 
         // The measured P3.15k difference between the two regions' spawn points,
         // carried on both of the legs that were asked from it: left out, in either
         // order, and the door's own fields still judged.
-        let mut spawned = refused("ferroan");
+        let mut spawned = refusal("ferroan");
         for index in 0..spawned.legs.len() {
             spawned.legs[index].before = [128.0001, 128.0001, 26.059996];
         }
@@ -1325,7 +1421,7 @@ mod tests {
         // different origins, the divergence is reported, and it is reported in
         // `packet` and `after` -- the two fields that carry it -- and not as a
         // spawn figure.
-        let mut moved = refused("ferroan");
+        let mut moved = refusal("ferroan");
         moved.legs[0].after = Some([150.0, 128.0, 30.0]);
         moved.legs[0].packet = true;
         let Verdict::Differ(differences) = compare(&moved, &csharp) else {
@@ -1734,8 +1830,20 @@ mod tests {
 
     /// The byte bound fires before a line is parsed, and the refusal reports under
     /// the catalog id and not under a name of its own.
+    ///
+    /// The second half is a readout and not an `Err` text, and it is the half that
+    /// witnesses anything: the text names the bound and the length and leaves the id,
+    /// the route and the kind to be whatever the call site passes, so deleting the
+    /// `refuse` call in [`parse`] or swapping [`RECORD_BYTES`]'s catalog id or
+    /// [`RECORD_ROUTE`] for a made-up string left both the test and the crate green.
+    /// The counter is the first of the two witnesses -- it moves twice, once per
+    /// refusal below -- and the line is the second, naming the id and the route out
+    /// of the readout a run leaves.
     #[test]
     fn a_recording_past_the_bound_is_refused_and_reported() {
+        let _serial = bound_guard();
+        let limit = "bot.local-teleport-record-bytes";
+        let before = refuse_count(&ferroan_diag::metrics(), limit);
         let long = format!(
             "{}{}",
             recording("ferroan", "script-teleport-narrow").render(),
@@ -1758,6 +1866,20 @@ mod tests {
             error.contains(&format!("past the {RECORD_BYTES}")),
             "{error}"
         );
+
+        // Both refusals above reported, and nothing else in this crate reports this
+        // id: the delta is two and not one, which is what a deleted call costs.
+        let after = refuse_count(&ferroan_diag::metrics(), limit);
+        assert_eq!(after, before + 2, "both refusals above reported");
+        let line = bound_refusal_readout(limit);
+        assert!(
+            line.contains(&format!("hard refuse configured={RECORD_BYTES} observed=")),
+            "{line}"
+        );
+        assert!(
+            line.contains(" route=local-teleport.recording server="),
+            "{line}"
+        );
     }
 
     /// The bound runs *inside* the read, which is the claim `docs/limits` makes
@@ -1765,8 +1887,17 @@ mod tests {
     /// one byte over the bound and a refusal, and not an allocation of the whole
     /// file. The figure the refusal names is the count of what was read, so it is
     /// `RECORD_BYTES + 1` and not the file's own length.
+    ///
+    /// The readout below witnesses the other half of what the first bound test
+    /// witnesses, and the two together are what pin the call site: this one refuses
+    /// inside [`read_within`] and that one inside [`parse`], and a deletion of either
+    /// call leaves one test's delta at its before and the other's readout line
+    /// missing.
     #[test]
     fn an_oversized_file_costs_one_byte_over_the_bound() {
+        let _serial = bound_guard();
+        let limit = "bot.local-teleport-record-bytes";
+        let before = refuse_count(&ferroan_diag::metrics(), limit);
         let dir =
             std::env::temp_dir().join(format!("ferroan-local-teleport-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("the test directory");
@@ -1781,6 +1912,18 @@ mod tests {
         assert!(!error.contains(&format!("{size} bytes")), "{error}");
         std::fs::remove_file(&path).expect("the test file");
         std::fs::remove_dir(&dir).expect("the test directory");
+
+        let after = refuse_count(&ferroan_diag::metrics(), limit);
+        assert_eq!(after, before + 1, "the refusal above reported");
+        let line = bound_refusal_readout(limit);
+        assert!(
+            line.contains(&format!("hard refuse configured={RECORD_BYTES} observed=")),
+            "{line}"
+        );
+        assert!(
+            line.contains(" route=local-teleport.recording server="),
+            "{line}"
+        );
     }
 
     /// A figure renders the way Rust renders an `f32`, so the round trip through
