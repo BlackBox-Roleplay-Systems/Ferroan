@@ -60,6 +60,16 @@
 // lookups and `MovementAnimationOverrides` — follow the same files, plus
 //   Source/OpenSim.Region.Framework/Scenes/Animation/MovementAnimationOverrides.cs
 // at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// Q981's row — the jumping block's two `Jump` calls, which the animator reports
+// rather than performs — follows
+//   Source/OpenSim.Region.Framework/Scenes/Animation/ScenePresenceAnimator.cs
+//     (DetermineMovementAnimation 433-490: the gate at 435, the press at 449
+//     and 465, and the animation-only repeat at 482-485; the file is identical
+//     at both pins)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (Jump 6293-6296, at
+//     Pin10 and ten lines lower at Pin9 41f18f983bb2bfc82e033fed410d361ba57d5aa4)
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs (AvatarJump
+//     370-377, identical at both pins)
 // Movement animation ids from
 //   OpenMetaverse/Animations.cs
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b

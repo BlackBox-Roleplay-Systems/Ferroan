@@ -13,11 +13,16 @@
 //   (ApplyCharacterState 183-213 and KeepInRegion 221-234, which `apply`
 //   follows, at Pin9 and Pin10 alike; the create's own push is
 //   CreateCharacterInternal 155-174 with PushMovement 239-248 and the position
-//   set is the Position setter 281-293, both at Pin9 and Pin10 alike)
+//   set is the Position setter 281-293, both at Pin9 and Pin10 alike; Q981's
+//   press is AvatarJump 370-377)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //   (the AbsolutePosition setter 829-843, which forwards the position set to
 //   the actor, and AddToPhysicalScene 5550-5559, which sets `SetAlwaysRun`
-//   after the create; at Pin10, and the same numbers at Pin9)
+//   after the create; at Pin10, and the same numbers at Pin9; Q981's press
+//   arrives through Jump 6293-6296 at Pin10, 6283-6286 at Pin9)
+//   Source/OpenSim.Region.Framework/Scenes/Animation/ScenePresenceAnimator.cs
+//   (Q981's two press sites, DetermineMovementAnimation 433-490 at 449 and 465;
+//   the file is identical at both pins)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // This port remains available under MPL-2.0 and forms part of Ferroan's
