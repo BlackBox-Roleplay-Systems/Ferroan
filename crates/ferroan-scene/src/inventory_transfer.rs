@@ -89,6 +89,12 @@ use uuid::Uuid;
 /// Tranquillity ships (`fixtures/give/cases.json`, the `enums` block).
 pub const DIALOG_INVENTORY_OFFERED: u8 = 4;
 
+/// `InstantMessageDialog.TaskInventoryOffered`, read from the same block as
+/// [`DIALOG_INVENTORY_OFFERED`] (`fixtures/give/cases.json`, the `enums` block,
+/// which also names it 9). `InventoryTransferModule.OnGridInstantMessage` 472's
+/// case (Q907).
+pub const DIALOG_TASK_INVENTORY_OFFERED: u8 = 9;
+
 /// `im.binaryBucket.Length < 17` (163): a shorter bucket returns and sends
 /// nothing.
 pub const BUCKET_MIN: usize = 17;
@@ -530,6 +536,30 @@ const FOLDER_DATA_ELEMENT: &str = concat!(
     "<key>Type</key ><integer>-1</integer>",
     "</map ></array>",
 );
+
+/// The bulk update one grid inventory offer owes its recipient
+/// (Q907, `InventoryTransferModule.OnGridInstantMessage` 451 and 461), in the two
+/// shapes `LLClientView.SendBulkUpdateInventory` 2843-2853 splits an
+/// `InventoryNodeBase` into.
+///
+/// The two arms are not alternatives the caller picks between for convenience:
+/// they are the pin's own two branches, and an item and a folder reach the
+/// recipient by different doors. `SendBulkUpdateInventoryItem` 2855-2859 hands the
+/// row to `IEventQueue.SendBulkUpdateInventoryItem` (`EventQueueGetHandlers.cs`
+/// 466-516), which queues one LLSD element on the agent's own queue, and that is
+/// [`bulk_update_element`]'s output. `SendBulkUpdateInventoryFolder` 2693-2719
+/// walks the folder recursively and sends `BulkUpdateInventory` packets out through
+/// the circuit, which is [`crate::iar::folder_packets`]'s output and
+/// [`crate::iar::LoadedNode`]'s walk.
+#[derive(Clone, Debug)]
+pub enum OfferUpdate {
+    /// `SendBulkUpdateInventoryItem` 2855-2859: one element, already encoded, for
+    /// the recipient's event queue.
+    Element(Vec<u8>),
+    /// `SendBulkUpdateInventoryFolder` 2693-2719: the walk's packets, all carrying
+    /// one transaction id, seated on the recipient's feed.
+    Packets(Vec<ferroan_protocol::msgs::BulkUpdateInventory>),
+}
 
 /// `SendBulkUpdateInventoryItem` (`EventQueueGetHandlers.cs` 466-516): the
 /// element the recipient's viewer is queued, byte for byte as the pin writes
