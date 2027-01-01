@@ -2593,6 +2593,470 @@ mod tests {
         assert_eq!(block.creation_date, 0);
     }
 
+    // -----------------------------------------------------------------------
+    // the shirt step, end to end
+    // -----------------------------------------------------------------------
+
+    /// The item the set-up upload made and the asset the region stored for it.
+    ///
+    /// Fixed ids and not [`Uuid::new_v4`], because the completion the CAPS
+    /// stand-in answers with is built before the step runs and the 267 the region
+    /// answers with has to name the item the step read off that completion: a 267
+    /// for any other item is [`Read::Wrong`] by [`created_read`]'s own rule, and
+    /// the step would then record a wrong answer the test had asked for.
+    const SHIRT_ITEM: Uuid = Uuid::from_u128(0x5151);
+    const SHIRT_ASSET: Uuid = Uuid::from_u128(0x5152);
+
+    /// The smallest [`Harness`] [`shirt`] can be called with. It reads one field of
+    /// it, `texture`, and posts those bytes as the clothing asset.
+    ///
+    /// A copy of the `first_hour.rs` helper and not a reuse: that one sits inside
+    /// its own module's private test module, which a sibling cannot name.
+    /// [`Harness`] has no `Default`, so every field is written out, and that is
+    /// also what keeps the copy honest -- a field added to `Harness` reddens here.
+    fn shirt_harness() -> Harness {
+        let account = |first_name: &str, principal: u128| crate::scenario::Account {
+            first_name: first_name.to_string(),
+            last_name: "Resident".to_string(),
+            password: "fixture-password".to_string(),
+            principal_id: Uuid::from_u128(principal),
+        };
+        Harness {
+            login_uri: String::new(),
+            region_id: Uuid::from_u128(0x922),
+            owner: account("First", 0xA1),
+            chat: account("Chat", 0xB5),
+            texture: POSTED_BYTES.to_vec(),
+            library_texture: Uuid::from_u128(2),
+            http_trace: crate::trace::HttpTrace::new(),
+            region_log: std::path::PathBuf::from("region.log"),
+            require_logout_reply: false,
+            neighbour: None,
+            service_probe: String::new(),
+            before_login: std::sync::Arc::new(|_principal| {
+                Box::pin(async { Ok::<(), String>(()) })
+            }),
+            after_login: None,
+            metrics: None,
+            stored_visual_params: None,
+            home_ferroan: false,
+            home_console: None,
+            login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
+            scripted_witnesses: Vec::new(),
+        }
+    }
+
+    /// The completion `BunchOfCaps` answers the second hop with: a state, the item
+    /// the set-up upload made, the asset it stored, and the three masks the update
+    /// block echoes back.
+    ///
+    /// Written with the crate's own LLSD writer and not typed as XML, so the
+    /// `<uuid>` form the parser reads at `xml_llsd.rs` 1221-1223 is the writer's
+    /// and not a guess at it. A document that parsed as a string instead would
+    /// leave `as_uuid` nil and [`shirt`] would return at 1140-1142 having posted
+    /// nothing, which is the second negative below and not this case.
+    fn completion_reply(item: Uuid, asset: Uuid) -> Vec<u8> {
+        let mut map = Llsd::new_map();
+        map.insert("state", Llsd::String("complete".to_owned()));
+        map.insert("new_asset", Llsd::Uuid(asset));
+        map.insert("new_inventory_item", Llsd::Uuid(item));
+        map.insert("new_group_mask", Llsd::Integer(0));
+        map.insert("new_everyone_mask", Llsd::Integer(0));
+        map.insert("new_next_owner_mask", Llsd::Integer(0));
+        http_reply("200 OK", &ferroan_llsd::to_xml(&map))
+    }
+
+    /// The refusal `BunchOfCaps` answers an offer with when it will not serve it: a
+    /// state of `error` and a message, which is the shape the existing refusal test
+    /// serves and the shape [`Upload::refusal`] reads.
+    fn refusal_reply() -> Vec<u8> {
+        http_reply(
+            "200 OK",
+            b"<llsd><map><key>state</key><string>error</string><key>error</key><map><key>message</key><string>the clothing model is not stored.</string></map></map></llsd>",
+        )
+    }
+
+    /// What a [`shirt_region`] hand back: everything its socket read, in arrival
+    /// order, and the task reading it. A name, for the reason [`serve_cap`]'s
+    /// `Served` is one.
+    type Region = (Arc<Mutex<Vec<IncomingPacket>>>, tokio::task::JoinHandle<()>);
+
+    /// A region on the socket the walker's circuit is connected to, answering the
+    /// shirt step's two posts the way the pin does and recording what it was asked.
+    ///
+    /// The transaction is read off the wire and not typed in, because [`shirt`]
+    /// mints it with [`Uuid::new_v4`] and nothing outside the step can know it. A
+    /// 267 seeded under a guessed id is [`Read::Other`] by [`created_read`]'s rule
+    /// -- traffic naming an identity this step is not about -- so the step would
+    /// wait [`first_hour::STEP_WAIT`] out, record nothing, and the test would pass
+    /// or fail for a reason that is not the step's.
+    ///
+    /// Answering from the socket is also what makes the order a witness rather than
+    /// an intention: the record is of what arrived, in the order it arrived. The
+    /// pin's uploader is keyed on the transaction (`AgentAssetsTransactions.cs`
+    /// 68-90) and `StartUpload` ends in `SendCompleteMessage` (248-274), so a 266
+    /// that arrives after the 334 finds the state `Complete` and short-circuits at
+    /// 361-363, while one that arrives first finds it `New`, takes the hold at
+    /// 366-383 and is answered by nothing.
+    ///
+    /// `complete` is what the region says about the asset, and the two negatives
+    /// below differ in it alone. A packet that is neither post is recorded and not
+    /// answered: the session's own `UseCircuitCode` and the circuit's resends of it
+    /// (`session.rs` 169-171) are nobody's business here.
+    ///
+    /// Each reply takes the region's **next** sequence and not a number chosen per
+    /// kind, because a circuit rejects a reliable packet whose sequence it has
+    /// already accepted (`circuit.rs` 274-281) and `receive_datagram` drops the
+    /// datagram then without a word (`session.rs` 552-558). Numbering the two
+    /// replies one each would work only for as long as one of each was ever sent,
+    /// and a retransmitted 333 answered with another first-numbered 334 would be
+    /// swallowed where a real region would not swallow it.
+    fn shirt_region(
+        sim: UdpSocket,
+        complete: AssetUploadComplete,
+        item: Uuid,
+        asset: Uuid,
+    ) -> Region {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let task = tokio::spawn(async move {
+            let mut buffer = [0_u8; ferroan_protocol::packet::MAX_DATAGRAM];
+            let mut sequence = 0_u32;
+            loop {
+                let Ok((length, peer)) = sim.recv_from(&mut buffer).await else {
+                    break;
+                };
+                let Ok(packet) = parse_packet(&buffer[..length]) else {
+                    continue;
+                };
+                let answer = if packet.decode::<AssetUploadRequest>().is_ok() {
+                    sequence += 1;
+                    Some(wire_at(&complete, sequence))
+                } else if let Ok(update) = packet.decode::<UpdateInventoryItem>() {
+                    sequence += 1;
+                    let create = created(update.agent_data.transaction_id, item, asset, SHIRT_NAME);
+                    Some(wire_at(&create, sequence))
+                } else {
+                    None
+                };
+                recorded.lock().unwrap().push(packet);
+                if let Some(bytes) = answer {
+                    let _ = sim.send_to(&bytes, peer).await;
+                }
+            }
+        });
+        (seen, task)
+    }
+
+    /// What the region has read, waited for until it has read something.
+    ///
+    /// A negative -- the step posted nothing -- is only a witness if the region was
+    /// reading when it would have posted, and the one packet guaranteed to be on
+    /// the socket is the `UseCircuitCode` [`Session::connect`] sends before it
+    /// returns. A task the runtime had not scheduled yet would turn the negatives
+    /// below into vacuous ones, so this waits up to a second for that first read
+    /// and returns whatever arrived either way, the deadline spent included.
+    async fn region_read(region: Arc<Mutex<Vec<IncomingPacket>>>) -> Vec<IncomingPacket> {
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            let arrived = region.lock().unwrap().clone();
+            if !arrived.is_empty() || Instant::now() >= deadline {
+                return arrived;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The posts of one kind the region received, in order. Decoding happens here
+    /// and not in the task, so the record stays whole: a packet is evidence of
+    /// what arrived whatever the test is asking of it.
+    fn posts_of<M: Msg>(arrived: &[IncomingPacket]) -> Vec<M> {
+        arrived
+            .iter()
+            .filter_map(|packet| packet.decode::<M>().ok())
+            .collect()
+    }
+
+    /// The shirt step end to end: the two CAPS hops, the 333 and then the 266 on
+    /// the circuit, and the row recording the 267.
+    ///
+    /// FIX 2 rewrote this step and nothing drove it. Every other test of the two
+    /// posts reads a reader or a builder against bytes it built itself, which is
+    /// the round trip AGENTS says proves nothing about a wire format, and the
+    /// step's one structural witness went out with the event-queue poll it used to
+    /// wait on. What is left for a test to check is the part no reader reaches:
+    /// that the two posts go out in the order the pin's uploader needs, that the
+    /// update names the transaction the upload carried rather than one of the
+    /// step's choosing, and that the row records the 267 and not the set-up
+    /// upload's own answer.
+    #[tokio::test]
+    async fn the_shirt_step_uploads_then_saves_under_one_transaction() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (hops, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                completion_reply(SHIRT_ITEM, SHIRT_ASSET),
+            ],
+        );
+        let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
+        let (region, region_task) = shirt_region(
+            sim_owner,
+            AssetUploadComplete {
+                asset_block: asset_upload_complete::AssetBlock {
+                    uuid: SHIRT_ASSET,
+                    type_: ASSET_TYPE_CLOTHING,
+                    success: true,
+                },
+            },
+            SHIRT_ITEM,
+            SHIRT_ASSET,
+        );
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let heard =
+            unwrap_heard(shirt(&harness, &mut owner, &mut chat, &mut built, &context).await);
+        region_task.abort();
+        server.abort();
+
+        // The row is the 267's. The set-up upload answered too, and its answer is
+        // not what the row records.
+        assert_eq!(
+            heard.answer.as_deref(),
+            Some("UpdateCreateInventoryItem"),
+            "the row records the answer {:?} and the wrong {:?}",
+            heard.answer,
+            heard.wrong
+        );
+        assert_eq!(
+            heard.wrong, None,
+            "the region answered this step's own save"
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+
+        // The set-up is the two hops `BunchOfCaps` serves, and no more.
+        assert_eq!(hops.lock().unwrap().len(), 2, "an offer and a body");
+
+        let arrived = region.lock().unwrap();
+        let uploads = posts_of::<AssetUploadRequest>(&arrived);
+        let updates = posts_of::<UpdateInventoryItem>(&arrived);
+        // One transaction, and however many datagrams carried it. The circuit
+        // retransmits a reliable packet that has not been acked every
+        // `RESEND_FLOOR`, 4000 ms (`circuit.rs` 102, 316-328), and this stand-in
+        // acks nothing, so a step whose wait ran a while is recorded more than once
+        // and a count of datagrams is not a count of posts. What the step owes is
+        // one transaction for one shirt, and that is the claim made here.
+        assert!(!uploads.is_empty(), "the shirt was never uploaded");
+        assert!(!updates.is_empty(), "the save never went out");
+        let upload = &uploads[0];
+        let update = &updates[0];
+        let transaction = upload.asset_block.transaction_id;
+        assert_ne!(
+            transaction,
+            Uuid::nil(),
+            "the step mints a fresh id per run"
+        );
+        assert!(
+            uploads
+                .iter()
+                .all(|post| post.asset_block.transaction_id == transaction),
+            "the step posted {transaction} and more under other ids for one shirt"
+        );
+        assert!(
+            updates
+                .iter()
+                .all(|post| post.agent_data.transaction_id == transaction),
+            "the update names a transaction the upload never carried"
+        );
+        assert_eq!(
+            update.inventory_data[0].transaction_id, transaction,
+            "the block carries the id the reference routes on (LLClientView.cs 10505-10507)"
+        );
+        assert_eq!(upload.asset_block.type_, ASSET_TYPE_CLOTHING);
+        assert_eq!(
+            upload.asset_block.asset_data.as_slice(),
+            POSTED_BYTES,
+            "the asset is the harness's own texture and not a re-encoding of it"
+        );
+        assert_eq!(
+            update.inventory_data[0].item_id, SHIRT_ITEM,
+            "the save is of the item the completion named and not another one"
+        );
+        assert_eq!(update.inventory_data[0].folder_id, FOLDER);
+        assert_eq!(update.inventory_data[0].inv_type, INV_TYPE_WEARABLE);
+        // The order on the wire, which is the pin's and not the step's: the first
+        // 333 ahead of the first 266. A retransmission of either leaves the
+        // question alone, so the positions are of the firsts and not of the only
+        // ones, which the counts above do not claim.
+        let upload_at = arrived
+            .iter()
+            .position(|packet| packet.id == AssetUploadRequest::ID)
+            .expect("no upload went out");
+        let update_at = arrived
+            .iter()
+            .position(|packet| packet.id == UpdateInventoryItem::ID)
+            .expect("no update went out");
+        assert!(
+            upload_at < update_at,
+            "the update went out at {update_at}, ahead of the upload it names at {upload_at}"
+        );
+    }
+
+    /// An offer the region refused stops the step before the circuit, so no
+    /// transaction is minted for an upload that never happened.
+    ///
+    /// This is the one of the three that costs no wait: the other two each run
+    /// [`first_hour::STEP_WAIT`] out, because a wrong reply and a silence both
+    /// leave a wait running by design. What it witnesses is the step ending on the
+    /// offer's own words -- [`Upload::refusal`]'s message carried into the row --
+    /// and posting nothing at all, where the pin would have held a 266 naming a
+    /// transaction whose 333 never went out (`AssetXferUploader.cs` 366-383).
+    #[tokio::test]
+    async fn the_shirt_step_sends_no_transaction_for_an_offer_the_region_refused() {
+        let (listener, url, _uploader) = cap_listener().await;
+        let (hops, server) = serve_cap(listener, vec![refusal_reply()]);
+        let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
+        let (region, region_task) = shirt_region(
+            sim_owner,
+            AssetUploadComplete {
+                asset_block: asset_upload_complete::AssetBlock {
+                    uuid: SHIRT_ASSET,
+                    type_: ASSET_TYPE_CLOTHING,
+                    success: true,
+                },
+            },
+            SHIRT_ITEM,
+            SHIRT_ASSET,
+        );
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let heard =
+            unwrap_heard(shirt(&harness, &mut owner, &mut chat, &mut built, &context).await);
+        region_task.abort();
+        server.abort();
+
+        assert!(
+            heard.wrong.is_some(),
+            "a refusal is the region answering this step's own offer, and the row must carry it; \
+             the answer recorded was {:?}",
+            heard.answer
+        );
+        assert_eq!(
+            heard.answer, None,
+            "the row claims an answer the region never gave"
+        );
+        assert_eq!(heard.error, None, "the step never drove a circuit");
+        assert_eq!(
+            hops.lock().unwrap().len(),
+            1,
+            "a refused offer buys no second hop"
+        );
+
+        let arrived = region_read(region).await;
+        assert!(
+            !arrived.is_empty(),
+            "the region read nothing at all, so both assertions below proved nothing"
+        );
+        assert!(
+            posts_of::<AssetUploadRequest>(&arrived).is_empty(),
+            "the step posted a transaction for an upload the region refused"
+        );
+        assert!(
+            posts_of::<UpdateInventoryItem>(&arrived).is_empty(),
+            "the step saved an item whose upload never completed"
+        );
+    }
+
+    /// A region that refuses the asset stops the step before the update, and the
+    /// row carries the refusal rather than a transaction nothing was uploaded
+    /// under.
+    ///
+    /// This is the branch [`shirt`] gives at 1162-1168 and the case the step's own
+    /// comment is about: the 266 names a transaction the pin would hold rather than
+    /// answer (`AssetXferUploader.cs` 366-383), so posting it anyway buys a silence
+    /// and a row that claims nothing. The cost is the wait, which a wrong reply
+    /// does not end -- [`upload_read`] says a refusal is the region answering this
+    /// step's own upload and [`Read::Wrong`] keeps the wait running so that a
+    /// region which sent something else first is still answered.
+    #[tokio::test]
+    async fn the_shirt_step_sends_no_update_when_the_asset_did_not_upload() {
+        let (listener, url, uploader) = cap_listener().await;
+        let (_hops, server) = serve_cap(
+            listener,
+            vec![
+                offer_reply(&uploader),
+                completion_reply(SHIRT_ITEM, SHIRT_ASSET),
+            ],
+        );
+        let (mut owner, mut chat, sim_owner, _sim_chat) = two_viewers().await;
+        let (region, region_task) = shirt_region(
+            sim_owner,
+            AssetUploadComplete {
+                asset_block: asset_upload_complete::AssetBlock {
+                    uuid: SHIRT_ASSET,
+                    type_: ASSET_TYPE_CLOTHING,
+                    success: false,
+                },
+            },
+            SHIRT_ITEM,
+            SHIRT_ASSET,
+        );
+        let mut caps = HashMap::new();
+        caps.insert(UPLOAD_CAP.to_owned(), url);
+        let context = Context::new(reqwest::Client::new(), &login_with_textures(), &caps);
+        let harness = shirt_harness();
+        let mut built = Built::default();
+        let heard =
+            unwrap_heard(shirt(&harness, &mut owner, &mut chat, &mut built, &context).await);
+        region_task.abort();
+        server.abort();
+
+        assert_eq!(
+            heard.answer, None,
+            "the row claims a 267 was owed and none was"
+        );
+        assert!(
+            heard.wrong.is_some(),
+            "the refusal of the asset is the whole of what the region said; the answer recorded \
+             was {:?}",
+            heard.answer
+        );
+        assert_eq!(
+            heard.error, None,
+            "a circuit failed and ended the wait early"
+        );
+
+        let arrived = region.lock().unwrap();
+        let uploads = posts_of::<AssetUploadRequest>(&arrived);
+        // However many datagrams carried it. The circuit retransmits an unacked
+        // reliable packet every `RESEND_FLOOR`, 4000 ms (`circuit.rs` 102), and
+        // this stand-in acks nothing, so a wait run out here records the same 333
+        // four times over. One transaction for one refused asset is the claim.
+        assert!(
+            !uploads.is_empty(),
+            "the upload never went out, so the absence below proved nothing"
+        );
+        assert!(
+            uploads.iter().all(
+                |post| post.asset_block.transaction_id == uploads[0].asset_block.transaction_id
+            ),
+            "the step posted more than one transaction for one refused asset"
+        );
+        assert!(
+            posts_of::<UpdateInventoryItem>(&arrived).is_empty(),
+            "the step saved an item whose asset the region refused"
+        );
+    }
+
     #[test]
     fn the_mesh_offer_carries_one_instance_and_no_model() {
         // Every figure below is written out and not read off the constant the offer
