@@ -35,9 +35,15 @@ use sha2::{Digest, Sha256};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/exec-thread");
 
-/// The resumes one restore-to-completion loop may need. A scenario's handler
+/// The resumes one run-to-completion loop may need. A scenario's handler
 /// finishes in a few windows of the shim's bounded run; the cap is the
 /// safety net, and hitting it fails the test.
+///
+/// The cap counts resumes, and a window the engine opens closes only once more
+/// than `kSavedQuanta` of charged time has passed, so what the cap bounds is
+/// the work a handler does — 512 windows of it — and not how fast the host runs
+/// that work. A handler that never ends is preempted every window and reaches
+/// the cap; a host that is merely busy still finishes the handler inside it.
 const RESUME_CAP: usize = 512;
 
 fn fixture(rel: &str) -> &'static [u8] {
@@ -370,40 +376,63 @@ const YIELDED_HANDLER_LSL: Scenario = Scenario {
     resumed_first: true,
 };
 
-/// Resumes the handler in flight to completion, the engine's own
-/// `resumeToCompletion`: bank and zero, resume, repeat while preempted.
-fn resume_to_completion(saved: &mut SavedThread) -> ferroan_scripting::SavedRun {
+/// Carries a run already in flight to its end: while the engine preempts it,
+/// bank the sleep and resume again, the shape the engine's own
+/// `resumeToCompletion` uses and the region drive follows. `what` names the run
+/// in the failure text, and the run must end Ok.
+///
+/// The loop cannot hide a thread that never ends. A handler that does not
+/// finish answers `Preempted` to every resume, so it reaches `RESUME_CAP` and
+/// fails the cap assertion; one that ends on a fault, a state change or a
+/// refusal fails the Ok assertion; and one that ends early without saying what
+/// its scenario says fails the caller's comparison of the printed lines. What
+/// the loop absorbs is only the host's: a window that closes early because the
+/// processor was elsewhere carries less of the handler, and the handler goes on
+/// from where it stopped.
+fn resume_to_end(
+    saved: &mut SavedThread,
+    first: ferroan_scripting::SavedRun,
+    what: &str,
+) -> ferroan_scripting::SavedRun {
     let mut resumes = 0;
-    let mut run = saved.resume().expect("the resume ran");
+    let mut run = first;
     while run.status == RUN_PREEMPTED {
         resumes += 1;
         assert!(
             resumes <= RESUME_CAP,
-            "the script did not finish in {RESUME_CAP} resumes"
+            "{what} did not finish in {RESUME_CAP} resumes"
         );
         run = saved.resume().expect("the resume ran");
     }
     assert_eq!(
         run.status,
         RUN_OK,
-        "the resume ended with {}",
+        "{what} ended with {}",
         run.status_name()
     );
     run
 }
 
+/// Resumes the handler in flight to completion, the engine's own
+/// `resumeToCompletion`.
+fn resume_to_completion(saved: &mut SavedThread) -> ferroan_scripting::SavedRun {
+    let first = saved.resume().expect("the resume ran");
+    resume_to_end(saved, first, "the resume")
+}
+
 /// Dispatches `moving_start`, the event every scenario's verify checks with.
+///
+/// A dispatch runs under the shim's saved-thread window, a wall-clock slice, so
+/// on a loaded host the window can close before the handler is through and the
+/// dispatch answers `Preempted` with the script not at fault. A preempted
+/// dispatch is carried to its end by the same loop and the same cap an
+/// in-flight handler is; one that finishes inside its window answers Ok and
+/// skips the loop.
 fn dispatch_moving_start(saved: &mut SavedThread) -> ferroan_scripting::SavedRun {
     let run = saved
         .dispatch(EVENT_MOVING_START)
         .expect("the dispatch ran");
-    assert_eq!(
-        run.status,
-        RUN_OK,
-        "moving_start ended with {}",
-        run.status_name()
-    );
-    run
+    resume_to_end(saved, run, "moving_start")
 }
 
 fn printed_text(run: &ferroan_scripting::SavedRun) -> String {
@@ -526,10 +555,13 @@ fn restore_verify_and_resave(scenario: &Scenario) {
     let run = third
         .dispatch(EVENT_MOVING_START)
         .expect("the dispatch ran");
-    assert_eq!(
-        run.status, RUN_OK,
-        "{}: the re-opened payload dispatches cleanly",
-        scenario.name
+    // The re-opened payload dispatches under the same wall-clock window, so it
+    // is carried to its end by the same loop rather than assumed to finish in
+    // one window.
+    resume_to_end(
+        &mut third,
+        run,
+        &format!("{}: the re-opened payload dispatch", scenario.name),
     );
 }
 
@@ -803,27 +835,17 @@ fn a_lowered_memory_limit_still_restores() {
     // (`kSavedQuanta`) that also bills the heap walks an allocation near the
     // limit forces, so under a lowered limit — and on a loaded host — the
     // window can expire before `moving_start` finishes and the dispatch
-    // answers Preempted without the script being at fault. Resume to
-    // completion the way the region drive does, rather than assuming one
-    // window finishes it; the resumed script still runs under the lowered
-    // limit, which is what this test is about.
-    let mut run = saved
+    // answers Preempted without the script being at fault. Carry it to its end
+    // the way the region drive does, rather than assuming one window finishes
+    // it; the resumed script still runs under the lowered limit, which is what
+    // this test is about.
+    let run = saved
         .dispatch(EVENT_MOVING_START)
         .expect("the dispatch ran");
-    let mut resumes = 0;
-    while run.status == RUN_PREEMPTED {
-        resumes += 1;
-        assert!(
-            resumes <= RESUME_CAP,
-            "the script did not finish in {RESUME_CAP} resumes"
-        );
-        run = saved.resume().expect("the resume ran");
-    }
-    assert_eq!(
-        run.status,
-        RUN_OK,
-        "the restored script runs under the lowered limit: {}",
-        run.status_name()
+    resume_to_end(
+        &mut saved,
+        run,
+        "the restored script under the lowered limit",
     );
     assert_eq!(
         restored_memory_refusals(),
