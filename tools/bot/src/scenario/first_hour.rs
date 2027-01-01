@@ -1647,9 +1647,18 @@ async fn knock(
                     // the entry it was asked for *and* the folders directly under it,
                     // so one fetch of the root shows whether the child arrived and
                     // under what parent.
+                    //
+                    // The id the walk chose is part of the witness and not only of
+                    // the request, because a name and a parent are not enough to say
+                    // which folder arrived: `GetFolderContent` answers a fetch for a
+                    // folder the store does not hold (`XInventoryService.cs` 475 at
+                    // Pin10 `7dbaf74dd6`), so a region that drew its own id and left
+                    // the reply carrying a child of that name under this root would
+                    // otherwise read as the walk's own folder having arrived.
                     let want = first_hour_inventory::Shown::Folder {
                         name: FOLDER_NAME,
                         parent: context.root,
+                        id: folder,
                     };
                     Knock::Fetched(
                         fetch_witness(context, owner, chat, built, context.root, &want).await,
@@ -4554,8 +4563,17 @@ mod tests {
     /// the failure first would turn a PASS into a FAIL on a region that did the work.
     #[test]
     fn a_fetch_witness_resolves_to_three_outcomes_and_no_more() {
+        // The wording is written out rather than taken from
+        // [`first_hour_inventory::describe`], because the spelling is not what this
+        // test is about and a change to it should not silently change what this
+        // test asserts: what is under test is that an answer, however it reads,
+        // resolves to a PASS, and the ordering under it.
         let answered = resolve_fetch(&Heard {
-            answer: Some("a folder called first hour 967 folder under its parent".to_owned()),
+            answer: Some(
+                "the folder 00000000-0000-0000-0000-000000000006 called first hour 967 folder \
+                 under its parent"
+                    .to_owned(),
+            ),
             ..Default::default()
         });
         assert_eq!(answered.0, Verdict::Pass, "{}", answered.1);

@@ -134,6 +134,16 @@
 //! for the *folder* can, and that is `create-folder` alone. Six PASS rows were
 //! real and not one of them was evidence about the folder.
 //!
+//! **The folder's own witness asks for the id, and asking for the name and the
+//! parent alone does not.** That same unconditional `FolderID` is what makes a
+//! witness of "a folder called this under that parent" satisfiable by a reply
+//! carrying a folder under **another** id, so a region that drew its own would
+//! leave the chain writing into a parent that does not exist with every row
+//! behind it green. [`Shown::Folder`] therefore carries the id the walk chose and
+//! [`shows`] matches `category_id` beside the name and the parent, which is the
+//! one question only a region that stored the packet's own `FolderID` can answer
+//! yes to.
+//!
 //! # What this file does not do
 //!
 //! It does not wait, and it bounds nothing. Every wait belongs to
@@ -654,8 +664,30 @@ pub(super) fn knocked(id: &str) -> bool {
 /// What one fetch-witness step looks for in a folder fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// A folder called `name` under `parent`: `create-folder`.
-    Folder { name: &'static str, parent: Uuid },
+    /// A folder called `name`, under `parent` and carrying the id `id`:
+    /// `create-folder`.
+    ///
+    /// **The id is part of the witness and the name and the parent are not enough
+    /// without it.** A fetch is answered for a folder the store does not hold --
+    /// `GetFolderContent` sets `inventory.FolderID = folderID` unconditionally
+    /// (`XInventoryService.cs` 475 at Pin10 `7dbaf74dd6`) and fills the two lists
+    /// from whatever the store has under that id (449-467) -- so "a folder called
+    /// this under that parent" is a sentence a reply under **another** id also
+    /// satisfies. A region that drew its own folder id instead of the one
+    /// `CreateInventoryFolder` carried would therefore leave the six steps behind
+    /// it writing into a parent that does not exist while every one of them still
+    /// passed, which is the vacuity this module's own account above records of the
+    /// second live leg. The id is the one fact of the three that only a region
+    /// which obeyed the packet can show: the walk chose it, the pin stores the
+    /// packet's own (`Scene.PacketHandlers.cs` 642 builds an `InventoryFolderBase`
+    /// from `folderID`, and `LLClientView.cs` 10372-10379 raises it unchanged), and
+    /// the reply's child rows are keyed by `category_id`
+    /// (`FetchInvDescHandler.cs` 205).
+    Folder {
+        name: &'static str,
+        parent: Uuid,
+        id: Uuid,
+    },
     /// An item called `name`: `rename-item`.
     Named { name: &'static str },
     /// The item `id` is in this folder: `move-item`.
@@ -673,7 +705,9 @@ pub(super) enum Shown {
 /// What `Shown` asks for, in the words a recording note carries.
 pub(super) fn describe(want: &Shown) -> String {
     match want {
-        Shown::Folder { name, .. } => format!("a folder called {name} under its parent"),
+        Shown::Folder { name, id, .. } => {
+            format!("the folder {id} called {name} under its parent")
+        }
         Shown::Named { name } => format!("an item called {name} in the folder"),
         Shown::Present(item) => format!("the item {item} in the folder"),
         Shown::Absent(item) => format!("no item {item} in the folder"),
@@ -686,9 +720,11 @@ pub(super) struct Folder {
     /// The folders directly under the one asked for, as `(id, parent, name)`.
     ///
     /// A flat list and not a tree, because all four witnesses ask one question
-    /// of it: whether some folder carries a name under a parent, or some item
-    /// carries an id. `create-folder`'s witness is a child of the root, so the
-    /// root's own entry has to be walked into and not merely matched.
+    /// of it: whether some folder carries the id, the name and the parent the
+    /// walk asked for, or some item carries an id. `create-folder`'s witness is a
+    /// child of the root, so the root's own entry has to be walked into and not
+    /// merely matched, and the id it looks for is the one it sent in
+    /// `CreateInventoryFolder` and not one the reply chose.
     ///
     /// **The asked folder is not in it.** The pin's reply gives the collection
     /// no `name` and no `parent_id` of its own -- `FetchInvDescHandler.cs`
@@ -795,10 +831,10 @@ fn unquoted(name: &str) -> String {
 /// Whether `folder` shows what `want` asks for.
 pub(super) fn shows(folder: &Folder, want: &Shown) -> bool {
     match want {
-        Shown::Folder { name, parent } => folder
+        Shown::Folder { name, parent, id } => folder
             .folders
             .iter()
-            .any(|(_, under, called)| called == name && under == parent),
+            .any(|(found, under, called)| found == id && called == name && under == parent),
         Shown::Named { name } => folder.items.iter().any(|(_, called)| called == name),
         Shown::Present(item) => folder.items.iter().any(|(id, _)| id == item),
         Shown::Absent(item) => !folder.items.iter().any(|(id, _)| id == item),
@@ -1320,6 +1356,7 @@ mod tests {
             &Shown::Folder {
                 name: "Q967 folder",
                 parent: ROOT,
+                id: FOLDER,
             }
         ));
         assert!(
@@ -1328,10 +1365,68 @@ mod tests {
                 &Shown::Folder {
                     name: "Q967 folder",
                     parent: OTHER,
+                    id: FOLDER,
                 }
             ),
             "a folder under another parent is not the one asked for"
         );
+    }
+
+    /// A child folder under the name and the parent the walk asked for and under
+    /// an id it did not is **not** the folder `create-folder` made.
+    ///
+    /// This is the vacuity the first-pass review found in the witness, and it was
+    /// run on the code before the fix: with the id left out of [`Shown::Folder`],
+    /// the second assertion below read true and the row `create-folder` owed
+    /// passed on a region that had drawn its own folder id. Three facts of a
+    /// reply's child row are in play -- `category_id`, `parent_id` and `name`
+    /// (`FetchInvDescHandler.cs` 205-207 at Pin10 `7dbaf74dd6`) -- and a fetch is
+    /// answered for a folder the store does not hold (`XInventoryService.cs` 475),
+    /// so the name and the parent alone are a sentence two different folders can
+    /// satisfy. The id is the one the walk put in `CreateInventoryFolder` and the
+    /// one the pin stores (`Scene.PacketHandlers.cs` 642), so it is the only one
+    /// of the three a region that obeyed the packet and one that ignored it cannot
+    /// both show.
+    ///
+    /// Mutating [`shows`] back to the name-and-parent test reddens this, and with
+    /// it the only step in the family whose subject is a folder rather than an
+    /// item.
+    #[test]
+    fn a_folder_under_another_id_is_not_the_folder_the_walk_made() {
+        let reply = fetch(&[(ROOT, &[], &[(OTHER, ROOT, "Q967 folder")])]);
+        let Fetch::Got(folder) = read_fetch(&reply, ROOT) else {
+            panic!("the root was asked for and returned");
+        };
+        assert_eq!(
+            folder.folders,
+            vec![(OTHER, ROOT, "Q967 folder".to_string())],
+            "the reply's child is under the region's own id, and the reader dropped it"
+        );
+        assert!(
+            !shows(
+                &folder,
+                &Shown::Folder {
+                    name: "Q967 folder",
+                    parent: ROOT,
+                    id: FOLDER,
+                }
+            ),
+            "a folder the store holds under another id passed as the one the walk made"
+        );
+        // And the same row under the id the walk chose is the folder it made, so
+        // the refusal above is about the id and not about the name or the parent.
+        let chosen = fetch(&[(ROOT, &[], &[(FOLDER, ROOT, "Q967 folder")])]);
+        let Fetch::Got(chosen) = read_fetch(&chosen, ROOT) else {
+            panic!("the root was asked for and returned");
+        };
+        assert!(shows(
+            &chosen,
+            &Shown::Folder {
+                name: "Q967 folder",
+                parent: ROOT,
+                id: FOLDER,
+            }
+        ));
     }
 
     /// The children are read from `categories`, and a `folders` key on the
@@ -1424,6 +1519,7 @@ mod tests {
             describe(&Shown::Folder {
                 name: "Q967 folder",
                 parent: ROOT,
+                id: FOLDER,
             }),
             describe(&Shown::Named {
                 name: "Q967 renamed",
