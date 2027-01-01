@@ -2543,6 +2543,17 @@ async fn drive_both(
 /// opened. A fetch that comes back and does *not* show the witness is neither --
 /// the write may not have landed yet, and a region that lands it late has answered
 /// -- so the wait carries on and [`resolve_fetch`] reads the deadline as silence.
+///
+/// **The deadline bounds the request and not only the loop.** This wait sets its
+/// own budget because [`step_once`] runs no wait of its own for a [`Knock::Fetched`]
+/// arm -- the witness is not a packet on a circuit, so [`wait_for_answer`] cannot
+/// look for one -- and a post is an HTTP request on the shared client, which allows
+/// 90 seconds at `tools/bot/src/login.rs` 121. The `while` check and the acceptance
+/// of a reply are 15 seconds apart only if nothing is awaited between them, so the
+/// post carries what is left of the budget and not a fresh one. The bound covers
+/// the body, because [`super::fetch_folder`] reads the reply inside the future, and
+/// a post that outlives the deadline ends the wait without an error: the same
+/// silence the loop reaches at the deadline by itself.
 async fn fetch_witness(
     context: &Context,
     owner: &mut Session,
@@ -2564,7 +2575,28 @@ async fn fetch_witness(
             continue;
         }
         next = Instant::now() + FETCH_POLL;
-        match super::fetch_folder(&context.http, owner, folder, who).await {
+        // The request runs on the shared client, which allows 90 seconds
+        // (`tools/bot/src/login.rs` 121), so the wait's own deadline is the only
+        // thing that bounds it: the check above passes, the post goes out, and a
+        // region that answers 16 seconds later is accepted by a step that allows
+        // 15. For a negative witness that costs a PASS rather than a FAIL, which is
+        // the shape the review found. The bound is the *remaining* budget and not a
+        // fresh one, and it covers the body: `fetch_folder` reads the reply inside
+        // the future, so dropping it at the deadline drops the read with it.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let posted = match tokio::time::timeout(
+            left,
+            super::fetch_folder(&context.http, owner, folder, who),
+        )
+        .await
+        {
+            // No error and no answer: the wait ends on its own deadline, which
+            // [`resolve_fetch`] reads as the silence it already reads at the end of
+            // a wait that never saw the witness.
+            Err(_elapsed) => break,
+            Ok(posted) => posted,
+        };
+        match posted {
             Err(error) => {
                 heard.error.get_or_insert_with(|| error.to_string());
                 return heard;
