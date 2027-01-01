@@ -26640,6 +26640,71 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The admitted attachment count is charged under `avatar.rows` before the
+    /// projection walks it, and a refusal leaves the login with no records and
+    /// not with the ones that fit (Q899's review round, the second finding).
+    ///
+    /// The rig is [`Harness::admit_carrying`] carrying one record past the bound,
+    /// which is the only way to reach the admitted branch at all: the stub
+    /// answers a reply with no `result` element, so the row is empty and the
+    /// admission is the only source either half has, exactly as the case above
+    /// relies on. The records are distinct and carry points past a `u8`, so the
+    /// empty answer is the bound's and not `AppendAttachment`'s duplicate rule
+    /// emptying it, and the body is the `packed_appearance` the finding names
+    /// rather than a value built for this test.
+    ///
+    /// Both observables are read because they witness different halves. The
+    /// counter says the refusal was reported under `avatar.rows` and not taken
+    /// silently, and the look says what the refusal answered: the empty vector an
+    /// admission that carried none answers. That second one is also what makes
+    /// the frame's side bounded by the same charge and not by a second one —
+    /// `Request::Arrive`'s `None` leg seeds the presence's attachment model from
+    /// this look's records, so a look that carries none seeds none, and
+    /// `take_slot`'s bound paragraph names this site for that reason.
+    #[tokio::test]
+    async fn an_admitted_attachment_array_past_the_bound_is_refused_on_the_login() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            "<ServerResponse></ServerResponse>",
+        )
+        .await;
+        let wide: Vec<(i32, Uuid, Uuid)> = (0..=4096)
+            .map(|index| {
+                (
+                    index as i32,
+                    Uuid::from_u128(0x911_0000 + index),
+                    Uuid::from_u128(0xD11_0000 + index),
+                )
+            })
+            .collect();
+        assert_eq!(wide.len(), 4097, "one record past `avatar.rows`' 4,096");
+        let before = limit_hits(ferroan_diag::AVATAR_ROWS, "refuse");
+        let first = harness.admit_carrying(false, false, &wide).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+
+        assert_eq!(
+            limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),
+            before + 1,
+            "the refusal reports avatar.rows"
+        );
+        assert!(
+            look.outfit.attachments.is_empty(),
+            "the look carries no attachment records, and not the records that \
+             fit under the bound"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// Q899 FIX 1 on the **stale** service reply, which is the other leg the
     /// review asked to be covered and the one where the two halves part company
     /// on purpose.

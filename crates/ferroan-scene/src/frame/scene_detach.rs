@@ -165,14 +165,19 @@ impl AppearanceAttachments {
     /// the resize with the free list empty.
     ///
     /// The bound on [`Self::slots`] is the pin's entry array's, and neither
-    /// field takes a size from outside. The wear door hands [`Self::set_attachment`]
-    /// a `u8` point (`frame/scene_attachments.rs` 1445, the pin's `byte point`),
-    /// so its keys are at most 256 distinct values and `SetAttachment` refuses 0
-    /// (640–641); the stored rows [`Self::load`] reads are bounded by
-    /// `avatar.rows` and cost two keys a row at the most, the clear's point as
-    /// given and the append's `| 0x80`. A point the model has never held costs
-    /// one slot, a hole costs its `Option`, and [`Self::free`] never outgrows
-    /// [`Self::slots`]. No new limit id.
+    /// field takes a size from outside. Three doors write it and every one is
+    /// charged. The wear door hands [`Self::set_attachment`] a `u8` point
+    /// (`frame/scene_attachments.rs` 1445, the pin's `byte point`), so its keys
+    /// are at most 256 distinct values and `SetAttachment` refuses 0 (640–641);
+    /// the stored rows [`Self::load`] reads are bounded by `avatar.rows` and
+    /// cost two keys a row at the most, the clear's point as given and the
+    /// append's `| 0x80`; and [`Self::seed`] lays what `Request::Arrive`'s
+    /// `None` leg reads off the viewer link's look, which is
+    /// `login_attachments`' admitted branch and is charged the same
+    /// `avatar.rows` over the array's own length before it answers
+    /// (`crates/ferroan-region/src/avatar.rs`). A point the model has never held
+    /// costs one slot, a hole costs its `Option`, and [`Self::free`] never
+    /// outgrows [`Self::slots`]. No new limit id.
     fn take_slot(&mut self, point: i32) {
         match self.free.pop() {
             Some(index) => self.slots[index] = Some(point),

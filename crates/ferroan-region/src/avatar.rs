@@ -45,6 +45,26 @@ use uuid::Uuid;
 
 use crate::grid::{GridError, service_fields, service_form};
 
+/// `avatar.rows`: the attachment records an admitted appearance may carry. The
+/// pin bounds none of the three array counts a packed appearance holds — the
+/// layer resize (978), the attachment append loop (1053-1056) and the two
+/// baked-cache walks (1013-1021, 1026-1034) — and neither does the
+/// create-agent body's own parse: `attachments_from` (`simulation_client.rs`
+/// 1751) collects what the `attachments` array holds, and the only cap between
+/// that array and [`login_attachments`] is the 1 MiB `MAX_BODY` (71), which at
+/// the 104 bytes one record carries on the wire admits a little over ten
+/// thousand of them.
+///
+/// The same 4,096 the service's own reader answers under and the stored-row
+/// unpack charges in `ferroan-scene`'s `appearance_data`, and no new id: the
+/// row at `docs/limits/avatar.rows.md` names this site with the others.
+const MAX_ROWS: u64 = 4096;
+
+/// The route the refusal reports. The service's own reader answers under the
+/// same one, so `avatar.rows`' readout names one door for the avatar half of
+/// the login rather than two.
+const ROUTE: &str = "avatar";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AvatarError {
     #[error(transparent)]
@@ -216,6 +236,19 @@ pub fn login_outfit(
 /// and the failed read alike — Q917 FIX 6 replaces the rows with it when a
 /// write was still in flight — and both fall through to the admission, which
 /// is this session's own and not the session before it's.
+///
+/// The admitted array's own length is charged here and nowhere else, under
+/// [`MAX_ROWS`], and it is charged over the array and not over the records this
+/// answers. The duplicate test below is a scan of every record against every
+/// record already held, so the count drives a quadratic walk as well as the
+/// allocation: a body carrying one record repeated ten thousand times answers
+/// one record and still walks the lot. The records go on to seed
+/// `AppearanceAttachments` on the frame's arrival, where one distinct point
+/// costs one entry-array slot (`ferroan-scene`'s `frame/scene_detach.rs`,
+/// `take_slot`), and that model is the one both owner copies read — so this is
+/// the bound on a third writer to it and not only on the look. A refusal
+/// answers what an admission that carried none answers, and reports the
+/// observed length under [`ROUTE`].
 pub fn login_attachments(
     stored: Option<&[StoredAttachment]>,
     admitted: Option<&crate::simulation_client::Appearance>,
@@ -227,6 +260,20 @@ pub fn login_attachments(
     let Some(appearance) = admitted else {
         return Vec::new();
     };
+    // 1053-1056 appends every element with no bound, and the array reached here
+    // is the create-agent body's own and not a stored row's, so nothing between
+    // the wire and this loop charges it.
+    let observed = appearance.attachments.len() as u64;
+    if observed > MAX_ROWS {
+        ferroan_diag::refuse(
+            ferroan_diag::AVATAR_ROWS,
+            ferroan_diag::Kind::Hard,
+            MAX_ROWS,
+            observed,
+            ROUTE,
+        );
+        return Vec::new();
+    }
     let mut records: Vec<ferroan_scene::AttachmentRecord> = Vec::new();
     for attachment in &appearance.attachments {
         let held = records
@@ -721,6 +768,53 @@ mod tests {
              point 132 keeps the bit the row reader's strip would have taken, \
              and the element with no point or no asset reads zero for it as \
              `AvatarAttachment.Unpack` does (70-80)"
+        );
+    }
+
+    /// The admitted array's length is charged under [`MAX_ROWS`] before the
+    /// projection walks it, and the charge is over the array and not over the
+    /// records the projection answers.
+    ///
+    /// Both halves are the witness. One record past the bound refuses the
+    /// admission whole and answers what an admission that carried none answers,
+    /// and one step below the bound answers every record it holds — so the empty
+    /// answer is the bound's and not the parse's, and not 596-600's duplicate
+    /// rule emptying it. The records are distinct in both arrays, which is what
+    /// makes the at-bound leg a reading of the bound rather than of the
+    /// projection, and they carry points past a `u8` as well, which is the shape
+    /// the frame's arrival seeds from and not the wear door's.
+    #[test]
+    fn an_admitted_attachment_array_past_the_bound_is_refused_and_leaves_nothing() {
+        let array = |count: usize| -> serde_json::Value {
+            serde_json::Value::Array(
+                (0..count)
+                    .map(|index| {
+                        serde_json::json!({
+                            "point": index as i32,
+                            "item": format!("{index:032x}"),
+                            "asset": format!("{:032x}", index + 1),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let at_bound = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": array(MAX_ROWS as usize)
+        }));
+        assert_eq!(
+            login_attachments(None, Some(&at_bound)).len(),
+            MAX_ROWS as usize,
+            "an array at the bound answers every record it holds"
+        );
+
+        let over = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": array(MAX_ROWS as usize + 1)
+        }));
+        assert_eq!(
+            login_attachments(None, Some(&over)),
+            Vec::new(),
+            "one record past the bound refuses the admission whole"
         );
     }
 
