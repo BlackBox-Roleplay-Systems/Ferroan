@@ -99,6 +99,18 @@ impl WearableLayers {
         }
     }
 
+    /// `AvatarWearable.GetAsset` (`AvatarWearable.cs` 221-224): the asset the
+    /// layer holds for `item`, and zero for an item it does not hold. The pin
+    /// reads it out of the existing slot while merging an `AgentIsNowWearing`
+    /// list, so an item already worn keeps its asset and a new one arrives
+    /// with none for the save to resolve.
+    pub fn get_asset(&self, item: Uuid) -> Uuid {
+        self.0
+            .iter()
+            .find(|other| other.item == item)
+            .map_or(Uuid::nil(), |other| other.asset)
+    }
+
     /// The whole of `AvatarAppearance.SetWearable(index, layer)`
     /// (`AvatarAppearance.cs` 516-531): clear the layer at 528, then `Add` every
     /// item the source carries at 530, so the nil ids `Add` drops (153-154) and
