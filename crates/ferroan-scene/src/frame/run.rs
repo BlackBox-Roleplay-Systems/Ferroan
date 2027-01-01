@@ -408,17 +408,48 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             chunks.push((entries, roots));
         }
         let mut applied = 0usize;
-        // The roots of the chunks the worker answered whole, and the roots of
-        // the ones it did not. A root is recorded as applied only where **every**
-        // chunk carrying it was answered whole: the seam answers a count and not
-        // a list, so a root whose entries travelled in two chunks and had one
-        // refused is not a root any of whose parts can be vouched for, and
-        // holding the whole root back is what makes the next pass send all of
-        // it again. Sets and not vectors for the same reason as `in_chunk`: the
-        // test below reads each of them once per deferred root, and the deferred
-        // roots are the pass's whole placed set in the case that fills both.
-        let mut answered: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        // The roots of the chunks the worker did **not** answer whole. A root is
+        // in here when any chunk carrying it was refused or answered short, which
+        // is not the same as its parts being uncertain: FIX 4's `vouched` set
+        // below says which parts are, and the retry mark at the end of the block
+        // reads the two together so a root every part of which the worker took is
+        // not marked for a resend it does not need. Sets and not vectors for the
+        // same reason as `in_chunk`: the tests below read each of them once per
+        // deferred root, and the deferred roots are the pass's whole placed set
+        // in the case that fills both.
         let mut held: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        // Q932 review FIX 4: of the entries the chunks carried, the **locals**
+        // the worker provably holds at the gate this pass asked for, and not the
+        // roots those parts belong to. A root is too coarse a unit for the
+        // record the pass writes, because a root's parts do not travel as one:
+        // they are chunked at the bound, so a linkset longer than the bound has
+        // parts in two chunks, and a short answer applies the entries the worker
+        // holds and not the ones it does not while the setter runs over every
+        // entry. A root that was in both kinds of chunk then has parts the
+        // worker moved and parts it did not, and the record written for the whole
+        // root cannot say which is which.
+        //
+        // The review's measurement is exactly that shape. Four subscribed parts
+        // over three slots, the first chunk carrying two solos and a welded
+        // linkset's root and answered, the request queue filled before the
+        // child's chunk and refused; the record then kept the old gate for every
+        // part of the linkset while the worker held the new one for its root. The
+        // script's word came back to its previous value, the equality test at the
+        // top of this loop compared the record against the descriptors and found
+        // them the same, and the root was skipped: the frame reported the
+        // linkset subscribed and the worker's own gate for its root read false,
+        // so the linkset's body was told of no continuing pair for the life of
+        // the region. Pin10 has no such test — `SceneObjectGroup.aggregateScriptEvents`
+        // (3117-3125) walks every part when the root's masked events change and
+        // `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5414-5447) re-derives
+        // and re-applies each one, subtracting the handler before it adds it — so
+        // what the record has to carry is what the worker holds, part by part.
+        //
+        // Bounded by the placed set: these are locals of the roots this pass
+        // built gate groups for, and those come off `physics_placed`, which
+        // `physics.scene-bodies` caps on bodies. It adds no bound of its own and
+        // no limit id goes with it, for the reason FIX 3's mark below gives.
+        let mut vouched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut refused = false;
         // Whether a refusal this pass took came from a worker whose thread is
         // gone. One chunk's answer settles it either way — a disconnected channel
@@ -426,23 +457,46 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         let mut gone = false;
         for (batch, batch_roots) in chunks {
             let count = batch.len();
-            match physics.set_scene_prim_contact_events(batch) {
+            // The copy is for the short-answer arm below, which asks about the
+            // chunk's entries one at a time. The block runs only where a gate
+            // moved and a chunk is at most the bound, so this is not a per-frame
+            // cost.
+            let answer = physics.set_scene_prim_contact_events(batch.clone());
+            match answer {
                 Ok(found) if found >= count => {
                     applied += found;
-                    answered.extend(batch_roots);
+                    vouched.extend(batch.iter().map(|(local, _)| *local));
                 }
                 // An entry naming a local the scene holds neither as a part nor
                 // as a welded child is not counted, so a short answer means some
-                // part kept the gate it was placed with. Which part is not
-                // named, and the whole chunk is held back rather than guessed
-                // at: a resend is idempotent, the setter counting an entry whose
-                // gate already stood at the value asked for as found.
+                // part kept the gate it was placed with and some did not — the
+                // setter ran over every entry, so the ones that were applied are
+                // applied. Which is which a count does not name, so this asks:
+                // one entry at a time, an entry the worker holds answers found
+                // and its gate now stands at the value asked for, and an entry it
+                // does not hold answers none. The resend is idempotent, the
+                // setter counting an entry whose gate already stood at the value
+                // asked for as found, and it is at most the bound's worth of
+                // posts for a chunk the bound already took. An answer that is
+                // neither vouches nothing, as an `Err` below does.
                 Ok(found) => {
                     applied += found;
                     held.extend(batch_roots);
                     refused = true;
+                    for (local, wants) in &batch {
+                        if physics
+                            .set_scene_prim_contact_events(vec![(*local, *wants)])
+                            .is_ok_and(|found| found == 1)
+                        {
+                            vouched.insert(*local);
+                        }
+                    }
                 }
                 Err(error) => {
+                    // Nothing ran. The batch is refused before the first setter —
+                    // the admission and the post both answer before any entry is
+                    // written — so no local of it is vouched and the record below
+                    // keeps the gate the worker was placed with for all of them.
                     log::error!("ferroan-scene: physics contact subscriptions: {error}");
                     held.extend(batch_roots);
                     refused = true;
@@ -456,17 +510,42 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                  in place; the rest keep the gate the physics scene placed them with"
             );
         }
-        // A gate is recorded as applied only where the worker answered for it.
-        // The roots it refused keep the record the loop wrote — the new
-        // descriptor with the gate the worker holds — so the next refresh
-        // re-derives the same move and sends it again, instead of skipping it
-        // against a claim nobody took. That is the whole of the second half of
+        // A gate is recorded as applied where the worker answered for **that
+        // part**, and keeps the gate the worker was placed with where it did
+        // not. The unit is the part and not the root (FIX 4 above): what this
+        // writes is the frame's claim about what the worker holds, so that the
+        // next pass's diff re-derives exactly the moves the worker has not taken
+        // and skips nothing it has. A root the worker answered whole is written
+        // with every part's new gate, a root it refused keeps the record the loop
+        // wrote, and a root whose parts travelled in both kinds of chunk gets the
+        // two halves of each — which is the case the review measured and the one
+        // a per-root test cannot write. That is the whole of the second half of
         // the FIX: the first half keeps a batch inside the bound, and this half
         // keeps a batch the bound does refuse, or a worker that is gone, from
         // becoming a subscription the region never recovers.
         for (root, prims) in &gate_deferred {
-            if !held.contains(root) && answered.contains(root) {
-                scene.physics_placed.insert(*root, prims.clone());
+            // `old` is the record the loop above wrote for this root — the new
+            // descriptor with every part's gate put back to what the worker
+            // holds — and `prims` is the same descriptor with the gates this pass
+            // asked for. The two are the same parts in the same order, which
+            // `same_parts` and the zip that built `old` establish, so the blend
+            // below is per part and takes the non-gate fields from `prims`
+            // exactly as `carries_old_gate` did.
+            let blended = scene.physics_placed.get(root).map(|old| {
+                old.iter()
+                    .zip(prims)
+                    .map(|(was, now)| ferroan_physics::ScenePrim {
+                        wants_contact_events: if vouched.contains(&now.local) {
+                            now.wants_contact_events
+                        } else {
+                            was.wants_contact_events
+                        },
+                        ..*now
+                    })
+                    .collect::<Vec<ferroan_physics::ScenePrim>>()
+            });
+            if let Some(blended) = blended {
+                scene.physics_placed.insert(*root, blended);
             }
         }
         // Q932 review FIX 3: keeping the old gate is half of a retry, and the
@@ -489,19 +568,33 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // already names a root of the region. The next pass re-derives from the
         // store and the script's live words rather than from anything this pass
         // remembered, so a word that moved while the queue was full is carried, a
-        // word that moved back is not sent, and a root the region removed in
-        // between answers no prims and leaves nothing marked. The refusal being
-        // retried against is already counted, under `physics.request-queue`, by
-        // the post that took it.
+        // word that moved back is sent wherever the worker did not take the move
+        // away (Q932 review FIX 4, which is what makes that sentence true of a
+        // part the worker did answer for as well as of one it did not), and a
+        // root the region removed in between answers no prims and leaves nothing
+        // marked. The refusal being retried against is already counted, under
+        // `physics.request-queue`, by the post that took it.
+        //
+        // A root every part of which the worker answered is left out: its record
+        // was written above with the gates the worker holds, so the next pass's
+        // diff finds nothing to move and the mark would spend a frame to send a
+        // post the diff then skips.
         //
         // A gone worker is the one exception, and it is the record's own rule
         // (`worker_is_gone`, which the placement sync's error arm reads for the
         // claim retraction): the thread's channel is disconnected, no capacity
         // comes back, and a re-mark would spend a frame and an error line per
         // chunk for the life of the region to send a post that cannot land.
-        if !gone && !held.is_empty() {
-            let pending: Vec<u32> = held.into_iter().collect();
-            scene.objects.mark_subscription_refresh(&pending);
+        if !gone {
+            let pending: Vec<u32> = gate_deferred
+                .iter()
+                .filter(|(root, _)| held.contains(root))
+                .filter(|(_, prims)| prims.iter().any(|prim| !vouched.contains(&prim.local)))
+                .map(|(root, _)| *root)
+                .collect();
+            if !pending.is_empty() {
+                scene.objects.mark_subscription_refresh(&pending);
+            }
         }
     }
     if remove.is_empty() && place.is_empty() {
