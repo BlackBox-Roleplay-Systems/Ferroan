@@ -2974,9 +2974,8 @@ public static class PickerCases
     /// pin answers false.
     ///
     /// This is one of the three fields of `search.culture` whose value the host decides and not
-    /// the pin, beside the top-level `runtime`; `mark` and `boundary` join it, and see the note on
-    /// `CultureRow`, which names all three. The ranges are a function of the runtime's collation
-    /// data, and `runtime` is the field that names it.
+    /// the pin, beside the top-level `runtime`; `mark` and `boundary` join it, and the note on
+    /// `CultureRow` names all three. The ranges are a function of the runtime's collation data.
     /// </summary>
     static JsonObject IgnorableRow()
     {
