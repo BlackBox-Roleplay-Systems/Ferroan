@@ -59,10 +59,12 @@
 //! What the second hop needs that the offer did not is a `face_list` on every
 //! instance: `:910` casts `inner_instance_list["face_list"]` to an `OSDArray` with no
 //! guard, so an instance without one throws out of the handler. The walk sends six
-//! empty face maps, because `:925` falls back to `PrimitiveBaseShape.CreateBox()` for
-//! an instance that names no mesh, a box has six sides, and `:963` sizes the texture
-//! entry to `face_list.Count`. Every key inside a face is optional — `:936` to
-//! `:961` reads all eight through `TryGet*` — so an empty map is a valid face.
+//! empty face maps, because `:963` sizes the texture entry to `face_list.Count`, six is
+//! the count a box has, and every key inside a face is optional — `:936` to `:961`
+//! reads all eight through `TryGet*` — so an empty map is a valid face. Once the
+//! instance names a mesh the six are the texture entry's and not the geometry's:
+//! 918-919 prefers `meshesSides[meshindx]`, which `MeshCost.cs` 222 fills with the
+//! submesh count of the stored asset. [`MESH_FACES`] carries that reasoning.
 //!
 //! On Ferroan that second hop is a **refusal**: `fetch_caps.rs` 1133-1134 answers
 //! `upload_error("mesh upload is not stored")`, so the row reads PASS on the pin and
@@ -71,26 +73,40 @@
 //! carries no gaps entry and the refusal belongs to the rest of Q919, which
 //! `docs/found/Q919.md` already records.
 //!
-//! The model information is one instance with no mesh and no texture:
+//! The model information is one instance naming one mesh and no texture:
 //! `MeshCost.MeshModelCost` (139-153 at Pin10 `7dbaf74dd6`) refuses an offer whose
 //! `instance_list` is empty or missing with `"missing model information."`, so an
-//! empty list would have measured the walk's own request and not the region. One
-//! instance is enough for the arm at 281-286 that needs no geometry, and
-//! `MeshModelCost` reads nothing else from it.
+//! empty list would have measured the walk's own request and not the region. The
+//! `mesh` index is what makes the stored asset matter. `:913` reads it, 916 checks the
+//! index against the assets the handler stored from `mesh_list`, and 925 falls back to
+//! `PrimitiveBaseShape.CreateBox()` when that lookup yields no shape — so with an empty
+//! `mesh_list` and no index, a server that stored no asset at all still built a prim,
+//! serialised it at 1085 and could hand back the inventory item this step asks for.
+//! One binary element in `mesh_list` and `0` on the instance is what puts the bytes
+//! under the row's PASS.
 //!
-//! What that arm adds is the **fee block** and not the price, which the first run
-//! settled by measurement. `model_streaming_cost` 0.5 (283), `physics_cost` 1.0
-//! (284) and `simulation_cost` 0.5 (288) go into `meshcostdata`, while
-//! `upload_price` is `(int)meshsfee` alone (352, and `BunchOfCaps.cs` 634) — and
+//! Naming the mesh moves the **fee block** from the arm at 280-285 that needs no
+//! geometry to the one at 273-278 that reads the asset's own. `physics_cost` becomes
+//! `curCost.physicsCost` (278), which is `0.04f` times the bounding vertex count plus
+//! one (`MeshCost.cs` 551-552, over the count 674 divides `BoundingVerts` by six): for
+//! this cube, **0.36**, measured through the pinned `ModelCost.MeshCost` rather than
+//! computed here. `model_streaming_cost` becomes `streamingCost` of that asset at the
+//! instance's squared scale (271-277, 698) and not the flat 0.5 at 283.
+//! `simulation_cost` 0.5 (288) sits outside the branch and is unchanged, and
+//! `resource_cost` is the largest of the three (332-338).
+//!
+//! The price is `(int)meshsfee` alone (352, and `BunchOfCaps.cs` 634) — and
 //! `meshsfee` is `primCreationCost` 0.002 (63, 290) scaled by
 //! `ModelMeshCostFactor`, clamped to `ModelMinCostFactor`, scaled by the base cost
 //! and then rounded by `+0.5f` (342-350). The shipped economy config leaves both
 //! factors at `0.0f` (57, 59, whose own comment carries the `0.5f` it replaced), so
 //! the product is 0 and the rounding is truncated away: **the pin prices a mesh
-//! upload at 0**. The run measured 0 on both servers, and Ferroan answers 0 for a
-//! different reason and says so (`fetch_caps.rs` 976-978: the mesh cost is a stub
-//! it does not compute), so the two columns agreeing on a price of 0 is not
-//! evidence that the pricing is ported. `docs/found/Q937.md` records it.
+//! upload at 0**, and the same run through the pinned pricer with the mesh named still
+//! leaves `costFee` at 0. The live run measured 0 on both servers, and Ferroan answers
+//! 0 for a different reason and says so (`fetch_caps.rs` 976-978: the mesh cost is a
+//! stub it does not compute), so the two columns agreeing on a price of 0 is not
+//! evidence that the pricing is ported. `docs/found/Q937.md` records the figures and
+//! the probe that measured them.
 //!
 //! # What the shirt step's subject is
 //!
@@ -1028,7 +1044,7 @@ async fn exchange(
     folder: Uuid,
     mesh: bool,
 ) -> Result<Upload, String> {
-    let offered = post_llsd(http, url, &offer(folder, mesh)).await?;
+    let offered = post_llsd(http, url, &offer(folder, mesh)?).await?;
     // A refusal is a complete answer: the region took the request and said no, so
     // there is no uploader to post bytes to and the second hop is not made.
     if offered.get("state").as_str() != "upload" || offered.get("uploader").as_str().is_empty() {
@@ -1039,7 +1055,7 @@ async fn exchange(
     }
     let uploader = offered.get("uploader").as_str().to_owned();
     let completed = if mesh {
-        post_llsd(http, &uploader, &resources()).await?
+        post_llsd(http, &uploader, &resources()?).await?
     } else {
         post_bytes_llsd(http, &uploader, texture).await?
     };
@@ -1052,18 +1068,19 @@ async fn exchange(
 /// The LLSD map an upload offers with.
 ///
 /// A texture names itself the way the harness's own upload names itself. A mesh
-/// adds `asset_resources` with one instance and no mesh and no texture, because
-/// `MeshModelCost` refuses an empty `instance_list` and prices a single instance
-/// through an arm that needs no geometry. `inventory_type` is `object` for a mesh
-/// and `texture` for a texture: those are the two the reference's own type map
-/// recognises (`BunchOfCaps.cs` 699-739) and the two `upload_kind` in
-/// `fetch_caps.rs` 2207 reads.
-fn offer(folder: Uuid, mesh: bool) -> Llsd {
+/// adds `asset_resources` with one instance naming one mesh, because
+/// `MeshModelCost` refuses an empty `instance_list` (`MeshCost.cs` 147-153) and,
+/// with a mesh named, prices the instance through the arm at 273-278 that reads
+/// the asset's own cost instead of the arm at 280-285 that needs no geometry.
+/// `inventory_type` is `object` for a mesh and `texture` for a texture: those are
+/// the two the reference's own type map recognises (`BunchOfCaps.cs` 699-739) and
+/// the two `upload_kind` in `fetch_caps.rs` 2207 reads.
+fn offer(folder: Uuid, mesh: bool) -> Result<Llsd, String> {
     let mut request = Llsd::new_map();
     if mesh {
         request.insert("asset_type", "mesh");
         request.insert("inventory_type", "object");
-        request.insert("asset_resources", resources());
+        request.insert("asset_resources", resources()?);
         request.insert("name", MESH_NAME);
     } else {
         request.insert("asset_type", "texture");
@@ -1078,28 +1095,227 @@ fn offer(folder: Uuid, mesh: bool) -> Llsd {
     // `Llsd` is `From` both `i32` and `u32`, so a literal has no type to infer.
     request.insert("group_mask", Llsd::Integer(0));
     request.insert("everyone_mask", Llsd::Integer(0));
-    request
+    Ok(request)
 }
 
-/// The sides of the shape the pin falls back to for an instance that names no mesh.
+/// The sides of the shape the upload builds: the six faces of the cube the blob
+/// in [`resources`]'s `mesh_list` holds.
 ///
-/// `BunchOfCaps.cs` 913-923 reads the optional `mesh` key, indexes `mesh_list` with
-/// it and calls `PrimitiveBaseShape.CreateMesh`; with no `mesh` key `pbs` is left null
-/// and 925 falls back to `PrimitiveBaseShape.CreateBox()`, which has six sides. 963
-/// then sizes the texture entry to `face_list.Count`, so six is the count that
-/// describes the shape the handler actually builds.
+/// `BunchOfCaps.cs` 910 casts `face_list` with no guard and 930 walks it, so an
+/// instance without one throws out of the handler; 963 then sizes the texture entry
+/// to `face_list.Count`. Six is the count that describes the geometry, and it is the
+/// count the box fallback at 925 would have had too, so the two agree on the number
+/// and differ only on whether the shape behind it is stored.
+///
+/// The count that reaches `PrimitiveBaseShape.CreateMesh` is **not** this one once a
+/// mesh is named: 918-919 prefers `meshesSides[meshindx]`, which `MeshCost.cs` 222
+/// fills with the submesh count of the asset, and one submesh gives one. The six
+/// faces are the texture entry's, and 963 sizes that to `face_list.Count`.
 const MESH_FACES: usize = 6;
 
-/// One instance, no mesh and no texture: the smallest model information
-/// `MeshModelCost` will price, and the smallest body the pin's upload handler will
-/// build from it.
+/// The mesh asset format's own ceiling on one compressed block.
+///
+/// A stored deflate block carries its payload length as an unsigned 16-bit pair, so
+/// a block cannot hold more than this. The cube's two blocks are a small fraction of
+/// it; the check exists so that a future geometry cannot silently wrap the length and
+/// emit a block neither reader can inflate.
+const MESH_BLOCK_MAX: usize = u16::MAX as usize;
+
+/// One corner of the cube the upload stores, quantised.
+///
+/// A mesh asset stores a position as three unsigned 16-bit integers and maps them
+/// through the submesh's `PositionDomain` (`Meshmerizer.cs` 266-279). Both ends of
+/// the domain are written as `0` and `u16::MAX`, and `MeshCost.cs` 90 fixes the
+/// width at six bytes a point, so the quantised value spans the whole domain: the
+/// reference's own fixtures pack `0` and `65535` for the same purpose
+/// (`tools/jolt-config-oracle/MeshOracle.cs` `Triangle`), and Ferroan's decoder
+/// divides by `u16::MAX` rather than by 65536 (`crates/ferroan-physics/src/mesh.rs`
+/// 471-480), which is what makes `u16::MAX` land on the domain's upper bound and not
+/// short of it.
+const MESH_CORNERS: [[u16; 3]; 8] = [
+    [0, 0, 0],
+    [u16::MAX, 0, 0],
+    [u16::MAX, u16::MAX, 0],
+    [0, u16::MAX, 0],
+    [0, 0, u16::MAX],
+    [u16::MAX, 0, u16::MAX],
+    [u16::MAX, u16::MAX, u16::MAX],
+    [0, u16::MAX, u16::MAX],
+];
+
+/// The cube's twelve triangles, wound outward.
+///
+/// Every face's normal is checked against the cube's centre by
+/// `every_face_of_the_uploaded_cube_points_away_from_its_centre`, which decodes the
+/// corners out of the packed bytes rather than reading this table, so the winding is
+/// witnessed and not asserted. A mesh whose faces point inward is stored, priced and
+/// rezzed exactly as happily as one that does not, which is why the check has to be
+/// here and not in a viewer.
+const MESH_TRIANGLES: [[u16; 3]; 12] = [
+    [0, 2, 1],
+    [0, 3, 2],
+    [4, 5, 6],
+    [4, 6, 7],
+    [0, 1, 5],
+    [0, 5, 4],
+    [3, 7, 6],
+    [3, 6, 2],
+    [1, 2, 6],
+    [1, 6, 5],
+    [0, 4, 7],
+    [0, 7, 3],
+];
+
+/// The submesh's `PositionDomain`, as the lower and upper bound.
+///
+/// The mesher casts both through with no guard (`Meshmerizer.cs` 262-263), so a
+/// submesh without them throws, and the convex block's reader falls back to ±0.5 when
+/// they are missing (`crates/ferroan-physics/src/mesh.rs` 282-289). Writing the same
+/// unit cube into both blocks keeps the geometry and the collision bounds in one
+/// space instead of leaving the bounds to a default.
+const MESH_DOMAIN: [[f64; 3]; 2] = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+
+/// Quantised points as the mesh asset stores them: three little-endian `u16` per
+/// point, six bytes per point.
+///
+/// Little-endian is the reference's own packing (`MeshOracle.cs` `Pack` writes the low
+/// byte first) and the width both readers divide by: `MeshCost.cs` 621 and 674 count
+/// points as `Length / bytesPerCoord` and `Meshmerizer.cs` 267 and 282 step by six.
+fn pack(points: &[[u16; 3]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(points.len() * 6);
+    for point in points {
+        for axis in point {
+            out.extend_from_slice(&axis.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn mesh_reals(axis: [f64; 3]) -> Llsd {
+    let mut out = Llsd::new_array();
+    for value in axis {
+        out.push(Llsd::Real(value));
+    }
+    out
+}
+
+/// One block of a mesh asset: the two bytes every reader skips, then the payload as a
+/// stored deflate block.
+///
+/// Both readers open the block past a two-byte header before they inflate:
+/// `MeshCost.cs` 588 starts the stream at `offset + 2` for a LOD and 648 reads and
+/// discards two bytes for the convex block, and the reference's own fixtures write
+/// `0x78 0x9C` there (`MeshOracle.cs` `Compress`, and
+/// `crates/ferroan-physics/src/mesh.rs` `zlib_wrap`). The value is never read, so the
+/// two bytes are the same here.
+///
+/// What follows is a deflate stream of one block, type `00` (stored) with `BFINAL`
+/// set: the block header byte, the payload length, its complement, and the payload.
+/// A stored block is the whole of the stream, so no compression library is needed to
+/// write one and the bytes are deterministic — a real deflate output would depend on
+/// the encoder's level and version and could not be asserted exactly. What the pinned
+/// assembly makes of them is measured and not assumed: `DeflateStream` inflates each
+/// block to its payload, and `ModelCost.MeshCost` accepts the asset whole.
+/// `docs/found/Q937.md` records those figures and the probe that produced them. The
+/// tests beside this file check the shape against `MeshCost.cs`'s own reads and not
+/// against the assembly, because the assembly is not a build input.
+fn mesh_block(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let len = u16::try_from(raw.len()).map_err(|_| {
+        format!(
+            "the mesh block's {} bytes do not fit the {} a stored deflate block can carry",
+            raw.len(),
+            MESH_BLOCK_MAX
+        )
+    })?;
+    let mut out = Vec::with_capacity(raw.len() + 7);
+    out.extend_from_slice(&[0x78, 0x9C]);
+    out.push(0x01);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(raw);
+    Ok(out)
+}
+
+/// The mesh asset the walk uploads: a unit cube, as the two blocks the reference's
+/// pricer requires and nothing else.
+///
+/// `MeshCost.cs` 433-446 refuses an asset with no `physics_convex` block or a zero
+/// sized one, and 459-482 refuses one with no `high_lod` block or a non-positive one,
+/// so those two are the whole of what is mandatory. The header is the LLSD binary form
+/// of a map from each block's name to its `offset` and `size`, and `:401` takes
+/// `start` as the length of the deserialised header, so every offset in it is relative
+/// to the end of the header and not to the start of the asset.
+///
+/// Each block is the reference's own shape: `high_lod` inflates to an **array** of
+/// submeshes (`:606` casts it with no guard) and each submesh carries `PositionDomain`,
+/// `Position` and `TriangleList` (`:615-624` returns false without the last two);
+/// `physics_convex` inflates to a **map** (`:664`) carrying `BoundingVerts`, without
+/// which `:671-677` returns false. `HullList` and `Positions` are left out because
+/// `:679-692` has that read commented out and nothing on the upload path asks for a
+/// hull: the bounding verts are the eight corners, and the convex block's own domain
+/// is the same unit cube.
+///
+/// Two casts in this file's favour sit outside their `try`/`catch` — `:606` and `:664`
+/// cast the inflated LLSD and `LLSDStreamHandler.cs` 48-67 has no handler of its own —
+/// so a block that inflates to the wrong LLSD shape throws out of the pricer rather
+/// than being refused. Getting the array and the map the right way round is therefore
+/// not a style point.
+fn mesh_asset() -> Result<Vec<u8>, String> {
+    let mut domain = Llsd::new_map();
+    domain.insert("Min", mesh_reals(MESH_DOMAIN[0]));
+    domain.insert("Max", mesh_reals(MESH_DOMAIN[1]));
+    let mut submesh = Llsd::new_map();
+    submesh.insert("PositionDomain", domain);
+    submesh.insert("Position", Llsd::Binary(pack(&MESH_CORNERS)));
+    submesh.insert("TriangleList", Llsd::Binary(pack(&MESH_TRIANGLES)));
+    let mut submeshes = Llsd::new_array();
+    submeshes.push(submesh);
+    let high = mesh_block(&ferroan_llsd::to_binary(&submeshes))?;
+
+    let mut convex = Llsd::new_map();
+    convex.insert("Min", mesh_reals(MESH_DOMAIN[0]));
+    convex.insert("Max", mesh_reals(MESH_DOMAIN[1]));
+    convex.insert("BoundingVerts", Llsd::Binary(pack(&MESH_CORNERS)));
+    let hull = mesh_block(&ferroan_llsd::to_binary(&convex))?;
+
+    let mut header = Llsd::new_map();
+    let mut cursor = 0_i32;
+    for (key, payload) in [("high_lod", &high), ("physics_convex", &hull)] {
+        let mut block = Llsd::new_map();
+        block.insert("offset", cursor);
+        let size = i32::try_from(payload.len())
+            .map_err(|_| format!("the {key} block is too long to name"))?;
+        block.insert("size", size);
+        header.insert(key, block);
+        cursor = cursor
+            .checked_add(size)
+            .ok_or_else(|| format!("the {key} block's offset overflowed"))?;
+    }
+    let mut asset = ferroan_llsd::to_binary(&header);
+    asset.extend_from_slice(&high);
+    asset.extend_from_slice(&hull);
+    Ok(asset)
+}
+
+/// One instance naming one mesh and no texture: the model information
+/// `MeshModelCost` will price, and the body the pin's upload handler will build from
+/// it.
 ///
 /// The six empty faces are not decoration and the offer cannot do without them.
-/// `:910` casts `inner_instance_list["face_list"]` to an `OSDArray` with no guard, so
-/// an instance without the key throws out of the handler; `:965-967` read `position`
-/// and `rotation` the same unguarded way; and every key *inside* a face goes through
-/// `TryGet*` (`:936` to `:961`), so an empty map is a face the handler accepts.
-fn resources() -> Llsd {
+/// `BunchOfCaps.cs` `:910` casts `inner_instance_list["face_list"]` to an `OSDArray`
+/// with no guard, so an instance without the key throws out of the handler; `:965-967`
+/// read `position` and `rotation` the same unguarded way; and every key *inside* a face
+/// goes through `TryGet*` (`:936` to `:961`), so an empty map is a face the handler
+/// accepts.
+///
+/// The `mesh` key is what the instance was missing. `:913` reads it, 916 checks the
+/// index against the assets the handler stored from `mesh_list`, and 925 falls back to
+/// `PrimitiveBaseShape.CreateBox()` when that lookup yields no shape — so with an empty
+/// `mesh_list` and no index a server that stored nothing at all still produced a prim,
+/// serialised it at 1085 and could produce the inventory item the step asks for. One
+/// binary element in `mesh_list` and `0` on the instance is what makes the stored asset
+/// something the step's PASS depends on.
+fn resources() -> Result<Llsd, String> {
     let mut instance = Llsd::new_map();
     let mut scale = Llsd::new_array();
     for side in MESH_SCALE {
@@ -1116,6 +1332,7 @@ fn resources() -> Llsd {
         rotation.push(Llsd::Real(unit));
     }
     instance.insert("rotation", rotation);
+    instance.insert("mesh", Llsd::Integer(0));
     instance.insert("mesh_name", MESH_NAME);
     let mut faces = Llsd::new_array();
     for _ in 0..MESH_FACES {
@@ -1124,12 +1341,14 @@ fn resources() -> Llsd {
     instance.insert("face_list", faces);
     let mut instances = Llsd::new_array();
     instances.push(instance);
+    let mut meshes = Llsd::new_array();
+    meshes.push(Llsd::Binary(mesh_asset()?));
     let mut block = Llsd::new_map();
     block.insert("instance_list", instances);
     block.insert("texture_list", Llsd::new_array());
-    block.insert("mesh_list", Llsd::new_array());
+    block.insert("mesh_list", meshes);
     block.insert("metric", "m");
-    block
+    Ok(block)
 }
 
 /// What an upload's answer is, read off the two maps the capability returned.
@@ -3137,10 +3356,24 @@ mod tests {
         // completion, and the shirt step's block carries that echo, so a change to
         // any of the three reaches the wire twice and this is the one place that
         // says what each was meant to be.
-        let request = offer(Uuid::from_u128(4), false);
+        let request = offer(Uuid::from_u128(4), false).expect("the offer builds");
         assert_eq!(request.get("next_owner_mask").as_i32(), 0x0008_e000);
-        assert_eq!(request.get("group_mask").as_i32(), 0);
-        assert_eq!(request.get("everyone_mask").as_i32(), 0);
+        // The two zeros are matched on the variant and not read through `as_i32`, and
+        // the reason is a hole in every `as_*` accessor: `Llsd::get` answers a missing
+        // key with `Llsd::Undef` (`crates/ferroan-llsd/src/lib.rs` 461-465) and `as_i32`
+        // reads Undef as `0` (480-495, whose doc says "Everything else is 0"). So
+        // `request.get("group_mask").as_i32() == 0` is equally true of an offer that
+        // never inserted the key, and measured that way -- deleting either insert left
+        // this module green. A variant pattern is not reachable that way, because
+        // `Llsd::Undef` matches neither arm.
+        assert!(
+            matches!(request.get("group_mask"), Llsd::Integer(0)),
+            "the group mask is the integer zero and the offer carries it"
+        );
+        assert!(
+            matches!(request.get("everyone_mask"), Llsd::Integer(0)),
+            "the everyone mask is the integer zero and the offer carries it"
+        );
         // The constant the offer reads is the value asserted above, so a change to
         // it cannot leave the request asserting a number nothing sends.
         assert_eq!(NEXT_OWNER_MASK, 0x0008_e000);
@@ -3149,7 +3382,7 @@ mod tests {
     /// The upload the shirt step sends after its set-up item exists: a fresh
     /// transaction, the clothing type, and the asset. Every figure below is written
     /// out and not read off the constant the builder reads, for the reason
-    /// `the_mesh_offer_carries_one_instance_and_no_model` gives.
+    /// `the_mesh_offer_carries_one_instance_naming_one_mesh` gives.
     #[test]
     fn the_shirt_upload_request_carries_the_transaction_the_type_and_the_asset() {
         // The first four bytes of a JPEG 2000 codestream, which is what the walk's
@@ -3988,7 +4221,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mesh_offer_carries_one_instance_and_no_model() {
+    fn the_mesh_offer_carries_one_instance_naming_one_mesh() {
         // Every figure below is written out and not read off the constant the offer
         // reads. `offer` and `resources` build the request *from* those constants, so
         // an assertion that names the same one on both sides is an identity: it holds
@@ -3997,7 +4230,7 @@ mod tests {
         // above records this module having made that mistake once already, and
         // `the_offer_asks_the_masks_the_completion_echoes` is the shape the fix took
         // there -- the literal in the assertion and the constant pinned to it beside.
-        let request = offer(Uuid::from_u128(3), true);
+        let request = offer(Uuid::from_u128(3), true).expect("the offer builds");
         assert_eq!(request.get("asset_type").as_str(), "mesh");
         assert_eq!(request.get("inventory_type").as_str(), "object");
         let block = request.get("asset_resources");
@@ -4009,13 +4242,17 @@ mod tests {
         };
         assert_eq!(instances.len(), 1, "one instance, not a model");
         assert_eq!(instances[0].get("mesh_name").as_str(), "Q937 Mesh Box");
-        // One instance is priced through the arm that needs no geometry. What this
-        // assertion witnesses is that the offer carries half a metre on each axis and
-        // not another figure; that half a metre is inside the two bounds
-        // `MeshModelCost` applies -- a side below `PrimScaleMin` is skipped at 246-251
-        // and one above `NonPhysicalPrimScaleMax` is refused at 253-257, the two
-        // defaults being 0.001 m and 256 m at `MeshCost.cs` 93-94 -- is the claim
-        // `MESH_SCALE`'s own doc makes, and no assertion here can redden on it.
+        // One instance naming a mesh is priced through the arm at `MeshCost.cs`
+        // 273-278 that reads the asset's own cost, and not through the arm at 280-285
+        // that needs no geometry. What this assertion witnesses is that the offer
+        // carries half a metre on each axis and not another figure; that half a metre
+        // is inside the two bounds `MeshModelCost` applies -- a side below
+        // `PrimScaleMin` is skipped at 246-251 and one above `NonPhysicalPrimScaleMax`
+        // is refused at 253-257, the two defaults being 0.001 m and 256 m at
+        // `MeshCost.cs` 93-94 -- is the claim `MESH_SCALE`'s own doc makes, and no
+        // assertion here can redden on it. The price is 0 through either arm:
+        // `meshsfee` is `primCreationCost` alone (290) and both factors ship at
+        // `0.0f` (57, 59).
         assert_eq!(instances[0].get("scale").as_vec3(), [0.5, 0.5, 0.5]);
         // The face list the second hop's handler casts unguardedly at `:910`, and the
         // count `:963` sizes the texture entry with. Six and not `MESH_FACES`, for the
@@ -4034,34 +4271,58 @@ mod tests {
                 "a face carried a key the handler reads through TryGet* anyway"
             );
         }
-        // `position` and `rotation` are read the same unguarded way at `:965-967`, so
-        // they are asserted to be present and of the right shape rather than assumed.
+        // `position` and `rotation` are read the same unguarded way at `:965-967`. The
+        // rotation is witnessed by the pattern below it, and the position is now too:
+        // `as_vec3` reads a missing key as `[0.0, 0.0, 0.0]` (`lib.rs` 626-633, through
+        // `at`, which answers `Llsd::Undef` for anything that is not an array), and this
+        // instance's position *is* the origin, so the accessor alone cannot tell an
+        // absent key from one that sits at zero. The variant check carries the presence
+        // and the shape, the accessor the value.
+        assert!(
+            matches!(instances[0].get("position"), Llsd::Array(_)),
+            "`:965` casts the position to a vector with no guard"
+        );
         assert_eq!(instances[0].get("position").as_vec3(), [0.0, 0.0, 0.0]);
         let orientation = instances[0].get("rotation");
         let Llsd::Array(axes) = orientation else {
             panic!("the mesh offer's instance carried no rotation");
         };
         assert_eq!(axes.len(), 4, "a quaternion, not a vector");
-        // No mesh and no texture, and the two lists are what the pin reads to build
-        // them: `mesh_list` becomes one stored mesh asset per entry (828-852) and
+        // One mesh and no texture, and the two lists are what the pin reads to build
+        // the prim: `mesh_list` becomes one stored mesh asset per entry (828-852) and
         // `texture_list` one texture per entry (781-784). Neither list rezzes
-        // anything. The instance also carries no `mesh` key, so the shape lookup at
-        // 913-923 finds nothing and 925 falls back to a box; the six empty faces
-        // keep the white texture's defaults, every `TryGet*` at 936-958 missing.
-        // What is left is one part in a group (1040-1047), serialised into the
-        // asset's bytes at 1085 and stored at 1100-1103 with one inventory item.
-        // Asserting both lists empty is what keeps the step from storing a mesh
-        // asset it never described.
-        for key in ["mesh_list", "texture_list"] {
-            let Llsd::Array(items) = block.get(key) else {
-                panic!("the mesh offer carried no {key}");
-            };
-            assert!(items.is_empty(), "{key} carried geometry");
-        }
+        // anything. The instance names the first mesh, so the lookup at 916 finds the
+        // asset 851 stored and 919 builds a mesh prim; with an empty list and no index
+        // it would find nothing and 925 would fall back to a box, which is the hole
+        // this assertion closes. The six empty faces keep the white texture's defaults,
+        // every `TryGet*` at 936-958 missing. What is left is one part in a group
+        // (1040-1047), serialised into the asset's bytes at 1085 and stored at
+        // 1100-1103 with one inventory item.
+        let Llsd::Array(meshes) = block.get("mesh_list") else {
+            panic!("the mesh offer carried no mesh list");
+        };
+        assert_eq!(meshes.len(), 1, "one mesh asset, and the instance names it");
+        let Llsd::Array(textures) = block.get("texture_list") else {
+            panic!("the mesh offer carried no texture list");
+        };
+        assert!(textures.is_empty(), "the upload carries no texture");
+        // Matched on the variant and not read through `as_i32`: an absent key answers
+        // `Llsd::Undef` (`lib.rs` 461-465) and `as_i32` reads Undef as `0` (480-495),
+        // and `0` is the very index this asserts, so the comparison was true of an
+        // instance that named no mesh at all. Measured, not argued: deleting the
+        // `mesh` insert left this module green.
+        assert!(
+            matches!(instances[0].get("mesh"), Llsd::Integer(0)),
+            "the index 913 reads and 916 checks against the stored assets"
+        );
+        assert!(
+            matches!(meshes[0], Llsd::Binary(_)),
+            "848 takes the entry's bytes with AsBinary, so the entry is a binary value"
+        );
         assert_eq!(block.get("metric").as_str(), "m");
         // The texture's offer carries no model information at all, and names itself
         // the way the harness's own upload does.
-        let texture = offer(Uuid::from_u128(3), false);
+        let texture = offer(Uuid::from_u128(3), false).expect("the offer builds");
         assert_eq!(texture.get("asset_type").as_str(), "texture");
         assert_eq!(texture.get("inventory_type").as_str(), "texture");
         assert_eq!(texture.get("name").as_str(), "Ferroan Harness Texture");
@@ -4071,8 +4332,306 @@ mod tests {
             0x0008_e000,
             "the mask the shirt step echoes back"
         );
-        assert_eq!(texture.get("group_mask").as_u32(), 0);
-        assert_eq!(texture.get("everyone_mask").as_u32(), 0);
+        // Matched on the variant, not read through `as_u32`: zero is both what these two
+        // masks assert and what a key the offer never inserted reads as.
+        assert!(
+            matches!(texture.get("group_mask"), Llsd::Integer(0)),
+            "the texture offer carries the group mask"
+        );
+        assert!(
+            matches!(texture.get("everyone_mask"), Llsd::Integer(0)),
+            "and the everyone mask"
+        );
+    }
+
+    /// One block of the asset, checked the way both readers check it: the two bytes
+    /// they skip, the stored block's header byte, its length and its complement, and
+    /// then the payload's own length against the length of the block.
+    fn mesh_payload(asset: &[u8], head: usize, offset: i32, size: i32) -> &[u8] {
+        let start = head + usize::try_from(offset).expect("a non-negative offset");
+        let end = start + usize::try_from(size).expect("a non-negative size");
+        let block = asset
+            .get(start..end)
+            .expect("the block lies inside the asset");
+        assert_eq!(
+            &block[..2],
+            &[0x78, 0x9C],
+            "the two bytes both readers skip"
+        );
+        assert_eq!(block[2], 0x01, "one stored block, BFINAL set and BTYPE 00");
+        let len = u16::from_le_bytes([block[3], block[4]]) as usize;
+        assert_eq!(
+            u16::from_le_bytes([block[5], block[6]]),
+            !(len as u16),
+            "the length and its complement agree"
+        );
+        assert_eq!(
+            7 + len,
+            block.len(),
+            "the payload is the whole of the block"
+        );
+        &block[7..]
+    }
+
+    /// Quantised points through a domain, which is the map `Meshmerizer.cs` 266-279
+    /// applies and `crates/ferroan-physics/src/mesh.rs` 463-480 reproduces.
+    fn unpack_points(bytes: &[u8], min: [f32; 3], max: [f32; 3]) -> Vec<[f32; 3]> {
+        bytes
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|point| {
+                let axis = |at: usize, low: f32, high: f32| {
+                    let value = u16::from_le_bytes([point[at], point[at + 1]]);
+                    low + (high - low) * f32::from(value) / f32::from(u16::MAX)
+                };
+                [
+                    axis(0, min[0], max[0]),
+                    axis(2, min[1], max[1]),
+                    axis(4, min[2], max[2]),
+                ]
+            })
+            .collect()
+    }
+
+    /// Corner indices, which are raw and carry no domain.
+    fn unpack_indices(bytes: &[u8]) -> Vec<[u16; 3]> {
+        bytes
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|face| {
+                [
+                    u16::from_le_bytes([face[0], face[1]]),
+                    u16::from_le_bytes([face[2], face[3]]),
+                    u16::from_le_bytes([face[4], face[5]]),
+                ]
+            })
+            .collect()
+    }
+
+    /// The blob `resources` puts in `mesh_list`, read back the way the reference reads
+    /// it: the header as LLSD binary, then each block's two skipped bytes, its stored
+    /// deflate header and its payload.
+    ///
+    /// What this witnesses is the shape of the asset and the arithmetic the pricer does
+    /// with it -- that the offsets are relative to the end of the header and not to the
+    /// start of the asset (`MeshCost.cs` 401), that both blocks lie inside it, that
+    /// `high_lod` inflates to an array and `physics_convex` to a map, and that each
+    /// carries the keys whose absence the pricer turns into a refusal: 442-446 for a
+    /// missing convex block, 478-482 for a missing LOD one, 615-624 for a submesh with
+    /// no `Position` or no `TriangleList`, 671-677 for a convex map with no
+    /// `BoundingVerts`.
+    ///
+    /// It does not witness that .NET's `DeflateStream` inflates a stored block, and it
+    /// must not: a test that read the payload back with this crate's own decoder would
+    /// be checking the encoder against itself. That witness is
+    /// `the_uploaded_cube_is_what_the_pinned_assembly_decodes`, which runs the pinned
+    /// assembly over these bytes.
+    #[test]
+    fn the_uploaded_mesh_asset_is_the_shape_the_pricer_reads() {
+        let asset = mesh_asset().expect("the mesh asset builds");
+        let (header, head) = ferroan_llsd::from_binary(&asset).expect("the header parses");
+        assert_eq!(head, 110, "the length MeshCost.cs 401 takes as start");
+        assert_eq!(
+            asset.len(),
+            562,
+            "110 of header, 286 of LOD block, 166 of convex"
+        );
+        let entries = header.as_map().expect("the header is a map");
+        assert_eq!(
+            entries.len(),
+            2,
+            "the two blocks the pricer requires and no others"
+        );
+        for (key, offset, size) in [("high_lod", 0, 286), ("physics_convex", 286, 166)] {
+            // Required to be there before their values are compared: `high_lod` starts
+            // at 0, and a field the block never carried reads as 0 too, so the pair
+            // below would hold for a header naming neither field of either block.
+            assert!(
+                header.get(key).has("offset") && header.get(key).has("size"),
+                "{key} names a block carrying both fields MeshCost.cs 401 reads"
+            );
+            assert_eq!(
+                header.get(key).get("offset").as_i32(),
+                offset,
+                "{key} starts here"
+            );
+            assert_eq!(
+                header.get(key).get("size").as_i32(),
+                size,
+                "{key} is this long"
+            );
+        }
+        // The LOD block is an array of submeshes: `:606` casts it with no guard, and a
+        // block that inflates to a map throws out of the pricer rather than being
+        // refused. One submesh, because `:625` counts a side per submesh and
+        // `BunchOfCaps.cs` 919 hands that count to `CreateMesh`.
+        let (lod, _) =
+            ferroan_llsd::from_binary(mesh_payload(&asset, head, 0, 286)).expect("it parses");
+        let Llsd::Array(submeshes) = lod else {
+            panic!("606 casts the LOD block to an array");
+        };
+        assert_eq!(submeshes.len(), 1, "one submesh holds the whole cube");
+        let sub = &submeshes[0];
+        let domain = sub.get("PositionDomain");
+        // `Min` matched on the variant and not read through `as_vec3`, which answers
+        // `[0.0, 0.0, 0.0]` for a key that is not there and the origin is what this
+        // corner holds. The shape is the one `MeshOracle.cs` 314-316 writes and
+        // `crates/ferroan-physics/src/mesh.rs` 335-337 reads, where an absent `Min`
+        // becomes the origin without a word and every corner is scaled against it.
+        assert!(
+            matches!(domain.get("Min"), Llsd::Array(_)),
+            "the submesh names its lower corner"
+        );
+        assert_eq!(domain.get("Min").as_vec3(), [0.0, 0.0, 0.0]);
+        assert_eq!(domain.get("Max").as_vec3(), [1.0, 1.0, 1.0], "a unit cube");
+        assert_eq!(
+            sub.get("Position").as_binary().len(),
+            48,
+            "eight corners at six bytes"
+        );
+        assert_eq!(
+            sub.get("TriangleList").as_binary().len(),
+            72,
+            "twelve faces at six bytes"
+        );
+        // The convex block is a map: `:664` casts it with no guard and `:671-677` needs
+        // `BoundingVerts` in it. Three keys and not five, so `HullList` and `Positions`
+        // are absent -- `:679-692` has that read commented out and nothing on the upload
+        // path asks for a hull.
+        let (convex, _) =
+            ferroan_llsd::from_binary(mesh_payload(&asset, head, 286, 166)).expect("it parses");
+        assert!(convex.is_map(), "664 casts the convex block to a map");
+        assert_eq!(
+            convex.as_map().expect("a map").len(),
+            3,
+            "Min, Max and BoundingVerts, and no hull list"
+        );
+        assert_eq!(
+            convex.get("BoundingVerts").as_binary().len(),
+            48,
+            "the eight corners"
+        );
+        assert!(
+            matches!(convex.get("Min"), Llsd::Array(_)),
+            "the convex block names its lower corner, as MeshOracle.cs 327 does"
+        );
+        assert_eq!(convex.get("Min").as_vec3(), [0.0, 0.0, 0.0]);
+        assert_eq!(
+            convex.get("Max").as_vec3(),
+            [1.0, 1.0, 1.0],
+            "the same cube as the LOD"
+        );
+    }
+
+    /// A block is the two bytes every reader skips and then one stored deflate block,
+    /// and the length field is the ceiling on what a block can carry.
+    #[test]
+    fn a_mesh_block_is_two_skipped_bytes_and_one_stored_block() {
+        let payload = [0x62u8, 0x00, 0x00, 0x00, 0x01, 0x00];
+        assert_eq!(
+            mesh_block(&payload).expect("the block builds"),
+            vec![
+                0x78, 0x9C, 0x01, 0x06, 0x00, 0xF9, 0xFF, 0x62, 0x00, 0x00, 0x00, 0x01, 0x00
+            ],
+            "the skipped bytes, BFINAL and BTYPE 00, the length, its complement, the payload"
+        );
+        assert!(
+            mesh_block(&vec![0u8; MESH_BLOCK_MAX]).is_ok(),
+            "the ceiling itself still fits"
+        );
+        assert!(
+            mesh_block(&vec![0u8; MESH_BLOCK_MAX + 1]).is_err(),
+            "one byte past the length field is refused and not wrapped"
+        );
+    }
+
+    /// Every face of the uploaded cube points away from its centre.
+    ///
+    /// The corners are decoded out of the packed bytes and not read off `MESH_CORNERS`:
+    /// three little-endian `u16` per point through the submesh's domain. A face whose
+    /// normal points at the centre is stored, priced and rezzed inward, and nothing on
+    /// the upload path says so -- the pricer counts triangles at `MeshCost.cs` 621 and
+    /// never looks at where they point. The literal corners below are the eight ends of
+    /// the unit cube written out, which is also where a byte-order slip shows: read
+    /// big-endian, `u16::MAX` becomes 255 and lands at 0.0039 rather than at the
+    /// domain's upper bound.
+    #[test]
+    fn every_face_of_the_uploaded_cube_points_away_from_its_centre() {
+        let asset = mesh_asset().expect("the mesh asset builds");
+        let (_, head) = ferroan_llsd::from_binary(&asset).expect("the header parses");
+        let (lod, _) =
+            ferroan_llsd::from_binary(mesh_payload(&asset, head, 0, 286)).expect("it parses");
+        let Llsd::Array(submeshes) = lod else {
+            panic!("606 casts the LOD block to an array");
+        };
+        let sub = &submeshes[0];
+        let min = sub.get("PositionDomain").get("Min").as_vec3();
+        let max = sub.get("PositionDomain").get("Max").as_vec3();
+        let corners = unpack_points(sub.get("Position").as_binary(), min, max);
+        let expected = [
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        assert_eq!(
+            corners.len(),
+            expected.len(),
+            "eight corners and no duplicates"
+        );
+        for corner in expected {
+            assert!(
+                corners
+                    .iter()
+                    .any(|point| (0..3).all(|axis| (point[axis] - corner[axis]).abs() < 1e-6)),
+                "the asset does not carry the corner {corner:?}"
+            );
+        }
+        let faces = unpack_indices(sub.get("TriangleList").as_binary());
+        assert_eq!(faces.len(), 12, "twelve faces, two per side");
+        let edge =
+            |from: [f32; 3], to: [f32; 3]| [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let centre = [0.5_f32, 0.5, 0.5];
+        for face in &faces {
+            for corner in face {
+                assert!(
+                    usize::from(*corner) < corners.len(),
+                    "the face {face:?} names a corner the asset does not carry"
+                );
+            }
+            let [a, b, c] = [
+                corners[usize::from(face[0])],
+                corners[usize::from(face[1])],
+                corners[usize::from(face[2])],
+            ];
+            let (u, v) = (edge(a, b), edge(a, c));
+            let normal = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let middle = [
+                (a[0] + b[0] + c[0]) / 3.0,
+                (a[1] + b[1] + c[1]) / 3.0,
+                (a[2] + b[2] + c[2]) / 3.0,
+            ];
+            let outward = [
+                middle[0] - centre[0],
+                middle[1] - centre[1],
+                middle[2] - centre[2],
+            ];
+            let along: f32 = normal.iter().zip(outward).map(|(n, o)| n * o).sum();
+            assert!(
+                along > 0.0,
+                "the face {face:?} points inward: {normal:?} against {outward:?}"
+            );
+        }
     }
 
     #[test]
