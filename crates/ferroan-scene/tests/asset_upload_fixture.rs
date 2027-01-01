@@ -563,7 +563,11 @@ fn request_step(step: &Value, place: &mut Place, where_: &str) {
             // 227-234: the whole asset fits the packet, so it completes inside
             // the request and no ask goes out. The recording's `xfer_id` stays
             // 0 for the case that does this.
-            complete = Some(asset_upload_complete(&uploader.send_complete_message()));
+            complete = Some(asset_upload_complete(
+                &uploader
+                    .send_complete_message()
+                    .expect("an inline request under the ceiling completed"),
+            ));
             reply = "completed";
         } else {
             ask = Some(uploader.request_start_xfer(&mut place.ids));
@@ -704,6 +708,18 @@ fn update_step(step: &Value, place: &mut Place, where_: &str) {
                 step["reply"].as_str(),
                 Some("updated"),
                 "{where_}: the branch"
+            );
+        }
+        Held::Poisoned => {
+            // Ferroan's own fourth face, and the pin has no path to it: the
+            // ceiling refused a datagram of this transaction, so the item is
+            // not written under an id whose bytes were never accepted. No case
+            // in the recording reaches it — every case's bytes fit under
+            // `MAX_UPLOAD_BYTES` — so a step that answered this did something
+            // the pin's replay never did.
+            panic!(
+                "{where_}: Ferroan poisoned the transaction and wrote nothing where the pin \
+                 held or completed the item"
             );
         }
     }

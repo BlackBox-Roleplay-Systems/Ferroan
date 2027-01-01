@@ -89,6 +89,20 @@
 //! old asset's text contributes to the wearable's permission check
 //! ([`MAX_OLD_TEXTURES`], `asset-xfer.old-textures`). Each reports through
 //! [`ferroan_diag`] rather than growing a buffer or a map without end.
+//!
+//! The byte ceiling is the one with a consequence beyond memory, because the
+//! buffer it bounds is assembled from datagrams and a refused datagram's bytes
+//! are gone. A transaction any of whose datagrams crossed it — or whose request
+//! carried an over-limit `AssetData` inline — is **poisoned**: ineligible for
+//! completion and for storage, since a smaller final chunk would otherwise
+//! complete it and hand back an asset short by whatever was refused, under an id
+//! the viewer had already been confirmed for. Four places answer the poison:
+//! [`AssetXferUploader::refused`], [`PacketReply::Refused`] for every datagram
+//! after the crossing one, [`Held::Poisoned`] for
+//! [`AssetXferUploader::request_update_item`], and `None` from
+//! [`AssetXferUploader::send_complete_message`]. The pin has no counterpart to
+//! any of them, because it grows the buffer without end and so cannot leave
+//! bytes out.
 
 use std::collections::HashMap;
 
@@ -118,6 +132,12 @@ const ROUTE: &str = "scene";
 /// skin or body shape is a wearable's texture set — the brief's own example —
 /// and is orders of magnitude below it, so no legitimate edit is refused by the
 /// UDP route that the HTTP route would have accepted.
+///
+/// It is reached from two places, and bounding only one would leave the other
+/// open: a datagram that would carry the assembled buffer past it
+/// (`HandleXferPacket` 151-157), and a request whose own `AssetData` is past it
+/// (`StartUpload` 216), which 227-234 completes inside the request itself and so
+/// never reaches a datagram. Either refusal poisons the transaction.
 pub const MAX_UPLOAD_BYTES: usize = 6_000_000;
 
 /// The largest number of uploads one circuit may hold open at once
@@ -338,10 +358,17 @@ pub enum PacketReply {
         /// itself, the `Store` at 271 and the send at 273.
         taken: Option<UploadedAsset>,
     },
-    /// 169 with the ceiling reached: the confirm still goes out, because the
-    /// pin's confirm has no refusal path and a viewer that is not confirmed
-    /// waits forever, but the bytes are not stored and the transfer is not
-    /// taken. `asset-xfer.upload-bytes` is reported here, and the upload stays open.
+    /// 169 with the ceiling reached, or with a datagram arriving on a
+    /// transaction the ceiling was already reached on: the confirm still goes
+    /// out, because the pin's confirm has no refusal path and a viewer that is
+    /// not confirmed waits forever, but the bytes are not stored and the
+    /// transfer is not taken. The upload stays open on both, retired only by
+    /// `asset-xfer.idle-ms` or the agent's departure.
+    ///
+    /// `asset-xfer.upload-bytes` is reported here on the datagram that crossed
+    /// the ceiling and not on the later ones, which are refused because the
+    /// transaction is poisoned and not because anything they carried was
+    /// measured against the limit.
     Refused {
         /// The `ConfirmXferPacket` to send.
         confirm: ferroan_protocol::msgs::ConfirmXferPacket,
@@ -646,6 +673,11 @@ pub struct AssetXferUploader {
     old_data: Option<Vec<u8>>,
     /// When the last datagram arrived, for [`IDLE_MS`]. Ferroan's own.
     last_activity_ms: i64,
+    /// Whether a datagram was refused at [`MAX_UPLOAD_BYTES`], which makes this
+    /// transaction unable to complete or be stored. Ferroan's own, and the
+    /// pin has no counterpart: the pin grows the buffer without end, so nothing
+    /// it does can leave bytes out. See [`AssetXferUploader::refused`].
+    refused: bool,
 }
 
 impl AssetXferUploader {
@@ -670,6 +702,7 @@ impl AssetXferUploader {
             held: None,
             old_data: None,
             last_activity_ms: now_ms,
+            refused: false,
         }
     }
 
@@ -693,6 +726,28 @@ impl AssetXferUploader {
         // 204-211: the state check runs under the lock and nothing else does.
         if self.state != UploadState::New {
             return Err(Refusal::AlreadyStarted);
+        }
+        // [`MAX_UPLOAD_BYTES`] over the request's own `AssetData`, checked on the
+        // length and **before any copy**, so the inline path cannot carry the
+        // same over-limit asset the chunked path refuses. Ferroan's own: the pin
+        // assigns `m_asset.Data = data` at 216 with no ceiling, and its only
+        // bound is the circuit's one-datagram cap, which bounds a packet and not
+        // an upload. The transaction is poisoned by the refusal, as a datagram
+        // that crosses the ceiling poisons it ([`Self::refused`]), so the item a
+        // later `UpdateInventoryItem` names is not repointed at an id whose
+        // bytes were never accepted.
+        if data.len() > MAX_UPLOAD_BYTES {
+            self.refused = true;
+            ferroan_diag::refuse(
+                ferroan_diag::ASSET_XFER_UPLOAD_BYTES,
+                Kind::Hard,
+                MAX_UPLOAD_BYTES as u64,
+                data.len() as u64,
+                ROUTE,
+            );
+            return Err(Refusal::TooLarge {
+                max: MAX_UPLOAD_BYTES,
+            });
         }
         self.state = UploadState::Uploading;
 
@@ -753,17 +808,43 @@ impl AssetXferUploader {
         }
         self.last_activity_ms = now_ms;
 
+        // Ferroan's own, and the pin has no counterpart: a transaction any of
+        // whose datagrams crossed the ceiling is out of the question for
+        // completion and for storage, and every later datagram is refused
+        // without being appended. Without this the transfer can still finish —
+        // the refused bytes are gone, a smaller datagram carrying the
+        // last-packet bit completes it, and the caller is handed an asset that
+        // is short by however much was refused and is told it is whole. The
+        // pin cannot get here because it grows `m_asset.Data` without end
+        // (151-157), so nothing it does leaves bytes out.
+        //
+        // The confirm goes out on this path for the same reason it does on the
+        // refusal below: the pin's confirm has no refusal path and a viewer
+        // that is not confirmed waits forever. `asset-xfer.upload-bytes` is
+        // **not** reported again here — the crossing datagram reported it, the
+        // ceiling is a property of this transaction now and not a fresh
+        // observation, and a viewer streaming past the ceiling would otherwise
+        // turn one refusal into one readout per datagram.
+        if self.refused {
+            return PacketReply::Refused {
+                confirm: confirm_packet(xfer_id, packet_id),
+                refusal: Refusal::TooLarge {
+                    max: MAX_UPLOAD_BYTES,
+                },
+            };
+        }
+
         // 148-166: append when there is more than one byte already, and
         // otherwise replace the buffer with everything past the first four. The
         // pin's `else` has no inner `else`, so a first datagram of four bytes or
         // fewer stores nothing at all.
         // Each refusal carries the length it would have reached, so the one
         // readout below can report the observed figure and not only the ceiling.
-        let mut refused: Option<(Refusal, usize)> = None;
+        let mut crossed: Option<(Refusal, usize)> = None;
         if self.data.len() > 1 {
             let want = self.data.len().saturating_add(data.len());
             if want > MAX_UPLOAD_BYTES {
-                refused = Some((
+                crossed = Some((
                     Refusal::TooLarge {
                         max: MAX_UPLOAD_BYTES,
                     },
@@ -776,7 +857,7 @@ impl AssetXferUploader {
             let rest = &data[4..];
             let want = self.data.len().saturating_add(rest.len());
             if want > MAX_UPLOAD_BYTES {
-                refused = Some((
+                crossed = Some((
                     Refusal::TooLarge {
                         max: MAX_UPLOAD_BYTES,
                     },
@@ -791,17 +872,20 @@ impl AssetXferUploader {
         // 169: the confirm goes out whatever happened to the bytes, and carries
         // the number the viewer sent with its high bit intact.
         let confirm = confirm_packet(xfer_id, packet_id);
-        if let Some((refusal, want)) = refused {
+        if let Some((refusal, want)) = crossed {
             // Ferroan's own ceiling and the readout the pin cannot give: the
             // bytes are refused, the upload is not retired by this and the
-            // viewer is still confirmed. The report is made here and not by the
-            // caller, which is why `PacketReply::Refused`'s doc says so, and the
-            // upload stays open past it: `the_byte_ceiling_refuses_and_still_confirms`
-            // reads the uploader back at `MAX_UPLOAD_BYTES` after both of its
-            // refusals, and what retires it is `asset-xfer.idle-ms` or the
-            // agent's departure — the two `asset-xfer.open` names. Nothing in
-            // this crate calls `handle_xfer_packet` outside its own tests and
-            // the recording's replay, so no caller owes a retirement today.
+            // viewer is still confirmed. The transaction is poisoned by the
+            // same refusal, so the last-packet bit below cannot take it. The
+            // report is made here and not by the caller, which is why
+            // `PacketReply::Refused`'s doc says so, and the upload stays open
+            // past it: `the_byte_ceiling_refuses_and_still_confirms` reads the
+            // uploader back at `MAX_UPLOAD_BYTES` after both of its refusals,
+            // and what retires it is `asset-xfer.idle-ms` or the agent's
+            // departure — the two `asset-xfer.open` names. Nothing in this crate
+            // calls `handle_xfer_packet` outside its own tests and the
+            // recording's replay, so no caller owes a retirement today.
+            self.refused = true;
             ferroan_diag::refuse(
                 ferroan_diag::ASSET_XFER_UPLOAD_BYTES,
                 Kind::Hard,
@@ -823,7 +907,12 @@ impl AssetXferUploader {
         // so: `fixtures/xfer-upload/asset-upload.json` reads `Complete` in
         // `state.uploader.upload_state` on every step whose reply is
         // `completed`, with no step between the packet and the state.
-        let taken = (packet_id & LAST_PACKET != 0).then(|| self.send_complete_message());
+        // A poisoned transaction returned above, so the payload is always there
+        // to take and `flatten` only collapses the last-packet bit's own
+        // `Option`.
+        let taken = (packet_id & LAST_PACKET != 0)
+            .then(|| self.send_complete_message())
+            .flatten();
         PacketReply::Confirm { confirm, taken }
     }
 
@@ -842,6 +931,20 @@ impl AssetXferUploader {
     ///
     /// Never. Every field it reads is one it owns.
     pub fn request_update_item(&mut self, item: HeldItem) -> Held {
+        // Ferroan's own, and ahead of the pin's 348: a transaction any of whose
+        // datagrams crossed the ceiling is ineligible for storage as well as for
+        // completion, and 368-375's store-now branch would write the item under
+        // `full_id` — an id whose bytes were never accepted, leaving the
+        // wearable pointing at an asset the grid does not hold. The check is
+        // first because the poison outranks the state it forbids: poisoning
+        // leaves the state at `Uploading`, so an ordering that read the state
+        // first would fall into 368-375 rather than into either branch the pin
+        // has. Nothing is assigned and nothing is held, so the uploader stays
+        // exactly as the refusal left it.
+        if self.refused {
+            return Held::Poisoned;
+        }
+
         self.name = item.name.clone();
         self.description = item.description.clone();
         self.type_ = item.asset_type;
@@ -885,9 +988,21 @@ impl AssetXferUploader {
 
     /// `SendCompleteMessage`'s asset payload (248-289), with the state moved to
     /// [`UploadState::Complete`] as 254 does.
-    pub fn send_complete_message(&mut self) -> UploadedAsset {
+    ///
+    /// `None` instead of the payload when a datagram was refused at
+    /// [`MAX_UPLOAD_BYTES`], and with the state left where it was: the bytes in
+    /// the buffer are short by whatever was refused, so an asset handed out here
+    /// would be an asset the viewer is told is whole and is not. This is the
+    /// second of the two doors that close on a poisoned transaction, the first
+    /// being [`Self::handle_xfer_packet`]'s short-circuit; a caller holding an
+    /// `Uploaders` handle can call this directly, as the recording's replay does
+    /// for an inline request, and the door has to close on that call too.
+    pub fn send_complete_message(&mut self) -> Option<UploadedAsset> {
+        if self.refused {
+            return None;
+        }
         self.state = UploadState::Complete;
-        self.complete_asset()
+        Some(self.complete_asset())
     }
 
     /// 218-223 and 317-319: the asset as it stands.
@@ -927,6 +1042,21 @@ impl AssetXferUploader {
 
     pub fn state(&self) -> UploadState {
         self.state
+    }
+    /// Ferroan's own, and the pin has no counterpart: whether a datagram was
+    /// refused at [`MAX_UPLOAD_BYTES`], which makes this transaction ineligible
+    /// for completion and for storage.
+    ///
+    /// The flag outlives the refusal by design. The transaction is retired by
+    /// [`Uploaders::retire_stale`] or by the agent's departure and not by the
+    /// refusal, and a retry of the same transaction would have to land on the
+    /// same `full_id` the first attempt named — an id derived from the
+    /// transaction, not from the bytes — so the id the retry would write the
+    /// item under is the id the refused bytes were supposed to fill. A viewer
+    /// that means to try again opens a new transaction and gets a fresh
+    /// uploader.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
     pub fn transaction(&self) -> Uuid {
         self.transaction
@@ -982,6 +1112,14 @@ pub enum Held {
     /// 361-364: the transfer is already over, so the caller does the whole of
     /// `CompleteItemUpdate` now.
     Complete,
+    /// A datagram was refused at [`MAX_UPLOAD_BYTES`], so the transaction is
+    /// ineligible for storage as well as for completion and the caller writes
+    /// nothing and holds nothing. Ferroan's own fourth face: the pin has no
+    /// ceiling and so cannot refuse a datagram, and its caller never has to ask.
+    /// The item the update named keeps whatever asset id it already had, which
+    /// is the id of the asset the item pointed at before the edit — a stale
+    /// wearable rather than one pointing at an asset the grid does not hold.
+    Poisoned,
 }
 
 /// 169's `SendConfirmXfer` (6059-6066): the id and the number the viewer sent.
@@ -1513,7 +1651,9 @@ mod tests {
             PacketReply::Foreign,
             "144: the id is still 0, so no real datagram carries it"
         );
-        let asset = uploader.send_complete_message();
+        let asset = uploader
+            .send_complete_message()
+            .expect("8 bytes of inline data, under the ceiling");
         assert_eq!(asset.data, b"notecard");
         assert_eq!(uploader.state(), UploadState::Complete, "254");
     }
@@ -1571,6 +1711,148 @@ mod tests {
         assert_eq!(
             uploads.get(TRANSACTION).unwrap().data().len(),
             MAX_UPLOAD_BYTES
+        );
+    }
+
+    /// [`MAX_UPLOAD_BYTES`] over the request's own `AssetData`, the ceiling's
+    /// second door. 227-234 completes a request that carries the whole asset
+    /// inside the packet without ever reaching `HandleXferPacket`, so a ceiling
+    /// that only bounded the datagrams could be stepped over by sending the same
+    /// over-limit asset inline and taking the completion at 233. Ferroan's own —
+    /// the pin assigns `m_asset.Data = data` at 216 with no ceiling at all — and
+    /// the check runs on the length and **before any copy**, so the refusal
+    /// cannot be bought with a 6 MB allocation.
+    #[test]
+    fn an_over_limit_inline_asset_is_refused_before_it_is_copied() {
+        let full_id = combined_asset_id(TRANSACTION, SESSION);
+        let mut uploads = Uploaders::default();
+        let refusal = {
+            let uploader = uploads.request_xfer_uploader(TRANSACTION, 0).unwrap();
+            let data = vec![9u8; MAX_UPLOAD_BYTES + 1];
+            uploader
+                .start_upload(full_id, asset_types::CLOTHING, AGENT, &data, false, false)
+                .unwrap_err()
+        };
+        assert_eq!(
+            refusal,
+            Refusal::TooLarge {
+                max: MAX_UPLOAD_BYTES
+            }
+        );
+
+        let uploader = uploads.get(TRANSACTION).unwrap();
+        assert!(uploader.refused(), "the inline refusal poisoned it too");
+        assert_eq!(
+            uploader.state(),
+            UploadState::New,
+            "215 never runs, so the uploader is still the one 204-211 accepted"
+        );
+        assert!(
+            uploader.data().is_empty(),
+            "216 never ran, so nothing was stored"
+        );
+        assert_eq!(uploader.full_id(), Uuid::nil(), "216 never ran");
+        assert!(!uploader.has_inline_data(), "227 sees an empty AssetData");
+    }
+
+    /// [`MAX_UPLOAD_BYTES`] poisons the transaction: a chunk refused at the
+    /// ceiling makes the transfer unable to complete, so the bytes the refusal
+    /// dropped cannot be made whole again by a smaller final chunk.
+    ///
+    /// The sequence is the one [Q931](../../../docs/found/Q931.md)'s review
+    /// reports, and its total is the review's: **6,001,024** bytes fed in
+    /// ordinary 1,024-byte datagrams, 5,860 of them plus a last 384. The first
+    /// spends its four-byte length prefix at 160-164 and stores 1,020, so after
+    /// 5,859 datagrams the buffer holds `1020 + 5858 * 1024` = **5,999,612**;
+    /// the 5,860th would reach 6,000,636 and is refused. The viewer then sends
+    /// its last 384 bytes carrying `LAST_PACKET`, which fit under the ceiling at
+    /// **5,999,996**.
+    ///
+    /// Before this test the uploader accepted those 384 bytes and 171-175 handed
+    /// back a completed asset of 5,999,996 bytes, short by the 1,024 the refusal
+    /// dropped and stored under an id the viewer had already been confirmed for.
+    /// The review measured 6,000,000 from the same sequence; the four bytes are
+    /// its first datagram, which stored the whole 1,024 instead of spending four
+    /// on the length prefix.
+    #[test]
+    fn a_refused_chunk_makes_the_transaction_unable_to_complete() {
+        let (mut uploads, _, xfer_id) = begun();
+        let chunk = [7u8; 1024];
+
+        // 5,860 ordinary datagrams; the last one crosses the ceiling.
+        let mut refused_at: Option<u32> = None;
+        for index in 0..5860u32 {
+            if matches!(
+                feed(&mut uploads, xfer_id, index, &chunk),
+                PacketReply::Refused { .. }
+            ) {
+                refused_at = Some(index);
+                break;
+            }
+        }
+        assert_eq!(
+            refused_at,
+            Some(5859),
+            "the 5,860th datagram is the one that would reach 6,000,636"
+        );
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data().len(),
+            5_999_612,
+            "1020 + 5858 * 1024: the refused datagram stored nothing"
+        );
+
+        // The viewer's last 384 bytes, carrying the last-packet bit. They fit
+        // under the ceiling, so 171-175 would complete the transfer here.
+        match feed(&mut uploads, xfer_id, LAST_PACKET, &chunk[..384]) {
+            PacketReply::Confirm { taken, .. } => panic!(
+                "a refused chunk left the transaction able to complete: it handed back {} bytes of the {} fed",
+                taken.as_ref().map_or(0, |asset| asset.data.len()),
+                6_001_024
+            ),
+            PacketReply::Refused { confirm, refusal } => {
+                assert_eq!(
+                    confirm.xfer_id.packet, LAST_PACKET,
+                    "169 confirms the number sent"
+                );
+                assert_eq!(
+                    refusal,
+                    Refusal::TooLarge {
+                        max: MAX_UPLOAD_BYTES
+                    }
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data().len(),
+            5_999_612,
+            "the bytes after a refusal are not stored either"
+        );
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().state(),
+            UploadState::Uploading,
+            "254 never runs, so the state never moves to Complete"
+        );
+        assert!(
+            uploads.get(TRANSACTION).unwrap().refused(),
+            "the refusal poisoned the transaction"
+        );
+
+        // The other door to the same completion: a caller holding the uploader
+        // can ask for the payload directly, as the recording's replay does for an
+        // inline request, and that call answers nothing and moves no state.
+        assert!(
+            uploads
+                .get_mut(TRANSACTION)
+                .unwrap()
+                .send_complete_message()
+                .is_none(),
+            "254 never runs from here either"
+        );
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().state(),
+            UploadState::Uploading,
+            "the refused completion left the state where it was"
         );
     }
 
@@ -2366,9 +2648,10 @@ mod tests {
         }
     }
 
-    /// `RequestUpdateInventoryItem` 341-389's three outcomes.
+    /// `RequestUpdateInventoryItem` 341-389's three outcomes and the fourth
+    /// [`MAX_UPLOAD_BYTES`] adds.
     #[test]
-    fn a_held_update_either_writes_now_or_waits_for_the_transfer() {
+    fn a_held_update_writes_now_waits_completes_or_stores_nothing() {
         let item = || HeldItem {
             id: OTHER,
             name: "shirt".to_owned(),
@@ -2411,13 +2694,55 @@ mod tests {
             uploader
                 .start_upload(full_id, asset_types::CLOTHING, AGENT, b"abc", false, false)
                 .unwrap();
-            uploader.send_complete_message();
+            uploader
+                .send_complete_message()
+                .expect("3 bytes of inline data, under the ceiling");
         }
         let held = done
             .get_mut(TRANSACTION)
             .unwrap()
             .request_update_item(item());
         assert_eq!(held, Held::Complete);
+
+        // A datagram refused at the ceiling: the transaction is ineligible for
+        // storage as well as for completion, so the item is not written under an
+        // id whose bytes were never accepted and nothing is held for it. Poisoned
+        // here through the request's own `AssetData`, the ceiling's second door;
+        // the chunked one is
+        // `a_refused_chunk_makes_the_transaction_unable_to_complete`.
+        let mut poisoned = Uploaders::default();
+        {
+            let uploader = poisoned.request_xfer_uploader(TRANSACTION, 0).unwrap();
+            let data = vec![9u8; MAX_UPLOAD_BYTES + 1];
+            assert!(
+                matches!(
+                    uploader.start_upload(
+                        full_id,
+                        asset_types::CLOTHING,
+                        AGENT,
+                        &data,
+                        false,
+                        false
+                    ),
+                    Err(Refusal::TooLarge { .. })
+                ),
+                "the request is the one the ceiling refused"
+            );
+        }
+        let held = poisoned
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .request_update_item(item());
+        assert_eq!(held, Held::Poisoned);
+        assert!(
+            poisoned.get(TRANSACTION).unwrap().held_item().is_none(),
+            "nothing is held for a transaction that cannot store"
+        );
+        assert_eq!(
+            poisoned.get(TRANSACTION).unwrap().name(),
+            "",
+            "346 never ran, so the item's name never became the asset's"
+        );
     }
 
     /// `IsLibraryTexture` 537-544 on its own, the way the pin's static sibling
