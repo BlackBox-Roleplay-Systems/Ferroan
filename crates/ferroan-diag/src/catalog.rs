@@ -2677,7 +2677,7 @@ pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
 pub const BOT_LOCAL_TELEPORT_RECORD_BYTES: &str = "bot.local-teleport-record-bytes";
 /// How far a leg whose door sent no `TeleportLocal` may have its own observed
 /// figure move and still be a leg whose avatar stood still, in millimetres, beside
-/// the `f32` form in `script_local_teleport.rs` so that a refusal can report the
+/// the `u64` form in `script_local_teleport.rs` so that a refusal can report the
 /// bound and the figure that crossed it as the integers this helper takes, the way
 /// `scenario.rs`'s `HOP_STILL_LIMIT_MS` and its `Duration` do. A rule and not a
 /// capacity: the configured value is the bound and the observed value is the
