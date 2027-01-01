@@ -39,6 +39,14 @@ use super::{
 use crate::first_hour::{self, Observed, Step, Verdict};
 use crate::session::Agent;
 
+/// Q937's four steps, which this walk knocks on before [`answers`] is consulted:
+/// two uploads answered through a CAPS exchange rather than a circuit packet, and
+/// two whose reader is the step's own. A child module, so it reaches [`SLICE`],
+/// [`note_known`] and [`name_of`] without any of them becoming public, and it
+/// reaches `scenario.rs`'s POST helpers and [`textures_folder`] the same way.
+#[path = "first_hour_q937.rs"]
+mod q937;
+
 /// Q936: the people-and-travel steps of this walk whose doors the pin's own
 /// dispatch answers. A child of this module so that it reaches the machinery
 /// below without any of it becoming public, and [`knock`] delegates to it before
@@ -1073,9 +1081,20 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
             return Err(error);
         }
     };
+    // The three things Q937's steps need: which folder an upload goes into and
+    // which URL serves it, both of which only the owner's own login can say, and
+    // the two ids of the second shirt the grid seeded before the walk began
+    // (Q937 FIX 3). The observer's is not consulted, because a step's viewer is
+    // the one that does it.
+    let q937 = q937::Context::new(
+        http.clone(),
+        &owner_login,
+        owner.caps(),
+        harness.shirt.as_ref(),
+    );
 
     let context = read_context(http.clone(), owner_login.inventory_root);
-    let walked = walk(harness, &mut owner, &mut chat, &mut draws, &context).await;
+    let walked = walk(harness, &mut owner, &mut chat, &mut draws, &context, &q937).await;
     let owner_logout =
         super::leave_while_driving(harness, &mut owner, &harness.owner, &mut chat).await;
     let chat_logout = super::leave(harness, &mut chat, &harness.chat).await;
@@ -1110,6 +1129,7 @@ async fn walk(
     chat: &mut Session,
     draws: &mut Draws,
     context: &Context,
+    q937: &q937::Context,
 ) -> Result<(), String> {
     let mut built = Built::default();
     // The walk's own witness is matched on this id, and it is the id the region
@@ -1118,7 +1138,7 @@ async fn walk(
     built.walker.who = Some(harness.owner.principal_id);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
-        let row = step_once(harness, owner, chat, step, context, &mut built, draws).await;
+        let row = step_once(harness, owner, chat, step, context, &mut built, draws, q937).await;
         observed.push(row);
     }
 
@@ -1217,6 +1237,11 @@ fn read_context(http: reqwest::Client, root: Uuid) -> Context {
 /// One step: knock, wait, and say what came back. Every step gets a row, the
 /// steps the walk does not do included, so the two recordings carry the same
 /// thirty-nine steps and a hole in one of them is visible.
+// Q937's bundle is the eighth argument and clippy's threshold is seven; the
+// alternative is to bundle it with [`Context`], which is the two fixture lists,
+// the client and the root and nothing else, and to hide a CAPS exchange inside a
+// struct that says "context".
+#[allow(clippy::too_many_arguments)]
 async fn step_once(
     harness: &Harness,
     owner: &mut Session,
@@ -1225,8 +1250,9 @@ async fn step_once(
     context: &Context,
     built: &mut Built,
     draws: &mut Draws,
+    q937: &q937::Context,
 ) -> Observed {
-    let knock = knock(harness, owner, chat, step, context, built, draws).await;
+    let knock = knock(harness, owner, chat, step, context, built, draws, q937).await;
     // The one arm that has to talk to a region: a step whose packet went out and
     // whose answer the knock did not already have in hand. Every other arm was
     // decided before a byte left the bot, so no wait is run for it and [`row_of`]
@@ -1402,6 +1428,16 @@ fn resolve_fetch(heard: &Heard) -> (Verdict, String) {
 /// Every packet here is one the region's own dispatch already carries, read off
 /// `crates/ferroan-client/src/circuit.rs`; a step whose answer is not bounded is
 /// not knocked, and [`no_builder`] says why in the recording.
+///
+/// Q937's four steps are the exception, and they leave before the gate below
+/// rather than being folded into it: two are answered by a CAPS exchange and not
+/// by a circuit packet, so [`answers`] has nothing to say about them, and the
+/// other two read a reply this walk bounds itself. [`q937::handled`] is the one
+/// authority for whether a step leaves here, and the test at the bottom of this
+/// file holds [`q937::HANDLED`] to it in both directions. Q936's three leave
+/// the same way and for the same reason, bounded by [`people_travel`], and the
+/// test at the bottom of this file holds both lists.
+#[allow(clippy::too_many_arguments)]
 async fn knock(
     harness: &Harness,
     owner: &mut Session,
@@ -1410,11 +1446,15 @@ async fn knock(
     context: &Context,
     built: &mut Built,
     draws: &mut Draws,
+    q937: &q937::Context,
 ) -> Knock {
+    if q937::handled(step.id) {
+        return q937::knock(harness, owner, chat, step, built, q937).await;
+    }
     // Q936's three doors are bounded by their own module and not by [`answers`]
     // below, which lists message numbers and cannot say which of them answers on
-    // which circuit. They go first, so a step this module names never reaches the
-    // gate and the gate's note never reaches the recording for them.
+    // which circuit. They go before the gate too, so a step this module names
+    // never reaches it and the gate's note never reaches the recording for them.
     if people_travel::handled(step.id) {
         return people_travel::knock(harness, owner, chat, step, built).await;
     }
@@ -1997,9 +2037,6 @@ fn no_builder(step: &Step) -> &'static str {
     match step.id {
         "fly" => "the viewer's fly control bit is not bounded from the pin yet",
         "sit" => "sitting needs a seeded sit target, which the seeded-sit row owns",
-        "change-clothes" => {
-            "the appearance blob belongs to the set-appearance row, which owns its fixture"
-        }
         // Q967's item 4, named in its hand-in and not taught: the doors are bounded
         // already, in `scenario/attach.rs`, and what the walk would have to carry
         // over is the ordering rather than the packets. A wear is answered by an
@@ -2055,9 +2092,6 @@ fn no_builder(step: &Step) -> &'static str {
         // an object and taking it out again need an asset upload and a task
         // inventory file exchange, and the walk records circuits.
         "script-into-object" | "script-out-of-object" => "the door's answer is not bounded yet",
-        "upload-texture" | "upload-mesh" => {
-            "an upload is a CAPS exchange, not a circuit packet, and this walk records circuits"
-        }
         // The reason this step used to carry said the inventory read was a door this
         // crate does not have. It has one: `fetch_folder` (`tools/bot/src/scenario.rs`
         // 2851), which `scenario/attach.rs` 68 already uses, with `enter` and `leave`
@@ -2068,10 +2102,11 @@ fn no_builder(step: &Step) -> &'static str {
              at `tools/bot/src/scenario.rs` 2851, `enter` and `leave`), so this is a door the \
              walk has not built and not one the crate lacks"
         }
-        "edit-shirt-save" => "Q931 owns editing a shirt, and this walk does not edit one",
-        // Reached by nothing today: the test below holds this to the same two
-        // halves [`knock`]'s guard asks, [`answers`] and
-        // [`first_hour_inventory::fetched`].
+        // Reached by nothing today: the test below holds this to the same four
+        // halves [`knock`]'s guard asks, [`answers`],
+        // [`first_hour_inventory::fetched`], [`q937::handled`] and
+        // [`people_travel::handled`], so a step the walk knocks on never gets
+        // here.
         _ => NO_REASON,
     }
 }
@@ -3149,9 +3184,9 @@ mod tests {
         NO_PLACE_DRAWN, NO_REASON, NOTE_CALLBACK, NOTE_NAME, PLACE_TOLERANCE, RENAMED_NAME, Read,
         Rezzed, SCRIPT_CALLBACK, SCRIPT_NAME, SEED_OPTION, SELECT_ANSWERS, SLICE, Seek, Session,
         Verdict, Where, advanced, answers, built_in, circuit_of, drive_both, duplicate_of,
-        first_hour_inventory, knock, link_of, no_builder, note_known, people_travel, read_gaps,
-        read_of, read_on, read_untried, resolve, resolve_fetch, row_of, selected_read, slice,
-        step_once,
+        first_hour_inventory, knock, link_of, no_builder, note_known, people_travel, q937,
+        read_gaps, read_of, read_on, read_untried, resolve, resolve_fetch, row_of, selected_read,
+        slice, step_once,
     };
     use crate::scenario::Account;
     use crate::session::Agent;
@@ -4547,47 +4582,67 @@ mod tests {
         );
     }
 
-    /// The set of steps [`answers`] knocks on, beside the set [`people_travel`]
-    /// knocks on, is the set [`crate::first_hour`] declares, and every step
-    /// outside both has a reason that is not the catch-all. A step in one list and
-    /// not the other is a step the walk would record without saying why.
+    /// The set of steps [`answers`], [`first_hour_inventory::fetched`], [`q937`]
+    /// and [`people_travel`] knock on, is the set [`crate::first_hour`] declares,
+    /// and every step outside the four has a reason that is not the catch-all. A
+    /// step in one list and not the others is a step the walk would record without
+    /// saying why.
     ///
-    /// **The filter asks three halves, and the first draft of this test asked only
+    /// **The filter asks four halves, and the first draft of this test asked only
     /// one and so was wrong in the direction that hides things.** A step whose
     /// witness is a fetch names no message in [`answers`], so filtering on
     /// `!answers(id).is_empty()` alone left the four fetch steps out and compared a
     /// fourteen-step list against a twenty-one-step [`crate::first_hour::KNOCKED`].
     /// That failure is the loud one. The quiet one is what happens when `KNOCKED` is
     /// left alone too: the test then passes while [`knock`] has already sent those
-    /// four to their own arms and [`people_travel`]'s three to their module before
-    /// the guard is reached, and the list under test no longer describes the walk.
-    /// The predicate here asks the same three lists the walk asks, so the test and
-    /// the code cannot drift apart.
+    /// four to their own arms, [`q937`]'s four and [`people_travel`]'s three to
+    /// their modules before the guard is reached, and the list under test no longer
+    /// describes the walk. The predicate here asks the same four lists the walk
+    /// asks, so the test and the code cannot drift apart.
     ///
-    /// Fourteen, four and three make twenty-one: nine steps were knocked before
-    /// Q967, five more are answered on the circuit and were added with the family
-    /// (three creates and a copy, the task inventory, the land select), the four
-    /// fetch steps are the ones only the second half of the guard names, and the
-    /// three of Q936's are the ones [`people_travel`] knocks on.
+    /// Fourteen, four, four and three make twenty-five: nine steps were knocked
+    /// before Q967, five more are answered on the circuit and were added with the
+    /// family (three creates and a copy, the task inventory, the land select), the
+    /// four fetch steps are the ones only the second half of the guard names, the
+    /// four of Q937's are the ones [`q937`] knocks on, and the three of Q936's are
+    /// the ones [`people_travel`] knocks on.
     #[test]
     fn the_knocked_steps_and_the_reasons_agree() {
-        let does_knock = |id: &str| {
+        /// Whether [`knock`] sends this step at all: an entry in [`answers`], a
+        /// step [`first_hour_inventory::fetched`] names, or a step Q937's or Q936's
+        /// own module knocks on before the gate.
+        fn leaves_the_gate(id: &str) -> bool {
             !answers(id).is_empty()
                 || first_hour_inventory::fetched(id)
+                || q937::handled(id)
                 || people_travel::handled(id)
-        };
+        }
         let knocked: Vec<&str> = crate::first_hour::STEPS
             .iter()
             .map(|step| step.id)
-            .filter(|id| does_knock(id))
+            .filter(|id| leaves_the_gate(id))
             .collect();
         assert_eq!(knocked, crate::first_hour::KNOCKED);
         for step in crate::first_hour::STEPS {
-            if !does_knock(step.id) {
+            if !leaves_the_gate(step.id) {
                 assert_ne!(
                     no_builder(step),
                     NO_REASON,
                     "{} has no reason recorded",
+                    step.id
+                );
+            }
+        }
+        // And the other direction, which is the one that notices a step left in
+        // [`q937::HANDLED`] or [`people_travel::HANDLED`] after its arm was taken
+        // away: a step either module knocks on, with no arm of its own here, would
+        // record UNTRIED with the reason this file gives for a step nobody built.
+        for step in crate::first_hour::STEPS {
+            if q937::handled(step.id) || people_travel::handled(step.id) {
+                assert_eq!(
+                    no_builder(step),
+                    NO_REASON,
+                    "{} is knocked on out of [`answers`] and still has a reason recorded here",
                     step.id
                 );
             }
@@ -5139,6 +5194,7 @@ mod tests {
             home_console: None,
             login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
             scripted_witnesses: Vec::new(),
+            shirt: None,
         }
     }
 
@@ -5405,6 +5461,9 @@ mod tests {
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -5413,6 +5472,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         let asked = match &knocked {
@@ -5515,6 +5575,9 @@ mod tests {
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -5523,6 +5586,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         let asked = match &knocked {
@@ -5602,6 +5666,9 @@ mod tests {
 
         let step = crate::first_hour::Step::find("copy-object").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -5610,6 +5677,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         let asked = match &knocked {
@@ -5697,8 +5765,11 @@ mod tests {
 
         let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         match knock(
-            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws,
+            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws, &q937,
         )
         .await
         {
@@ -5810,8 +5881,11 @@ mod tests {
 
         let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         match knock(
-            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws,
+            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws, &q937,
         )
         .await
         {
@@ -5865,6 +5939,9 @@ mod tests {
         let mut draws = Draws::new(0x935);
         let step = crate::first_hour::Step::find("rez-object").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let at = match knock(
             &harness(),
             &mut owner,
@@ -5873,6 +5950,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -5937,6 +6015,9 @@ mod tests {
         let mut built = Built::default();
         let mut draws = Draws::new(0x935);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         for id in ["take-object", "rez-object"] {
             let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
             match knock(
@@ -5947,6 +6028,7 @@ mod tests {
                 &context,
                 &mut built,
                 &mut draws,
+                &q937,
             )
             .await
             {
@@ -5997,6 +6079,9 @@ mod tests {
         let mut built = Built::default();
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         for id in [
             "create-notecard",
             "create-script",
@@ -6014,6 +6099,7 @@ mod tests {
                 &context,
                 &mut built,
                 &mut draws,
+                &q937,
             )
             .await
             {
@@ -6610,6 +6696,9 @@ mod tests {
         };
 
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         for id in ["build-object", "link-objects", "copy-object"] {
             let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
             let knocked = knock(
@@ -6620,6 +6709,7 @@ mod tests {
                 &context,
                 &mut built,
                 &mut draws,
+                &q937,
             )
             .await;
             match knocked {
@@ -6694,6 +6784,9 @@ mod tests {
         };
 
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         for id in ["open-object-contents", "select-land"] {
             let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
             let knocked = knock(
@@ -6704,6 +6797,7 @@ mod tests {
                 &context,
                 &mut built,
                 &mut draws,
+                &q937,
             )
             .await;
             match knocked {
@@ -6780,6 +6874,9 @@ mod tests {
         let step =
             crate::first_hour::Step::find("open-object-contents").expect("the walk knocks on it");
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let knocked = knock(
             &harness(),
             &mut owner,
@@ -6788,6 +6885,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         match knocked {
@@ -6872,6 +6970,9 @@ mod tests {
         };
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step = crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
         match knock(
             &harness(),
@@ -6881,6 +6982,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -6924,6 +7026,9 @@ mod tests {
         };
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step = crate::first_hour::Step::find("delete-item").expect("the walk knocks on it");
         match knock(
             &harness(),
@@ -6933,6 +7038,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -6991,6 +7097,9 @@ mod tests {
         };
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let move_step = crate::first_hour::Step::find("move-item").expect("the walk knocks on it");
         let heard = match knock(
             &harness(),
@@ -7000,6 +7109,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7032,6 +7142,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7144,6 +7255,9 @@ mod tests {
         let mut built = seed;
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
         let heard = match knock(
             &harness(),
@@ -7153,6 +7267,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7418,6 +7533,9 @@ mod tests {
         };
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step = crate::first_hour::Step::find("rename-item").expect("the walk knocks on it");
         let heard = match knock(
             &harness(),
@@ -7427,6 +7545,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7622,6 +7741,9 @@ mod tests {
         let (mut owner, _region) = loopback().await;
         let (mut chat, _observer) = loopback().await;
         let mut context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         context.http = reqwest::Client::builder()
             .build()
             .expect("a client builds without contacting anything");
@@ -7644,6 +7766,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7678,6 +7801,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7738,9 +7862,12 @@ mod tests {
         };
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step = crate::first_hour::Step::find("take-object").expect("the walk knocks on it");
         let observed = step_once(
-            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws,
+            &harness, &mut owner, &mut chat, step, &context, &mut built, &mut draws, &q937,
         )
         .await;
         assert!(
@@ -7865,6 +7992,9 @@ mod tests {
         let (mut owner, _region) = loopback().await;
         let (mut chat, _observer) = loopback().await;
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let mut built = Built {
             copy: Some(THE_COPIED),
             folder: Some(context.root),
@@ -7880,6 +8010,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await
         {
@@ -7922,6 +8053,9 @@ mod tests {
         let (mut owner, _region) = loopback().await;
         let (mut chat, _observer) = loopback().await;
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let root = context.root;
         let (url, server) = serve_llsd_after(Duration::from_secs(16), root_reply(root, &[])).await;
         owner.plant_caps(fetch_caps(url));
@@ -7941,6 +8075,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         server.abort();
@@ -7979,6 +8114,9 @@ mod tests {
         let mut built = Built::default();
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step =
             crate::first_hour::Step::find("open-object-contents").expect("the walk knocks on it");
         let observed = step_once(
@@ -7989,6 +8127,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         assert_eq!(
@@ -8030,6 +8169,9 @@ mod tests {
         let mut built = Built::default();
         let mut draws = Draws::new(0x967);
         let context = knock_context();
+        // Q937's four steps are not the ones these tests knock on, so the context
+        // they carry is the one with neither a folder nor a capability.
+        let q937 = q937::Context::unready(reqwest::Client::new());
         let step = crate::first_hour::Step::find("select-land").expect("the walk knocks on it");
         let observed = step_once(
             &harness(),
@@ -8039,6 +8181,7 @@ mod tests {
             &context,
             &mut built,
             &mut draws,
+            &q937,
         )
         .await;
         assert_eq!(
