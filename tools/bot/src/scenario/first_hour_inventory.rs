@@ -169,16 +169,33 @@ pub(super) const INV_NOTECARD: i8 = 7;
 pub(super) const ASSET_SCRIPT: i8 = 10;
 pub(super) const INV_SCRIPT: i8 = 10;
 
-/// `FolderType` for a folder a viewer makes under its own root.
+/// `FolderType.None` (-1): the type of a folder a viewer makes for itself.
 ///
-/// Not a measured viewer value and not claimed to be one, and no verdict in this
-/// family depends on it. Neither server reads it: the pin casts it to `(short)`
-/// and stores it inside the `InventoryFolderBase` `HandleCreateInventoryFolder`
-/// (639-650) builds, and Ferroan's `FolderOp::Create` in
-/// `crates/ferroan-scene/src/inventory_ops.rs` (395-425) does the same. Zero is
-/// not `FolderType.Root` (8), which `docs/found/Q28g2.md` measured, so the
-/// folder it names is an ordinary child of the root and not a second root.
-const FOLDER_TYPE_USER: i8 = 0;
+/// **Both servers read this byte, and the first draft of this family said
+/// neither did.** The wire field is signed (`S8`,
+/// `crates/ferroan-protocol/message_template.msg` 6095) and the pin narrows it
+/// twice on the way to the store: `HandleCreateInventoryFolder`
+/// (`LLClientView.cs` 10372-10379) raises `(ushort)invFolder.FolderData.Type`
+/// at 10376 into a handler whose parameter is `ushort folderType`
+/// (`Scene.PacketHandlers.cs` 639-640), and 642 builds the `InventoryFolderBase`
+/// with `(short)folderType`, so -1 on the wire arrives as -1 and not as 255.
+/// `XInventoryService.AddFolder` (508) then refuses the folder when the type is
+/// anything but `None` (516), the parent is the owner's root (530) and
+/// `GetSystemFolderForType` (532, defined 411-433 as a lookup of the root's own
+/// children by type) already finds one (534). Zero is `FolderType.Texture` --
+/// `crates/ferroan-services/src/inventory/service.rs` 1464 names it, and 1017-1020
+/// records the same zero as the cause of AIS-COF-1 -- so a fresh account's
+/// root-level Textures folder is exactly what the lookup found, and the refusal
+/// is the one this family's first C# leg printed at `grid/robust.log`:
+/// `System folder of type 0 already exists when tried to add first hour 967
+/// folder to <root> for <agent>` (the pin writes it at 536-539 and returns
+/// false at 540, `Scene.PacketHandlers.cs` 643-648 logs the failure the walk's
+/// `grid/home/region.log` shows). `create-folder` therefore recorded MISSING
+/// while the six steps behind it went on to store their items under a parent
+/// that did not exist. -1 is the one value `AddFolder` skips the check for; the
+/// port says so at `service.rs` 133-135, mirrors the check itself at 1055 and
+/// the warning at 1071.
+const FOLDER_TYPE_NONE: i8 = -1;
 
 /// `PermissionMask.All` (`Util.cs` 86 at Pin10 `7dbaf74dd6`).
 const PERMISSION_ALL: u32 = 0x8e000;
@@ -363,7 +380,10 @@ pub(super) fn task_read(packet: &IncomingPacket, task: Uuid) -> TaskRead {
 /// region that drew its own would leave the walk no way to learn it, because
 /// nothing comes back on the circuit.
 ///
-/// `ParentID` is the root the login reply named in `inventory_root`.
+/// `ParentID` is the root the login reply named in `inventory_root`, and
+/// `Type` is [`FOLDER_TYPE_NONE`]: the two together are the condition
+/// `XInventoryService.AddFolder` refuses on, so the byte is load-bearing and
+/// not decoration.
 pub(super) fn create_folder(
     agent: Agent,
     parent: Uuid,
@@ -375,7 +395,7 @@ pub(super) fn create_folder(
     message.agent_data.session_id = agent.session_id;
     message.folder_data.folder_id = folder;
     message.folder_data.parent_id = parent;
-    message.folder_data.type_ = FOLDER_TYPE_USER;
+    message.folder_data.type_ = FOLDER_TYPE_NONE;
     message.folder_data.name = field(name);
     message
 }
@@ -911,16 +931,25 @@ mod tests {
         reply
     }
 
-    /// The folder step asks for a folder under the root, with an id it chose and
-    /// a name that survives `FieldToString`.
+    /// The folder step asks for a folder under the root, with an id it chose, a
+    /// type the pin's store accepts and a name that survives `FieldToString`.
     ///
     /// Mutating `folder_data.folder_id` to a nil id reddens this: the pin builds
-    /// the folder from the packet's own id (`Scene.PacketHandlers.cs` 643), so a
+    /// the folder from the packet's own id (`Scene.PacketHandlers.cs` 642), so a
     /// nil id makes a folder no later step can name as its parent and the whole
     /// chain of seven collapses into one unready step. Mutating `parent_id` to
     /// nil reddens it for the other reason: the folder would be a second root,
     /// and the root's own fetch would not show it under the root it was asked
     /// for.
+    ///
+    /// The type is asserted as **`-1` and not as the constant**, because the
+    /// constant is the thing under test here. [`FOLDER_TYPE_NONE`] started at
+    /// `0` under a doc claiming no server read it; `XInventoryService.AddFolder`
+    /// reads it and refused the folder outright, so the first C# leg recorded
+    /// `create-folder` MISSING and printed `System folder of type 0 already
+    /// exists when tried to add first hour 967 folder`. An assertion written
+    /// `== FOLDER_TYPE_NONE` passes whatever the constant is set to, which is
+    /// the shape a mutation of this field walks straight through.
     #[test]
     fn the_folder_step_asks_for_a_folder_under_the_root() {
         let message = create_folder(AGENT, ROOT, FOLDER, "Q967 folder");
@@ -929,7 +958,11 @@ mod tests {
         assert_eq!(message.folder_data.folder_id, FOLDER);
         assert_eq!(message.folder_data.parent_id, ROOT);
         assert_eq!(message.folder_data.name, b"Q967 folder\0");
-        assert_eq!(message.folder_data.type_, FOLDER_TYPE_USER);
+        assert_eq!(
+            message.folder_data.type_, -1,
+            "the packet must carry FolderType.None, the one type AddFolder \
+             skips its system-folder check for"
+        );
     }
 
     /// The create steps ask for the type the pin switches on and the callback
