@@ -118,6 +118,28 @@ now carries.
 holds the first and `the_old_textures_are_matched_at_the_index_the_last_pair_held`
 the second.
 
+Both of those bounds cost the mapping's completeness and not only its size, and
+the 1 January 2027 review's first FIX is that. 685 replaces whatever an index
+already held, so the last pair an old text read at an index is the one 596 must
+compare against — which holds only while the walk reached the end of the text.
+[`MAX_OLD_TEXT_BYTES`] can stop it inside a field and [`MAX_OLD_TEXTURES`] after
+a whole pair, and either way an index the text assigns again past the stop is
+left keyed at the pair the text went on to replace: a superseded texture that 596
+exempts and the inventory service never hears about.
+
+So `extract_textures_from_old_data` and [`AssetXferUploader::old_textures`]
+answer an [`OldTextures`] carrying the pairs and an `established` figure, false
+when either stop fired, and `validate_assets` keys its map only while that
+figure is true. An unestablished mapping is 663-665's empty dictionary as far as
+596 is concerned, so every texture the wearable names is asked at 602 and the
+exemption degrades to the check it exists to skip rather than the port of 596
+becoming a second rule; the pairs, the retention, both bounds' diagnostics and
+their observed figures are unchanged. `None` old data is established and empty,
+663-665's answer over `null` and not a cut, there being no old asset to have a
+mapping of. Each bound's coverage of the repeated index sits in that bound's own
+test after its readout assertion, for the ring reason the fifth bound's paragraph
+below gives.
+
 Three divergences are the item's and are recorded rather than closed. The first is
 the salt. The pin salts
 the derived asset id with the viewer's **secure** session
@@ -229,9 +251,22 @@ pushes one ring line per limit id per `RATE_INTERVAL` — sixty seconds — and
 suppresses the rest, so two tests of this module reporting one id would leave the
 second reading the first's line out of the readout, and the retention bound's
 figure belongs to
-`the_old_textures_past_the_cap_are_dropped_and_the_total_is_reported` alone. Every
-figure in the test is derived from the ceiling rather than written down twice, so
-moving the ceiling moves the test's boundary with it.
+`the_old_textures_past_the_cap_are_dropped_and_the_total_is_reported` alone.
+
+That test's second half is the review's own coverage, a repeated index spanning
+the cut: index 0 assigned twice with the second assignment past the ceiling, so
+the pair the parse retains at index 0 is the one 685 replaced. Two texts a filler
+line apart — 60,605 filler lines under the ceiling and 60,606 over it — are then
+put through `validate_assets` three ways: the cut text's own single pair refuses
+the wearable that names it, the same pair keyed as established exempts it and
+answers the full mask, and the control's mapping exempts the texture 685 kept.
+The flag is the one figure between the first two.
+`the_old_textures_past_the_cap_are_dropped_and_the_total_is_reported` holds the
+same three calls with 256 pairs, which is the cap and is established, and with
+257, whose dropped pair is the one 685 applied.
+
+Every figure in the test is derived from the ceiling rather than written down
+twice, so moving the ceiling moves the test's boundary with it.
 
 Writing that bound turned up a fifth divergence, and it is recorded rather than
 closed. Both of the pin's decodes are `Encoding.ASCII` — 573 for the new asset's
