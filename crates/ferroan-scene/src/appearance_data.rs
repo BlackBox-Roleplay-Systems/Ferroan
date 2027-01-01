@@ -583,7 +583,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Stored, AppearanceDataError> {
                         return Err(AppearanceDataError::Value);
                     };
                     let index = number(cell(item, "textureindex"))?;
-                    if index < 0 || index >= TEXTURE_COUNT {
+                    if !(0..TEXTURE_COUNT).contains(&index) {
                         continue;
                     }
                     let slot = &mut cache[index as usize];
