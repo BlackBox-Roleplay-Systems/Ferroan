@@ -587,13 +587,12 @@ pub enum AvatarPacket {
     /// longer (`LLUDPServer.cs` 767-784), and the captured
     /// `fixtures/oracle/packet/AssetUploadComplete.bin` — flag 64 on a 22-byte
     /// payload — is one where it is not, so that packet leaves plain. The pin
-    /// writes it on the `Asset` category (6044) and `avatar_bucket` answers it
-    /// task through its catch-all, so the circuit writes it on the task outbox
-    /// too, among the eight `Asset`-category packets `AvatarBucket` records as
-    /// deviations. It has no row of its own yet, and `AvatarBucket`'s own note
-    /// still names it among the packets this circuit does not encode at all; an
-    /// arm moving it, or the row, belongs to those records and not to this
-    /// variant. The packet carries no `AgentData`, so there is no session to
+    /// writes it on the `Asset` category (6044) and so does Ferroan: both
+    /// routers carry it on the asset outbox, `avatar_bucket`'s arm in
+    /// `circuit.rs` and `PacketCategory::of`'s in `avatars.rs`, which is why it
+    /// joins neither the eight `Asset`-category packets `AvatarBucket` records
+    /// as deviations nor a row of its own, and why the count in that note does
+    /// not move. The packet carries no `AgentData`, so there is no session to
     /// stamp.
     AssetUploadComplete(ferroan_protocol::msgs::AssetUploadComplete),
 }
