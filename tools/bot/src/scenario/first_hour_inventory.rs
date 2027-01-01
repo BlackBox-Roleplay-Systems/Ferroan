@@ -102,7 +102,8 @@
 //! (`FetchInvDescHandler.cs` 188-230 at Pin10 `7dbaf74dd6`) -- with the child
 //! folders under **`categories`** keyed by **`category_id`** (200-211) and no
 //! `name` or `parent_id` on the collection itself. Ferroan writes the same keys
-//! at `crates/ferroan-region/src/fetch_caps.rs` 2458-2476 and 2478-2486. The
+//! in `folder_llsd` and `category_llsd`, in
+//! `crates/ferroan-region/src/fetch_caps.rs`. The
 //! first draft of [`read_fetch`] read the children from a `folders` array keyed
 //! by `folder_id`, taking the shape from `attach.rs` and `perm_deny.rs`, and
 //! both of those read **only** the collection's `items` -- a key the pin does
@@ -139,8 +140,9 @@
 //! `super::first_hour`: the three circuit steps go through that module's answer
 //! wait behind a `super::first_hour::Seek` these predicates answer, and the four
 //! fetch steps through its own poll loop. The size of a fetch reply is already
-//! bounded before it arrives -- `post_llsd` refuses a body past `BODY_LIMIT`
-//! (`scenario.rs` 65 and 2890) and the LLSD parser holds what it builds to
+//! bounded before it arrives -- `post_llsd`, in `tools/bot/src/scenario.rs`,
+//! refuses a body past the `BODY_LIMIT` that file holds, and the LLSD parser
+//! holds what it builds to
 //! `ferroan_llsd::MAX_PARSED_BYTES` -- so a scan bound here would be a second
 //! bound on the same bytes with no limit id of its own, and the walk's four
 //! witnesses read `attach.rs`'s and `perm_deny.rs`'s unbounded arrays the same
@@ -204,8 +206,9 @@ pub(super) const INV_SCRIPT: i8 = 10;
 /// anything but `None` (516), the parent is the owner's root (530) and
 /// `GetSystemFolderForType` (532, defined 411-433 as a lookup of the root's own
 /// children by type) already finds one (534). Zero is `FolderType.Texture` --
-/// `crates/ferroan-services/src/inventory/service.rs` 1464 names it, and 1017-1020
-/// records the same zero as the cause of AIS-COF-1 -- so a fresh account's
+/// `folder_type_name` in `crates/ferroan-services/src/inventory/service.rs`
+/// names it, and the comment over `get_system_folders` records the same zero as
+/// the cause of AIS-COF-1 -- so a fresh account's
 /// root-level Textures folder is exactly what the lookup found, and the refusal
 /// is the one this family's first C# leg printed at `grid/robust.log`:
 /// `System folder of type 0 already exists when tried to add first hour 967
@@ -214,8 +217,8 @@ pub(super) const INV_SCRIPT: i8 = 10;
 /// `grid/home/region.log` shows). `create-folder` therefore recorded MISSING
 /// while the six steps behind it went on to store their items under a parent
 /// that did not exist. -1 is the one value `AddFolder` skips the check for; the
-/// port says so at `service.rs` 133-135, mirrors the check itself at 1055 and
-/// the warning at 1071.
+/// port says so at `FOLDER_TYPE_NONE` in `service.rs`, and mirrors the check
+/// itself and its warning in `add_folder`.
 const FOLDER_TYPE_NONE: i8 = -1;
 
 /// `PermissionMask.All` (`Util.cs` 86 at Pin10 `7dbaf74dd6`).
@@ -242,7 +245,8 @@ pub(super) static CREATE_ANSWERS: [MsgId; 1] = [UpdateCreateInventoryItem::ID];
 /// `m_inventoryFileData.Length > 2` and zeroes and nothing otherwise. The sender
 /// is `LLClientView.SendTaskInventory` (2971-2989), which writes the part's full
 /// id at offset 10 and the serial at 26, and Ferroan mirrors it in
-/// `crates/ferroan-scene/src/frame/scene_task_inventory_file.rs` 948.
+/// `apply_request_task_inventory`, in
+/// `crates/ferroan-scene/src/frame/scene_task_inventory_file.rs`.
 ///
 /// So an empty object is not a missing answer, and a step that recorded MISSING
 /// for one would be blaming a region for obeying the pin.
@@ -363,8 +367,9 @@ pub(super) enum TaskRead {
 /// 10592-10596) raises the local id alone, while `SendTaskInventory` is called
 /// with `m_part.UUID` at every one of the four roads through `RequestInventoryFile`
 /// (1532, 1539, 1575, 1674) and writes that into `TaskID`. Ferroan does the same
-/// at `crates/ferroan-scene/src/frame/scene_task_inventory_file.rs` 948, where
-/// the part's uuid is what the packet carries.
+/// in `apply_request_task_inventory`, in
+/// `crates/ferroan-scene/src/frame/scene_task_inventory_file.rs`, where the
+/// part's uuid is what the packet carries.
 ///
 /// A reply for another task is [`TaskRead::Wrong`] and not [`TaskRead::Other`],
 /// which is the opposite of the callback's rule above and for the opposite
@@ -689,8 +694,8 @@ pub(super) struct Folder {
     /// no `name` and no `parent_id` of its own -- `FetchInvDescHandler.cs`
     /// 188-230 at Pin10 `7dbaf74dd6` -- so a tuple put there would carry an
     /// empty name and a nil parent, and the folder asked for is the argument
-    /// this came from. Ferroan writes the same seven keys at
-    /// `crates/ferroan-region/src/fetch_caps.rs` 2458-2476.
+    /// this came from. Ferroan writes the same seven keys in `folder_llsd`, in
+    /// `crates/ferroan-region/src/fetch_caps.rs`.
     pub folders: Vec<(Uuid, Uuid, String)>,
     /// The items of the folder the walk asked for, as `(id, name)`, sorted.
     pub items: Vec<(Uuid, String)>,
