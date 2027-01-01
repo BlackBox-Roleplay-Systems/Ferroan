@@ -2976,10 +2976,11 @@ fn instant_message(agent: Agent, from: &str, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        APART, Built, CHAT_TEXT, CLEAR_SQUARED, Context, DRAW_ATTEMPTS, DRAW_CENTRE, DRAW_HALF,
-        Draws, HERE, Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED, NO_PLACE_DRAWN,
-        NO_REASON, PLACE_TOLERANCE, Read, Rezzed, SEED_OPTION, SELECT_ANSWERS, SLICE, Seek,
-        Session, Verdict, Where, advanced, answers, built_in, circuit_of, drive_both, duplicate_of,
+        APART, Built, CHAT_TEXT, CLEAR_SQUARED, COPY_CALLBACK, COPY_NAME, Context, DRAW_ATTEMPTS,
+        DRAW_CENTRE, DRAW_HALF, Draws, HERE, Harness, Heard, IM_FROM_AVATAR, IM_TEXT, Knock, MOVED,
+        NO_PLACE_DRAWN, NO_REASON, NOTE_CALLBACK, NOTE_NAME, PLACE_TOLERANCE, RENAMED_NAME, Read,
+        Rezzed, SCRIPT_CALLBACK, SCRIPT_NAME, SEED_OPTION, SELECT_ANSWERS, SLICE, Seek, Session,
+        Verdict, Where, advanced, answers, built_in, circuit_of, drive_both, duplicate_of,
         first_hour_inventory, knock, link_of, no_builder, note_known, read_gaps, read_of, read_on,
         read_untried, resolve, resolve_fetch, row_of, selected_read, slice,
     };
@@ -2987,10 +2988,10 @@ mod tests {
     use crate::session::Agent;
     use crate::world;
     use ferroan_protocol::msgs::{
-        AvatarPropertiesReply, ChatFromSimulator, DeRezObject, ForceObjectSelect,
-        ImprovedInstantMessage as InstantMessagePacket, ObjectUpdate, RemoveInventoryItem,
-        RezObject, UpdateCreateInventoryItem, force_object_select, object_update,
-        update_create_inventory_item,
+        AvatarPropertiesReply, ChatFromSimulator, CopyInventoryItem, CreateInventoryItem,
+        DeRezObject, ForceObjectSelect, ImprovedInstantMessage as InstantMessagePacket,
+        ObjectUpdate, RemoveInventoryItem, RezObject, UpdateCreateInventoryItem,
+        UpdateInventoryItem, force_object_select, object_update, update_create_inventory_item,
     };
     use ferroan_protocol::{IncomingPacket, Msg, MsgId, Writer, parse_packet};
     use glam::Vec3;
@@ -6646,6 +6647,23 @@ mod tests {
     const THE_COPY: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c1);
     /// The folder the family's first step makes and the six behind it write into.
     const THE_FOLDER: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c2);
+    /// The item the notecard step's answer numbers, which the rename step renames.
+    ///
+    /// One id on both sides of that pair and not two, so that the rename test's
+    /// seed and the notecard test's answer are the same fact read from two ends:
+    /// a chain measured end to end rather than three steps each holding an id no
+    /// other test knows.
+    const THE_NOTECARD: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c3);
+    /// The item the script step's answer numbers, which the copy step copies.
+    const THE_SCRIPT: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c4);
+    /// The item the copy step's own answer numbers, which is **not** [`THE_COPY`].
+    ///
+    /// The copy the move and the delete act on is made by the copy step and
+    /// numbered by its answer, so the two ids are one item seen from two ends and
+    /// not two items; they are written apart here because a test that seeded
+    /// [`Built::copy`] with the same id its answer returned could not tell an arm
+    /// that handed the answer over from one that left the seed standing.
+    const THE_COPIED: Uuid = Uuid::from_u128(0x967_0000_0000_0000_0000_0000_0000_00c5);
 
     /// A delete whose move proved nothing is not knocked, and the row says why.
     ///
@@ -6846,5 +6864,427 @@ mod tests {
                 panic!("the delete step sent a packet with no proved move")
             }
         }
+    }
+
+    /// A string field as the wire carries it: the text and the NUL it ends on,
+    /// which is what [`first_hour_inventory`]'s own `field` appends and what a
+    /// decoded block leaves in place.
+    fn wire_name(text: &str) -> Vec<u8> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    }
+
+    /// The region's answer to one of the three create steps: a
+    /// `SendInventoryItemCreateUpdate` (267) addressed to the walker, numbering
+    /// `item` under `callback`.
+    ///
+    /// That is the whole of what [`first_hour_inventory::create_read`] reads -- the
+    /// message number, `AgentData.AgentID`, the block whose `CallbackID` is this
+    /// step's own number and that block's `ItemID` -- and it is planted on the
+    /// region socket **before** [`knock`] runs, for the reason
+    /// [`the_take_step_answers_with_an_item_and_leaves_it_for_the_rez`] gives: a
+    /// create's wait is inside its arm and runs for
+    /// [`crate::first_hour::STEP_WAIT`] of fifteen seconds when nothing answers.
+    async fn plant_create(
+        region: &tokio::net::UdpSocket,
+        peer: std::net::SocketAddr,
+        who: Uuid,
+        callback: u32,
+        item: Uuid,
+    ) {
+        let mut create = UpdateCreateInventoryItem::default();
+        create.agent_data.agent_id = who;
+        create
+            .inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                callback_id: callback,
+                item_id: item,
+                ..Default::default()
+            });
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&create, 1, true, false, &[], &mut bytes).unwrap();
+        region.send_to(&bytes, peer).await.unwrap();
+    }
+
+    /// Run one of the three create steps over a loopback whose region answers it,
+    /// and hand back the walker's id, the row the arm recorded, the state it left
+    /// and the request it put on the wire.
+    ///
+    /// The four together are the shape
+    /// [`the_rez_step_asks_for_the_item_the_take_numbered`] gives an object step,
+    /// and they exist because the inventory family's own [`knock`] test drove
+    /// nothing but the refusals: every create arm was reached by a test with an
+    /// empty [`Built`], which returns [`Knock::Unready`] at its guard and puts
+    /// nothing on the wire. So dropping the assignment that hands a numbered item
+    /// to [`Built`], or handing `create_item` another step's callback, left the
+    /// whole crate green -- while Q935's `take-object` and `rez-object` each had an
+    /// arm test that drove the packet onto the wire.
+    async fn create_step_answered(
+        id: &'static str,
+        callback: u32,
+        item: Uuid,
+        request: MsgId,
+        seed: Built,
+    ) -> (Uuid, Heard, Built, IncomingPacket) {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let peer = owner.local_addr().unwrap();
+        let who = owner.agent().agent_id;
+        plant_create(&region, peer, who, callback, item).await;
+        let mut built = seed;
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step = crate::first_hour::Step::find(id).expect("the walk knocks on it");
+        let heard = match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Heard(heard) => heard,
+            Knock::Unready(how) => panic!("{id} was not knocked on: {how}"),
+            Knock::Sent(_) | Knock::Untried(_) | Knock::Refused(_) | Knock::Fetched(_) => {
+                panic!("{id} did not run its own wait")
+            }
+        };
+        (who, heard, built, request_of(&region, request).await)
+    }
+
+    /// The notecard step is answered with an item, hands it to the chain, and asks
+    /// for a notecard.
+    ///
+    /// The two halves fail separately and are measured separately. [`Built::notecard`]
+    /// is what the rename step behind it acts on, so an arm that read the answer and
+    /// dropped it left a chain whose fourth step could never be knocked; and the
+    /// request is read back off the region's socket rather than trusted from the
+    /// [`Knock::Heard`], because the callback is the question the answer is matched
+    /// on and a step that asked another step's number is answered by nothing while
+    /// still recording a row. The type bytes are asserted as **literals and not as
+    /// the constants**, for the reason
+    /// `first_hour_inventory::tests::the_create_steps_ask_for_their_types_and_their_callback`
+    /// gives: the constant is the thing under test here.
+    #[tokio::test]
+    async fn the_notecard_step_hands_its_numbered_item_to_the_chain() {
+        let (who, heard, built, request) = create_step_answered(
+            "create-notecard",
+            NOTE_CALLBACK,
+            THE_NOTECARD,
+            CreateInventoryItem::ID,
+            Built {
+                folder: Some(THE_FOLDER),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert_eq!(
+            verdict,
+            Verdict::Pass,
+            "the region numbered a notecard and the row was not a PASS: {note}"
+        );
+        assert!(
+            note.contains("UpdateCreateInventoryItem"),
+            "the note does not name what answered: {note}"
+        );
+        assert_eq!(
+            built.notecard,
+            Some(THE_NOTECARD),
+            "the item the region numbered did not reach the state the rename step reads"
+        );
+        assert!(
+            built.script.is_none() && built.copy.is_none(),
+            "the notecard step wrote into a field another step owns: script {:?}, copy {:?}",
+            built.script,
+            built.copy
+        );
+
+        let created: CreateInventoryItem = request
+            .decode()
+            .expect("the request the arm sent is a CreateInventoryItem");
+        assert_eq!(created.agent_data.agent_id, who);
+        assert_eq!(
+            created.inventory_block.callback_id, NOTE_CALLBACK,
+            "the notecard step asked another step's question, so no answer could match it"
+        );
+        assert_eq!(
+            created.inventory_block.folder_id, THE_FOLDER,
+            "the notecard was not asked for in the folder the chain head made"
+        );
+        assert_eq!(
+            created.inventory_block.name,
+            wire_name(NOTE_NAME),
+            "the notecard was not asked for under the name the table records"
+        );
+        assert_eq!(
+            created.inventory_block.type_, 7,
+            "AssetType.Notecard: `InventoryAccessModule.CreateNewInventoryItem`'s \
+             switch picks its branch off this byte alone"
+        );
+        assert_eq!(
+            created.inventory_block.inv_type, 7,
+            "InventoryType.Notecard, which the item carries and the folder-for-type \
+             fallback casts to a `FolderType`"
+        );
+    }
+
+    /// The script step is answered with an item, hands it to the chain, and asks
+    /// for a script and not for a notecard.
+    ///
+    /// The type is the one field where the two create steps are told apart on the
+    /// wire, so it is the one a copy-paste between the two arms would get wrong
+    /// while every other byte of the request stayed right.
+    #[tokio::test]
+    async fn the_script_step_hands_its_numbered_item_to_the_chain() {
+        let (who, heard, built, request) = create_step_answered(
+            "create-script",
+            SCRIPT_CALLBACK,
+            THE_SCRIPT,
+            CreateInventoryItem::ID,
+            Built {
+                folder: Some(THE_FOLDER),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert_eq!(
+            verdict,
+            Verdict::Pass,
+            "the region numbered a script and the row was not a PASS: {note}"
+        );
+        assert!(
+            note.contains("UpdateCreateInventoryItem"),
+            "the note does not name what answered: {note}"
+        );
+        assert_eq!(
+            built.script,
+            Some(THE_SCRIPT),
+            "the item the region numbered did not reach the state the copy step reads"
+        );
+        assert!(
+            built.notecard.is_none() && built.copy.is_none(),
+            "the script step wrote into a field another step owns: notecard {:?}, copy {:?}",
+            built.notecard,
+            built.copy
+        );
+
+        let created: CreateInventoryItem = request
+            .decode()
+            .expect("the request the arm sent is a CreateInventoryItem");
+        assert_eq!(created.agent_data.agent_id, who);
+        assert_eq!(
+            created.inventory_block.callback_id, SCRIPT_CALLBACK,
+            "the script step asked another step's question, so no answer could match it"
+        );
+        assert_eq!(
+            created.inventory_block.folder_id, THE_FOLDER,
+            "the script was not asked for in the folder the chain head made"
+        );
+        assert_eq!(
+            created.inventory_block.name,
+            wire_name(SCRIPT_NAME),
+            "the script was not asked for under the name the table records"
+        );
+        assert_eq!(
+            created.inventory_block.type_, 10,
+            "AssetType.Script: sent as a notecard it is stored as a notecard, and \
+             the row would be teaching a create the brief does not name"
+        );
+        assert_eq!(created.inventory_block.inv_type, 10, "InventoryType.Script");
+        assert!(
+            created.inventory_block.transaction_id.is_nil(),
+            "a non-zero transaction id hands the create to AgentTransactionsModule \
+             (InventoryAccessModule.cs 185-197) and never reaches the switch at 224-287"
+        );
+    }
+
+    /// The copy step is answered with an item, hands it to the chain, and leaves
+    /// the script it copied standing.
+    ///
+    /// The copy is the one item two later steps act on, so the field it writes is
+    /// read by three tests and the seed it reads is written by another. Both ends
+    /// are measured here: [`Built::copy`] holds the answer's item and not the
+    /// seed's, and [`Built::script`] still holds the seed afterwards, because a
+    /// copy that consumed what it copied would leave the chain one item short.
+    #[tokio::test]
+    async fn the_copy_step_hands_its_numbered_item_to_the_chain() {
+        let (who, heard, built, request) = create_step_answered(
+            "copy-item",
+            COPY_CALLBACK,
+            THE_COPIED,
+            CopyInventoryItem::ID,
+            Built {
+                script: Some(THE_SCRIPT),
+                folder: Some(THE_FOLDER),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert_eq!(
+            verdict,
+            Verdict::Pass,
+            "the region numbered a copy and the row was not a PASS: {note}"
+        );
+        assert!(
+            note.contains("UpdateCreateInventoryItem"),
+            "the note does not name what answered: {note}"
+        );
+        assert_eq!(
+            built.copy,
+            Some(THE_COPIED),
+            "the item the region numbered did not reach the state the move and delete steps read"
+        );
+        assert_eq!(
+            built.script,
+            Some(THE_SCRIPT),
+            "the copy step consumed the script it copies"
+        );
+        assert!(
+            built.notecard.is_none(),
+            "the copy step wrote into the notecard's field: {:?}",
+            built.notecard
+        );
+
+        let copied: CopyInventoryItem = request
+            .decode()
+            .expect("the request the arm sent is a CopyInventoryItem");
+        assert_eq!(copied.agent_data.agent_id, who);
+        assert_eq!(
+            copied.inventory_data.len(),
+            1,
+            "the copy carried {} blocks",
+            copied.inventory_data.len()
+        );
+        let block = &copied.inventory_data[0];
+        assert_eq!(
+            block.callback_id, COPY_CALLBACK,
+            "the copy step asked another step's question, so no answer could match it"
+        );
+        assert_eq!(
+            block.old_item_id, THE_SCRIPT,
+            "the copy did not name the item the script step made"
+        );
+        assert_eq!(
+            block.old_agent_id, who,
+            "the walker's own id is the branch `Scene.CopyInventoryItem` takes at \
+             1620, and the call at 1625-1629 is its body"
+        );
+        assert_eq!(
+            block.new_folder_id, THE_FOLDER,
+            "the copy was not asked for in the folder it copies into"
+        );
+        assert_eq!(
+            block.new_name,
+            wire_name(COPY_NAME),
+            "the copy was not asked for under the name the table records"
+        );
+    }
+
+    /// The rename step is knocked on a hand holding the notecard, puts the rename
+    /// on the wire, and reaches the fetch its witness is.
+    ///
+    /// `rename-item` is the one step of the four whose answer is **not** on the
+    /// circuit -- `Scene.UpdateInventoryItem` sends nothing -- so its row is decided
+    /// by a fetch of the folder and not by a 267, and a loopback session holds no
+    /// seed for that fetch. What a fetch-less session can measure and what
+    /// [`a_delete_with_a_proved_move_asks_for_the_copy`] measures is therefore what
+    /// is measured here: that the arm reached its witness rather than refusing at a
+    /// guard, and that the request it put on the wire names the notecard the chain
+    /// gave it. The row's own verdict is not what this test is about and cannot be.
+    #[tokio::test]
+    async fn the_rename_step_asks_for_the_notecard_and_reaches_its_witness() {
+        let (mut owner, region) = loopback().await;
+        let (mut chat, _observer) = loopback().await;
+        let mut built = Built {
+            notecard: Some(THE_NOTECARD),
+            folder: Some(THE_FOLDER),
+            ..Default::default()
+        };
+        let mut draws = Draws::new(0x967);
+        let context = knock_context();
+        let step = crate::first_hour::Step::find("rename-item").expect("the walk knocks on it");
+        let heard = match knock(
+            &harness(),
+            &mut owner,
+            &mut chat,
+            step,
+            &context,
+            &mut built,
+            &mut draws,
+        )
+        .await
+        {
+            Knock::Fetched(heard) => heard,
+            Knock::Unready(how) => {
+                panic!("a hand holding the notecard left the rename step unready: {how}")
+            }
+            Knock::Sent(_) | Knock::Heard(_) | Knock::Untried(_) | Knock::Refused(_) => {
+                panic!("the rename step did not reach its fetch witness")
+            }
+        };
+        assert!(
+            heard.error.is_some(),
+            "the arm recorded neither an answer nor a failure: answer {:?}, error {:?}",
+            heard.answer,
+            heard.error
+        );
+        assert!(
+            heard.answer.is_none(),
+            "a fetch this session has no seed for showed its witness"
+        );
+        // A rename consumes nothing: the notecard stays for the walk's own later
+        // steps and the folder stays for the three behind it.
+        assert_eq!(
+            built.notecard,
+            Some(THE_NOTECARD),
+            "the rename step ate the notecard"
+        );
+        assert_eq!(
+            built.folder,
+            Some(THE_FOLDER),
+            "the rename step ate the folder"
+        );
+
+        let request = request_of(&region, UpdateInventoryItem::ID).await;
+        let renamed: UpdateInventoryItem = request
+            .decode()
+            .expect("the request the arm sent is an UpdateInventoryItem");
+        assert_eq!(
+            renamed.inventory_data.len(),
+            1,
+            "the rename carried {} blocks",
+            renamed.inventory_data.len()
+        );
+        let block = &renamed.inventory_data[0];
+        assert_eq!(
+            block.item_id, THE_NOTECARD,
+            "the rename did not name the notecard the chain gave it"
+        );
+        assert_eq!(
+            block.folder_id, THE_FOLDER,
+            "the rename named another folder than the one the item is in"
+        );
+        assert_eq!(
+            block.name,
+            wire_name(RENAMED_NAME),
+            "the rename did not ask for the name the table records"
+        );
+        assert_eq!(
+            block.type_, 7,
+            "the rename must echo the item's own asset type: a block that left it \
+             at zero asks the region to rewrite the notecard as something it is not"
+        );
+        assert_eq!(
+            block.inv_type, 7,
+            "and the item's own inventory type with it, which 1127 writes from the \
+             packet and which the fetch would then be witnessing a second write of"
+        );
     }
 }
