@@ -1853,6 +1853,18 @@ fn a_gate_the_worker_did_not_answer_is_not_recorded_as_answered() {
 /// the fall reached 1.5000 m from its 3 m placement and the worker reported
 /// **zero** deliveries in 120 heartbeats: the contact happened and nobody was
 /// told. The same case with the queue available throughout passes.
+///
+/// The retry itself is Ferroan's and has no counterpart at the pin.
+/// `UpdatePhysicsSubscribedEvents` (`SceneObjectPart.cs` 5415-5449 at Pin10
+/// `7dbaf74dd6`) is a direct call on the part's own `PhysicsActor`: it returns
+/// at `pa == null` and otherwise takes the handler off and puts it back behind
+/// `hassound || CombinedEvents != 0`, taking no lock, posting to no queue and
+/// failing no way. The pin therefore has no refused batch to recover and no
+/// rule for one, and what is ported here is the gate and the words. Pending
+/// across frames is Ferroan's answer to a refusal its own request queue can
+/// produce — [`REQUEST_QUEUE`] waiting requests under `physics.request-queue` —
+/// and the pin's cannot, so the expectation this case holds is the review's
+/// measurement and not a figure read off the reference.
 #[test]
 fn an_unconfirmed_gate_stays_pending_and_is_retried_once_capacity_returns() {
     let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
