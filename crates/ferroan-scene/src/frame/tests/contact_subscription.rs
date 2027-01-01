@@ -2475,12 +2475,12 @@ fn a_gate_applied_for_part_of_a_root_is_resent_when_the_word_comes_back() {
 // How many times the refused-read rig below runs before the case gives up on the
 // refusal it needs. The refusal is a race between the filler thread's next post
 // and the frame's wake on the batch's answer, and the filler does not take it
-// every time. Measured on this tip over 80 runs the filler won it on the first
-// attempt 35 times, the mean was 3.2 attempts and the most 14; a bound of twelve
-// failed 6 of the 90 runs measured beside those, every one on this constant and
-// none on the delivery. Ninety-six is the measured worst case with a factor of
-// nearly seven over it, and a run in which every attempt loses costs under four
-// seconds.
+// every time. Measured on this tip over 60 runs the filler won it on the first
+// attempt 29 times, the mean was 3.1 attempts and the most 15; a bound of twelve
+// failed 6 of the 90 runs measured beside those under the record-only verdict,
+// every one on this constant and none on the delivery. Ninety-six is the measured
+// worst case with a factor of over six over it, and a run in which every attempt
+// loses costs under four seconds.
 const CS_RIG_ATTEMPTS: usize = 96;
 
 /// A confirmation read the request queue refuses leaves the gate the worker
@@ -2545,17 +2545,43 @@ const CS_RIG_ATTEMPTS: usize = 96;
 /// filler is mid-loop for that slot while this thread is a couple of microseconds
 /// from waking on the answer.
 ///
+/// **And the slot keeps the rig from deadlocking, which is the same fact one
+/// stage harder.** Filled to the bound with the hold still opened inside the
+/// filler, the batch's post takes the last slot, the filler's own count never
+/// reaches its mark, the hold never opens and the worker stays inside the held
+/// heartbeat: this thread blocks in `Physics::with_scene` on an answer nobody will
+/// send, and the filler spins on refusals forever. Measured rather than reasoned —
+/// one attempt, 99% of a core on the filler's thread and `futex_do_wait` on this
+/// one, nine minutes of it, ended by a kill and not by the test. The fill at
+/// `REQUEST_QUEUE - 1` opens the hold before the batch posts, so the batch's post
+/// is the slot the hold was left for.
+///
 /// **Which is why the rig runs up to `CS_RIG_ATTEMPTS` times.** The two are that
-/// close and the filler does not take it every time — 35 of the 80 runs measured
-/// on this tip won it on the first attempt and the most needed 14, which is the
-/// figure the bound is a multiple of. The verdict is the record's own reading and
-/// not an assertion that reddens: the struck part at the gate it was **placed**
-/// with and the part the worker does not hold at the gate
+/// close and the filler does not take it every time — 29 of the 60 runs measured
+/// on this tip won it on the first attempt, the mean was 3.1 attempts and the most
+/// 15, which is the figure the bound is a multiple of. The verdict is the record's
+/// own reading and not an assertion that reddens: the struck part at the gate it
+/// was **placed** with and the part the worker does not hold at the gate
 /// the script last published for it is a refused read, and the struck part at
 /// `false` — the gate the script asked for, vouched from a read that answered —
 /// is the accepted case the rig beside this one witnesses. A lost race runs the
 /// rig again; a rig that never refuses runs out of attempts and fails naming both
 /// readings.
+///
+/// **And the record's two readings are not the refused read's alone.** A batch the
+/// queue refuses **whole** leaves the same two, because nothing ran in it: the
+/// blend writes the gate both parts were placed with, and the worker's own gate
+/// for the struck part is the one it already held, so the delivery at the end
+/// passes either way. A rig that read only the record therefore passes with the
+/// FIX reverted on every attempt the fill won — measured four runs out of four on
+/// the unfixed tree with the queue filled to the bound before the pass, each
+/// breaking at the first attempt and each finishing in 0.07 s. What separates the
+/// two doors is the struck part standing in `Scene::physics_gate_uncertain`: the
+/// refused read is the only arm that puts a local there, and the `retain` in the
+/// pass takes a vouched one back out. An attempt that left the record there through
+/// the whole refusal is counted and the rig runs again, and the count is what
+/// shows a round that stops relying on the slot — which at the fill above never
+/// won once in 60 runs.
 ///
 /// **The filler holds a `PhysicsHandle` and not a `&Physics`.** `Physics` is
 /// `Send` and not `Sync`, because it carries the delivery receiver, so two
@@ -2595,6 +2621,11 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
     // against the attempt's own thread either way, since each attempt makes a
     // fresh pair and the previous one goes at the end of its iteration.
     let mut attempt = 0usize;
+    // How many of the attempts left the record at the two readings the verdict
+    // reads without having refused a confirmation read, which is the door a batch
+    // refused whole takes as well. Counted rather than asserted so the bound's
+    // message can name which of the two the attempts lost.
+    let mut whole_refused = 0usize;
     let (mut scene, physics, _thread, runtime, struck, dropper, struck_item) = loop {
         attempt += 1;
         let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
@@ -2883,24 +2914,43 @@ fn a_refused_confirmation_read_resent_the_gate_the_worker_may_have_taken() {
         // again. The unheld part is the other half of the witness: a record written
         // with a gate nobody took would mean the refused read confirmed a write for a
         // local the scene does not hold, which no arm of the setter does.
+        //
+        // **And those two readings are not the refused read's alone.** A batch the
+        // queue refuses **whole** answers before the first setter runs, so no local is
+        // vouched, no gate moves and the blend writes the gate both parts were placed
+        // with — the same two values, from an `Err` arm twenty lines above the one
+        // that is the case's subject. The delivery at the end passes under it either
+        // way, because the worker's own gate for the struck part is the one it already
+        // held and the part is subscribed throughout, so a case that read only the
+        // record would pass with the FIX reverted on every attempt the fill won. The
+        // refused read is the only door that puts a local into
+        // `Scene::physics_gate_uncertain`, and the `retain` in the pass takes a
+        // vouched local back out, so the struck part standing in that set is what
+        // separates the two doors and what an attempt has to show. An attempt that
+        // left the record there through the whole refusal is counted and the rig runs
+        // again, and the bound's message names which of the two it lost.
         if cs_gate(&scene, struck) && !cs_gate(&scene, unheld) {
-            break (
-                scene,
-                physics,
-                thread,
-                runtime,
-                struck,
-                dropper,
-                struck_item,
-            );
+            if scene.physics_gate_uncertain.contains(&struck) {
+                break (
+                    scene,
+                    physics,
+                    thread,
+                    runtime,
+                    struck,
+                    dropper,
+                    struck_item,
+                );
+            }
+            whole_refused += 1;
         }
         assert!(
             attempt < CS_RIG_ATTEMPTS,
-            "the rig ran {CS_RIG_ATTEMPTS} times and the confirmation read answered every \
-         time, so no attempt refused it and this case witnessed the accepted read the rig \
-         above witnesses instead: the filler's post never landed between the batch's \
-         answer and the read's post. The record reads the struck part at {} and the part \
-         the worker does not hold at {}",
+            "the rig ran {CS_RIG_ATTEMPTS} times and no attempt left the struck part in the \
+             uncertain set, so no attempt refused a confirmation read: {whole_refused} of \
+             them left the record at the two gates a batch refused whole also leaves it at, \
+             and the rest answered the read, so the filler's post never landed between the \
+             batch's answer and the read's post. The record reads the struck part at {} and \
+             the part the worker does not hold at {}",
             cs_gate(&scene, struck),
             cs_gate(&scene, unheld),
         );
