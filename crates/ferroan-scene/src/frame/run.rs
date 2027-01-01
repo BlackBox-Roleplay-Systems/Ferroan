@@ -205,7 +205,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // record holds, the equality test skips the root, and the part the
         // worker moved is never sent again. Those parts join the group anyway —
         // Pin10 reapplies the subscription to **every** part when the root's
-        // masked events change (`SceneObjectGroup.cs` 3117-3125 over
+        // masked events change (`SceneObjectGroup.cs` 3118-3125 over
         // `SceneObjectPart.cs` 5439), subtracting the handler before it adds it
         // and skipping nothing for standing at the value asked for, so a retry
         // sends a part whether or not its gate moved. The set is empty on every
@@ -497,8 +497,8 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // linkset subscribed and the worker's own gate for its root read false,
         // so the linkset's body was told of no continuing pair for the life of
         // the region. Pin10 has no such test — `SceneObjectGroup.aggregateScriptEvents`
-        // (3117-3125) walks every part when the root's masked events change and
-        // `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5414-5447) re-derives
+        // (3118-3125) walks every part when the root's masked events change and
+        // `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5415-5449) re-derives
         // and re-applies each one, subtracting the handler before it adds it — so
         // what the record has to carry is what the worker holds, part by part.
         //

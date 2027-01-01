@@ -2169,10 +2169,10 @@ fn an_unconfirmed_gate_stays_pending_and_is_retried_once_capacity_returns() {
 /// linkset's body was told of no continuing pair for the life of the region.
 ///
 /// The pin has no such test. `SceneObjectGroup.aggregateScriptEvents`
-/// (`SceneObjectGroup.cs` 3117-3125 at Pin10 `7dbaf74dd6`) walks **every** part
+/// (`SceneObjectGroup.cs` 3118-3125 at Pin10 `7dbaf74dd6`) walks **every** part
 /// of the group when the root's masked events change and calls
 /// `UpdatePhysicsSubscribedEvents` on each, and that method
-/// (`SceneObjectPart.cs` 5414-5447) subtracts the handler before it adds it and
+/// (`SceneObjectPart.cs` 5415-5449) subtracts the handler before it adds it and
 /// re-derives the gate from `hassound || CombinedEvents != 0` (5439) every time.
 /// Nothing there is skipped for standing at the value asked for, so what the
 /// frame's record has to carry is what the worker holds, and the unit of that
@@ -2512,9 +2512,9 @@ const CS_RIG_ATTEMPTS: usize = 96;
 /// (`JoltPrim.cs` 2296), and the tracker adds a collider only for a side that
 /// resolves to a subscribed prim (`collision.rs` 396-401), so the worker reports
 /// no delivery for a contact it did see. The pin has no such test:
-/// `SceneObjectGroup.aggregateScriptEvents` (3117-3125 at Pin10 `7dbaf74dd6`)
+/// `SceneObjectGroup.aggregateScriptEvents` (3118-3125 at Pin10 `7dbaf74dd6`)
 /// walks **every** part when the root's masked events change and
-/// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5414-5447) re-derives and
+/// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5415-5449) re-derives and
 /// re-applies each one, subtracting the handler before it adds it and skipping
 /// nothing for standing at the value asked for (5439).
 ///

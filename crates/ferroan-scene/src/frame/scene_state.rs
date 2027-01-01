@@ -1117,8 +1117,8 @@ pub(super) struct Scene {
     /// `41f18f983b`) asks the struck part's own `SubscribedEvents()`
     /// (`JoltPrim.cs` 2296), so the worker reports no delivery for a contact it
     /// did see. Pin10 has no such test: `SceneObjectGroup.aggregateScriptEvents`
-    /// (3117-3125) walks **every** part when the root's masked events change and
-    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5414-5447) re-derives
+    /// (3118-3125) walks **every** part when the root's masked events change and
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5415-5449) re-derives
     /// and re-applies each one, subtracting the handler before it adds it, with
     /// no skip for standing at the value asked for (5439) — so a retry has to
     /// send a part whose gate stands where the record says it does.
