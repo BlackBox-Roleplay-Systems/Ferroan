@@ -693,8 +693,10 @@ enum Knock {
     /// the one sentence.
     Fetched(Heard),
     /// This walk does do the step, but it had nothing to work with when it came to
-    /// it -- an earlier step left no local id to link, copy or take, or [`Draws`]
-    /// found no free place to ask for -- so the packet never went out.
+    /// it -- an earlier step left no local id to link, copy or take, [`Draws`]
+    /// found no free place to ask for, the copy was already in the root the move's
+    /// own witness reads, or [`standing_box`] found no box for a door to ask about
+    /// -- so the packet never went out.
     ///
     /// This is a [`Verdict::Fail`] and not a [`Verdict::Missing`], and the
     /// difference is the one the two verdicts exist to keep apart: MISSING is the
@@ -703,9 +705,9 @@ enum Knock {
     /// fault is the walk's own. Recording it as MISSING would put it in the gaps
     /// list's language, append "no gaps line names it" to the note, and make the
     /// compare say the step is at fault *with the reference region*, blaming the
-    /// pin for a build id this bot never got or a place it never drew. `Fail`
-    /// prints its own note, so the reader is told which step or which draw failed
-    /// instead.
+    /// pin for a build id this bot never got, a place it never drew or a box it
+    /// never rezzed. `Fail` prints its own note, so the reader is told which step
+    /// or which draw failed instead.
     Unready(&'static str),
     /// The circuit would not carry the packet.
     Refused(String),
@@ -902,6 +904,19 @@ const NO_PLACE_DRAWN: &str = "the walk could not draw a place at least three pla
 /// The two cover different failures: that one reads the region's answer, this reads
 /// the walk's own record of where the copy is.
 const COPY_IN_ROOT: &str = "the copy is already in the root, so the root showing it proves no move";
+
+/// Why a door reached with no standing box blames the walk and not an unsent prim
+/// request.
+///
+/// [`standing_box`] rezzes the box, waits for the update that names it, and only
+/// then does the door send, so a region that reported nothing left the door with no
+/// prim to ask about and no packet on the circuit. [`resolve`] reads an empty heard
+/// as MISSING -- the one verdict that means a request was sent and came back
+/// nothing, and the one a gaps line can excuse -- which blamed a door for a request
+/// it never received. A heard that carries an error is kept, because then
+/// [`resolve`] already reads it as a circuit failure and both rows say the same
+/// thing, the more specific of them.
+const NO_STANDING_BOX: &str = "the walk rezzed no standing box to ask about, so no door request went out and a region that reported nothing failed the walk and not a door";
 
 /// Note every prim `packet` carries into [`Built::known`] and [`Built::places`],
 /// bounded, and mark the state exhausted if the bound refuses one.
@@ -1865,6 +1880,11 @@ async fn knock(
             let rezzed = match standing_box(owner, built, draws, agent).await {
                 Standing::Prim(rezzed) => rezzed,
                 Standing::NoPlace => return Knock::Unready(NO_PLACE_DRAWN),
+                // No box and no door request, so a heard with no failure in it is
+                // the walk's own and not a region's silence.
+                Standing::Unanswered(heard) if heard.error.is_none() => {
+                    return Knock::Unready(NO_STANDING_BOX);
+                }
                 Standing::Unanswered(heard) => return Knock::Heard(heard),
             };
             let request = first_hour_inventory::task_inventory(agent, rezzed.local);
@@ -1887,6 +1907,11 @@ async fn knock(
             let rezzed = match standing_box(owner, built, draws, agent).await {
                 Standing::Prim(rezzed) => rezzed,
                 Standing::NoPlace => return Knock::Unready(NO_PLACE_DRAWN),
+                // No box and no door request, so a heard with no failure in it is
+                // the walk's own and not a region's silence.
+                Standing::Unanswered(heard) if heard.error.is_none() => {
+                    return Knock::Unready(NO_STANDING_BOX);
+                }
                 Standing::Unanswered(heard) => return Knock::Heard(heard),
             };
             // The recount first, because `primsOverMe` is refilled only by a prim
@@ -2916,10 +2941,13 @@ enum Standing {
 /// account owns satisfies both.
 ///
 /// The three outcomes are three different verdicts and the caller turns each into
-/// its own. [`Standing::NoPlace`] is [`Knock::Unready`] and a FAIL, because no
-/// packet went out; [`Standing::Unanswered`] is [`Knock::Heard`] and a MISSING,
-/// because the box did go out and the region did not report it; and
-/// [`Standing::Prim`] is the step's own packet going out behind it.
+/// its own, and two of the three are FAILs for the same reason: no packet went out
+/// for the step's own request to be answered. [`Standing::NoPlace`] is
+/// [`Knock::Unready`] with [`NO_PLACE_DRAWN`]; [`Standing::Unanswered`] is
+/// [`Knock::Unready`] with [`NO_STANDING_BOX`], unless the heard carries a failure,
+/// in which case it is [`Knock::Heard`] and [`resolve`] reports the circuit rather
+/// than the box; and [`Standing::Prim`] is the step's own packet going out behind
+/// it.
 async fn standing_box(
     owner: &mut Session,
     built: &mut Built,
@@ -6571,15 +6599,17 @@ mod tests {
     ///
     /// Of [`standing_box`]'s three outcomes this pins [`Standing::NoPlace`] and
     /// [`the_contents_door_asks_about_the_prims_own_stand`] pins
-    /// [`Standing::Prim`]. The third, [`Standing::Unanswered`], is **not** pinned
-    /// here and the reason is its cost rather than an oversight: the box goes out on
-    /// a loopback that answers nothing, so reaching it means waiting out a whole
-    /// [`first_hour::STEP_WAIT`] inside [`built_local`], and the outcome is the
-    /// region's silence rather than a decision this file makes. It is what a live
-    /// leg records as a MISSING once the door is open -- the state
-    /// `open-object-contents` was in from Q922 until this item gave it a prim to ask
-    /// about -- and both of this item's legs witnessed it on a server or on the
-    /// other.
+    /// [`Standing::Prim`]. The third, [`Standing::Unanswered`], is pinned by
+    /// [`a_contents_step_with_no_standing_box_blames_no_unsent_request`] and
+    /// [`a_land_step_with_no_standing_box_blames_no_unsent_request`], and it was not
+    /// pinned here for the reason those two now pay: the box goes out on a loopback
+    /// that answers nothing, so reaching it means waiting out a whole
+    /// [`first_hour::STEP_WAIT`] inside [`built_local`]. The outcome is no longer the
+    /// region's silence and not a decision this file makes either -- both legs of
+    /// this item witnessed it on a server or on the other and recorded it as a
+    /// MISSING, and a MISSING is the one verdict a gaps line can excuse, so a walk
+    /// that had no box to ask about was being recorded as a server that would not
+    /// answer one.
     #[tokio::test]
     async fn an_inventory_door_with_no_free_place_sends_nothing_and_says_why() {
         let grid = dense_grid();
