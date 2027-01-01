@@ -1105,7 +1105,7 @@ async fn move_task_item_job(
     // the reply below. The answer the pin drops is Ferroan's `AddOutcome`, and
     // its `Moved` arm carries the folder 661's three messages read: the arm
     // below spends it ahead of the reply, the order 661-inside-the-add gives
-    // (Q941 FIX 2). An `Err` is not a refusal: `AddItem` (413-445), the two
+    // (Q941 FIX 2). An `Err` is not a refusal: `AddItem` (413-446), the two
     // folder lookups (190-199, 180-188) and `MakePostDicRequest` (847) each
     // catch nothing and 713's method has no `try`, so the throw ends the handler
     // here — no reply and no 2069 removal — as Q912 FIX 2 established for the
@@ -2891,7 +2891,7 @@ async fn create_new_inventory_item(
         }
         Err(error) => {
             // Q912 FIX 2: a throw at 1775 is not the refusal at 1779. `AddItem`
-            // (413-445) catches nothing, `MakePostDicRequest` logs and rethrows
+            // (413-446) catches nothing, `MakePostDicRequest` logs and rethrows
             // at 847, and 1775 has no `catch`, so the method ends here — no
             // create-update, no alert, and no block behind this one.
             tracing::error!(
@@ -6541,7 +6541,7 @@ mod tests {
     /// `Scene.AddInventoryItem` (`Scene.Inventory.cs` 613-672) asks the service at
     /// 616 and walks 625's fallback only when that answers — 628-629's type folder,
     /// 639's root — and asks a second time at 652. Nothing between them catches:
-    /// the connector's `AddItem` (413-445) catches nothing, `MakePostDicRequest`
+    /// the connector's `AddItem` (413-446) catches nothing, `MakePostDicRequest`
     /// logs and rethrows at 847, and a throw from 616 escapes the method before 625
     /// is reached. The create's own body has no `catch` either — 1775's `if`
     /// (`Scene.Inventory.cs` 1774-1786) is bare — and neither does
@@ -9041,7 +9041,7 @@ mod tests {
             // were: it is what this replay told the mock to answer, and comparing
             // it with the recording alone would compare the oracle with itself. What
             // the entries carry is the other side of each of those — the request the
-            // pin's `AddItem` (413-445) really posted, read off the wire by the
+            // pin's `AddItem` (413-446) really posted, read off the wire by the
             // listener, and the answer the listener really wrote — so the comparison
             // is between the pin's connector and Ferroan's client over the same
             // bytes. The count, the method and path, the term names in order, the
@@ -9100,7 +9100,7 @@ mod tests {
                     .collect();
                 assert_eq!(
                     terms, names,
-                    "{at}: the terms `AddItem` (413-445) builds, in the order \
+                    "{at}: the terms `AddItem` (413-446) builds, in the order \
                      `ServerUtils.BuildQueryString` (355-411) writes them, and which \
                      `crates/ferroan-region/src/inventory.rs` 374-421 reproduces"
                 );
@@ -12413,7 +12413,7 @@ mod tests {
     ///
     /// The add fails here on the transport road, `add_status` at 503, and the
     /// body knob reaches the same end the other way; both are exceptions and
-    /// neither is the refusal. `XInventoryServicesConnector.AddItem` (413-445)
+    /// neither is the refusal. `XInventoryServicesConnector.AddItem` (413-446)
     /// catches nothing, `MakePostDicRequest` rethrows at 847, and
     /// `Scene.AddInventoryItem` (614-672) has no `try` — so the throw from 616's
     /// add ends the method before 625's fallback folder, ends

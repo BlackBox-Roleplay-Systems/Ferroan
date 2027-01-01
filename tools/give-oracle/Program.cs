@@ -3269,7 +3269,7 @@ static class Program
             // posted, empty for the twenty-four cases the rig's fake answers. Each
             // carries what the connector posted — the method and path of the
             // request line, the term names of the body in the order
-            // `AddItem` (413-445) builds them and the body's length — and what the
+            // `AddItem` (413-446) builds them and the body's length — and what the
             // service answered it with: the kind, the status and the literal bytes
             // the responder wrote, whether the connector threw, the exception's
             // type name when it did, and the bool `CheckReturn` (131-146) read out
@@ -3373,7 +3373,7 @@ static class Program
     ///
     /// The pin's <c>XInventoryServicesConnector</c> is the client on this side and
     /// nothing here imitates it: <see cref="CreateAddItem"/> hands the item to the
-    /// pin's own <c>AddItem</c> (413-445), which builds the twenty-three-entry
+    /// pin's own <c>AddItem</c> (413-446), which builds the twenty-three-entry
     /// dictionary — <c>METHOD</c> and the twenty-two fields — posts it through
     /// <c>MakePostDicRequest</c> (791-864) and reads
     /// the answer back through 836's status check, 838's length gate and 841's
@@ -3610,7 +3610,7 @@ static class Program
             {
                 // Term names and not values. `ServerUtils.BuildQueryString` (355-411)
                 // runs every key through `HttpUtility.UrlEncode`, and the twenty-three
-                // keys `AddItem` (413-445) builds — `METHOD` and the twenty-two fields
+                // keys `AddItem` (413-446) builds — `METHOD` and the twenty-two fields
                 // — are alphanumerics, so an encoded
                 // key is the key; the values are where the encoding lives, and the
                 // recording carries them through the item's own row and not through
@@ -4158,7 +4158,7 @@ static class Program
         // 1192-1196: the handler checks the verb itself and not the registration,
         // which is why a GET over the registered path is a 404 of the handler's own.
         // The record cannot say that and the pin does: `BaseHttpServer` reaches the
-        // simple-stream dispatch at 704-718 with no test of the method, and a response
+        // simple-stream dispatch at 706-719 with no test of the method, and a response
         // no handler has touched defaults to `HttpStatusCode.OK`
         // (`OSHttpServer/HttpResponse.cs` 40, 57), so an unmatched path here answers a
         // 200 with an empty body and a 404 at this path is 1192's. The listener's own

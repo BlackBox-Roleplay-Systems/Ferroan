@@ -370,9 +370,9 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// `AddItem` (`XInventoryServicesConnector.cs` 413–445): the twenty-two
+    /// `AddItem` (`XInventoryServicesConnector.cs` 413–446): the twenty-two
     /// fields the pin builds, and `CheckReturn` of the service's `RESULT`. The
-    /// connector catches nothing in 413–445 — `MakePostDicRequest`'s `catch` at
+    /// connector catches nothing in 413–446 — `MakePostDicRequest`'s `catch` at
     /// 844–848 logs and rethrows at 847 — so a body the reader cannot parse
     /// is [`Decode::Throwing`] here and answers `Err` and not the empty map a
     /// refusal reads as (Q912 FIX 2). The distinction is the whole of it: the
@@ -816,7 +816,7 @@ impl InventoryClient {
 /// [`Decode::Throwing`], each because the connector method catches nothing and
 /// the scene method that calls it catches nothing either: `GetRootFolder`
 /// (180–188) at `Scene.AddInventoryItem`'s 639, `GetFolderForType` (190–199) at
-/// 628–629, `AddItem` (413–445) at 616 and 652, and `UpdateItem` (448–485) at
+/// 628–629, `AddItem` (413–446) at 616 and 652, and `UpdateItem` (448–485) at
 /// `Scene.UpdateInventoryItem`'s (1016–1166) 1141.
 ///
 /// Q911 finding 4 read the ninth. `MoveFolder` (368–373) catches nothing at its

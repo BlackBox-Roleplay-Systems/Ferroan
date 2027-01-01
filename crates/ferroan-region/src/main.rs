@@ -36347,7 +36347,7 @@ mod tests {
     ///
     /// The other two are the same outcome folded from a read or an add that fails
     /// instead of answering empty: `GetFolderForType`
-    /// (`XInventoryServicesConnector.cs` 190-199) and `AddItem` (413-445) each
+    /// (`XInventoryServicesConnector.cs` 190-199) and `AddItem` (413-446) each
     /// catch nothing, `MakePostDicRequest` logs and rethrows at 847, and
     /// `Scene.AddInventoryItem`'s 713 has no `try`, so the handler ends with no
     /// 714 reply and no 1931 removal. The recording cannot hold those two — the
