@@ -1822,7 +1822,7 @@ static class Program
         // handler handed it to the write.
         new("update-a-folder-the-service-refuses", "update",
             Type: (ushort)FolderType.Landmark, Label: "Renamed", WriteRefused: true),
-        // 681-697: the move handler reads the row, sets its parent at 686 and calls
+        // 681-696: the move handler reads the row, sets its parent at 686 and calls
         // `MoveFolder` at 687. A refusal logs 688's warning; a row that is missing logs
         // 694's and writes nothing, which is the case below.
         new("move-a-folder", "move", ParentId: CreateStoredParentId),
@@ -3269,7 +3269,7 @@ static class Program
             // posted, empty for the twenty-four cases the rig's fake answers. Each
             // carries what the connector posted — the method and path of the
             // request line, the term names of the body in the order
-            // `AddItem` (412-445) builds them and the body's length — and what the
+            // `AddItem` (413-445) builds them and the body's length — and what the
             // service answered it with: the kind, the status and the literal bytes
             // the responder wrote, whether the connector threw, the exception's
             // type name when it did, and the bool `CheckReturn` (131-146) read out
@@ -3373,7 +3373,7 @@ static class Program
     ///
     /// The pin's <c>XInventoryServicesConnector</c> is the client on this side and
     /// nothing here imitates it: <see cref="CreateAddItem"/> hands the item to the
-    /// pin's own <c>AddItem</c> (412-445), which builds the twenty-three-entry
+    /// pin's own <c>AddItem</c> (413-445), which builds the twenty-three-entry
     /// dictionary — <c>METHOD</c> and the twenty-two fields — posts it through
     /// <c>MakePostDicRequest</c> (791-864) and reads
     /// the answer back through 836's status check, 838's length gate and 841's
@@ -3610,7 +3610,7 @@ static class Program
             {
                 // Term names and not values. `ServerUtils.BuildQueryString` (355-411)
                 // runs every key through `HttpUtility.UrlEncode`, and the twenty-three
-                // keys `AddItem` (412-445) builds — `METHOD` and the twenty-two fields
+                // keys `AddItem` (413-445) builds — `METHOD` and the twenty-two fields
                 // — are alphanumerics, so an encoded
                 // key is the key; the values are where the encoding lives, and the
                 // recording carries them through the item's own row and not through
@@ -3942,7 +3942,7 @@ static class Program
         {
             // 643's `AddFolder`, 672's `UpdateFolder` and 687's `MoveFolder` all sit
             // behind a connector that catches nothing
-            // (`XInventoryServicesConnector.cs` 344-412), so a throw escapes the
+            // (`XInventoryServicesConnector.cs` 344-411), so a throw escapes the
             // handler. `PurgeFolderAsync` (720-735) catches, so a purge case that
             // throws is recorded by its own row and not by `threw`.
             rig.Threw = true;

@@ -9041,7 +9041,7 @@ mod tests {
             // were: it is what this replay told the mock to answer, and comparing
             // it with the recording alone would compare the oracle with itself. What
             // the entries carry is the other side of each of those — the request the
-            // pin's `AddItem` (412-445) really posted, read off the wire by the
+            // pin's `AddItem` (413-445) really posted, read off the wire by the
             // listener, and the answer the listener really wrote — so the comparison
             // is between the pin's connector and Ferroan's client over the same
             // bytes. The count, the method and path, the term names in order, the
@@ -9100,7 +9100,7 @@ mod tests {
                     .collect();
                 assert_eq!(
                     terms, names,
-                    "{at}: the terms `AddItem` (412-445) builds, in the order \
+                    "{at}: the terms `AddItem` (413-445) builds, in the order \
                      `ServerUtils.BuildQueryString` (355-411) writes them, and which \
                      `crates/ferroan-region/src/inventory.rs` 374-421 reproduces"
                 );
