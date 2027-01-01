@@ -155,14 +155,15 @@ fn run_compare(live: &Path, case: &str) -> Result<Report, String> {
     // field agrees`. The figures left out of the verdict are named here rather than
     // left to be found in the comparison's source, and more than one is named
     // because a refusal records the arrival on every leg it asked from, and because
-    // the observed position is turned on only where nothing moved.
+    // both observed positions are turned on only where nothing moved.
     text.push_str(&format!(
         "  the {} leg's before is the login arrival and not a figure the door produced, and so \
          is any later leg's before when the leg before it sent no packet; the verdict does not \
-         turn on those and row P3.15k owns them. An observed position is turned on only where \
-         neither side's door sent a packet, because where one did the avatar is in flight and \
-         the figure is the region's own measure of where it fell to; every one of them is \
-         printed above rather than dropped\n",
+         turn on those and row P3.15k owns them. An observed position, and the one read at or \
+         after the object's answer line, are turned on only where neither side's door sent a \
+         packet, because where one did the avatar is in flight and the figure is the region's \
+         own measure of where it fell to; every one of them is printed above rather than \
+         dropped\n",
         ferroan_bot::local_teleport::LEGS[ferroan_bot::local_teleport::ARRIVAL_LEG]
     ));
     Ok(Report { text, agreed })
@@ -259,7 +260,7 @@ fn side_of_run(ferroan: bool) -> &'static str {
 ///
 /// A run reports and judges nothing: one column of a two-column comparison is not
 /// a comparison, and the verdict on the pair belongs to `live compare <case>`.
-/// What this says is the five fields per leg and nothing more.
+/// What this says is the six fields per leg and nothing more.
 ///
 /// Gated with its only caller, for the reason [`side_of_run`] gives.
 #[cfg(target_os = "linux")]
@@ -365,14 +366,16 @@ fn check_sides(
     Ok(())
 }
 
-/// One recording as the five fields per leg, the shape both the run's report and
+/// One recording as the six fields per leg, the shape both the run's report and
 /// the compare's evidence carry.
 ///
 /// A leg the region refused reads `- - -` and `none`, and the lines together are
 /// the evidence: the answer says the call ran, the absence of a packet says what
-/// the region made of it, and the observed position says where the avatar actually
-/// stood afterwards -- which for a refusal is the one field that can tell an
-/// avatar the door left alone from one it moved without sending anything.
+/// the region made of it, and the two observed positions say where the avatar
+/// actually stood. The first is the first block of the leg's window and the second
+/// the first at or after the answer, and for a refusal the second is the one field
+/// that can tell an avatar the door left alone from one it moved without sending
+/// anything.
 fn table(record: &Recording) -> String {
     let mut text = format!(
         "  side {} region {} object {} set at {}\n",
@@ -387,14 +390,22 @@ fn table(record: &Recording) -> String {
     text
 }
 
-/// One leg's five fields: before, after, observed, packet, answer.
+/// One leg's six fields: before, after, observed, observed after the answer,
+/// packet, answer.
+///
+/// The two observed fields are named in full and not `observed` and `then`, because
+/// a person reads this line in a log and `after` already carries one meaning of its
+/// own: the second figure is the one at or after the object's answer line, and the
+/// words say so.
 fn line(leg: &Leg) -> String {
     format!(
-        "before {} after {} observed {} packet {} answer {}",
+        "before {} after {} observed {} observed after answer {} packet {} answer {}",
         ferroan_bot::local_teleport::point(leg.before),
         leg.after
             .map_or_else(|| "- - -".to_string(), ferroan_bot::local_teleport::point),
         leg.observed
+            .map_or_else(|| "- - -".to_string(), ferroan_bot::local_teleport::point),
+        leg.observed_after_answer
             .map_or_else(|| "- - -".to_string(), ferroan_bot::local_teleport::point),
         if leg.packet { "sent" } else { "none" },
         leg.answer.clone().unwrap_or_else(|| "-".to_string()),
@@ -415,6 +426,7 @@ mod tests {
             before: [128.0, 128.0, 30.0],
             after,
             observed: None,
+            observed_after_answer: None,
             packet: after.is_some(),
             answer: answer.map(str::to_owned),
         }
@@ -570,8 +582,8 @@ mod tests {
         // The figures the verdict leaves out are named on an agreeing verdict too,
         // so that `agree` is never read as `every field agrees`, and the naming
         // reaches a later leg asked from the arrival and not only the first. The
-        // second exclusion is the observed position, which is turned on only where
-        // neither side's door moved the avatar.
+        // second exclusion is the pair of observed positions, and both are named in
+        // the one sentence because they are turned on and left out together.
         assert!(
             agreeing
                 .text
@@ -588,8 +600,8 @@ mod tests {
         );
         assert!(
             agreeing.text.contains(
-                "An observed position is turned on only where neither side's door sent \
-                           a packet"
+                "An observed position, and the one read at or after the object's answer \
+                 line, are turned on only where neither side's door sent a packet"
             ),
             "{}",
             agreeing.text
@@ -668,7 +680,7 @@ mod tests {
         assert_eq!(
             report
                 .text
-                .matches("after - - - observed - - - packet none")
+                .matches("after - - - observed - - - observed after answer - - - packet none")
                 .count(),
             2,
             "{}",

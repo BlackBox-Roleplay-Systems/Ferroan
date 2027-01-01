@@ -2450,7 +2450,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             kept.display()
         ))
     } else if compare == ferroan_bot::register::Compare::LocalTeleport {
-        // Q893. Both sides run alone and each reports the five fields its own
+        // Q893. Both sides run alone and each reports the six fields its own
         // region recorded for its own two legs; for `script-teleport-narrow` the
         // two sides meet in `live compare script-teleport-narrow`, whose verdict
         // is a function of the pair and not of the order the pair is given in.
