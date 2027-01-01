@@ -1242,17 +1242,28 @@ internal sealed class Recorder : IDisposable
     private string SaidText()
     {
         int last = -1;
-        int quiet = Environment.TickCount;
-        int until = Environment.TickCount + 5000;
-        while (Environment.TickCount < until)
+        // Both comparisons below are intervals on one clock and neither is a wall
+        // time, so the clock stays the tick count rather than the `DateTime.UtcNow`
+        // the file's other three waits use — and it has to be the 64-bit one,
+        // because `Environment.TickCount` is the wrapping counter and a deadline
+        // made by adding 5000 to it is unchecked arithmetic that goes negative in
+        // the 5 s before each rollover. There the loop never runs once and returns
+        // the list as it stood at that instant: a said field truncated by the clock
+        // and not by the script, in a file `verify` byte-compares. `TickCount64` is
+        // the same clock in the same units with no rollover, so the 5000 and the
+        // 700 mean what they meant on every other run. The interval was already
+        // safe as a difference of two readings, and stays a difference.
+        long quiet = Environment.TickCount64;
+        long until = quiet + 5000;
+        while (Environment.TickCount64 < until)
         {
             int count = harness.Said.Count;
             if (count != last)
             {
                 last = count;
-                quiet = Environment.TickCount;
+                quiet = Environment.TickCount64;
             }
-            else if (Environment.TickCount - quiet >= 700)
+            else if (Environment.TickCount64 - quiet >= 700)
             {
                 break;
             }
