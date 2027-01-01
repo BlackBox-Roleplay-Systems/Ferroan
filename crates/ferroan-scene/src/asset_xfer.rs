@@ -1,0 +1,1539 @@
+// Copyright (c) 2026 Ferroan contributors
+//
+// Ported from the OpenSimulator Project's `AssetXferUploader.cs`, copyright
+// (c) Contributors, http://opensimulator.org/ , BSD 3-clause, at Pin10
+// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`:
+//   Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AssetXferUploader.cs
+//     40-54   the ten `defaultIDs`
+//     64-69   `UploadState`
+//     138-179 `HandleXferPacket`
+//     194-235 `StartUpload`
+//     237-246 `RequestStartXfer`
+//     248-289 `SendCompleteMessage`
+//     341-389 `RequestUpdateInventoryItem`
+//     417-445 `CompleteItemUpdate`
+//     525-544 `IsLibraryTexture` and its injected-rule sibling
+//     546-637 `ValidateAssets`
+//     655-658 `SetOldData`
+//     660-696 `ExtractTexturesFromOldData`
+//   Source/OpenSim.Region.CoreModules/Agent/AssetTransaction/AgentAssetsTransactions.cs
+//     68-90   `RequestXferUploader`
+//     92-134  `HandleXfer`
+//     136-152 `RemoveXferUploader`
+//     189-206 `RequestUpdateInventoryItem`
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     6037-6046 `SendAssetUploadCompleteMessage`
+//     6047-6057 `SendXferRequest`
+//     6059-6066 `SendConfirmXfer`
+//     10334-10352 `HandleAssetUploadRequest`, whose `UUID.Combine` is ported as
+//                 [`combined_asset_id`]
+//
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: MIT
+
+//! The pin's UDP asset upload, as a pure state machine.
+//!
+//! [`AssetXferUploader`] is the pin's class of the same name (37-697): one
+//! object per in-flight asset transfer, holding the bytes the viewer has sent
+//! so far and the inventory item the transfer is for. [`Uploaders`] is the pin's
+//! `AgentAssetTransactions` (42-207) — the per-agent collection the pin keys by
+//! transaction id — and [`AgentUploads`] is the pin's `AssetAssetTransactionsModule`
+//! collection (`AssetTransactionModule.cs` 108-139), keyed by agent.
+//!
+//! As in [`crate::xfer_upload`], this module holds no clock, sends nothing and
+//! routes nothing: it answers with the messages the caller sends and the work
+//! the caller posts. Two differences from the terrain machine are the pin's own
+//! and not Ferroan's, and both are load-bearing:
+//!
+//! * **No packet ordering.** `HandleXferPacket` (138-179) appends whatever it
+//!   is given when `m_asset.Data.Length > 1` and replaces the buffer with
+//!   `data[4..]` when it is not, with no counter of the packet numbers and no
+//!   wait-for-ahead. The terrain machine's `next_packet` and its
+//!   `Refusal::NotSentCorrectly` have no counterpart here.
+//! * **The confirm always goes out.** Line 169 sits outside the length branches
+//!   and outside the last-packet test, so every datagram whose id matches is
+//!   confirmed even when its bytes are discarded.
+//!
+//! What Ferroan adds is the bounds the pin does not have: a ceiling on the
+//! bytes one upload assembles ([`MAX_UPLOAD_BYTES`], `asset-xfer.upload-bytes`),
+//! a ceiling on the uploads one circuit may hold open
+//! ([`MAX_OPEN_UPLOADS`], `asset-xfer.open`) and an idle lifetime
+//! ([`IDLE_MS`], `asset-xfer.idle-ms`). Each reports through
+//! [`ferroan_diag`] rather than growing a buffer or a map without end.
+
+use uuid::Uuid;
+
+use crate::xfer_upload::{LAST_PACKET, XferIdSource};
+
+/// The largest number of bytes one asset upload may assemble
+/// (`asset-xfer.upload-bytes`, Q931).
+///
+/// The pin has no ceiling at all: `HandleXferPacket` 151-157 grows
+/// `m_asset.Data` by a `new byte[assetLength + dataLength]` on every datagram
+/// whose id matches, and the only thing that stops it is the circuit's own
+/// datagram cap, which bounds one packet and not the upload. A viewer that kept
+/// sending would grow the region's memory without end.
+///
+/// The figure is not invented: it is the ceiling the region already puts on an
+/// uploaded asset on the parity route, `viewer_bakes.rs` 58
+/// (`bakes.upload-bytes`), which is 6,000,000 bytes and which the HTTP
+/// `NewFileAgentInventory` uploader has to live under anyway. An edited shirt,
+/// skin or body shape is a wearable's texture set — the brief's own example —
+/// and is orders of magnitude below it, so no legitimate edit is refused by the
+/// UDP route that the HTTP route would have accepted.
+pub const MAX_UPLOAD_BYTES: usize = 6_000_000;
+
+/// The largest number of uploads one circuit may hold open at once
+/// (`asset-xfer.open`, Q931).
+///
+/// The pin keys `XferUploaders` by transaction id (`AgentAssetsTransactions.cs`
+/// 49) and removes an uploader only when its transfer completes
+/// (`RemoveXferUploader` 136-152) or the agent leaves the region
+/// (`AssetTransactionModule.cs` 131-139, called from `Scene.cs` 4096). A viewer
+/// that sent `AssetUploadRequest` with distinct transaction ids and never sent
+/// the packets would leave one uploader per id, each holding its own buffer.
+/// Ferroan bounds the map per agent; the bound is well above any number of
+/// wearables an editor saves in one sitting, and past it the new upload is
+/// refused and reported rather than accepted.
+pub const MAX_OPEN_UPLOADS: usize = 32;
+
+/// How long an upload with no traffic is kept, in milliseconds
+/// (`asset-xfer.idle-ms`, Q931).
+///
+/// The terrain machine's own idle figure (`scene_terrain_upload.rs`
+/// `TERRAIN_UPLOAD_IDLE_MS`), reused so the two routes age the same way: the
+/// pin's uploader is freed by departure and by `RemoveXferUploader` and by
+/// nothing else, and Ferroan adds this only so an upload whose viewer vanished
+/// mid-transfer does not hold its bytes until the region stops.
+pub const IDLE_MS: i64 = 2 * 60 * 1000;
+
+/// The ten ids `defaultIDs` (40-54) holds: the viewer's own default texture and
+/// the five OpenSim library textures a wearable may name without the uploader
+/// asking the inventory service whether the agent holds them. The first five are
+/// commented as such at the pin and the comments are kept with the ids.
+pub const DEFAULT_IDS: [Uuid; 10] = [
+    // Viewer's notion of the default texture: others == default blank
+    uuid::uuid!("5748decc-f629-461c-9a36-a35a221fe21f"),
+    // hair
+    uuid::uuid!("7ca39b4c-bd19-4699-aff7-f93fd03d3e7b"),
+    // eyes
+    uuid::uuid!("6522e74d-1660-4e7f-b601-6f48c1659a77"),
+    // skin
+    uuid::uuid!("c228d1cf-4b5d-4ba8-84f4-899a0796aa97"),
+    // transparency for alpha
+    uuid::uuid!("8dcd4a48-2d37-4909-9f78-f7a9eb4ef903"),
+    // opensim assets textures possibly obsolete now
+    uuid::uuid!("00000000-0000-1111-9999-000000000010"),
+    uuid::uuid!("00000000-0000-1111-9999-000000000011"),
+    uuid::uuid!("00000000-0000-1111-9999-000000000012"),
+    // other transparency defined in assets
+    uuid::uuid!("3a367d1c-bef1-6d43-7595-e88c1e3aadb3"),
+    uuid::uuid!("1578a2b1-5179-4b53-b618-fe00ca5a5594"),
+];
+
+/// `LLClientView.cs` 10340: `UUID.Combine(request.AssetBlock.TransactionID,
+/// c.SecureSessionId)` — the id the uploaded asset is stored under, the id
+/// `SendAssetUploadCompleteMessage` reports back (6044) and the id
+/// `CompleteItemUpdate` 434-438 puts in the item's `AssetID`.
+///
+/// `UUID.Combine` is OpenMetaverse's, not the pin's, and its byte order is not
+/// the one a reading of the C# suggests. Measured against the pinned assembly at
+/// Pin10 over four pairs, one of which is non-degenerate in every byte position:
+/// the result is the MD5 of the two ids' **RFC 4122** bytes — the bytes their
+/// printed form already reads as, and *not* `Guid.ToByteArray()`, which reverses
+/// the first three groups — and the result's printed form is that digest read
+/// big-endian. For `01020304-0506-0708-090a-0b0c0d0e0f10` and
+/// `10111213-1415-1617-1819-1a1b1c1d1e1f` the pin answers
+/// `8d43b2fb-ff58-7a8a-872b-86c52c812625`, which is
+/// `md5(0102…0f10 ‖ 1011…1e1f)` and nothing else of the 49 byte-order and
+/// digest combinations tried. A pair whose bytes are palindromes inside each
+/// group cannot tell the two orders apart and matched both, which is why the
+/// non-degenerate pair is the one that settles it.
+///
+/// `Uuid::as_bytes` is the RFC 4122 order and `Uuid::from_bytes` reads it back,
+/// so the digest goes in unchanged.
+pub fn combined_asset_id(transaction: Uuid, session: Uuid) -> Uuid {
+    use md5::{Digest, Md5};
+    let mut hasher = Md5::new();
+    hasher.update(transaction.as_bytes());
+    hasher.update(session.as_bytes());
+    let digest = hasher.finalize();
+    // `Md5::digest` answers exactly 16 bytes for every input, so the conversion
+    // cannot fail; the fallback keeps this free of an `unwrap` on a value no
+    // outside input reaches (AGENTS.md §6), the same shape as `bot.rs`'s
+    // `outfit_key`.
+    let bytes: [u8; 16] = digest.as_slice().try_into().unwrap_or_default();
+    Uuid::from_bytes(bytes)
+}
+
+/// `UploadState` (64-69): `New -> Uploading -> Complete`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadState {
+    /// 77: the state an uploader is created in (`RequestXferUploader` 76).
+    New,
+    /// 213: `StartUpload` has run.
+    Uploading,
+    /// 254: `SendCompleteMessage` has run.
+    Complete,
+}
+
+/// The item a held update carries, as `RequestUpdateInventoryItem` 341-389
+/// reads and writes it. The pin holds an `InventoryItemBase`; Ferroan's frame
+/// holds only the fields the transaction touches and the worker holds the rest,
+/// so the held update is these five and nothing more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldItem {
+    /// `item.ID` — the item the reply names (`CompleteItemUpdate` 439).
+    pub id: Uuid,
+    /// `item.Name`, which the refusal alert interpolates (426).
+    pub name: String,
+    /// `item.Description`, which becomes the asset's (347).
+    pub description: String,
+    /// `(sbyte)item.AssetType` (348), the asset's type once held.
+    pub asset_type: i8,
+    /// `item.AssetID`, which 368-374 compares against zero and 436 replaces.
+    pub asset_id: Uuid,
+}
+
+/// What one completed upload leaves behind: the asset the worker stores and the
+/// item the worker repoints. `SendCompleteMessage` 248-289's payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedAsset {
+    /// `m_asset.FullID` (218), the id the viewer was given at 10340.
+    pub full_id: Uuid,
+    /// `m_asset.Type` (219).
+    pub type_: i8,
+    /// `m_asset.CreatorID` (220), `remoteClient.AgentId.ToString()`.
+    pub creator: Uuid,
+    /// `m_asset.Data`, assembled by `HandleXferPacket` 148-166.
+    pub data: Vec<u8>,
+    /// `m_asset.Local` (222), the request's `StoreLocal`.
+    pub local: bool,
+    /// `m_asset.Temporary` (223), the request's `Tempfile`.
+    pub temporary: bool,
+    /// `m_asset.Name`, set from the item at 317 or 346.
+    pub name: String,
+    /// `m_asset.Description`, set from the item at 318 or 347.
+    pub description: String,
+}
+
+/// Why [`AssetXferUploader::start_upload`] or [`Uploaders::begin`] refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// 204-211: the uploader is not in `UploadState.New`, so a second
+    /// `AssetUploadRequest` for the same transaction is refused and logged.
+    AlreadyStarted,
+    /// The assembled bytes would pass [`MAX_UPLOAD_BYTES`]. Ferroan's own; the
+    /// pin grows the buffer without end (151-157).
+    TooLarge {
+        /// The ceiling.
+        max: usize,
+    },
+    /// [`Uploaders::begin`] past [`MAX_OPEN_UPLOADS`]. Ferroan's own.
+    TooManyOpen {
+        /// The ceiling.
+        max: usize,
+    },
+}
+
+/// What [`AssetXferUploader::handle_xfer_packet`] answers with.
+///
+/// Not `Eq`: the confirm inside it is a generated packet type, which the
+/// protocol crate derives `PartialEq` on and not `Eq`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PacketReply {
+    /// 144: the id is not this uploader's, so nothing at all happens — no
+    /// confirm and no bytes.
+    Foreign,
+    /// 169-175: the confirm goes out with the number the viewer sent, high bit
+    /// intact, and `taken` carries the whole asset when that number also carried
+    /// the last-packet bit and the upload was not over the ceiling.
+    Confirm {
+        /// The `ConfirmXferPacket` to send.
+        confirm: ferroan_protocol::msgs::ConfirmXferPacket,
+        /// `SendCompleteMessage`'s payload, when the transfer is over.
+        taken: Option<UploadedAsset>,
+    },
+    /// 169 with the ceiling reached: the confirm still goes out, because the
+    /// pin's confirm has no refusal path and a viewer that is not confirmed
+    /// waits forever, but the bytes are not stored and the transfer is not
+    /// taken. The caller reports `asset-xfer.upload-bytes` and ends the upload.
+    Refused {
+        /// The `ConfirmXferPacket` to send.
+        confirm: ferroan_protocol::msgs::ConfirmXferPacket,
+        /// Why.
+        refusal: Refusal,
+    },
+}
+
+/// `IsLibraryTexture`'s injected rule (537-544), with the two lookups of the
+/// private sibling (525-530) supplied by the caller. `permissions_of` answers
+/// the pin's `int` from `GetAssetPermissions`; `None` is what the inventory
+/// service answers for a texture the principal does not hold, which the pin's
+/// cast turns into 0 and so into a refusal.
+pub type PermissionsOf<'a> = &'a dyn Fn(Uuid, Uuid) -> Option<u32>;
+
+/// `IsLibraryTexture` (537-544): whether a texture is one the grid's library
+/// holds with the full rights the resident would have needed.
+///
+/// The rule is the pin's, byte for byte: a zero library owner or no lookup at
+/// all answers false, and otherwise the library owner's own permissions for the
+/// texture must carry every bit `required`. Anything else — another resident's
+/// texture, a texture nobody holds — is unchanged and stays a refusal.
+pub fn is_library_texture(
+    texture: Uuid,
+    library_owner: Uuid,
+    required: u32,
+    permissions_of: PermissionsOf<'_>,
+) -> bool {
+    if library_owner.is_nil() {
+        return false;
+    }
+    let perms = permissions_of(library_owner, texture).unwrap_or(0);
+    (perms & required) == required
+}
+
+/// `ValidateAssets` (546-637), the wearable branch only.
+///
+/// The pin starts at `0x7fffffff` (548) and narrows it with the permissions each
+/// referenced texture carries, returning 0 when any of them fails the full mask
+/// at 572. The `AnimationSet` branch (552-567) is not ported: it needs
+/// `AnimationSet.Validate` over the asset's own binary layout and Ferroan has no
+/// `AnimationSet`, so an `AnimationSet` upload takes the no-branch path and
+/// validates nothing, which is what the pin does for every other type.
+/// [Q931](../../../docs/found/Q931.md) records that.
+///
+/// The parse is the pin's and its looseness is kept: lines are split on `\n`
+/// only (574), a line starting `textures ` sets the count from everything after
+/// its ninth byte (585-586), and any other line while the count is positive is
+/// split on whitespace and read as an index and a uuid (590-593). A line that
+/// does not parse is skipped, not fatal — the pin's `catch` at 630-633 — and a
+/// uuid field that is not 36 characters of hex fails the same way.
+///
+/// `permissions_of` is the inventory service's `GetAssetPermissions`; the old
+/// asset's textures come from [`extract_textures_from_old_data`] and are allowed
+/// only at the index they were already at (596).
+pub fn validate_assets(
+    asset_type: i8,
+    data: &[u8],
+    old_textures: &[(i32, Uuid)],
+    library_owner: Uuid,
+    agent: Uuid,
+    required: u32,
+    permissions_of: PermissionsOf<'_>,
+) -> u32 {
+    const FULL: u32 = 0x7fff_ffff;
+    if asset_type != asset_types::CLOTHING && asset_type != asset_types::BODYPART {
+        return FULL;
+    }
+
+    let content = String::from_utf8_lossy(data);
+    let mut ret_perms = FULL;
+    let mut textures: i32 = 0;
+
+    for line in content.split('\n') {
+        // 585-586: `textures N`, the count taken from the ninth byte on.
+        if let Some(rest) = line.strip_prefix("textures ") {
+            // `Convert.ToInt32` on anything that is not a number throws, and the
+            // catch at 630 skips the line, leaving the count where it was.
+            if let Ok(parsed) = rest.trim().parse::<i32>() {
+                textures = parsed;
+            }
+            continue;
+        }
+        if textures <= 0 {
+            continue;
+        }
+        // 590-593: `Split()` on whitespace, then the index and the uuid.
+        let mut parts = line.split_whitespace();
+        let (Some(index_text), Some(texture_text)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(index) = index_text.parse::<i32>() else {
+            continue;
+        };
+        let Ok(texture) = Uuid::parse_str(texture_text) else {
+            continue;
+        };
+
+        // 595-599: the viewer's defaults, a zero id, and a texture the old asset
+        // already carried at this index all pass without asking.
+        if DEFAULT_IDS.contains(&texture)
+            || texture.is_nil()
+            || old_textures
+                .iter()
+                .any(|(old, id)| *old == index && *id == texture)
+        {
+            textures -= 1;
+            continue;
+        }
+
+        // 602-625: the agent's own permissions for the texture.
+        let perms = permissions_of(agent, texture).unwrap_or(0);
+        if (perms & required) != required {
+            // 606-617: a library texture is not the resident's and never will
+            // be, so asking under the resident's id returns nothing and rejects
+            // every wearable built on one. Ask again as the library's owner.
+            if is_library_texture(texture, library_owner, required, permissions_of) {
+                textures -= 1;
+                continue;
+            }
+            // 619-620: rejected, and the whole validation returns 0.
+            return 0;
+        }
+        ret_perms &= perms;
+        textures -= 1;
+    }
+
+    ret_perms
+}
+
+/// `ExtractTexturesFromOldData` (660-696): the textures the asset being replaced
+/// already carried, as `(index, uuid)` pairs in the order the old text names
+/// them. The same loose parse as [`validate_assets`], and the same rule: a line
+/// that does not parse is skipped.
+pub fn extract_textures_from_old_data(old_data: Option<&[u8]>) -> Vec<(i32, Uuid)> {
+    let Some(old_data) = old_data else {
+        return Vec::new();
+    };
+    let content = String::from_utf8_lossy(old_data);
+    let mut result = Vec::new();
+    let mut textures: i32 = 0;
+    for line in content.split('\n') {
+        if let Some(rest) = line.strip_prefix("textures ") {
+            if let Ok(parsed) = rest.trim().parse::<i32>() {
+                textures = parsed;
+            }
+            continue;
+        }
+        if textures <= 0 {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(index_text), Some(texture_text)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(index), Ok(texture)) = (index_text.parse::<i32>(), Uuid::parse_str(texture_text))
+        else {
+            continue;
+        };
+        result.push((index, texture));
+        textures -= 1;
+    }
+    result
+}
+
+/// One agent's uploader for one transaction — the pin's `AssetXferUploader`
+/// (37-697), minus the scene, the client and the service calls it reaches for.
+#[derive(Debug)]
+pub struct AssetXferUploader {
+    state: UploadState,
+    transaction: Uuid,
+    full_id: Uuid,
+    type_: i8,
+    creator: Uuid,
+    data: Vec<u8>,
+    local: bool,
+    temporary: bool,
+    name: String,
+    description: String,
+    xfer_id: u64,
+    /// `m_updateItem` and `m_updateItemData` (86-87, 382-383).
+    held: Option<HeldItem>,
+    /// `m_oldData` (103), set by `SetOldData` 655-658 before the update is held.
+    old_data: Option<Vec<u8>>,
+    /// When the last datagram arrived, for [`IDLE_MS`]. Ferroan's own.
+    last_activity_ms: i64,
+}
+
+impl AssetXferUploader {
+    /// The constructor (120-129) plus the transaction id, which the pin's
+    /// constructor takes as its third argument (121) and stores at 126.
+    pub fn new(transaction: Uuid, now_ms: i64) -> Self {
+        Self {
+            state: UploadState::New,
+            transaction,
+            // `new AssetBase()` (123) leaves `FullID` at the zero uuid, which is
+            // what 368 compares against.
+            full_id: Uuid::nil(),
+            type_: 0,
+            creator: Uuid::nil(),
+            data: Vec::new(),
+            local: false,
+            temporary: false,
+            name: String::new(),
+            description: String::new(),
+            // 104: the field starts at 0 and `RequestStartXfer` 239 fills it.
+            xfer_id: 0,
+            held: None,
+            old_data: None,
+            last_activity_ms: now_ms,
+        }
+    }
+
+    /// `StartUpload` (194-235). `data` is the request's own `AssetData`, which
+    /// is the whole asset when it fits in the packet and empty when the viewer
+    /// means to stream it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::AlreadyStarted`] when the uploader is not in
+    /// [`UploadState::New`] (204-211), which is the pin's warning-and-return.
+    pub fn start_upload(
+        &mut self,
+        full_id: Uuid,
+        type_: i8,
+        creator: Uuid,
+        data: &[u8],
+        store_local: bool,
+        temp_file: bool,
+    ) -> Result<(), Refusal> {
+        // 204-211: the state check runs under the lock and nothing else does.
+        if self.state != UploadState::New {
+            return Err(Refusal::AlreadyStarted);
+        }
+        self.state = UploadState::Uploading;
+
+        self.full_id = full_id;
+        self.type_ = type_;
+        self.creator = creator;
+        self.data = data.to_vec();
+        self.local = store_local;
+        self.temporary = temp_file;
+        Ok(())
+    }
+
+    /// 227-234: `m_asset.Data.Length > 2` completes at once and anything shorter
+    /// asks the viewer to start an xfer.
+    pub fn has_inline_data(&self) -> bool {
+        self.data.len() > 2
+    }
+
+    /// `RequestStartXfer` (237-246): take the next id from the region's counter
+    /// — the pin's `Util.GetNextXferID` (239), the same counter the terrain
+    /// uploader draws from — and build the ask.
+    ///
+    /// The five fields `SendXferRequest` writes (`LLClientView.cs` 6047-6057)
+    /// are the id, `VFileType` the asset's type, `VFileID` the asset's full id,
+    /// `FilePath` 0 and the file name; the pin passes `Array.Empty<byte>()` for
+    /// the name, so `Filename` is empty and `DeleteOnCompletion` and
+    /// `UseBigPackets` stay at their defaults, which the pin leaves unset too.
+    pub fn request_start_xfer(
+        &mut self,
+        ids: &mut XferIdSource,
+    ) -> ferroan_protocol::msgs::RequestXfer {
+        self.xfer_id = ids.next_xfer_id();
+        ferroan_protocol::msgs::RequestXfer {
+            xfer_id: ferroan_protocol::msgs::request_xfer::XferID {
+                id: self.xfer_id,
+                filename: Vec::new(),
+                file_path: 0,
+                delete_on_completion: false,
+                use_big_packets: false,
+                v_file_id: self.full_id,
+                v_file_type: self.type_ as i16,
+            },
+        }
+    }
+
+    /// `HandleXferPacket` (138-179). `packet_id` is the viewer's number with its
+    /// high bit still on, as `HandleSendXferPacket` (10354-10358) reads it.
+    pub fn handle_xfer_packet(
+        &mut self,
+        xfer_id: u64,
+        packet_id: u32,
+        data: &[u8],
+        now_ms: i64,
+    ) -> PacketReply {
+        // 144: not this upload's id, so nothing happens at all.
+        if self.xfer_id != xfer_id {
+            return PacketReply::Foreign;
+        }
+        self.last_activity_ms = now_ms;
+
+        // 148-166: append when there is more than one byte already, and
+        // otherwise replace the buffer with everything past the first four. The
+        // pin's `else` has no inner `else`, so a first datagram of four bytes or
+        // fewer stores nothing at all.
+        let mut refusal = None;
+        if self.data.len() > 1 {
+            if self.data.len().saturating_add(data.len()) > MAX_UPLOAD_BYTES {
+                refusal = Some(Refusal::TooLarge {
+                    max: MAX_UPLOAD_BYTES,
+                });
+            } else {
+                self.data.extend_from_slice(data);
+            }
+        } else if data.len() > 4 {
+            let rest = &data[4..];
+            if self.data.len().saturating_add(rest.len()) > MAX_UPLOAD_BYTES {
+                refusal = Some(Refusal::TooLarge {
+                    max: MAX_UPLOAD_BYTES,
+                });
+            } else {
+                self.data.clear();
+                self.data.extend_from_slice(rest);
+            }
+        }
+
+        // 169: the confirm goes out whatever happened to the bytes, and carries
+        // the number the viewer sent with its high bit intact.
+        let confirm = confirm_packet(xfer_id, packet_id);
+        if let Some(refusal) = refusal {
+            return PacketReply::Refused { confirm, refusal };
+        }
+        // 171-175: the last-packet bit is the viewer's, high bit and all.
+        PacketReply::Confirm {
+            confirm,
+            taken: (packet_id & LAST_PACKET != 0).then(|| self.complete_asset()),
+        }
+    }
+
+    /// `SetOldData` (655-658), called by `AgentAssetsTransactions` 200-202 with
+    /// the bytes of the asset the item points at now.
+    pub fn set_old_data(&mut self, data: Option<Vec<u8>>) {
+        self.old_data = data;
+    }
+
+    /// `RequestUpdateInventoryItem` (341-389), the holding half. The caller has
+    /// already written the item and is asking only that the upload be attached
+    /// to it; when the transfer is over this returns the work to do at once
+    /// instead.
+    ///
+    /// # Panics
+    ///
+    /// Never. Every field it reads is one it owns.
+    pub fn request_update_item(&mut self, item: HeldItem) -> Held {
+        self.name = item.name.clone();
+        self.description = item.description.clone();
+        self.type_ = item.asset_type;
+
+        if self.state == UploadState::Complete {
+            self.held = Some(item);
+            return Held::Complete;
+        }
+
+        // 367-375: store the item now even though the asset has not arrived, so
+        // the appearance module cannot read the item and miss the new asset id.
+        let store_now = !self.full_id.is_nil();
+        self.held = Some(item);
+        if store_now {
+            Held::StoreWithAssetId(self.full_id)
+        } else {
+            Held::Held
+        }
+    }
+
+    /// The item this uploader is holding, if any — `m_updateItemData` (87).
+    pub fn held_item(&self) -> Option<&HeldItem> {
+        self.held.as_ref()
+    }
+
+    /// The old asset's bytes, for `AgentAssetsTransactions` 200-202 to fetch and
+    /// hand back through [`Self::set_old_data`].
+    pub fn old_data(&self) -> Option<&[u8]> {
+        self.old_data.as_deref()
+    }
+
+    /// `ExtractTexturesFromOldData` (660-696) over the old asset's bytes.
+    pub fn old_textures(&self) -> Vec<(i32, Uuid)> {
+        extract_textures_from_old_data(self.old_data.as_deref())
+    }
+
+    /// `SendCompleteMessage`'s asset payload (248-289), with the state moved to
+    /// [`UploadState::Complete`] as 254 does.
+    pub fn send_complete_message(&mut self) -> UploadedAsset {
+        self.state = UploadState::Complete;
+        self.complete_asset()
+    }
+
+    /// 218-223 and 317-319: the asset as it stands.
+    fn complete_asset(&self) -> UploadedAsset {
+        UploadedAsset {
+            full_id: self.full_id,
+            type_: self.type_,
+            creator: self.creator,
+            data: self.data.clone(),
+            local: self.local,
+            temporary: self.temporary,
+            name: self.name.clone(),
+            description: self.description.clone(),
+        }
+    }
+
+    /// `CompleteItemUpdate` 423-444's first decision: whether the referenced
+    /// textures pass. The pin's own store, repoint and reply run after it and
+    /// are the worker's, not this module's.
+    pub fn validate(
+        &self,
+        library_owner: Uuid,
+        agent: Uuid,
+        required: u32,
+        permissions_of: PermissionsOf<'_>,
+    ) -> u32 {
+        validate_assets(
+            self.type_,
+            &self.data,
+            &self.old_textures(),
+            library_owner,
+            agent,
+            required,
+            permissions_of,
+        )
+    }
+
+    pub fn state(&self) -> UploadState {
+        self.state
+    }
+    pub fn transaction(&self) -> Uuid {
+        self.transaction
+    }
+    pub fn full_id(&self) -> Uuid {
+        self.full_id
+    }
+    pub fn xfer_id(&self) -> u64 {
+        self.xfer_id
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+    pub fn last_activity_ms(&self) -> i64 {
+        self.last_activity_ms
+    }
+    pub fn set_last_activity_ms(&mut self, now_ms: i64) {
+        self.last_activity_ms = now_ms;
+    }
+    /// `HandleXfer` 104 compares this against the incoming id.
+    pub fn is_xfer(&self, xfer_id: u64) -> bool {
+        self.xfer_id == xfer_id
+    }
+}
+
+/// What `RequestUpdateInventoryItem` (341-389) leaves the caller to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// 368-375 and 382-383: the transfer is still running, the item is held, and
+    /// the caller writes the item under the asset id the upload will land on.
+    StoreWithAssetId(Uuid),
+    /// 382-383 with a zero `FullID`: held, and nothing is written yet.
+    Held,
+    /// 361-364: the transfer is already over, so the caller does the whole of
+    /// `CompleteItemUpdate` now.
+    Complete,
+}
+
+/// 169's `SendConfirmXfer` (6059-6066): the id and the number the viewer sent.
+fn confirm_packet(xfer_id: u64, packet_id: u32) -> ferroan_protocol::msgs::ConfirmXferPacket {
+    ferroan_protocol::msgs::ConfirmXferPacket {
+        xfer_id: ferroan_protocol::msgs::confirm_xfer_packet::XferID {
+            id: xfer_id,
+            packet: packet_id,
+        },
+    }
+}
+
+/// One agent's uploaders, keyed by transaction id — `AgentAssetTransactions`
+/// (42-207).
+#[derive(Debug, Default)]
+pub struct Uploaders {
+    by_transaction: Vec<(Uuid, AssetXferUploader)>,
+}
+
+impl Uploaders {
+    /// `RequestXferUploader` (68-90): the uploader for this transaction,
+    /// created when it is not there yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::TooManyOpen`] past [`MAX_OPEN_UPLOADS`], reported as
+    /// `asset-xfer.open`. The pin's map grows without end.
+    pub fn request_xfer_uploader(
+        &mut self,
+        transaction: Uuid,
+        now_ms: i64,
+    ) -> Result<&mut AssetXferUploader, Refusal> {
+        if !self.by_transaction.iter().any(|(id, _)| *id == transaction)
+            && self.by_transaction.len() >= MAX_OPEN_UPLOADS
+        {
+            return Err(Refusal::TooManyOpen {
+                max: MAX_OPEN_UPLOADS,
+            });
+        }
+        let position = self
+            .by_transaction
+            .iter()
+            .position(|(id, _)| *id == transaction);
+        let Some(position) = position else {
+            self.by_transaction
+                .push((transaction, AssetXferUploader::new(transaction, now_ms)));
+            let last = self.by_transaction.len() - 1;
+            return Ok(&mut self.by_transaction[last].1);
+        };
+        Ok(&mut self.by_transaction[position].1)
+    }
+
+    /// The uploader for this transaction, when there is one.
+    pub fn get(&self, transaction: Uuid) -> Option<&AssetXferUploader> {
+        self.by_transaction
+            .iter()
+            .find(|(id, _)| *id == transaction)
+            .map(|(_, uploader)| uploader)
+    }
+
+    /// The same, mutably.
+    pub fn get_mut(&mut self, transaction: Uuid) -> Option<&mut AssetXferUploader> {
+        self.by_transaction
+            .iter_mut()
+            .find(|(id, _)| *id == transaction)
+            .map(|(_, uploader)| uploader)
+    }
+
+    /// `HandleXfer` (92-134): the uploader whose xfer id this is. The pin scans
+    /// the whole collection (98-109) and breaks on the first match; the terrain
+    /// uploader the scan would have found is the caller's own business, and
+    /// `AgentAssetsTransactions` 122-128 answers silently for it.
+    pub fn find_by_xfer(&self, xfer_id: u64) -> Option<&AssetXferUploader> {
+        self.by_transaction
+            .iter()
+            .find(|(_, uploader)| uploader.is_xfer(xfer_id))
+            .map(|(_, uploader)| uploader)
+    }
+
+    /// The same, mutably.
+    pub fn find_by_xfer_mut(&mut self, xfer_id: u64) -> Option<&mut AssetXferUploader> {
+        self.by_transaction
+            .iter_mut()
+            .find(|(_, uploader)| uploader.is_xfer(xfer_id))
+            .map(|(_, uploader)| uploader)
+    }
+
+    /// `RemoveXferUploader` (136-152): whether an uploader was there to remove.
+    /// The pin logs a warning when there was not (142-145).
+    pub fn remove_xfer_uploader(&mut self, transaction: Uuid) -> bool {
+        let before = self.by_transaction.len();
+        self.by_transaction.retain(|(id, _)| *id != transaction);
+        self.by_transaction.len() != before
+    }
+
+    /// [`IDLE_MS`]: the uploaders whose last datagram is older than the figure,
+    /// as transaction ids. Ferroan's own; the pin frees them only on departure.
+    pub fn stale(&self, now_ms: i64) -> Vec<Uuid> {
+        self.by_transaction
+            .iter()
+            .filter(|(_, uploader)| now_ms - uploader.last_activity_ms() > IDLE_MS)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_transaction.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_transaction.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(Uuid, AssetXferUploader)> {
+        self.by_transaction.iter()
+    }
+}
+
+/// Every agent's uploaders — `AssetTransactionModule.cs`'s `AgentTransactions`
+/// dictionary (108-139), whose `RemoveAgentAssetTransactions` (131-139) the
+/// region's departure calls (`Scene.cs` 4096).
+#[derive(Debug, Default)]
+pub struct AgentUploads {
+    by_agent: Vec<(Uuid, Uploaders)>,
+}
+
+impl AgentUploads {
+    /// `GetUserTransactions` (108-123): the agent's collection, created when it
+    /// is not there yet.
+    pub fn user_transactions(&mut self, agent: Uuid) -> &mut Uploaders {
+        let position = self.by_agent.iter().position(|(id, _)| *id == agent);
+        let Some(position) = position else {
+            self.by_agent.push((agent, Uploaders::default()));
+            let last = self.by_agent.len() - 1;
+            return &mut self.by_agent[last].1;
+        };
+        &mut self.by_agent[position].1
+    }
+
+    /// The agent's collection, when there is one.
+    pub fn get(&self, agent: Uuid) -> Option<&Uploaders> {
+        self.by_agent
+            .iter()
+            .find(|(id, _)| *id == agent)
+            .map(|(_, uploaders)| uploaders)
+    }
+
+    /// `RemoveAgentAssetTransactions` (131-139), called when a client leaves the
+    /// scene so it makes no more transactions here.
+    pub fn remove_agent_asset_transactions(&mut self, agent: Uuid) -> bool {
+        let before = self.by_agent.len();
+        self.by_agent.retain(|(id, _)| *id != agent);
+        self.by_agent.len() != before
+    }
+
+    /// The agents whose collection holds nothing left, so the dictionary does
+    /// not grow one entry per agent that ever visited. Ferroan's own.
+    pub fn retain_live(&mut self) {
+        self.by_agent.retain(|(_, uploaders)| !uploaders.is_empty());
+    }
+}
+
+/// The asset type figures `ValidateAssets` 552-571 compares against.
+///
+/// `AssetType` is OpenMetaverse's and not the pin's — nothing under the pin's
+/// `Source/` declares it — so the figures are the ones this repository already
+/// reads off its consumers and records: `oar/save_assets.rs` 119 and 133, and
+/// the same two at `ferroan-region`'s `inventory_ops_drive.rs` 1175-1176.
+/// `CustomAssetType.AnimationSet` is the pin's own, `CustomTypes.cs` 33, at
+/// `0x60`.
+pub mod asset_types {
+    /// `AssetType.Clothing` (569), as `oar/save_assets.rs` 119 records it.
+    pub const CLOTHING: i8 = 5;
+    /// `AssetType.Bodypart` (570), as `oar/save_assets.rs` 133 records it.
+    pub const BODYPART: i8 = 13;
+    /// `CustomAssetType.AnimationSet` (`CustomTypes.cs` 33, `0x60`), named so
+    /// the divergence this module records is visible at the one place it matters.
+    pub const ANIMATION_SET: i8 = 96;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `LLClientView.cs` 10340's `UUID.Combine`, measured against the pinned
+    /// OpenMetaverse at Pin10. The non-degenerate pair is the one that settles
+    /// the byte order: every group of the other three is palindromic, so
+    /// `Guid.ToByteArray()`'s reversal is invisible in them and they match both
+    /// orders.
+    #[test]
+    fn the_asset_id_is_the_pins_md5_over_the_two_ids_in_rfc4122_order() {
+        let transaction = Uuid::parse_str("01020304-0506-0708-090a-0b0c0d0e0f10").unwrap();
+        let session = Uuid::parse_str("10111213-1415-1617-1819-1a1b1c1d1e1f").unwrap();
+        assert_eq!(
+            combined_asset_id(transaction, session),
+            Uuid::parse_str("8d43b2fb-ff58-7a8a-872b-86c52c812625").unwrap()
+        );
+        // The same pair the other way round, which the pin's argument order
+        // fixes and a swapped port would change.
+        assert_ne!(
+            combined_asset_id(session, transaction),
+            combined_asset_id(transaction, session)
+        );
+        // Zero against zero, the degenerate case, kept because the pin reaches it
+        // for a viewer whose session id is zero and because it is the one figure
+        // both byte orders agree on.
+        assert_eq!(
+            combined_asset_id(Uuid::nil(), Uuid::nil()),
+            Uuid::parse_str("70bc8f4b-72a8-6921-468b-f8e8441dce51").unwrap()
+        );
+    }
+
+    const SESSION: Uuid = uuid::uuid!("11111111-2222-3333-4444-555555555555");
+    const AGENT: Uuid = uuid::uuid!("cccccccc-cccc-cccc-cccc-cccccccccccc");
+    const TRANSACTION: Uuid = uuid::uuid!("99999999-9999-9999-9999-999999999999");
+    const TEXTURE: Uuid = uuid::uuid!("abcdefab-cdef-abcd-efab-cdefabcdefab");
+    const OTHER: Uuid = uuid::uuid!("01234567-89ab-cdef-0123-456789abcdef");
+
+    /// One agent, one transaction, an upload begun with no inline bytes — the
+    /// shape `StartUpload` 227-233 leaves when the viewer means to stream — and
+    /// an xfer asked for, so the uploader holds an id.
+    fn begun() -> (Uploaders, Uuid, u64) {
+        let full_id = combined_asset_id(TRANSACTION, SESSION);
+        let mut uploads = Uploaders::default();
+        {
+            let uploader = uploads.request_xfer_uploader(TRANSACTION, 0).unwrap();
+            uploader
+                .start_upload(full_id, asset_types::CLOTHING, AGENT, &[], false, false)
+                .unwrap();
+        }
+        let ask = uploads
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .request_start_xfer(&mut XferIdSource::default());
+        (uploads, full_id, ask.xfer_id.id)
+    }
+
+    fn feed(uploads: &mut Uploaders, xfer_id: u64, packet: u32, data: &[u8]) -> PacketReply {
+        uploads
+            .find_by_xfer_mut(xfer_id)
+            .unwrap()
+            .handle_xfer_packet(xfer_id, packet, data, 0)
+    }
+
+    /// 148-157 and 160-165: the first datagram is stored past its first four
+    /// bytes and replaces the buffer; every later one appends. The pin's `else`
+    /// has no inner `else`, so a first datagram of four bytes or fewer stores
+    /// nothing at all and the next one appends to that empty buffer.
+    #[test]
+    fn the_first_datagram_is_stored_past_its_first_four_bytes_and_later_ones_append() {
+        let (mut uploads, full_id, xfer_id) = begun();
+
+        let reply = feed(&mut uploads, xfer_id, 0, &[0xde, 0xad, 0xbe, 0xef, 1, 2, 3]);
+        match &reply {
+            PacketReply::Confirm { confirm, taken } => {
+                assert_eq!(confirm.xfer_id.id, xfer_id);
+                assert_eq!(confirm.xfer_id.packet, 0, "169 confirms the number sent");
+                assert!(
+                    taken.is_none(),
+                    "171: no last-packet bit, so nothing is taken"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data(),
+            &[1u8, 2, 3][..],
+            "160-164: the buffer is data[4..]"
+        );
+
+        // 151-157: two bytes already, so this one appends.
+        feed(&mut uploads, xfer_id, 1, &[4, 5]);
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data(),
+            &[1u8, 2, 3, 4, 5][..]
+        );
+
+        // 171-175: the last-packet bit hands the whole asset over, with the id
+        // 10340 derived and the type 219 stored.
+        let reply = feed(&mut uploads, xfer_id, 2 | LAST_PACKET, &[6]);
+        match reply {
+            PacketReply::Confirm {
+                taken: Some(asset), ..
+            } => {
+                assert_eq!(asset.full_id, full_id);
+                assert_eq!(asset.type_, asset_types::CLOTHING);
+                assert_eq!(asset.creator, AGENT);
+                assert_eq!(asset.data, vec![1u8, 2, 3, 4, 5, 6]);
+                assert!(!asset.local && !asset.temporary, "222-223 as begun");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 148-166, and its missing inner `else`: with the buffer at zero bytes the
+    /// `length > 1` test at 151 is false, so **every** datagram takes the 160
+    /// branch and only one longer than four bytes stores anything at all. A
+    /// first datagram of four bytes or fewer therefore stores nothing, the next
+    /// one replaces the empty buffer with its own `data[4..]`, and only once the
+    /// buffer is over one byte does 151-157 append. The pin's behaviour, kept.
+    #[test]
+    fn a_short_first_datagram_stores_nothing_and_a_longer_one_replaces_the_empty_buffer() {
+        let (mut uploads, _, xfer_id) = begun();
+        // 160: `dataLength > 4` is false for four bytes, so nothing is stored.
+        feed(&mut uploads, xfer_id, 0, &[1, 2, 3, 4]);
+        assert!(uploads.get(TRANSACTION).unwrap().data().is_empty());
+        // 160-164: six bytes are more than four, so the buffer becomes `data[4..]`.
+        feed(&mut uploads, xfer_id, 1, &[0, 0, 0, 0, 5, 6]);
+        assert_eq!(uploads.get(TRANSACTION).unwrap().data(), &[5u8, 6][..]);
+        // 151-157: two bytes is not more than one... it is, so this one appends.
+        feed(&mut uploads, xfer_id, 2, &[7]);
+        assert_eq!(uploads.get(TRANSACTION).unwrap().data(), &[5u8, 6, 7][..]);
+    }
+
+    /// 144: an id that is not this upload's does nothing at all — no bytes and
+    /// no confirm — and `AgentAssetsTransactions.HandleXfer` 98-109 scans the
+    /// agent's collection for it and finds none, which for a terrain xfer is the
+    /// silent return at 122-128.
+    ///
+    /// The id an uploader holds before it has asked is 0 (104), so 144 also
+    /// matches a datagram that carries 0. The pin does the same and the window
+    /// is narrow — `RequestStartXfer` 239 fills the field before any datagram can
+    /// be answered, and the region's counter starts at 5000
+    /// (`xfer_upload.rs` `FIRST_XFER_ID`) — so the comparison is the pin's and
+    /// not a Ferroan one.
+    #[test]
+    fn a_foreign_id_is_ignored_wholly() {
+        let (mut uploads, _, xfer_id) = begun();
+        assert_eq!(
+            uploads.get_mut(TRANSACTION).unwrap().handle_xfer_packet(
+                xfer_id + 1,
+                0,
+                &[1, 2, 3, 4, 5],
+                0
+            ),
+            PacketReply::Foreign
+        );
+        assert!(
+            uploads.get(TRANSACTION).unwrap().data().is_empty(),
+            "144: nothing is stored"
+        );
+        assert!(
+            uploads.find_by_xfer(xfer_id + 1).is_none(),
+            "104: no uploader holds that id"
+        );
+        // 104 and 144 with the id an uploader has not asked for yet.
+        let mut never_asked = Uploaders::default();
+        never_asked
+            .request_xfer_uploader(TRANSACTION, 0)
+            .unwrap()
+            .start_upload(Uuid::nil(), asset_types::CLOTHING, AGENT, &[], false, false)
+            .unwrap();
+        assert_eq!(never_asked.get(TRANSACTION).unwrap().xfer_id(), 0);
+        assert_eq!(
+            never_asked
+                .get_mut(TRANSACTION)
+                .unwrap()
+                .handle_xfer_packet(1, 0, &[1, 2, 3, 4, 5], 0),
+            PacketReply::Foreign
+        );
+    }
+
+    /// 204-211: a second `AssetUploadRequest` for a transaction already
+    /// uploading is refused and the upload is left as it was.
+    #[test]
+    fn a_second_start_for_one_transaction_is_refused() {
+        let (mut uploads, full_id, _) = begun();
+        let refusal = uploads
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .start_upload(OTHER, asset_types::BODYPART, AGENT, b"abc", true, true)
+            .unwrap_err();
+        assert_eq!(refusal, Refusal::AlreadyStarted);
+        let uploader = uploads.get(TRANSACTION).unwrap();
+        assert_eq!(uploader.full_id(), full_id, "218-223 never ran");
+        assert_eq!(uploader.state(), UploadState::Uploading);
+        assert!(uploader.data().is_empty());
+    }
+
+    /// 227-230: an inline `AssetData` of more than two bytes completes at once
+    /// and asks for no xfer, so the uploader holds no id and 144 refuses every
+    /// datagram.
+    #[test]
+    fn inline_data_completes_at_once_and_asks_for_no_xfer() {
+        let mut uploads = Uploaders::default();
+        {
+            let uploader = uploads.request_xfer_uploader(TRANSACTION, 0).unwrap();
+            uploader
+                .start_upload(
+                    combined_asset_id(TRANSACTION, SESSION),
+                    asset_types::BODYPART,
+                    AGENT,
+                    b"notecard",
+                    false,
+                    false,
+                )
+                .unwrap();
+            assert!(uploader.has_inline_data(), "227: length > 2");
+        }
+        let uploader = uploads.get_mut(TRANSACTION).unwrap();
+        assert_eq!(uploader.xfer_id(), 0, "239 never ran");
+        assert_eq!(
+            uploader.handle_xfer_packet(1, 0, &[1, 2, 3, 4, 5], 0),
+            PacketReply::Foreign,
+            "144: the id is still 0, so no real datagram carries it"
+        );
+        let asset = uploader.send_complete_message();
+        assert_eq!(asset.data, b"notecard");
+        assert_eq!(uploader.state(), UploadState::Complete, "254");
+    }
+
+    /// `MAX_UPLOAD_BYTES`: the ceiling refuses, and 169's confirm still goes out
+    /// because the pin's confirm has no refusal path and a viewer that is not
+    /// confirmed waits for ever. The bytes past the ceiling are not stored.
+    #[test]
+    fn the_byte_ceiling_refuses_and_still_confirms() {
+        let (mut uploads, _, xfer_id) = begun();
+
+        // 160-164: a first datagram one datagram-width wider than the ceiling
+        // fills the buffer to exactly the ceiling, because the four bytes it
+        // discards are not charged against it.
+        let mut first = vec![0u8; 4];
+        first.extend_from_slice(&vec![7u8; MAX_UPLOAD_BYTES]);
+        match feed(&mut uploads, xfer_id, 0, &first) {
+            PacketReply::Confirm { taken, .. } => assert!(taken.is_none(), "171"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data().len(),
+            MAX_UPLOAD_BYTES,
+            "160-164 stores data[4..] whole"
+        );
+
+        // 151-157: the buffer is over one byte, so the next datagram appends and
+        // would cross. The confirm still goes out — 169 sits outside every
+        // branch — and the bytes are not stored.
+        match feed(&mut uploads, xfer_id, 1, &[1, 2]) {
+            PacketReply::Refused { confirm, refusal } => {
+                assert_eq!(confirm.xfer_id.id, xfer_id);
+                assert_eq!(confirm.xfer_id.packet, 1, "169 confirms the number sent");
+                assert_eq!(
+                    refusal,
+                    Refusal::TooLarge {
+                        max: MAX_UPLOAD_BYTES
+                    }
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data().len(),
+            MAX_UPLOAD_BYTES,
+            "the refused bytes are not stored"
+        );
+
+        // 171-175: the last-packet bit on a refused datagram does not hand over
+        // an asset that crossed the ceiling.
+        match feed(&mut uploads, xfer_id, 2 | LAST_PACKET, &[3]) {
+            PacketReply::Refused { .. } => {}
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().data().len(),
+            MAX_UPLOAD_BYTES
+        );
+    }
+
+    /// `MAX_OPEN_UPLOADS` and `RemoveXferUploader` 136-152, plus `IDLE_MS`.
+    #[test]
+    fn the_open_upload_ceiling_and_the_removal_and_the_idle_rule() {
+        let mut uploads = Uploaders::default();
+        for index in 0..MAX_OPEN_UPLOADS {
+            let transaction = Uuid::from_u128(u128::from(index as u8) + 1);
+            assert!(
+                uploads.request_xfer_uploader(transaction, 0).is_ok(),
+                "{index} of {MAX_OPEN_UPLOADS} opens"
+            );
+        }
+        let extra = Uuid::from_u128(u128::from(MAX_OPEN_UPLOADS as u8) + 1);
+        assert_eq!(
+            uploads.request_xfer_uploader(extra, 0).unwrap_err(),
+            Refusal::TooManyOpen {
+                max: MAX_OPEN_UPLOADS
+            }
+        );
+        assert_eq!(uploads.len(), MAX_OPEN_UPLOADS);
+
+        // 142-145: a removal with nothing there to remove answers false and the
+        // pin logs a warning; the map is untouched.
+        assert!(!uploads.remove_xfer_uploader(extra));
+        let first = Uuid::from_u128(1);
+        assert!(uploads.remove_xfer_uploader(first), "140: removed");
+        assert_eq!(uploads.len(), MAX_OPEN_UPLOADS - 1);
+
+        // IDLE_MS: an upload whose last datagram is past the figure is stale and
+        // one with traffic is not.
+        assert_eq!(uploads.stale(IDLE_MS + 1).len(), MAX_OPEN_UPLOADS - 1);
+        assert!(uploads.stale(0).is_empty());
+    }
+
+    /// `AgentUploads`: `GetUserTransactions` 108-123 creates on demand and
+    /// `RemoveAgentAssetTransactions` 131-139 — the departure call `Scene.cs`
+    /// 4096 makes — empties an agent's collection, which is the bound the brief
+    /// asks for when it says a circuit's uploads end with it.
+    #[test]
+    fn an_agents_uploads_end_with_the_agent() {
+        let mut agents = AgentUploads::default();
+        {
+            let uploads = agents.user_transactions(AGENT);
+            uploads
+                .request_xfer_uploader(TRANSACTION, 0)
+                .unwrap()
+                .start_upload(Uuid::nil(), asset_types::CLOTHING, AGENT, &[], false, false)
+                .unwrap();
+        }
+        assert_eq!(agents.get(AGENT).unwrap().len(), 1);
+        assert!(agents.remove_agent_asset_transactions(AGENT));
+        assert!(!agents.remove_agent_asset_transactions(AGENT));
+        assert!(agents.get(AGENT).is_none());
+        agents.retain_live();
+        assert!(agents.get(TRANSACTION).is_none());
+    }
+
+    /// The pin's `GetNextXferID` over the region's counter: the asset uploader
+    /// draws from the same counter the terrain uploader does
+    /// (`AssetXferUploader.cs` 239 and `Util.cs` 691-700), so the two routes
+    /// never hand out the same id and `AgentAssetsTransactions.HandleXfer` 104
+    /// cannot mistake one for the other.
+    #[test]
+    fn the_ask_carries_the_regions_next_id_and_the_assets_own_fields() {
+        let (mut uploads, full_id, xfer_id) = begun();
+        assert_eq!(xfer_id, 5000, "FIRST_XFER_ID");
+        let ask = uploads
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .request_start_xfer(&mut XferIdSource::default());
+        assert_eq!(ask.xfer_id.id, 5000, "a second ask from a fresh counter");
+        assert_eq!(ask.xfer_id.v_file_id, full_id, "245: VFileID is FullID");
+        assert_eq!(ask.xfer_id.v_file_type, i16::from(asset_types::CLOTHING));
+        assert_eq!(ask.xfer_id.file_path, 0, "245: FilePath 0");
+        assert!(ask.xfer_id.filename.is_empty(), "245: Array.Empty<byte>()");
+        assert!(!ask.xfer_id.delete_on_completion && !ask.xfer_id.use_big_packets);
+        assert_eq!(uploads.get(TRANSACTION).unwrap().xfer_id(), 5000);
+    }
+
+    /// `ValidateAssets` 569-635, the wearable branch. `required` stands in for
+    /// the pin's `PermissionMask.Modify | Transfer | Copy` (572); what these
+    /// cases witness is the rule and not the mask's figures, and the closure
+    /// answers `Some(required)` exactly when the agent holds the texture.
+    #[test]
+    fn a_wearable_whose_texture_the_agent_does_not_hold_is_refused() {
+        const REQUIRED: u32 = 0x0000_0017;
+        const LIBRARY: Uuid = uuid::uuid!("dedede00-0000-0000-0000-000000000000");
+        // The closures answer the pin's `GetAssetPermissions`: `Some` of the mask
+        // when the principal named holds the texture, `None` when nothing is
+        // held, which 542 and 602 turn into 0 and so into a refusal.
+        let holds = |agent: Uuid, texture: Uuid| -> Option<u32> {
+            (agent == AGENT && texture == TEXTURE).then_some(REQUIRED)
+        };
+        let library_only = |agent: Uuid, texture: Uuid| -> Option<u32> {
+            (agent == LIBRARY && texture == TEXTURE).then_some(0x7fff_ffff)
+        };
+        let nothing = |_agent: Uuid, _texture: Uuid| -> Option<u32> { None };
+        let unheld = format!("textures 1\n0 {OTHER}\n");
+        let held = format!("textures 1\n0 {TEXTURE}\n");
+
+        // 602-621: not held, not a default, not the old asset's and not the
+        // library's, so the whole validation answers 0 and the caller alerts.
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                unheld.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &holds
+            ),
+            0
+        );
+
+        // 602-625: held with the mask, so the running total narrows to what the
+        // agent actually holds and the validation passes.
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &holds
+            ),
+            REQUIRED
+        );
+
+        // 595: a default id and a zero id both pass without asking, so a lookup
+        // that holds nothing at all still answers the full mask.
+        for text in [
+            format!("textures 1\n0 {}\n", DEFAULT_IDS[3]),
+            "textures 1\n0 00000000-0000-0000-0000-000000000000\n".to_owned(),
+        ] {
+            assert_eq!(
+                validate_assets(
+                    asset_types::CLOTHING,
+                    text.as_bytes(),
+                    &[],
+                    Uuid::nil(),
+                    AGENT,
+                    REQUIRED,
+                    &nothing
+                ),
+                0x7fff_ffff,
+                "{text:?}"
+            );
+        }
+
+        // 596: the texture the old asset already carried at this index passes at
+        // that index and nowhere else.
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[(0, TEXTURE)],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff
+        );
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[(1, TEXTURE)],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0
+        );
+
+        // 606-617: refused as the resident's, the same texture passes as the
+        // library owner's, and the running total is untouched because the retry
+        // decrements the count and continues.
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[],
+                LIBRARY,
+                AGENT,
+                REQUIRED,
+                &library_only
+            ),
+            0x7fff_ffff
+        );
+        // 539: a zero library owner is no library at all.
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                held.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &library_only
+            ),
+            0
+        );
+
+        // 569-571: any other type validates nothing and answers the full mask.
+        assert_eq!(
+            validate_assets(
+                asset_types::ANIMATION_SET,
+                held.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0x7fff_ffff
+        );
+
+        // 630-633: a malformed line is skipped and not fatal, so the well-formed
+        // one after it still decides.
+        let malformed = format!("textures 1\nnot a uuid line\n0 {OTHER}\n");
+        assert_eq!(
+            validate_assets(
+                asset_types::CLOTHING,
+                malformed.as_bytes(),
+                &[],
+                Uuid::nil(),
+                AGENT,
+                REQUIRED,
+                &nothing
+            ),
+            0
+        );
+    }
+
+    /// `ExtractTexturesFromOldData` 660-696 and `SetOldData` 655-658.
+    #[test]
+    fn the_old_assets_textures_are_read_at_the_index_they_were_at() {
+        let old = format!("textures 2\n0 {TEXTURE}\n1 {OTHER}\n");
+        let parsed = extract_textures_from_old_data(Some(old.as_bytes()));
+        assert_eq!(parsed, vec![(0, TEXTURE), (1, OTHER)]);
+        assert!(extract_textures_from_old_data(None).is_empty(), "663-665");
+        // 679: a line after the count runs out is not a texture.
+        let short = format!("textures 1\n0 {TEXTURE}\n1 {OTHER}\n");
+        assert_eq!(
+            extract_textures_from_old_data(Some(short.as_bytes())),
+            vec![(0, TEXTURE)]
+        );
+
+        let (mut uploads, _, _) = begun();
+        assert!(uploads.get(TRANSACTION).unwrap().old_data().is_none());
+        uploads
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .set_old_data(Some(old.into_bytes()));
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().old_textures(),
+            vec![(0, TEXTURE), (1, OTHER)]
+        );
+    }
+
+    /// `RequestUpdateInventoryItem` 341-389's three outcomes.
+    #[test]
+    fn a_held_update_either_writes_now_or_waits_for_the_transfer() {
+        let item = || HeldItem {
+            id: OTHER,
+            name: "shirt".to_owned(),
+            description: String::new(),
+            asset_type: asset_types::CLOTHING,
+            asset_id: Uuid::nil(),
+        };
+
+        // 368-375: the upload has begun, so FullID is not zero and the item is
+        // written under the asset id the transfer will land on.
+        let (mut uploads, full_id, _) = begun();
+        let held = uploads
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .request_update_item(item());
+        assert_eq!(held, Held::StoreWithAssetId(full_id));
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().held_item().unwrap().id,
+            OTHER
+        );
+        assert_eq!(
+            uploads.get(TRANSACTION).unwrap().name(),
+            "shirt",
+            "346: the item's name becomes the asset's"
+        );
+
+        // 382-383 with a zero FullID: held, and nothing written.
+        let mut fresh = Uploaders::default();
+        let held = fresh
+            .request_xfer_uploader(TRANSACTION, 0)
+            .unwrap()
+            .request_update_item(item());
+        assert_eq!(held, Held::Held);
+
+        // 361-364: the transfer is already over, so the whole of
+        // `CompleteItemUpdate` runs now.
+        let mut done = Uploaders::default();
+        {
+            let uploader = done.request_xfer_uploader(TRANSACTION, 0).unwrap();
+            uploader
+                .start_upload(full_id, asset_types::CLOTHING, AGENT, b"abc", false, false)
+                .unwrap();
+            uploader.send_complete_message();
+        }
+        let held = done
+            .get_mut(TRANSACTION)
+            .unwrap()
+            .request_update_item(item());
+        assert_eq!(held, Held::Complete);
+    }
+
+    /// `IsLibraryTexture` 537-544 on its own, the way the pin's static sibling
+    /// is a plain unit test (532-536).
+    #[test]
+    fn a_library_texture_needs_the_owners_own_full_rights() {
+        const LIBRARY: Uuid = uuid::uuid!("dedede00-0000-0000-0000-000000000000");
+        let full = |agent: Uuid, texture: Uuid| -> Option<u32> {
+            (agent == LIBRARY && texture == TEXTURE).then_some(0x7fff_ffff)
+        };
+        // The library owner holds it with the mask but not with every bit a
+        // caller might require.
+        let partial = |agent: Uuid, texture: Uuid| -> Option<u32> {
+            (agent == LIBRARY && texture == TEXTURE).then_some(0x0000_0017)
+        };
+        assert!(is_library_texture(TEXTURE, LIBRARY, 0x17, &full));
+        assert!(
+            !is_library_texture(TEXTURE, LIBRARY, 0x18, &partial),
+            "543: every bit of the mask must be there"
+        );
+        assert!(is_library_texture(TEXTURE, LIBRARY, 0x17, &partial));
+        assert!(!is_library_texture(OTHER, LIBRARY, 0x17, &full));
+        assert!(
+            !is_library_texture(TEXTURE, Uuid::nil(), 0x17, &full),
+            "539"
+        );
+        assert!(
+            !is_library_texture(TEXTURE, LIBRARY, 0x17, &|_, _| None),
+            "542: nothing held answers 0"
+        );
+    }
+}
