@@ -370,8 +370,10 @@ records `RemoveRegion`'s cleanup (235–249), and the frame holds no
 bot-region-removal walk to run it against. The row's other half is not recorded
 here at all: the pin's `PathEventScripts` (102) is the list `FirePathEvent`
 (366–417) posts to, no scenario raises it, and
-[docs/found/Q639.md](../../docs/found/Q639.md) carries why the post has nowhere
-to go in Ferroan. The LSL doors —
+[docs/found/Q639.md](../../docs/found/Q639.md) carries the two events' standing
+in the pinned engine beside the edit list: `path_update` is already declared
+there and Ferroan posts nothing to it, while `bot_update` is in no engine list
+and needs one appended declaration. The LSL doors —
 `botRegisterForCollisionEvents` and `botDeregisterFromCollisionEvents` in
 `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` (18884–18902) — are script-engine
 code and not compiled here.
