@@ -256,9 +256,11 @@ const SLACK: f32 = 2.0;
 /// The one healthy figure above the bound belongs to a leg that **sent** a packet
 /// and is why those legs are skipped: the narrowing's warm leg lands at
 /// `150 128 30` and the region's first block for the avatar reads
-/// `150 128 29.455175`, 0.545 m below it and therefore 45 mm past this bound,
-/// because the avatar is in flight. A leg asked from the air is the only other
-/// route into the guard's domain and neither committed seed asks one.
+/// `150 128 29.455175`. That block is 0.545 m below the landing, and 45 mm past
+/// this bound only on that measure; the guard measures from the leg's own `before`
+/// at `128.0001 128.0001 26.059996`, where the same block is 22.3 m out and is
+/// what the skip is for, the avatar being in flight. A leg asked from the air is
+/// the only other route into the guard's domain and neither committed seed asks one.
 const STILL_MILLIMETRES: u64 = 500;
 
 /// How long a leg runs on after the answer line, in milliseconds, beside the
@@ -885,10 +887,12 @@ fn refuse_a_refusal_that_witnessed_a_move(name: &str, legs: &[Leg]) -> Result<()
     for leg in legs {
         // A leg whose door sent a packet is in flight for its whole window and its
         // first block reads below the figure the door wrote: 0.545 m at the landing
-        // itself, which is 45 mm past [`STILL_MILLIMETRES`], and 8.3 m by the end of
-        // the narrowing's warm window. A maximum over the window is further still,
-        // so the skip is not a relaxation of it but the condition the bound is
-        // measured under.
+        // itself and 8.3 m by the end of the narrowing's warm window. Neither is
+        // the figure the bound reads. The bound measures from the leg's own `before`
+        // and not from the door, and on that measure this first block is 22.3 m out;
+        // the 45 mm past [`STILL_MILLIMETRES`] is that 0.545 m read as the figure,
+        // which it is not. A maximum over the window is further still, so the skip is
+        // not a relaxation of the bound but the condition it is measured under.
         if leg.packet {
             continue;
         }
@@ -1869,10 +1873,11 @@ mod tests {
         // A leg whose door sent a packet is skipped however far its block is, and the
         // same leg with the packet taken away fires: the skip is the whole difference
         // between the narrowing and a refusal that moved the avatar. The leg below is
-        // the narrowing's own warm leg, whose block reads 0.545 m under the landing its
-        // door wrote and so 45 mm past the bound, and the avatar is in flight for the
-        // whole of the window, so a guard without the skip refuses the row this item is
-        // about.
+        // the narrowing's own warm leg, whose block reads 0.545 m under the landing
+        // its door wrote -- 45 mm past the bound on that measure and 22.3 m on the
+        // one the guard takes, from the leg's own `before`, which is the figure the
+        // assertion below reads -- and the avatar is in flight for the whole of the
+        // window, so a guard without the skip refuses the row this item is about.
         let flight = Leg {
             before: [128.0001, 128.0001, 26.059996],
             after: Some([150.0, 128.0, 30.0]),
