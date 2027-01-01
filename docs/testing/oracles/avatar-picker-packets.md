@@ -158,8 +158,9 @@ fixture: 21 code points out of 1,112,064 where the two runtimes' lower-case maps
 differ, recorded in `CASE_DELTA` in
 `crates/ferroan-client/src/name_prefix.rs`.
 
-**No field of `search.culture` is host-derived, and that is now measured rather
-than assumed.** The fixture is compared whole against a fresh run with four field
+**One field of `search.culture` is the host's and the rest are not, and the
+exception is named here rather than left for a compare on another machine to
+discover.** The fixture is compared whole against a fresh run with four field
 names masked, so a field the machine decides fails the compare on a machine that
 differs. Three used to be written here and are not. `culture_before` and
 `default_thread_current_before` read `CultureInfo.CurrentCulture` and
@@ -180,11 +181,18 @@ that does change the picture, and it changes it completely: the pin's own
 `TypeInitializationException` before it records anything, which is the same
 dependency seen from the other end. What is left in the row is the three values
 the pin's setters install — `culture`, `default_thread_current` and `lcid` — the
-two literal sentences beside them, and `pairs` and `ignorable`, whose answers follow from
-`en-US` and not from the host. The one field in the whole file that names the
-machine is the top-level `runtime`, which the README already states and which no
-mask covers; it is a statement of what produced the file and not an input to any
-comparison the Rust side makes.
+two literal sentences beside them, and `pairs`. `ignorable` is the exception and
+the generator says so of it in as many words: `IgnorableRow` in
+`tools/profiles-oracle/PickerCases.cs` asks every code point in U+0000..U+10FFFF
+what this runtime's collation data weighs as nothing, so its 88 ranges are a
+function of the host's ICU build and not of the pin's C#. A whole-file compare on
+a host with different ICU data fails on it, and that failure means the table in
+`crates/ferroan-client/src/name_prefix.rs` is to be re-measured and not that the
+recording is wrong. `pairs` is the same data over seventeen fixed pairs, so an
+ICU build can move it too, but only if one of those seventeen answers flips. The
+one field in the whole file that *names* the machine is the top-level `runtime`,
+which the README already states and which no mask covers; it is a statement of
+what produced the file and not an input to any comparison the Rust side makes.
 
 `purge` witnesses the sweep on two caches built at the 500 ms floor rather than at
 the module's own 120000. `explicit` plants one entry a millisecond behind the clock

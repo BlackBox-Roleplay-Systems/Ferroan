@@ -850,11 +850,17 @@ booleans and not those figures.
 
 **Eleven of those thirty runs were made under `LANG=en_US.utf8` and nineteen with no
 locale variable set at all, and the file came out the same either way.** A fixture
-compared whole cannot
-carry a field the host decides, so `CultureRow` now writes only values the pin
-decides: `culture`, `default_thread_current` and `lcid`, which
-`Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()` install, and the
-literals beside them. Three fields it used to write are gone — `culture_before`
+compared whole cannot carry a field the host decides, so `CultureRow` writes the
+pin's own values where there are any: `culture`, `default_thread_current` and
+`lcid`, which `Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()`
+install, and the literals beside them. `ignorable` is the one exception and the
+code says so of it: it scans every code point against this runtime's own
+collation data, so a host with a different ICU build writes different ranges
+and fails the compare, and what that means is a re-measurement of `IGNORABLE`
+in `crates/ferroan-client/src/name_prefix.rs` and not a defect in the
+recording. `pairs` is the same data over seventeen fixed pairs and moves the
+same way, but only if one of the seventeen answers flips. Three fields it used
+to write are gone — `culture_before`
 and `default_thread_current_before`, which read the two setters' *predecessor* and
 so carry the host's locale, measured here as `""` in one environment and `en-US`
 in another, five bytes of a file the mask does not cover; and `installed_cultures`,

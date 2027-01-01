@@ -2686,8 +2686,9 @@ public static class PickerCases
     /// eight ranges for 962 code points, not a list of code points — and the top-level `runtime`
     /// field already names the machine those ranges came from, so a reader who sees a compare fail
     /// on `search.culture.ignorable` knows exactly which field to re-measure.
-    /// docs/testing/oracles/avatar-picker-packets.md 145-171 says the top-level field is the one
-    /// that names the machine; it is still the only one that *names* it.
+    /// docs/testing/oracles/avatar-picker-packets.md says the top-level field is the one that
+    /// *names* the machine and that `ignorable` is the one field of the row the host decides; the
+    /// top-level field is still the only one that *names* it.
     /// </summary>
     static JsonObject CultureRow()
     {
