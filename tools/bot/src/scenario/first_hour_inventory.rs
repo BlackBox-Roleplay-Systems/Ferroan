@@ -95,6 +95,23 @@
 //! from the region and a write is not necessarily visible the instant the
 //! handler returns.
 //!
+//! **The reply's shape is the pin's and not the sibling readers'.** A
+//! `FetchInventoryDescendents2` reply is a `folders` array of one collection per
+//! folder asked for, and a collection carries seven keys -- `folder_id`,
+//! `agent_id`, `owner_id`, `descendents`, `version`, `categories` and `items`
+//! (`FetchInvDescHandler.cs` 188-230 at Pin10 `7dbaf74dd6`) -- with the child
+//! folders under **`categories`** keyed by **`category_id`** (200-211) and no
+//! `name` or `parent_id` on the collection itself. Ferroan writes the same keys
+//! at `crates/ferroan-region/src/fetch_caps.rs` 2458-2476 and 2478-2486. The
+//! first draft of [`read_fetch`] read the children from a `folders` array keyed
+//! by `folder_id`, taking the shape from `attach.rs` and `perm_deny.rs`, and
+//! both of those read **only** the collection's `items` -- a key the pin does
+//! write -- so neither ever witnessed the key holding the children and neither
+//! could contradict it; the draft's own fixture wrote the children under
+//! `folders` as well, so reader and fixture agreed on a shape no server sends.
+//! The C# leg of the first run caught it: `create-folder` recorded MISSING for a
+//! folder the same run's `rename-item` then found a notecard inside.
+//!
 //! # What this file does not do
 //!
 //! It does not wait, and it bounds nothing. Every wait belongs to
