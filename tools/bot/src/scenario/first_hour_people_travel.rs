@@ -140,8 +140,9 @@ pub(super) const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
 /// [`AWAY`].
 ///
 /// `Z` is left out of the measure on purpose. The pin clamps the height it sends to
-/// the ground under the place plus half the avatar and a tenth (726-733), then to
-/// the simulation's own minimum and maximum (735-737), so the height that comes back
+/// the ground under the place plus half the avatar and a tenth
+/// (`EntityTransferModule.cs` 726-733), then to the simulation's own minimum and
+/// maximum (`EntityTransferModule.cs` 735-737), so the height that comes back
 /// is the region's and not the request's; comparing it would refuse a landing the
 /// pin itself made.
 ///
@@ -177,7 +178,8 @@ pub(super) const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
 /// walker; the two clamps that are left, `LLLoginService.cs` 786-787 and
 /// `ScenePresence.cs` 1518-1533, are over `X` and `Y` only; and the single adjustment to
 /// `Z` is the ground correction at 1549-1550, which **raises** the place to the terrain
-/// under it plus the avatar's own half height and a tenth (1536, 1544-1548) -- about a
+/// under it plus the avatar's own half height and a hundredth (1536, 1544-1548)
+/// -- about a
 /// metre on a human avatar, inside five. So `super::teleports::judged` measures the height
 /// against this bound and refuses an unexplained change of the review's 500 m, and the
 /// five travel doors above still leave `Z` out, because a teleport does run the
@@ -242,13 +244,16 @@ const NO_DOOR_HERE: &str = "Q936's module was handed a step it has no door for";
 /// MISSING is the one verdict a gaps line excuses, and a body this crate cannot
 /// decode is not a door the server left closed.
 ///
-/// [`super::teleports`]'s five predicates that read a body stand for the same
+/// [`super::teleports`]'s six predicates that read a body stand for the same
 /// reason, and four of them carry this note: the relogin step's arrival read of a
 /// (250), a (158) and a (382), the home step's (135), the offer step's (254) and
-/// the people search's (28). The fifth, the create answer its landmark step waits
-/// for (267), reaches the decode through `first_hour_inventory::create_read`,
-/// which carries the same reasoning in its own words -- "an inventory create that
-/// would not decode" -- and not through this constant.
+/// the people search's (28). Two do not. The create answer its landmark step waits
+/// for (267) reaches the decode through `first_hour_inventory::create_read`, which
+/// carries the same reasoning in its own words -- "an inventory create that would
+/// not decode" -- and not through this constant, and `misrouted` answers a body it
+/// cannot decode with `Read::Other` on purpose, its own doc grouping such a packet
+/// with another viewer's instant message and a termination: a body this crate cannot
+/// read is no proof the region routed an invitation to the wrong circuit.
 pub(super) const UNDECODABLE: &str = "the region answered and this crate could not decode the body";
 
 /// A refusal that carried no reason.
@@ -763,8 +768,8 @@ pub(super) fn teleport_read(
 ///
 /// `Z` is left out on purpose: the pin raises the height it sends to the ground
 /// under the place plus half the avatar and a tenth, then clamps it to the
-/// simulation's own limits (726-737 at Pin10), so the height that comes back is the
-/// region's and not the request's.
+/// simulation's own limits (`EntityTransferModule.cs` 726-737 at Pin10), so the
+/// height that comes back is the region's and not the request's.
 ///
 /// [`super::teleports`]'s offer step measures with it too, over the (254) position
 /// against the place the offerer stands in. Two calls and one measure rather than a

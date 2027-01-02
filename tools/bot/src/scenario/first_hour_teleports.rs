@@ -381,9 +381,10 @@ const NO_ARRIVAL_PLACE: &str =
 /// out of both.
 ///
 /// And as short as the sentence allows, because the walk's `row_of` cuts every row's note
-/// at [`crate::first_hour::NOTE_BYTES`] and each of the three already carries one uuid of
-/// the region's own: a byte this clause spends is a byte of the note's own words the cut
-/// takes, and the cut takes them from the tail -- which is where a citation sits.
+/// at [`crate::first_hour::NOTE_BYTES`] and [`Outfit::OtherItem`]'s of the three already
+/// carries a uuid of the region's own, 36 bytes of the 240: a byte this clause spends is
+/// a byte of the note's own words the cut takes, and the cut takes them from the tail
+/// -- which is where a citation sits.
 const OUTFIT_APART: &str = "and `AvatarFactoryModule.cs` 1344 stores the list apart from the look";
 
 /// The steps this module knocks on, in the walk's own order.
@@ -1766,7 +1767,7 @@ fn outfit_of(worn: (u8, Uuid), update: &AgentWearablesUpdate) -> Outfit {
 /// 1518-1533 is `X` and `Y` only too, and what is left is the ground correction at
 /// 1549-1550 -- `if (!carried && groundHeight > pos.Z) pos.Z = groundHeight`, a **raise**
 /// and not a lowering, by the terrain under the column plus the avatar's own half height
-/// and a tenth (1536 and 1544-1548), which is about a metre on a human avatar.
+/// and a hundredth (1536 and 1544-1548), which is about a metre on a human avatar.
 /// `MoveAgentIntoRegion` (1059-1095) then writes the position it was handed, substituting
 /// `m_startpos` only when all three of its components are zero. So the height that comes
 /// back is the walk's own raised by at most about a metre, this bound covers the raise,
@@ -1839,11 +1840,12 @@ fn judged(was: &Restored, seen: &Arrived) -> Read {
     if let Some((slot, _)) = was.worn
         && let Some(outfit) = outfit.as_ref()
     {
-        // The slot and not the item in the three notes below, because each already carries
-        // one uuid of the region's own and a second would put the citation past
-        // [`crate::first_hour::NOTE_BYTES`], which is the cut [`super::q937::not_stored`]
-        // bounds a listing against; the walk's own item is "the item the walk held" and
-        // [`Restored::worn`] is where it came from.
+        // The slot and not the item in the three notes below: [`Outfit::OtherItem`]'s already
+        // carries one uuid of the region's own, 36 bytes of the 240, and a second would put
+        // the citation past [`crate::first_hour::NOTE_BYTES`], which is the cut
+        // [`super::q937::not_stored`] bounds a listing against, while the other two would
+        // spend the same 36 on the walk's own item to say what "the item the walk held" says
+        // in four words. [`Restored::worn`] is where it came from.
         let note = match outfit {
             Outfit::Matched => None,
             Outfit::OtherItem(other) => Some(format!(
