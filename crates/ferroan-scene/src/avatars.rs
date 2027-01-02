@@ -1597,9 +1597,10 @@ impl AvatarPackets {
         let packets = record.packets();
         if !self.fits(packets.len()) {
             // No room, so the record stands and the next drain that leaves room
-            // builds it. Reported on the id that holds the records, and
-            // `region.avatar-preserved` is **not** fired, because nothing was
-            // refused out of the bound — the packets were never built.
+            // builds it. Reported on the id that holds the records with
+            // `Action::Delay`, and that id's **refusal** is not fired, because
+            // nothing was refused out of the bound — the packets were never
+            // built.
             self.owed.insert(record.other, record);
             hit(&Hit {
                 id: REGION_AVATAR_PRESERVED,
@@ -1708,8 +1709,9 @@ impl AvatarPackets {
     /// lands in the **task** queue whatever `category` is: all four friendship
     /// packets are [`PacketCategory::Task`] ([`PacketCategory::of`]), and the
     /// door is called once per category per pass, so a rights pair standing behind
-    /// a full task queue is in the task queue by the time this pass reaches it and
-    /// a land or asset ask hands it back with the backlog it was behind.
+    /// a full task queue is in the task queue by the time this pass reaches it.
+    /// A land or asset ask offers it and answers with a queue it is not on; the
+    /// task ask of the same pass hands it back behind that backlog.
     pub(crate) fn take_on(&mut self, category: PacketCategory, max: usize) -> Vec<AvatarPacket> {
         self.offer_owed();
         let queue = &mut self.queues[category.slot()];
