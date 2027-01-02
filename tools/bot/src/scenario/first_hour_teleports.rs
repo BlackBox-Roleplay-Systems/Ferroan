@@ -493,6 +493,20 @@ async fn landmark(
     // exactly as it is owed when the region refused a create it was sent. The two are
     // told apart by the note and by nothing else, and the note is the difference
     // between a circuit that would not write and a region that answered no.
+    //
+    // **No test reaches this branch or [`offer`]'s, and the reason is kept here**
+    // because the branch reads as an untested one. A send is refused only when
+    // `Circuit::send` returns an error, and none of those is reachable between leg
+    // one and here: `TooManyUnacked` wants 256 packets unacked at once, which is
+    // `MAX_UNACKED` in `ferroan-protocol`'s reliability module, and this door sends
+    // four; `TooLarge` and `Split` want a packet built out of this module's own
+    // constants and no answer shape changes one; and `Closed` and `Departed` want the
+    // circuit closed, whose one break a test can make from outside is the region's
+    // socket going away -- measured not to close it, with the peer's port gone the
+    // client's next three sends and a 300 ms drive all returned `Ok`. A circuit
+    // broken before the step fails leg one first and returns [`Knock::Refused`]
+    // above, a shape [`run`] panics on, so what is left is an arrangement that gives
+    // the door a knob it has no other use for. Recorded rather than built.
     let created = if let Err(error) = owner
         .send(
             &first_hour_inventory::create_item(
@@ -782,7 +796,8 @@ async fn offer(
     // [`take_offer`] is its own function and not three statements at the end of this
     // one: leg one answered and left the offerer at [`people_travel::AWAY`], so a
     // `return` here would leave it there with no way back and the step after this one
-    // would start from [`AWAY`].
+    // would start from [`AWAY`]. Neither this branch nor [`landmark`]'s is reached by a
+    // test, for the reason [`landmark`]'s comment gives.
     let offered = if let Err(error) = owner.send(&request, true).await {
         heard
             .wrong
