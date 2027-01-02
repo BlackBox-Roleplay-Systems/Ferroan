@@ -155,8 +155,8 @@ impl Step {
 /// **first** login cached: the relogin registers a fresh path at `BunchOfCaps.cs`
 /// 246 and removes the old POST handler at `CapsHandlers.cs` 139, so an edit run
 /// after it gets an HTTP 404 and edits nothing, which both saved recordings of
-/// 1 January 2027 show. Steps 1 to 37 are the brief's and the two at the end trade
-/// places, so the first fifteen are still the brief's first fifteen by position.
+/// 1 January 2027 show. The two at the end trade places and neither is inside the
+/// brief's first fifteen, so those are still the brief's first fifteen by position.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
@@ -190,11 +190,12 @@ pub const KNOCKED: &[&str] = &[
     "log-out-in",
 ];
 
-/// The first hour, in the order the brief lists it. Steps 1 to 37 are the brief's
-/// and steps 38 and 39 are the two it does not carry -- the shirt edit Q931 adds to
-/// the clothes family and Q970's relogin, in that order, because the relogin ends
-/// the session the shirt edit posts to. Neither is inside the brief's first fifteen,
-/// which stay the brief's first fifteen by position.
+/// The first hour, in the order the brief lists it. Steps 1 to 37 and 39 are the
+/// brief's, `log-out-in` among them, and step 38 is the one it does not carry: the
+/// shirt edit Q931 adds to the clothes family, moved in front of the brief's last
+/// step so that the relogin ends the session the shirt edit posts to. The two at the
+/// end trade places and neither is inside the brief's first fifteen, which stay the
+/// brief's first fifteen by position.
 ///
 /// The `door` column names what the viewer knocks with, a packet for every step
 /// but the two uploads, whose door is a capability and whose transport is
