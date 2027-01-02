@@ -3125,6 +3125,27 @@ mod tests {
              joined the band beside it",
             approach.matches("drain_band(").count()
         );
+        // And the call carries both indices, which no count above reaches: the
+        // stream's head as the drain's own start and the cursor beside it. A literal
+        // in either place leaves every count green - the drain is still called once,
+        // the guard still sits on both arms and the cursor is still read at the top
+        // of the function - while the guard scopes nothing in production,
+        // `from + index >= 0` being true at every index, so the approach's own
+        // [`Reach::Held`] samples in front of the teleport request re-enter the band
+        // and the settle judges a hold the approach never measured. That mutant
+        // reddened nothing at all before this needle: 22 passed and the only trace
+        // was the compiler's own `unused variable: cursor`. The needle stops before
+        // the closing paren because rustfmt's trailing comma puts `&judge,)` in the
+        // squashed text, and a needle carrying the paren counts zero.
+        let call = "drain_band(&mutband,&mutlast_change,&samples[head..],head,cursor,&judge";
+        assert_eq!(
+            approach.matches(call).count(),
+            1,
+            "`approach_wall` hands the drain {} call(s) carrying {call:?} and not \
+             one, so the cursor is read at the top of the function and never reaches \
+             the guard it scopes",
+            approach.matches(call).count()
+        );
         assert_eq!(
             drain.matches("band.push(").count(),
             1,
