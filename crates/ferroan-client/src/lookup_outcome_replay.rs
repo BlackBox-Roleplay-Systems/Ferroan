@@ -284,9 +284,21 @@ struct Answer {
 impl Answer {
     /// The text the asset door answered with: the first leg when it carried one
     /// and the second when only the user asset server did.
-    /// `landmark-user-asset-server` is the row that turns this apart -- its
-    /// first leg is absent, its second carries the landmark, and the destination
-    /// the circuit goes on to ask the grid for is the one in the second.
+    ///
+    /// The second leg is the pin's and not this drive's.
+    /// `FindAssetInUserAssetServer` (10763-10780) asks it when the first answers
+    /// null, [`StubAssets`] asks only the leg production's source asks, and so on
+    /// `landmark-user-asset-server` -- the one row whose second leg carries the
+    /// landmark -- the circuit reduces the absent first leg through
+    /// [`landmark_asset_outcome`] to [`LandmarkAssetOutcome::Missing`], sends the
+    /// miss's own sentence and never asks the grid. The grid call and the
+    /// destination belong to the recording, not to the drive: the row's calls
+    /// hold the pin's second `Get` and its `GetRegionByUUID`, the drive's holds
+    /// one `IAssetService.Get` and the twin's one packet, which is what [`Gap`]'s
+    /// `replaces` gives it. So the second-leg arm exists to serve
+    /// [`Case::asked_region`], which reads off the recording the region
+    /// identifier the pin's own `GetRegionByUUID` call carried in its argument,
+    /// and not because the circuit goes on to ask the grid for it.
     fn body(&self) -> Option<&Vec<u8>> {
         match (self.asset.found(), self.user_asset.found()) {
             (Some(text), _) | (_, Some(text)) => Some(text),
