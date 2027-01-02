@@ -257,6 +257,11 @@ async fn past_4096_waiting_acks_the_oldest_are_dropped_and_the_rest_still_go() {
 #[tokio::test]
 async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     let (mut circuit, region) = pair().await;
+    // Taken before the send to give the first due something to be measured
+    // against: the window stamps the packet with an instant of its own inside
+    // the send, so a moment before the send is at or before that stamp and the
+    // assertion below asks no margin of the host.
+    let start = Instant::now();
     let sequence = circuit
         .send_reliable(&UseCircuitCode::default(), Resend::LOGIN_USE_CIRCUIT_CODE)
         .await
@@ -276,6 +281,23 @@ async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     // bot's own and not the pin's, which keeps a packet until it is acked.
     assert_eq!(policy, Duration::from_secs(5));
     let mut due = due_at(&circuit);
+    // The first due is the window's own, and it answered the policy and not the
+    // floor: `due_at` hands `time_until_due` `resend_timeout()` as the window's
+    // *fallback*, and a packet whose policy carries a timeout never reaches it.
+    // Nothing else here witnesses which of the two answered — every later tick
+    // is stepped by `policy` and every one lands past whatever the first due was,
+    // so a window that read the fallback would move this packet's whole schedule
+    // a second earlier and leave the test green. The two answers are a second
+    // apart measured from the moment before the send, which is where this reads
+    // one.
+    assert!(
+        due >= start + policy,
+        "the first due is {:?} after the moment before the send; the policy is \
+         {:?} and the floor {:?}, which would have put it a second earlier",
+        due - start,
+        policy,
+        circuit.resend_timeout()
+    );
     circuit.tick_at(due - Duration::from_millis(1)).await;
     nothing(&region).await;
     for _ in 1..=3 {
