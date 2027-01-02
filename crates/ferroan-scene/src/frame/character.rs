@@ -138,6 +138,21 @@
 //! is a `BasicActor` or a `POSCharacter` whose `AvatarJump` is empty, and a press
 //! left on the presence would launch on the first later post that placed a seat.
 //!
+//! The number a press is tied to is the region's and not the presence's.
+//! [`super::Body::jump_generation`] is drawn from [`crate::motion::ActorSerials`]
+//! and not counted up inside the body, because [`work_for`]'s reconcile moves a
+//! seat forward to the number its presence holds and every count starts at zero:
+//! a presence that logged out and back in under one physics pause arrived level
+//! with the latch its seat had inherited, and the replacement launched on the
+//! previous session's press. A sit and a stand before the press put the arrival
+//! below the worker's entry instead, and the movement was refused. The pin needs
+//! no number for either, because it disposes the actor with the presence
+//! (`ScenePresence.cs` 1289) and builds another on arrival (1633), taking
+//! `_jumpLatched` (`JoltCharacter.cs` 56) with it, while the seat here survives
+//! the pause behind `frame/run.rs`'s `physics_enabled` gate.
+//! [D-Q981](../../../../docs/decisions/D-Q981-the-region-owns-one-actor-counter.md)
+//! records the divergence and the alternatives it declined.
+//!
 //! ## What Q153e added here
 //!
 //! This row left the collision plane at [`super::UNIT_W`] and named Q153e as the
@@ -761,7 +776,7 @@ pub(crate) fn create_at_arrival(
     };
     // Two gates: `uses_characters`, the one [`heartbeat_work`] answers default
     // work on and `arrival_seated` reads above the call, and `physics_enabled`,
-    // the one `frame/run.rs` 626 puts that heartbeat under. The create moved out.
+    // the one `frame/run.rs` 735 puts that heartbeat under. The create moved out.
     if !scene.pose_owner.uses_characters() || !scene.physics_enabled {
         return;
     }
@@ -1459,13 +1474,13 @@ fn log_spawn(step: u64, local_id: u32, centre: [f32; 3], step_height: f32, wante
 ///
 /// `Body::step_physics` leaves one field of the body this leg does not write:
 /// `last_finite`, whose only reader is the finite guard in `handle_movement`
-/// (`motion.rs` 1401-1407), which restores it when the pose handed to it is not
+/// (`motion.rs` 1404-1410), which restores it when the pose handed to it is not
 /// finite. That guard cannot fire for an avatar this leg owns, because a drained
 /// state whose position or velocity is not finite never reaches the pose;
 /// [`state_is_usable`] refuses it. The inbound path that reaches the guard is
 /// not gated on the pose owner either (`frame/inbound.rs` 910 calls
 /// `Body::apply` for every presence), so it records the drained position into
-/// `last_finite` at `motion.rs` 1407 on every update whose movement half runs.
+/// `last_finite` at `motion.rs` 1410 on every update whose movement half runs.
 /// The field can therefore lag only across the frames an update carries no
 /// significant movement, and nothing reads it there.
 ///

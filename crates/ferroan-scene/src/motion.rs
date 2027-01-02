@@ -418,7 +418,10 @@ const SIT_AVATAR_HEIGHT: f32 = 2.0;
 /// `RemoveFromPhysicalScene` 1821-1836) and `JoltCharacter._jumpLatched` (56)
 /// is destroyed with it, while Ferroan keeps the seat and its handle behind
 /// `frame/run.rs` 735's gate, so an arrival that counted from zero again would
-/// meet the seat level with the actor the press belonged to.
+/// meet the seat level with the actor the press belonged to. The divergence is
+/// [D-Q981](../../../docs/decisions/D-Q981-the-region-owns-one-actor-counter.md)
+/// and not a bug at the pin: the dispose is correct behaviour, and what differs
+/// is that the seat outlives the presence it was written for.
 ///
 /// The promise [`Self::next`] keeps is that no number repeats in a region, zero
 /// included. A count is comparable only against itself, and this one is.
