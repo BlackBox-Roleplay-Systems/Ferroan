@@ -451,10 +451,11 @@ mod tests {
                 adjust: true,
             })
         );
-        // The legacy-HG path, 853-859: a handle whose y half is zero is asked
-        // about at its own x and at y = 0, and the position does not ride along.
+        // The legacy-HG path, 853-859: the shift alone gives a handle whose y
+        // half is zero; it is asked about at its own x and at y = 0, and the
+        // position does not ride along.
         assert_eq!(
-            destination_corner((256_000_u64 << 32) | 0, [128.0, 64.0, 30.0]),
+            destination_corner(256_000_u64 << 32, [128.0, 64.0, 30.0]),
             Some(DestinationCorner {
                 world_x: 256_000,
                 world_y: 0,
