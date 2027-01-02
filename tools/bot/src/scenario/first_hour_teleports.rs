@@ -2507,14 +2507,17 @@ mod tests {
 
     /// How long a loopback region keeps answering.
     ///
-    /// The most a step can spend is [`super::people_travel::SETTLE`]'s half second, two
+    /// The most a step can spend is [`super::people_travel::SETTLE`]'s half second, three
     /// waits of [`first_hour::STEP_WAIT`] and [`super::people_travel::RETURN_WAIT`]'s
-    /// five: a door whose first leg ran out returns without spending the second, and
-    /// the third wait is the way back. A wall clock of its own and not a fixed one, for
-    /// the reason [`super::people_travel::tests`] gives.
+    /// five, the bound this module's header states. Three and not two: the landmark door
+    /// spends one on the way out, one on the create and one on its landing leg, and the
+    /// offer door one on the way out, one on the (254) and one inside
+    /// [`super::take_offer`], while a door whose first leg ran out returns without
+    /// spending the rest and the wait after the three is the way back. A wall clock of
+    /// its own and not a fixed one, for the reason [`super::people_travel::tests`] gives.
     fn budget() -> Duration {
         super::people_travel::SETTLE
-            + 2 * first_hour::STEP_WAIT
+            + 3 * first_hour::STEP_WAIT
             + super::people_travel::RETURN_WAIT
             + SLACK
     }
