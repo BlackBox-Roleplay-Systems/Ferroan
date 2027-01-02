@@ -39,11 +39,12 @@
 //! carries the session's wear and take-off on the failed-read leg too; and
 //! `BotManager.cs` 1610 and 507–514 copy the object with no flag in front of
 //! them, so whether the rows were read decides only what gets written **back** to
-//! the avatar service. The nine cases at the foot of this file are the review
+//! the avatar service. The ten cases at the foot of this file are the review
 //! round's four causes — no service, failed read, a late read after a wear and a
-//! late read after a removal — through both doors, plus the read that answered
-//! and carried no rows, which the self-review found the look and the model
-//! disagreed on.
+//! late read after a removal — through both doors; the read that answered and
+//! carried no rows, which the self-review found the look and the model disagreed
+//! on; and the arrival with no viewer link, the leg the drain documents and the
+//! one no case walked.
 
 use super::attach::{attach_group, attach_post, root_of_uuid, wearer};
 use super::*;
@@ -545,6 +546,41 @@ fn late_read(rig: &mut HatRig, rows: Vec<StoredAttachment>) {
     arrive.blocking_wait().unwrap();
 }
 
+/// A second arrival for an owner whose viewer link is gone: the presence stays
+/// rooted and the link does not. This is `Request::Arrive`'s `None` arm's own
+/// leg — "an agent with no viewer link seeds the empty list the pin's
+/// parameterless constructor holds" — and the one the height read below the drain
+/// takes the zero for. The pin's counterpart is `LLLoginService.cs` 1071–1072's
+/// `else aCircuit.Appearance = new AvatarAppearance();`, the circuit's appearance
+/// replaced by the empty one the parameterless constructor builds
+/// (`AvatarAppearance.cs` 190) and not left in place beside it.
+///
+/// The link is removed and not replaced by an empty look, because the leg under
+/// test is the one `scene.viewers` holds no entry for: an empty look is still a
+/// look, and the presence would then answer through the viewer gate rather than
+/// through the model. [`late_read`] is the same shape with rows posted.
+fn arrive_without_a_viewer(rig: &mut HatRig) {
+    rig.scene.viewers.remove(&rig.owner);
+    rig.scene.pending_attachments.insert(rig.owner, None);
+    let (reply, arrive) = pending();
+    assert!(answer(
+        Request::Arrive {
+            agent: rig.owner,
+            pose: pose_at([64.0, 64.0, 25.0]),
+            look_at: [0.0; 3],
+            active_group: None,
+            reply,
+        },
+        &mut rig.scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    arrive.blocking_wait().unwrap();
+}
+
 /// The look a bot cloned from the owner was seated with — `BotManager.cs`
 /// 507–514's `new AvatarAppearance(ownerSP.Appearance, true)`, the clone door
 /// the outfit save's door at 1610 copies through.
@@ -751,7 +787,9 @@ fn an_npc_seat_saves_the_records_its_own_look_carries() {
 //
 // The four causes below are the review round's own, and the eight cases are
 // those four through both doors; the ninth is the read that answered and carried
-// no rows, which the self-review found the look and the model disagreed on.
+// no rows, which the self-review found the look and the model disagreed on, and
+// the tenth is the arrival with no viewer link, whose seed leg the drain's `None`
+// arm documents and no case walked.
 // Every expectation comes from the pin reading one `AvatarAppearance` off the
 // presence: `Scene.cs` 3436 and `ScenePresence.cs` 1239 seat the circuit's
 // appearance as the model's seed, `AttachmentsModule.cs` 1414 and 859 write and
@@ -1002,5 +1040,46 @@ fn a_late_read_after_a_removal_keeps_the_removal_in_the_cloned_bot() {
         "the clone wears what the owner wears, and the owner wears nothing: {} \
          records came back with the hat's row",
         seat.attachments.len()
+    );
+}
+
+/// The tenth case, and the leg no rig above walked: every one of them seats its
+/// owner as a viewer, so every arrival here so far had a look to seed from. The
+/// link is gone, the presence stays rooted, the post answers `None` again, and
+/// the model comes back empty rather than keeping what it holds — the pin's
+/// `LLLoginService.cs` 1071–1072 `else aCircuit.Appearance = new
+/// AvatarAppearance();`, the parameterless constructor's empty dictionary (190)
+/// standing in for the circuit's appearance and not beside it.
+///
+/// The second self-review round's finding 3 is this leg, and its own words ask
+/// for the mutation: with the arm back behind an `if let` and no `else` — the
+/// shape `18373e76d6` removed and the hoist's `unwrap_or_default` replaced — the
+/// case reads `[admission, hat]` where it should read nothing.
+#[test]
+fn an_arrival_with_no_viewer_link_replaces_the_model_with_nothing() {
+    let mut rig = hat_scene(Drain::Failed);
+
+    wear_hat(&mut rig);
+    assert_eq!(
+        model_records(&rig),
+        vec![arrived_record(), hat_record()],
+        "the failed read left the admission the look carried and the wear wrote \
+         the hat on top of it: the two records the leg below has to replace"
+    );
+
+    arrive_without_a_viewer(&mut rig);
+
+    assert_eq!(
+        model_records(&rig),
+        Vec::<AttachmentRecord>::new(),
+        "an agent with no viewer link has no records to seed, so the leg replaces \
+         the model with the empty list the pin's parameterless constructor holds \
+         rather than leaving the session's wear in place"
+    );
+    assert!(
+        rig.scene.presences[&rig.owner].attachments_unread,
+        "the post was still `None`, so the flag stands as it did: the leg decides \
+         the write-back and the recording of the wearer's own changes, and the \
+         model is read whatever it holds"
     );
 }
