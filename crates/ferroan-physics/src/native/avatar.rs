@@ -1311,6 +1311,15 @@ pub(crate) struct CharacterEntry {
     pub(crate) desired: [f32; 3],
     pub(crate) jump_requested: bool,
     pub(crate) flying: bool,
+    /// The actor number this entry was created at (Q981): the number the frame
+    /// stamped the seat beside it with, drawn from the region's one actor counter
+    /// and not counted, and zero only from `add_character`, the form a create
+    /// built by hand in a worker test takes because no region stands behind it to
+    /// draw one from. A batched movement that is not older raises it. [`Self`]
+    /// holds no actor of its own — the frame's seat does — and this is kept so a
+    /// movement that belongs to an older actor can be told from one that belongs
+    /// to the actor this entry steps.
+    pub(crate) generation: u64,
     pub(crate) push: [f32; 3],
     pub(crate) pending_push: [f32; 3],
     pub(crate) push_allowance: f32,
@@ -1487,11 +1496,23 @@ impl RegionScene {
             }
         }
         for create in &work.create {
-            match self.add_character(&create.desc) {
+            match self.add_character_at(&create.desc, create.generation) {
                 Ok(handle) => {
                     answer.created.push((create.desc.user_data, handle));
+                    // The create's own push carries the actor's number as well,
+                    // and the entry already holds it: `add_character_at` seeded
+                    // it from the same create, so the comparison below is "level
+                    // or newer" and nothing here is refused (Q981's fix round).
+                    // The push is what writes the intent, which is the half of
+                    // `CreateCharacterInternal`'s `PushMovement` this loop carries.
                     if self
-                        .set_character_movement(handle, create.desired, create.jump, create.flying)
+                        .set_character_movement(
+                            handle,
+                            create.desired,
+                            create.jump,
+                            create.flying,
+                            Some(create.generation),
+                        )
                         .is_err()
                     {
                         answer.refused.push(crate::CharacterRefusal {
@@ -1528,6 +1549,7 @@ impl RegionScene {
                     movement.desired,
                     movement.jump,
                     movement.flying,
+                    Some(movement.generation),
                 )
                 .is_err()
             {
@@ -1538,6 +1560,18 @@ impl RegionScene {
             }
         }
         answer
+    }
+
+    /// [`Self::add_character_at`] at the number a character built by hand
+    /// carries, which is the one a fresh entry has always held.
+    ///
+    /// The zero form is what [`Physics::add_scene_character`] posts, the pin's
+    /// own direct door: its caller holds the seat and waits on the answer, so
+    /// nothing can have replaced the actor between the call and the worker's
+    /// apply. The frame's two doors both know the number before the entry
+    /// exists and take [`Self::add_character_at`] instead (Q981).
+    pub(crate) fn add_character(&mut self, desc: &MarkerDesc) -> Result<u32, NativeError> {
+        self.add_character_at(desc, 0)
     }
 
     /// `CreateCharacter` (3024). The descriptor's position must be finite and
@@ -1569,7 +1603,24 @@ impl RegionScene {
     /// allocation and stores nothing for it, reported through
     /// `physics.scene-characters`. Removal frees the slot, so the bound
     /// counts live characters, not arrivals.
-    pub(crate) fn add_character(&mut self, desc: &MarkerDesc) -> Result<u32, NativeError> {
+    ///
+    /// `generation` is the actor number the entry starts at, and the pin has no
+    /// field for it: the latch lives on the `JoltCharacter` (`JoltCharacter.cs`
+    /// 56) and `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it
+    /// with the object, so one actor per character is the pin's own guarantee and
+    /// Ferroan's seat outliving its presence is what needs the number
+    /// ([`CharacterMovement::generation`]). It is handed over **here** and not
+    /// with the create's own push, because the push is the first movement the
+    /// character answers and a push the worker refuses leaves the entry at zero
+    /// below a seat already stamped with the actor's number — which is how an old
+    /// number's jump came to be admitted for a handle no movement had reached yet
+    /// (Q981, the independent review's one point). Every entry the scene holds is
+    /// made here, so every one starts level with the seat built for it.
+    pub(crate) fn add_character_at(
+        &mut self,
+        desc: &MarkerDesc,
+        generation: u64,
+    ) -> Result<u32, NativeError> {
         if self.characters.len() >= super::REGION_MAX_CHARACTERS {
             ferroan_diag::refuse(
                 ferroan_diag::PHYSICS_SCENE_CHARACTERS,
@@ -1782,6 +1833,10 @@ impl RegionScene {
                 desired: [0.0; 3],
                 jump_requested: false,
                 flying: false,
+                // The number the frame stamped the seat with, so the two agree
+                // from creation and not from the first movement that reaches the
+                // entry (Q981).
+                generation,
                 push: [0.0; 3],
                 pending_push: [0.0; 3],
                 push_allowance,
@@ -1854,17 +1909,43 @@ impl RegionScene {
     /// `SetCharacterMovement` (3954): the intent the next step reads. C#
     /// drops a non-finite desired velocity and counts it; the thread API
     /// answers that refusal.
+    ///
+    /// `generation` is `None` on the direct door — [`Physics::set_scene_character_movement`],
+    /// the pin's own write, which the seat's owner posts and waits on and which
+    /// therefore cannot be older than the entry — and `Some` everywhere the frame
+    /// posts, the batched movement and the create's own push alike, each carrying
+    /// the actor it belongs to (Q981). The create stamps the entry with the
+    /// number the frame stamps the seat with, so the worker's record of a
+    /// character is level with the frame's from the first post and not from the
+    /// one after it. A batched
+    /// movement older than the generation the entry already holds belongs to an
+    /// actor this entry has been written under once already, and is dropped
+    /// whole: the pin has no such case because it destroys the actor and the
+    /// latch goes with it (`ScenePresence.cs` 1821-1836, `JoltCharacter.cs` 56),
+    /// while Ferroan keeps the seat and its handle across a sit and a stand that
+    /// land between two posts. A dropped movement answers nothing and is not a
+    /// refusal — no actor is gone and nothing was mis-addressed, the post is
+    /// simply an older one — and the frame pushes every placed stepping seat on
+    /// every post, so the actor that replaced it writes its own intent on the
+    /// same heartbeat or the next.
     pub(crate) fn set_character_movement(
         &mut self,
         handle: u32,
         desired: [f32; 3],
         jump: bool,
         flying: bool,
+        generation: Option<u64>,
     ) -> Result<(), NativeError> {
         if !desired.iter().all(|v| v.is_finite()) {
             return Err(NativeError::Bounds);
         }
         let entry = self.entry_mut(handle)?;
+        if let Some(generation) = generation {
+            if generation < entry.generation {
+                return Ok(());
+            }
+            entry.generation = generation;
+        }
         entry.desired = desired;
         entry.jump_requested = jump;
         entry.flying = flying;
@@ -5769,6 +5850,7 @@ mod tests {
                     desired: [0.0; 3],
                     jump_requested: false,
                     flying: v.flying,
+                    generation: 0,
                     push: v.push,
                     pending_push: v.pending,
                     push_allowance: v.allowance,
@@ -6101,6 +6183,7 @@ mod tests {
             desired: [0.0; 3],
             jump_requested: false,
             flying: false,
+            generation: 0,
             push: [0.0; 3],
             pending_push: [0.0; 3],
             push_allowance: 0.0,

@@ -67,8 +67,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ferroan_client::{
-    CapsRegistry, EventQueueError, FinishEvent, HopOut, HopRequest, INTERNAL, NOT_FOUND,
-    RESOLVE_FAILED, SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
+    CapsRegistry, EventQueueError, FinishEvent, HopOut, HopRequest, INTERNAL, RESOLVE_FAILED,
+    SourceHop, caps_seed, connect_reason, destination_corner, report_unknown_region,
+    teleport_finish_event,
 };
 use ferroan_llsd::Llsd;
 #[cfg(test)]
@@ -611,10 +612,11 @@ async fn perform(work: HopWork<'_>) {
     let Some((destination, position)) =
         locate(directory, grid, request.region_handle, request.position).await
     else {
-        tracing::debug!("source hop: unknown region");
-        out.teleport_failed(NOT_FOUND).await;
-        out.map_block(offline_map_block(session.agent_id, request.region_handle))
-            .await;
+        // `EntityTransferModule.cs` 795-816: the failure at 801 and the offline
+        // tile at 814. Both are sent from `ferroan-client` and not from here,
+        // because [`crate::lookup_outcome_replay`]'s own destination leg reports
+        // the same miss and a tile written twice lets one of them drop it.
+        report_unknown_region(out, session.agent_id, request.region_handle).await;
         return;
     };
     let Some((ip, port)) = viewer_endpoint(destination.endpoint) else {
@@ -826,32 +828,35 @@ async fn locate(
     }
 }
 
+/// `EntityTransferModule.GetTeleportDestinationRegion`'s half that asks the
+/// grid: [`destination_corner`] reduces the handle and the position to the
+/// corner, `IGridService.GetRegionByPosition` answers about it (2719 at Pin10
+/// `7dbaf74dd6`), and a row that came back moves the position into the region
+/// the corner landed in (868-873).
+///
+/// The pin remembers a corner it found nothing at for thirty seconds
+/// (`m_notFoundLocationCache`, consulted at 2712-2713 and filled at 2745) and
+/// Ferroan asks again. No row of the recording repeats a corner, so the
+/// difference is in how many times the grid is asked and not in what either
+/// answers about one ask.
 async fn grid_destination(
     grid: &HopGrid,
     handle: u64,
     mut position: [f32; 3],
 ) -> Result<Option<(HopDestination, [f32; 3])>, GridError> {
-    let (world_x, world_y) = handle_world(handle);
-    let (x, y, adjust) = if world_y == 0 {
-        let Ok(x) = i32::try_from(world_x) else {
-            return Ok(None);
-        };
-        (x, 0, false)
-    } else {
-        let (Some(x), Some(y)) = (
-            grid_corner(world_x, position[0]),
-            grid_corner(world_y, position[1]),
-        ) else {
-            return Ok(None);
-        };
-        (x, y, true)
-    };
-    let Some(found) = grid.client.region_by_position(grid.scope, x, y).await? else {
+    let Some(corner) = destination_corner(handle, position) else {
         return Ok(None);
     };
-    if adjust {
-        position[0] += world_x as f32 - found.loc_x as f32;
-        position[1] += world_y as f32 - found.loc_y as f32;
+    let Some(found) = grid
+        .client
+        .region_by_position(grid.scope, corner.x, corner.y)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if corner.adjust {
+        position[0] += corner.world_x as f32 - found.loc_x as f32;
+        position[1] += corner.world_y as f32 - found.loc_y as f32;
     }
     Ok(Some((destination_from(found), position)))
 }
@@ -871,23 +876,11 @@ fn destination_from(found: LocatedRegion) -> HopDestination {
     }
 }
 
-fn grid_corner(world: u32, offset: f32) -> Option<i32> {
-    let metres = f64::from(world) + f64::from(offset);
-    if !metres.is_finite() || metres < 0.0 || metres > f64::from(u32::MAX) {
-        return None;
-    }
-    i32::try_from((metres as u32) & 0xffff_ff00).ok()
-}
-
 fn handle_cells(handle: u64) -> (u32, u32) {
     (
         ((handle >> 40) & 0x00ff_ffff) as u32,
         ((handle >> 8) & 0x00ff_ffff) as u32,
     )
-}
-
-fn handle_world(handle: u64) -> (u32, u32) {
-    ((handle >> 32) as u32, handle as u32)
 }
 
 /// Region handle of the resolved destination, in metres.
@@ -1312,6 +1305,12 @@ mod tests {
         presence: HopPresence,
         handle: u64,
         grid: Option<HopGrid>,
+        /// The pair the circuit and the hop both carry, and the two ids every
+        /// packet the hop emits names. The default is the pair the harness has
+        /// always used; a row of the recording brings its own, so that the
+        /// packets compared against it carry the ids its own rows name.
+        agent: Uuid,
+        session: Uuid,
     }
 
     fn idle_choice() -> HopChoice {
@@ -1319,6 +1318,8 @@ mod tests {
             presence: HopPresence::idle(),
             handle: HANDLE,
             grid: None,
+            agent: Uuid::from_u128(1),
+            session: Uuid::from_u128(2),
         }
     }
 
@@ -1375,8 +1376,11 @@ mod tests {
         let caps_server = CapsServer::bind().await.unwrap();
         let events = caps_server.event_queue_url().to_owned();
         let caps = Arc::new(Mutex::new(caps_server));
+        let mut logged_in = session();
+        logged_in.agent_id = choice.agent;
+        logged_in.session_id = choice.session;
         let hop = drive(
-            session(),
+            logged_in,
             client,
             directory,
             choice.grid,
@@ -1396,8 +1400,8 @@ mod tests {
             position: Arc::clone(&position),
         };
         let expect = CircuitExpect {
-            agent_id: Uuid::from_u128(1),
-            session_id: Uuid::from_u128(2),
+            agent_id: choice.agent,
+            session_id: choice.session,
             generation: Uuid::nil(),
             circuit_code: 42,
             region_id: Uuid::from_u128(9),
@@ -1996,6 +2000,7 @@ mod tests {
                 presence: HopPresence::Seeded(Arc::clone(&book), Vec::new()),
                 handle: HANDLE,
                 grid: None,
+                ..idle_choice()
             },
         )
         .await;
@@ -2060,6 +2065,7 @@ mod tests {
                 presence: HopPresence::Seeded(book, vec![(dest_handle, received.to_string())]),
                 handle: HANDLE,
                 grid: None,
+                ..idle_choice()
             },
         )
         .await;
@@ -2141,6 +2147,7 @@ mod tests {
                 ),
                 handle: HANDLE,
                 grid: None,
+                ..idle_choice()
             },
         )
         .await;
@@ -2201,6 +2208,7 @@ mod tests {
                 presence: HopPresence::Seeded(book, Vec::new()),
                 handle: FAR_HANDLE,
                 grid: None,
+                ..idle_choice()
             },
         )
         .await;
@@ -2554,6 +2562,7 @@ mod tests {
             presence: HopPresence::watch(Arc::clone(&watch)),
             handle,
             grid: None,
+            ..idle_choice()
         };
         (watch, choice)
     }
@@ -2814,5 +2823,306 @@ mod tests {
         assert!(!watch.closed());
         assert!(!opened.running.is_finished());
         serving.abort();
+    }
+
+    /// `fixtures/landmark/round.json`, read whole. Two of its 28 rows drive the
+    /// cross-region leg far enough to reach `IGridService.GetRegionByPosition`,
+    /// and both are answered with the connector's null; those two are the only
+    /// rows this hop's recorded comparison can witness.
+    const LANDMARK_ROUND: &str = include_str!("../../../fixtures/landmark/round.json");
+
+    /// How long the tile is given to arrive after the failure: well short of
+    /// the circuit's `RESEND_AFTER` (1000 ms), so a reliable packet the viewer
+    /// never acks is not yet on its way back when the snapshot is taken.
+    const TILE_SETTLE: Duration = Duration::from_millis(300);
+
+    /// One recorded row at that guard: what the hop is asked, and the two
+    /// packets the pinned handler sent back.
+    struct RecordedMiss {
+        name: String,
+        agent: Uuid,
+        session: Uuid,
+        scope: Uuid,
+        corner: (i32, i32),
+        handle: u64,
+        reason: String,
+        failed: Vec<u8>,
+        tile: Vec<u8>,
+    }
+
+    /// The recording's two destination nulls, read out of it and out of nothing
+    /// else. The handle is the row's, because the handle the teleport goes to is
+    /// the row's (`EntityTransferModule.cs` 1660); the corner is the one the
+    /// row's own call log holds, so the grid is asked about the place the pin
+    /// asked about and not about one this test invented.
+    fn recorded_destination_misses() -> Vec<RecordedMiss> {
+        let round: Value = serde_json::from_str(LANDMARK_ROUND).expect("the round is JSON");
+        let outcomes = &round["lookupOutcomes"];
+        let scope = Uuid::parse_str(outcomes["scopeId"].as_str().expect("a scopeId"))
+            .expect("the recording's scope");
+        let mut misses = Vec::new();
+        for case in outcomes["cases"].as_array().expect("cases") {
+            let name = case["name"].as_str().expect("a case name");
+            let Some(asked) = case["calls"]
+                .as_array()
+                .expect("calls")
+                .iter()
+                .map(|call| call.as_str().expect("a call"))
+                .find(|call| call.starts_with("IGridService.GetRegionByPosition("))
+            else {
+                continue;
+            };
+            let arguments = asked
+                .strip_prefix("IGridService.GetRegionByPosition(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or_else(|| panic!("{name} logs {asked}"));
+            let mut parts = arguments.split(", ");
+            let asked_scope = Uuid::parse_str(parts.next().expect("a scope"))
+                .unwrap_or_else(|error| panic!("{name} logs {asked}: {error}"));
+            let corner = (
+                parts
+                    .next()
+                    .expect("an X")
+                    .parse::<i32>()
+                    .unwrap_or_else(|error| panic!("{name} logs {asked}: {error}")),
+                parts
+                    .next()
+                    .expect("a Y")
+                    .parse::<i32>()
+                    .unwrap_or_else(|error| panic!("{name} logs {asked}: {error}")),
+            );
+            assert!(parts.next().is_none(), "{name} logs {asked}");
+            assert_eq!(asked_scope, scope, "{name} asks about another scope");
+            let sent = case["sent"].as_array().expect("sent");
+            let buffers = case["buffers"].as_array().expect("buffers");
+            assert_eq!(sent.len(), 1, "{name} records {} failures", sent.len());
+            assert_eq!(
+                sent[0]["name"].as_str(),
+                Some("TeleportFailed"),
+                "{name} records another packet as its failure"
+            );
+            assert_eq!(
+                buffers.len(),
+                1,
+                "{name} records {} map blocks",
+                buffers.len()
+            );
+            assert_eq!(
+                buffers[0]["client"].as_str(),
+                Some("viewer"),
+                "{name} buffers a map block for another client"
+            );
+            assert!(
+                case["answer"]["position"].is_null(),
+                "{name} answers the destination read with a row, not the null"
+            );
+            misses.push(RecordedMiss {
+                name: name.to_owned(),
+                agent: uuid_field(case, "request", "agentId", name),
+                session: uuid_field(case, "request", "sessionId", name),
+                scope,
+                corner,
+                handle: u64::from_str_radix(
+                    case["answer"]["region"]["regionHandleBits"]
+                        .as_str()
+                        .expect("a regionHandleBits"),
+                    16,
+                )
+                .unwrap_or_else(|error| panic!("{name} records a handle that is not hex: {error}")),
+                reason: case["sent"][0]["reason"]
+                    .as_str()
+                    .expect("a reason")
+                    .to_owned(),
+                failed: unhex(sent[0]["bytes"].as_str().expect("recorded bytes")),
+                tile: unhex(buffers[0]["bytes"].as_str().expect("recorded bytes")),
+            });
+        }
+        assert_eq!(misses.len(), 2, "the recording's destination nulls");
+        misses
+    }
+
+    fn uuid_field(case: &Value, section: &str, field: &str, name: &str) -> Uuid {
+        Uuid::parse_str(case[section][field].as_str().expect("a recorded uuid"))
+            .unwrap_or_else(|error| panic!("{name} records {field} that is not a uuid: {error}"))
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(
+            text.len().is_multiple_of(2),
+            "the recorded hex carries a half byte"
+        );
+        (0..text.len() / 2)
+            .map(|byte| {
+                let pair = &text[byte * 2..byte * 2 + 2];
+                u8::from_str_radix(pair, 16).expect("a hex byte pair")
+            })
+            .collect()
+    }
+
+    /// `[flags u8][sequence u32 big-endian at 1..5][extra length u8]`. The
+    /// sequence is this connection's own count and nothing else of a datagram
+    /// belongs to the connection rather than to the recording.
+    fn masked(bytes: &[u8]) -> Vec<u8> {
+        assert!(bytes.len() >= 5, "a datagram shorter than its own header");
+        let mut out = bytes.to_vec();
+        out[1..5].copy_from_slice(&[0, 0, 0, 0]);
+        out
+    }
+
+    /// A whole list of datagrams with every sequence zeroed, so that a list the
+    /// hop emitted is compared with the one row of a recording holds.
+    fn masked_all(packets: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        packets.iter().map(|packet| masked(packet)).collect()
+    }
+
+    fn packets_with(gathered: &[Vec<u8>], id: ferroan_protocol::MsgId) -> Vec<Vec<u8>> {
+        gathered
+            .iter()
+            .filter(|bytes| parse_packet(bytes).is_ok_and(|packet| packet.id == id))
+            .cloned()
+            .collect()
+    }
+
+    /// The production hop against the recording's two destination nulls.
+    ///
+    /// `lookup_outcome_replay` installs its own hop, so the call `perform` makes
+    /// at `report_unknown_region` is witnessed here and nowhere else: each
+    /// recorded row's handle is fed to the grid the production hop asks, the grid
+    /// answers the connector's null at the corner the row's own call log holds,
+    /// and the packets the hop emits are compared with the row's `TeleportFailed`
+    /// and its `MapBlockReply` byte for byte with the sequence zeroed.
+    /// Suppressing the tile in that call fails this comparison, and the replay's
+    /// five tests do not see it.
+    #[tokio::test]
+    async fn the_production_hop_answers_a_recorded_destination_null() {
+        for miss in recorded_destination_misses() {
+            let name = miss.name.as_str();
+            // `GridServicesConnector.cs` 277-290: the connector's null is a
+            // reply whose `result` is not a dictionary, and this is the shape
+            // `grid.rs`'s own miss test spells.
+            let mut null = ferroan_http::FieldMap::new();
+            null.insert(
+                "result".to_owned(),
+                ferroan_http::Field::Str("null".to_owned()),
+            );
+            let xml = ferroan_http::build_xml_response(&null).unwrap();
+            let bodies = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&bodies);
+            let app = axum::Router::new().fallback(move |body: String| {
+                seen.lock().unwrap().push(body);
+                let xml = xml.clone();
+                async move {
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        xml,
+                    )
+                }
+            });
+            let grid_socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let grid_base = format!("http://{}", grid_socket.local_addr().unwrap());
+            let serving = tokio::spawn(async move { axum::serve(grid_socket, app).await.unwrap() });
+            let caps = Arc::new(Mutex::new(CapsServer::bind().await.unwrap()));
+            let opened = open_at(
+                Arc::new(EmptyDirectory),
+                None,
+                None,
+                Vec::new(),
+                false,
+                enqueue_caps(&caps),
+                HopChoice {
+                    presence: HopPresence::idle(),
+                    handle: miss.handle,
+                    grid: Some(HopGrid {
+                        client: crate::grid::GridClient::from_base(&grid_base),
+                        scope: miss.scope,
+                    }),
+                    agent: miss.agent,
+                    session: miss.session,
+                },
+            )
+            .await;
+            // The failure leaves through the reliable window at 801 and the
+            // tile through `SendUDPPacket` at 814, inside one call, so the wait
+            // is for the failure and the settle that follows is what gives the
+            // tile its chance. The settle is short of `RESEND_AFTER`, so a hop
+            // that sent the failure and not the tile is snapshot before the
+            // window retransmits it, and the comparison below -- and not a wait
+            // that names the missing packet -- is what refuses it. That is the
+            // whole difference between this test and
+            // `an_unknown_region_sends_not_found_and_one_offline_map_block`.
+            assert!(
+                until(&opened.gathered, |packets| {
+                    has_id(packets, TeleportFailed::ID)
+                })
+                .await,
+                "{name}: the hop sent no failure"
+            );
+            let settle = Instant::now() + TILE_SETTLE;
+            while !has_id(&opened.gathered.lock().unwrap(), MapBlockReply::ID)
+                && Instant::now() < settle
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let asked = bodies.lock().unwrap().clone();
+            assert_eq!(
+                asked.len(),
+                1,
+                "{name}: the grid was asked {} times",
+                asked.len()
+            );
+            let fields: Vec<&str> = asked[0].split('&').collect();
+            for field in [
+                format!("SCOPEID={}", miss.scope),
+                format!("X={}", miss.corner.0),
+                format!("Y={}", miss.corner.1),
+                "METHOD=get_region_by_position".to_owned(),
+            ] {
+                assert!(
+                    fields.contains(&field.as_str()),
+                    "{name}: {field} is not in {}",
+                    asked[0]
+                );
+            }
+            let packets = opened.gathered.lock().unwrap().clone();
+            no_kick(&packets);
+            assert!(!has_id(&packets, TeleportStart::ID), "{name}: a start");
+            assert!(!has_id(&packets, TeleportFinish::ID), "{name}: a finish");
+            // The comparison, and the count is inside it: each row records one
+            // failure in `sent` and one tile in `buffers`, so the datagrams the
+            // hop emitted of each kind must be exactly the recorded one and
+            // nothing else.
+            let failures = packets_with(&packets, TeleportFailed::ID);
+            let tiles = packets_with(&packets, MapBlockReply::ID);
+            assert_eq!(
+                masked_all(&failures),
+                vec![masked(&miss.failed)],
+                "{name}: the failures are not the recording's"
+            );
+            assert_eq!(
+                masked_all(&tiles),
+                vec![masked(&miss.tile)],
+                "{name}: the map blocks are not the recording's"
+            );
+            let failure = parse_packet(&failures[0])
+                .unwrap()
+                .decode::<TeleportFailed>()
+                .unwrap();
+            assert_eq!(
+                ferroan_protocol::field_str(&failure.info.reason),
+                miss.reason,
+                "{name}: the failure's sentence"
+            );
+            let tile = parse_packet(&tiles[0])
+                .unwrap()
+                .decode::<MapBlockReply>()
+                .unwrap();
+            assert_eq!(
+                tile.agent_data.agent_id, miss.agent,
+                "{name}: the tile's agent"
+            );
+            assert_eq!(tile.data[0].access, 254, "{name}: the tile's access");
+            serving.abort();
+        }
     }
 }

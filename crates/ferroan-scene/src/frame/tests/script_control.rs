@@ -476,7 +476,7 @@ fn counting_scene_flagged(owner: Uuid, flags: u32) -> (Scene, Arc<ScriptThread>)
     let agent = Uuid::from_u128(SCRIPT_AGENT);
     scene.presences.insert(
         agent,
-        Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+        Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
     );
     let thread = Arc::new(ScriptThread::start().expect("the script thread started"));
     scene.script_clock.thread = Some(Arc::clone(&thread));
@@ -649,7 +649,7 @@ fn a_viewer_scenario_holds_the_count_across_a_denied_write_stop_resume_and_reset
     let (mut scene, thread) = counting_scene(owner);
     scene.presences.insert(
         stranger,
-        Avatar::new(stranger, pose_at([130.0, 128.0, 25.0]), false),
+        Avatar::new(stranger, pose_at([130.0, 128.0, 25.0]), false, serials()),
     );
     let owner_feed = seat_viewer(&mut scene, owner);
     let stranger_feed = seat_viewer(&mut scene, stranger);
@@ -787,7 +787,7 @@ fn the_two_gates_refuse_a_viewer_who_owns_nothing_and_the_read_answers_anyway() 
     let item = Uuid::from_u128(SCRIPT_ITEM);
     scene.presences.insert(
         owner,
-        Avatar::new(owner, pose_at([128.0, 128.0, 25.0]), false),
+        Avatar::new(owner, pose_at([128.0, 128.0, 25.0]), false, serials()),
     );
     let asked_feed = seat_viewer(&mut scene, stranger);
     let owner_feed = seat_viewer(&mut scene, owner);
@@ -1506,7 +1506,7 @@ fn a_region_with_an_event_queue_answers_on_the_queue_and_on_no_feed() {
     let item = Uuid::from_u128(SCRIPT_ITEM);
     scene.presences.insert(
         bystander,
-        Avatar::new(bystander, pose_at([130.0, 128.0, 25.0]), false),
+        Avatar::new(bystander, pose_at([130.0, 128.0, 25.0]), false, serials()),
     );
     let asker_feed = seat_viewer(&mut scene, asker);
     let bystander_feed = seat_viewer(&mut scene, bystander);
@@ -1578,7 +1578,7 @@ fn the_engine_pair_rides_only_the_viewer_that_asked_for_engines() {
     let bystander = Uuid::from_u128(SCRIPT_OTHER);
     scene.presences.insert(
         bystander,
-        Avatar::new(bystander, pose_at([130.0, 128.0, 25.0]), false),
+        Avatar::new(bystander, pose_at([130.0, 128.0, 25.0]), false, serials()),
     );
     let asker_feed = seat_viewer(&mut scene, asker);
     let bystander_feed = seat_viewer(&mut scene, bystander);

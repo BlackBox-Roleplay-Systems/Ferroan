@@ -924,8 +924,10 @@ pub(crate) const DEFAULT_TELEPORT_AFTER_MS: i64 = 60_000;
 /// `BotManager.cs` 1107–1110: the three follow distances' defaults
 /// (Halcyon `AvatarFollowerDescription`) and the jump impulse `ScenePresenceAnimator`
 /// gives an avatar's jump. Ferroan's walking stand-in has no actor to raise the
-/// impulse on — its jump does nothing, as `crate::animation` records for the
-/// stand-in — and the divergence is in docs/found/Q634.md.
+/// impulse on; Q981 wires the viewer's own `Jump(9.4f)`, which the animator
+/// reports off a presence's movement animation, and the bot's is a different
+/// call with no actor to write a latch onto — the divergence is in
+/// docs/found/Q634.md.
 pub(crate) const DEFAULT_STOP_FOLLOW_DISTANCE: f32 = 2.0;
 pub(crate) const DEFAULT_START_FOLLOW_DISTANCE: f32 = 3.0;
 pub(crate) const DEFAULT_LOST_AVATAR_DISTANCE: f32 = 1000.0;

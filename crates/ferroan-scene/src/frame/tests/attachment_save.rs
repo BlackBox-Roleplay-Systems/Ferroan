@@ -205,7 +205,7 @@ fn save_scene_at(group: crate::ObjectGroup, point: u8) -> SaveScene {
 fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
     scene.presences.insert(
         agent,
-        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
     let feed = Arc::new(ViewerFeed::with_objects(
         scene.board.clone(),

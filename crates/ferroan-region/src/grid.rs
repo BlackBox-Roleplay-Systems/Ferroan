@@ -90,8 +90,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use ferroan_client::{
-    HomeFailedRead, HomeInfo, HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource,
-    MapBlockRow, REGION_SIZE, TeleportNameOutcome, TeleportNameSource,
+    GridRow, HomeOutcome, HomeSource, HomeUser, LandmarkRegionOutcome, LandmarkRegionSource,
+    MapBlockRow, REGION_SIZE, Read, TeleportNameOutcome, TeleportNameSource, home_outcome,
+    landmark_region_outcome,
 };
 use ferroan_diag::{
     Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_AVATAR_PICKER_ROWS,
@@ -399,18 +400,6 @@ pub struct GridUserLocation {
     pub look_at: [f32; 3],
 }
 
-/// `GridUserInfo`'s three home fields (IGridUserService.cs 39-41): the stored
-/// home region and the position and look-at
-/// `EntityTransferModule.TeleportHome` passes to `Teleport` (1753-1754).
-/// The zero uuid is "no home set" — the pin tests `HomeRegionID.IsZero()`
-/// (1732) — and a zero vector is a cell the pin's `TryParse` refused, not a
-/// home at the grid's origin.
-pub struct GridUserHome {
-    pub region_id: Uuid,
-    pub position: [f32; 3],
-    pub look_at: [f32; 3],
-}
-
 impl GridUserClient {
     pub fn new(base_uri: &str) -> Self {
         Self {
@@ -489,17 +478,25 @@ impl GridUserClient {
 
     /// `GetGridUserInfo`'s `Home*` fields, the read
     /// `EntityTransferModule.TeleportHome` makes (1722) with
-    /// `GridUserServicesConnector.GetGridUserInfo` (150-161). The request
+    /// `GridUserServicesConnector.GetGridUserInfo` (150-161), and the three
+    /// cells `IGridUserService.cs` 39-41 carries: the stored home region and
+    /// the position and look-at `TeleportHome` hands to `Teleport`
+    /// (1753-1754). [`ferroan_client::HomeUser`] holds them, and
+    /// [`ferroan_client::home_outcome`] reduces the pair of reads over them.
+    /// The request
     /// is the one [`Self::location`] makes, and a reply with no `result`
     /// map is the connector's null, which the module answers "Your home
     /// region not found" (1728). A cell the pin's `TryParse` refuses
-    /// (IGridUserService.cs 58-63) leaves the field at zero. The region
+    /// (IGridUserService.cs 58-63) leaves the field at zero, so a zero vector
+    /// here is a refused cell and not a home at the grid's origin, and a zero
+    /// region id is "no home set" — the pin tests `HomeRegionID.IsZero()`
+    /// (1732). The region
     /// cell reads through [`ferroan_scene::omv_uuid`], the acceptance of
     /// the `UUID.TryParse` the constructor calls on it (58-59): ASCII
     /// space padding reads with its id, and a tab, braced or `urn:uuid:`
     /// spelling stays at zero — the rule [`image`] reads the sibling
     /// texture cells through.
-    pub async fn home(&self, agent_id: Uuid) -> Result<Option<GridUserHome>, GridError> {
+    pub async fn home(&self, agent_id: Uuid) -> Result<Option<HomeUser>, GridError> {
         let mut fields = service_fields("getgriduserinfo");
         fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
         let reply = service_form(&self.endpoint, &fields).await?;
@@ -510,7 +507,7 @@ impl GridUserClient {
             Some(Field::Str(value)) => value.as_str(),
             _ => "",
         };
-        Ok(Some(GridUserHome {
+        Ok(Some(HomeUser {
             region_id: ferroan_scene::omv_uuid(text("HomeRegionID")),
             position: parse_vector(text("HomePosition")).unwrap_or([0.; 3]),
             look_at: parse_vector(text("HomeLookAt")).unwrap_or([0.; 3]),
@@ -1661,13 +1658,17 @@ impl GridClient {
 /// for the `Home*` fields, then `GridServicesConnector.GetRegionByUUID` for
 /// the home region's handle — the two reads `EntityTransferModule.TeleportHome`
 /// makes (1722, 1742), in the pin's order, with the pin's three refusals
-/// (1728, 1738, 1749). A transport failure is [`HomeOutcome::Failed`] naming
-/// the read that failed: C#'s connector catches its own exception and answers
-/// null, and that null is the stage's own refusal, so the circuit sends the
-/// sentence the stage's null reaches. The failed read is logged at `warn`
-/// naming the agent and the read, the way the lane simulator's region-by-name
-/// catch below logs its own, so an outage leaves a server-log line beside the
-/// sentence the viewer hears.
+/// (1728, 1738, 1749). The order and the three refusals are
+/// [`ferroan_client::home_outcome`]'s and are not written out twice here: this
+/// source supplies the two reads and the reduction turns each answer into the
+/// pin's stage, so the outcome the replay's own home stub answers and the
+/// outcome this source answers are one function and not two that could drift.
+/// A transport failure is [`HomeOutcome::Failed`] naming the read that failed:
+/// C#'s connector catches its own exception and answers null, and that null is
+/// the stage's own refusal, so the circuit sends the sentence the stage's null
+/// reaches. The failed read is logged at `warn` naming the agent and the read,
+/// the way the lane simulator's region-by-name catch below logs its own, so an
+/// outage leaves a server-log line beside the sentence the viewer hears.
 pub struct GridHomeSource {
     grid_user: GridUserClient,
     grid: GridClient,
@@ -1685,48 +1686,23 @@ impl GridHomeSource {
 impl HomeSource for GridHomeSource {
     fn home(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = HomeOutcome> + Send + '_>> {
         Box::pin(async move {
-            let info = match self.grid_user.home(agent).await {
-                Ok(Some(info)) => info,
-                // `uinfo == null` (1723-1729).
-                Ok(None) => return HomeOutcome::NoUser,
-                Err(error) => {
-                    // The connector's exception surfaces where the script
-                    // engine logs it in C#, so name the agent and the read
-                    // here too; the outcome names the read that failed, and
-                    // the pin's own null for it is `uinfo == null` (1723).
-                    tracing::warn!(agent = %agent, "grid user home read failed: {error}");
-                    return HomeOutcome::Failed(HomeFailedRead::UserInfo);
-                }
-            };
-            // `uinfo.HomeRegionID.IsZero()` (1732-1739): the pin's own
-            // missing-object sentence, kept verbatim by the circuit.
-            if info.region_id.is_nil() {
-                return HomeOutcome::NoHomeSet;
-            }
-            let handle = match self
-                .grid
-                .region_handle_by_uuid(Uuid::nil(), info.region_id)
-                .await
-            {
-                // `regionInfo == null` (1742-1750).
-                Ok(Some(handle)) => handle,
-                Ok(None) => return HomeOutcome::NoRegion,
-                Err(error) => {
-                    tracing::warn!(
-                        agent = %agent,
-                        region = %info.region_id,
-                        "grid region-handle read failed: {error}"
-                    );
-                    // The same reading one read later: the pin's null for it is
-                    // `regionInfo == null` (1743).
-                    return HomeOutcome::Failed(HomeFailedRead::Region);
-                }
-            };
-            HomeOutcome::Found(HomeInfo {
-                handle,
-                position: info.position,
-                look_at: info.look_at,
-            })
+            home_outcome(
+                agent,
+                async move { Read::from(self.grid_user.home(agent).await) },
+                move |region_id| {
+                    async move {
+                        // The pin's own scope argument (1742): `UUID.Zero`,
+                        // which the grid store reads as "any scope"
+                        // (`MySQLRegionData.cs` 147-151).
+                        Read::from(
+                            self.grid
+                                .region_handle_by_uuid(Uuid::nil(), region_id)
+                                .await,
+                        )
+                    }
+                },
+            )
+            .await
         })
     }
 }
@@ -1806,7 +1782,12 @@ impl TeleportNameSource for GridNameSource {
 /// `EntityTransferModule.RequestTeleportLandmark` makes for a landmark's
 /// destination (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`), with
 /// the handle `GridRegion.RegionHandle` derives from the answer and the
-/// rectangle the landmark's own position is reduced against (1660). Unlike
+/// rectangle the landmark's own position is reduced against (1660). The
+/// reduction is [`ferroan_client::landmark_region_outcome`]'s and not written
+/// out twice here: this source supplies the read, [`grid_row`] packs the row,
+/// and the reduction turns each answer into the pin's stage, so the outcome the
+/// replay's own landmark stub answers and the outcome this source answers are
+/// one function and not two that could drift. Unlike
 /// [`LaneSimulatorGrid`], nothing blocks here: the circuit runs this future on
 /// its own task and the seat carries the answer back, so the client's own
 /// transport deadline is the only bound on it.
@@ -1822,6 +1803,44 @@ impl GridLandmarkSource {
     }
 }
 
+/// One [`LocatedRegion`] as the row [`GridRow`] holds: the handle packed the
+/// way `GridRegion.RegionHandle` packs it and the rectangle beside it.
+///
+/// `GridRegion.RegionHandle` is `Util.UIntsToLong(RegionLocX, RegionLocY)`
+/// (`IGridService.cs` 496-499), the packing
+/// [`GridClient::region_handle_by_uuid`] reads. The landmark's own handle came
+/// from the viewer's asset and not from this row, so the two agree only while
+/// the region still sits where the landmark recorded it — which is what
+/// `CompareRegionHandles` at 1660 tests, and the circuit reduces from. That
+/// call reaches the seven-argument overload (`Util.cs` 484-496), whose `int`
+/// `regionX`/`regionY` make its difference signed and not the `RegionInfo`
+/// overload's wrapping one.
+///
+/// The cells reach here as `u32`, so a negative `locX` never does:
+/// [`GridClient::region_by_uuid`] reads the row through `parse_located`, whose
+/// `taken_u32` refuses one and answers the miss, while the pin's constructor
+/// keeps the sign and its `(uint)` cast wraps. [`GridNameSource`] carries the
+/// same reading through the same shared reader.
+///
+/// A zero handle is not refused here, unlike [`GridNameSource`]'s. The pin's
+/// name overload tests `regionHandle == 0` and sends its own sentence
+/// (`Scene.cs` 5412-5417); the landmark leg reaches the *handle* overload
+/// (1662, 1666 into 5430-5451), which tests no handle at all and hands it to
+/// `EntityTransferModule.Teleport` (612). A region the grid answers at world
+/// location (0, 0) is therefore a destination here, and [`GridHomeSource`] —
+/// the other source that goes straight to `teleport_to` — reads its handle the
+/// same way.
+fn grid_row(region: LocatedRegion) -> GridRow {
+    GridRow {
+        region_id: region.region_id,
+        handle: ((region.loc_x as u64) << 32) | (region.loc_y as u64),
+        world_x: region.loc_x,
+        world_y: region.loc_y,
+        size_x: region.size_x as f32,
+        size_y: region.size_y as f32,
+    }
+}
+
 impl LandmarkRegionSource for GridLandmarkSource {
     fn region_by_uuid(
         &self,
@@ -1832,67 +1851,21 @@ impl LandmarkRegionSource for GridLandmarkSource {
             // store reads as "any scope" (`MySQLRegionData.cs` 147-151). The
             // trait carries no scope because the landmark call is this source's
             // only caller and it passes the null UUID.
-            let region = match self.grid.region_by_uuid(Uuid::nil(), region_id).await {
-                Ok(region) => region,
-                // The connector catches its own transport failure and answers
-                // null (`GridServicesConnector.cs` 229-248, the catch at 243
-                // and the `return null` at 248), and the module reads a null as
-                // the miss at 1653 and answers an outage with
-                // `SendTeleportFailed("Landmark region not found")` (1656). This
-                // source holds no socket, so it carries the outage as
-                // [`LandmarkRegionOutcome::Failed`] and logs it at `warn`
-                // naming the region and the read; the circuit's arm sends the
-                // miss's own sentence, as the pin does, and the two stay told
-                // apart in this log and not on the wire.
-                Err(error) => {
-                    tracing::warn!(
-                        region_id = %region_id,
-                        "grid landmark region read failed: {error}"
-                    );
-                    return LandmarkRegionOutcome::Failed;
-                }
-            };
-            let Some(region) = region else {
-                // `info == null` (1653-1658): the grid knows no region under
-                // the landmark's id.
-                return LandmarkRegionOutcome::NotFound;
-            };
-            // `GridRegion.RegionHandle` is
-            // `Util.UIntsToLong(RegionLocX, RegionLocY)`
-            // (`IGridService.cs` 496-499), the packing
-            // [`GridClient::region_handle_by_uuid`] reads. The landmark's own
-            // handle came from the viewer's asset and not from this row, so the
-            // two agree only while the region still sits where the landmark
-            // recorded it — which is what `CompareRegionHandles` at 1660 tests,
-            // and the circuit reduces from. That call reaches the
-            // seven-argument overload (`Util.cs` 484-496), whose `int`
-            // `regionX`/`regionY` make its difference signed and not the
-            // `RegionInfo` overload's wrapping one.
             //
-            // The cells reach this line as `u32`, so a negative `locX` never
-            // does: [`GridClient::region_by_uuid`] reads the row through
-            // `parse_located`, whose `taken_u32` refuses one and answers the
-            // miss, while the pin's constructor keeps the sign and its
-            // `(uint)` cast wraps. [`GridNameSource`] carries the same
-            // reading through the same shared reader.
-            //
-            // A zero handle is not refused here, unlike [`GridNameSource`]'s.
-            // The pin's name overload tests `regionHandle == 0` and sends its
-            // own sentence (`Scene.cs` 5412-5417); the landmark leg reaches the
-            // *handle* overload (1662, 1666 into 5430-5451), which tests no
-            // handle at all and hands it to `EntityTransferModule.Teleport`
-            // (612). A region the grid answers at world location (0, 0) is
-            // therefore a destination here, and [`GridHomeSource`] — the other
-            // source that goes straight to `teleport_to` — reads its handle the
-            // same way.
-            let handle = ((region.loc_x as u64) << 32) | (region.loc_y as u64);
-            LandmarkRegionOutcome::Found {
-                handle,
-                world_x: region.loc_x,
-                world_y: region.loc_y,
-                size_x: region.size_x as f32,
-                size_y: region.size_y as f32,
-            }
+            // The answer and its two refusals are
+            // [`ferroan_client::landmark_region_outcome`]'s: this source holds
+            // no socket, so it supplies the read and the reduction carries the
+            // connector's null (229-248, the catch at 243 and the `return null`
+            // at 248) as [`Read::Null`] and the transport failure the pin's
+            // connector would have caught into it as [`Read::Outage`]. The
+            // circuit sends `SendTeleportFailed("Landmark region not found")`
+            // (1656) for both, and the outcome records which, so the two stay
+            // told apart in this log and not on the wire.
+            let answer = self.grid.region_by_uuid(Uuid::nil(), region_id).await;
+            landmark_region_outcome(
+                region_id,
+                Read::from(answer.map(|region| region.map(grid_row))),
+            )
         })
     }
 }
@@ -2595,6 +2568,11 @@ fn check_result(reply: &FieldMap) -> Result<(), GridError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The two payload halves of `HomeOutcome` are named only down here: the
+    // production reduction that answers them is `ferroan_client::home_outcome`,
+    // and an import this module is the only user of warns as unused in the lib
+    // build, where this module is not compiled.
+    use ferroan_client::{HomeFailedRead, HomeInfo};
 
     /// Count the refusals one limit id has reported. The diag metrics are a
     /// process-wide counter, so a test snapshots the count before and after to
