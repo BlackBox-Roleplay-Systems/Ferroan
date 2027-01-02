@@ -17516,6 +17516,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -17637,6 +17638,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -17997,6 +17999,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -23615,6 +23618,7 @@ mod tests {
             seeds_sent: Arc::clone(&seeds),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Terse".into(),
                 last_name: "Resident".into(),
                 title: String::new(),
@@ -23710,6 +23714,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Edit".into(),
                 last_name: "Resident".into(),
                 title: String::new(),
@@ -23884,6 +23889,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Dynamic".into(),
                 last_name: "Texture".into(),
                 title: String::new(),
@@ -25897,8 +25903,27 @@ mod tests {
         }
 
         async fn admit(&self, replacement: bool, same_session: bool) -> CircuitExpect {
+            self.admit_carrying(replacement, same_session, &[]).await
+        }
+
+        /// [`admit`] with the create post's `packed_appearance` carrying
+        /// attachment records the login fixture does not (Q899 FIX 1).
+        ///
+        /// `fixtures/region-login/create-agent.request.json`'s own `attachments`
+        /// is an empty array, so a walk through [`admit`] admits an appearance
+        /// with none to fall back on and the attachment half of the fix is
+        /// unobservable there — the look's records come back empty whichever
+        /// branch ran. The patch touches that one field and nothing else.
+        async fn admit_carrying(
+            &self,
+            replacement: bool,
+            same_session: bool,
+            attachments: &[(i32, Uuid, Uuid)],
+        ) -> CircuitExpect {
             let started = self.started.count.load(Ordering::Acquire);
-            let expect = self.submit_login(replacement, same_session).await;
+            let expect = self
+                .submit_login(replacement, same_session, attachments)
+                .await;
             tokio::time::timeout(Duration::from_secs(2), async {
                 while self.started.count.load(Ordering::Acquire) == started {
                     tokio::task::yield_now().await;
@@ -25909,7 +25934,12 @@ mod tests {
             expect
         }
 
-        async fn submit_login(&self, replacement: bool, same_session: bool) -> CircuitExpect {
+        async fn submit_login(
+            &self,
+            replacement: bool,
+            same_session: bool,
+            attachments: &[(i32, Uuid, Uuid)],
+        ) -> CircuitExpect {
             let mut body: Value = serde_json::from_str(include_str!(
                 "../../../fixtures/region-login/create-agent.request.json"
             ))
@@ -25920,6 +25950,18 @@ mod tests {
                 if !same_session {
                     body["session_id"] = json!(Uuid::from_u128(11).to_string());
                 }
+            }
+            if !attachments.is_empty() {
+                body["packed_appearance"]["attachments"] = json!(
+                    attachments
+                        .iter()
+                        .map(|(point, item, asset)| json!({
+                            "point": point,
+                            "item": item.to_string(),
+                            "asset": asset.to_string(),
+                        }))
+                        .collect::<Vec<_>>()
+                );
             }
             let session_id = body["session_id"].as_str().unwrap().to_owned();
             let agent_id = body["agent_id"].as_str().unwrap().to_owned();
@@ -26651,7 +26693,7 @@ mod tests {
 
         let (release, hold) = oneshot::channel();
         *harness.hold_next_logout.lock().unwrap() = Some(hold);
-        let next = harness.submit_login(true, false).await;
+        let next = harness.submit_login(true, false, &[]).await;
         tokio::time::timeout(Duration::from_secs(2), async {
             while harness.count("logout") == 0 {
                 tokio::task::yield_now().await;
@@ -27086,6 +27128,271 @@ mod tests {
             ],
             "the presence the arrival built wears every stored row the service \
              answered, in the reply's order"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The other half of the same read, walked whole: the `getavatar` answer
+    /// becomes the look the arrival builds, beside the seven fields the viewer
+    /// packets read. The case above witnesses the same read's `_ap_` rows having
+    /// reached the **presence**, through the post `serve_agent` makes between the
+    /// attach and the arrival; this one witnesses the `AvatarLook.outfit` that
+    /// post never touches — the `Wearable` layers and the attachment records
+    /// held beside them.
+    ///
+    /// It is the only witness either has. `crates/ferroan-scene`'s own cases
+    /// drive the NPC and bot doors, `crates/ferroan-region/src/avatar.rs`'s stop
+    /// at `avatar::load`'s `Arrival` value, and
+    /// `serve_agent`'s file carries no test module, so dropping `outfit` from the
+    /// `AvatarLook` literal in `circuit_dispatch.rs` — or the
+    /// `ferroan_scene::worn_attachments` call beside it — leaves every test in
+    /// the tree green. [`TerrainFrame::presence_look`] is the door that reads the
+    /// look back, added for this case and answering
+    /// [`TerrainFrame::stored_attachment_rows`]: one read, two halves, one
+    /// reaching the presence and one the look.
+    ///
+    /// Both expectations are the pin's own and not this run's. The stub answers
+    /// the stored fields `fixtures/avatar/appearance.json`'s "empty and extended
+    /// slots" read records at Pin10 `7dbaf74dd6` — a `Wearable 0` whose nil item
+    /// `AvatarWearable.Add` drops (`AvatarAppearance.cs` 153–154), a `Wearable
+    /// 20` that reaches layer 20 through the method's `Array.Resize` (421), and
+    /// the two `_ap_` keys that parse to the same point 5, the later lifting the
+    /// earlier's appends (`AvatarAppearance.cs` 645–646) — written the way
+    /// `AvatarServerPostHandler.GetAvatar` writes a row the service holds, and
+    /// compared against that read's recorded `appearance`: 21 layers, the four
+    /// defaults where no row reaches and nothing at 4–19, and one attachment
+    /// record at point 5 carrying the id the later key leaves. The reader behind
+    /// those layers is witnessed for all 26 recorded reads by
+    /// `stored_rows_decode_like_the_pin8_appearance_reader`
+    /// (`crates/ferroan-services/src/avatar/appearance_tests.rs`); what this case
+    /// adds is that the answer reaches the look the region builds.
+    ///
+    /// The wearable row this read records is the index-less form, `Wearable 20`,
+    /// which the pin's reader reads at index 0 (`IAvatarService.cs` 376–379); no
+    /// recorded read carries an indexed `Wearable <type>:<index>` row beside an
+    /// `_ap_` row, so none is compared here against the pin's answer. The indexed
+    /// form is recorded at reads 3–7 and witnessed by that reader's own case and
+    /// by `crates/ferroan-region/src/avatar.rs`'s.
+    #[tokio::test]
+    async fn the_arrivals_look_carries_the_outfit_the_avatar_service_answered() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("empty and extended slots"))
+            .expect("the recorded read this case answers");
+
+        // The fields the pin's reader was handed, and the `AvatarType` the pin's
+        // own handler writes beside them (`AvatarData.ToKeyValuePairs` 182; the
+        // stored `Data` the fixture records does not carry it and
+        // `ToAvatarAppearance` reads none of it).
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+        let outfit = &look.outfit;
+
+        // The wearable half: a layer for every slot the pin's read produced,
+        // every id the pin's read put in one, in the pin's own order.
+        let layers = read["appearance"]["wearables"]
+            .as_array()
+            .expect("the recorded wearables");
+        assert_eq!(
+            outfit.wearables.len(),
+            layers.len(),
+            "the look holds a layer for every slot the pin's read produced"
+        );
+        for (index, recorded) in layers.iter().enumerate() {
+            let want: Vec<[String; 2]> = recorded
+                .as_array()
+                .expect("a recorded layer is a list of pairs")
+                .iter()
+                .map(|pair| {
+                    [
+                        pair[0].as_str().expect("a recorded item").to_owned(),
+                        pair[1].as_str().expect("a recorded asset").to_owned(),
+                    ]
+                })
+                .collect();
+            let got: Vec<[String; 2]> = outfit.wearables[index]
+                .items()
+                .iter()
+                .map(|item| [item.item.to_string(), item.asset.to_string()])
+                .collect();
+            assert_eq!(got, want, "layer {index} of the look's outfit");
+        }
+
+        // The attachment half: the records the read's `_ap_` rows leave, which is
+        // what `worn_attachments` answers and what the presence's own model does
+        // not carry for this agent until the arrival posts the rows.
+        let mut want: Vec<(i32, String, String)> = Vec::new();
+        for record in read["appearance"]["attachments"]
+            .as_array()
+            .expect("the recorded attachments")
+        {
+            let point = record["point"].as_i64().expect("a recorded point");
+            for pair in record["items"].as_array().expect("a recorded item list") {
+                want.push((
+                    point as i32,
+                    pair[0].as_str().expect("a recorded item").to_owned(),
+                    pair[1].as_str().expect("a recorded asset").to_owned(),
+                ));
+            }
+        }
+        let got: Vec<(i32, String, String)> = outfit
+            .attachments
+            .iter()
+            .map(|record| {
+                (
+                    record.point,
+                    record.item.to_string(),
+                    record.asset.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got, want,
+            "the look wears the attachment records the read's `_ap_` rows leave, \
+             each carrying the nil asset a service row produces (`IAvatarService.cs` 411)"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The carry-forward the same look records, walked through the door that
+    /// moves it. `Scene::set_appearance` rebuilds `AvatarLook` as a whole and
+    /// copies `outfit` across from the look the arrival built, because the pin's
+    /// viewer-side `SetAppearance` has no `SetWearable` caller: an
+    /// `AgentSetAppearance` packet moves the size, the visual parameters and the
+    /// texture and leaves what the resident wears as it was. The case above is
+    /// the only other witness this look has and it never edits one, so replacing
+    /// that clone with `Default::default()` — or with a fresh `Outfit` built from
+    /// the arrival's own rows, which is what a port that re-read the service
+    /// would write — leaves every test in the tree green. This case reddens.
+    ///
+    /// The height is waited for before the outfit is read back, and it is the
+    /// packet's landing and not decoration: `set_appearance` replaces the look,
+    /// so a comparison made against the look the packet missed would pass on a
+    /// frame that never read it at all. The size is the one field the arrival's
+    /// look holds a value for that `set_appearance` moves, so the wait for a
+    /// height the read did not record is the proof the look read back is the
+    /// packet's. Both byte fields are empty, which is what this read leaves —
+    /// the recorded fields carry no `VisualParams` — so the packet is the size
+    /// alone and no deferred row write is armed behind it.
+    #[tokio::test]
+    async fn an_appearance_packet_moves_the_look_and_leaves_the_outfit_it_wears() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("empty and extended slots"))
+            .expect("the recorded read this case answers");
+
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let before = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+        // Not vacuous: an outfit the read left empty would compare equal to one
+        // the packet dropped, and the case above is what says this read fills it.
+        assert!(
+            !before.outfit.wearables.is_empty() && !before.outfit.attachments.is_empty(),
+            "the read dressed the viewer with layers and an attachment record, \
+             so the comparison below has something to lose"
+        );
+
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput {
+                size: [0.45, 0.6, 2.5],
+                visual_params: Vec::new(),
+                texture_entry: Vec::new(),
+            }),
+        )
+        .reply()
+        .await
+        .expect("the packet is applied");
+
+        let after = scene_until(
+            &frame,
+            |f| f.presence_look(agent).unwrap(),
+            |look| look.as_ref().is_some_and(|look| look.height == 2.5),
+        )
+        .await
+        .expect("the packet moved the look's height, so the look read back is the packet's");
+        assert_ne!(
+            before.height, 2.5,
+            "the height the wait waits for is not a height the read could have \
+             left, or the wait above would pass on the look the packet missed"
+        );
+        assert_eq!(
+            after.outfit, before.outfit,
+            "an `AgentSetAppearance` packet moves the size and leaves what the \
+             resident wears: the layers and the attachment records the read \
+             answered are still in the look the packet replaced (`AvatarFactoryModule.SetAppearance`, 201–221)"
         );
         harness.finish().await.unwrap();
     }
@@ -27748,6 +28055,472 @@ mod tests {
         assert!(
             held.get(5).is_none_or(|layer| layer.items().is_empty()),
             "the zero row cleared slot 5"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q899 FIX 1. A login the avatar service answered nothing for seats an
+    /// owner whose **look** wears the outfit its admission carried, and not only
+    /// a presence whose baseline does.
+    ///
+    /// The two were apart. `serve_agent` seeded the presence from
+    /// `avatar::login_outfit`, which takes the admitted appearance when the row
+    /// answered nothing, and built `AvatarLook.outfit` from the row alone — so
+    /// the viewer sat in one outfit and a bot cloned from that owner wore
+    /// another, `CreateBotIn` 507–514 reading the owner's appearance and
+    /// Ferroan's `root_look` reading the link's. The pin has one appearance and
+    /// not two: `Scene.cs` 3436 seats the circuit's, `ScenePresence.cs` 1239
+    /// assigns it, and the look a clone reads is that same appearance.
+    ///
+    /// The witness is the look itself, read back through
+    /// [`TerrainFrame::presence_look`] after the arrival, and the expectation is
+    /// the captured login body's own `packed_appearance` and not this region's
+    /// answer. The stub answers a reply with no `result` element, which is
+    /// `AvatarServicesConnector.GetAvatar` 116–137's null leg, so the row is
+    /// empty and the admission is the only source either half has. The
+    /// attachment records go in through [`Harness::admit_carrying`] because the
+    /// captured login's own `attachments` is an empty array, which would leave
+    /// the look's records empty whichever branch ran.
+    #[tokio::test]
+    async fn a_failed_login_read_seats_an_owner_who_wears_the_admitted_outfit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            "<ServerResponse></ServerResponse>",
+        )
+        .await;
+        let hat = (
+            4,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        );
+        // The same item at another point, which `AppendAttachment` (596–600)
+        // keeps because its duplicate test is inside one key's list.
+        let other_point = (
+            6,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000913").unwrap(),
+        );
+        let first = harness
+            .admit_carrying(false, false, &[hat, other_point])
+            .await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+
+        // The layers: every slot the admission carried, every id in it, in the
+        // admission's own order.
+        let admitted = admitted_outfit();
+        assert_eq!(
+            look.outfit.wearables.len(),
+            admitted.len(),
+            "the look holds a layer for every slot the admission carried, and \
+             not the empty vector a row that answered nothing leaves"
+        );
+        for (slot, want) in admitted.iter().enumerate() {
+            let got: Vec<Uuid> = look.outfit.wearables[slot]
+                .items()
+                .iter()
+                .map(|worn| worn.item)
+                .collect();
+            assert_eq!(got, *want, "slot {slot} of the look's outfit");
+        }
+        // The finding's own item, named rather than left to the walk above.
+        let shirt = Uuid::parse_str("00000000-0000-4000-8000-000000000014").unwrap();
+        assert!(
+            look.outfit
+                .wearables
+                .get(4)
+                .is_some_and(|layer| layer.items().iter().any(|worn| worn.item == shirt)),
+            "slot 4 is the shirt the review found missing from the seated owner"
+        );
+
+        // The attachment half, which the same read left empty: the admission's
+        // two records, in array order, each carrying its asset.
+        assert_eq!(
+            look.outfit.attachments,
+            vec![
+                ferroan_scene::AttachmentRecord {
+                    point: hat.0,
+                    item: hat.1,
+                    asset: hat.2,
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: other_point.0,
+                    item: other_point.1,
+                    asset: other_point.2,
+                },
+            ],
+            "the look wears the attachment records the admission carried, \
+             projected through `AppendAttachment` (582–605) as the pin's own \
+             `Unpack` projects them (1049–1062)"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q899's review FIX, walked through the shipped circuit path: a login whose
+    /// avatar service **answered** a valid record carrying no `_ap_` key, with an
+    /// admission that carries records. The resident wears nothing, on the look and
+    /// on the presence alike, and the admission stands in for neither.
+    ///
+    /// The legs of a login read are told apart by what the reply says and not by
+    /// how many rows it holds. A reply with no `result` is `None` —
+    /// `AvatarServicesConnector.GetAvatar` 116–137's null leg, and the case above
+    /// walks it — while a record whose `Data` carries no attachment key is an
+    /// answer carrying none: `ToAvatarAppearance` builds a fresh
+    /// `new AvatarAppearance()` (`IAvatarService.cs` 276), returns it untouched
+    /// only when `Data` is empty (278) and otherwise adds an attachment for every
+    /// `_ap_` key it finds (398), so a record with rows and no attachment key
+    /// answers no rows. This is the shape the finding names — a valid avatar record
+    /// after its last attachment was removed — and `fixtures/avatar/appearance.json`
+    /// records the pin's own answer for it: of its 26 reads three carry an `_ap_`
+    /// key, nine are malformed and record no appearance, and thirteen carry fields,
+    /// no `_ap_` key and a recorded appearance, all thirteen `attachments: []`.
+    ///
+    /// The stub answers the stored fields that fixture's "tied layers across 48
+    /// rows" read records at Pin10 `7dbaf74dd6` — 48 `Wearable` rows, sixteen
+    /// layers and no attachment key — which is a record with rows in it, so the
+    /// empty attachment answer cannot be read as the `Data.Count == 0` early return
+    /// at 278 or as a map the service never filled. The expectation is that read's
+    /// recorded `appearance.attachments` and not this region's answer, and the
+    /// layers are compared against its recorded ones for the same reason.
+    ///
+    /// Both observables are read because they witness different halves. The look is
+    /// the region's, through `login_attachments` at `circuit_dispatch.rs` 1850; the
+    /// presence's rows are the frame's, through the drain that clears the model to
+    /// an answer carrying no rows. The records go in through
+    /// [`Harness::admit_carrying`] for the reason the case above gives, and without
+    /// them both observables would answer empty whichever branch ran.
+    #[tokio::test]
+    async fn a_record_with_no_attachment_key_answers_none_of_the_admission() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("tied layers across 48 rows"))
+            .expect("the recorded read this case answers");
+
+        // The fields the pin's reader was handed, and the `AvatarType` the pin's
+        // own handler writes beside them, for the reason
+        // `the_arrivals_look_carries_the_outfit_the_avatar_service_answered` gives.
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+        // The finding's own precondition, checked rather than assumed: the record
+        // carries no attachment key, and the pin recorded no attachment for it.
+        assert!(
+            stored.iter().all(|(name, _)| !name.starts_with("_ap_")),
+            "the fields this case answers carry no `_ap_` key"
+        );
+        let mut recorded: Vec<(i32, String, String)> = Vec::new();
+        for record in read["appearance"]["attachments"]
+            .as_array()
+            .expect("the recorded attachments")
+        {
+            let point = record["point"].as_i64().expect("a recorded point");
+            for pair in record["items"].as_array().expect("a recorded item list") {
+                recorded.push((
+                    point as i32,
+                    pair[0].as_str().expect("a recorded item").to_owned(),
+                    pair[1].as_str().expect("a recorded asset").to_owned(),
+                ));
+            }
+        }
+        assert!(
+            recorded.is_empty(),
+            "and the pin recorded {} attachment records for them",
+            recorded.len()
+        );
+        let layers = read["appearance"]["wearables"]
+            .as_array()
+            .expect("the recorded wearables");
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        let hat = (
+            4,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        );
+        let first = harness.admit_carrying(false, false, &[hat]).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+
+        // The record is a record: the layers are its own and not the admission's,
+        // which is what tells this leg from the empty `Data` at 278.
+        assert_eq!(
+            look.outfit.wearables.len(),
+            layers.len(),
+            "the look holds a layer for every slot the read produced"
+        );
+        assert!(
+            look.outfit
+                .wearables
+                .iter()
+                .all(|layer| !layer.items().is_empty()),
+            "and every one of them is filled from the read's own `Wearable` rows"
+        );
+
+        let got: Vec<(i32, String, String)> = look
+            .outfit
+            .attachments
+            .iter()
+            .map(|record| {
+                (
+                    record.point,
+                    record.item.to_string(),
+                    record.asset.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got, recorded,
+            "the look wears what the record answered — nothing — and not the record \
+             the admission carried"
+        );
+        assert_eq!(
+            frame
+                .stored_attachment_rows(agent)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            Vec::new(),
+            "and the presence the arrival built holds the same answer: the drain \
+             cleared the model to a read that carried no rows and laid nothing from \
+             the look over it"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The admitted attachment count is charged under `avatar.rows` before the
+    /// projection walks it, and a refusal leaves the login with no records and
+    /// not with the ones that fit (Q899's review round, the second finding).
+    ///
+    /// The rig is [`Harness::admit_carrying`] carrying one record past the bound,
+    /// which is the only way to reach the admitted branch at all: the stub
+    /// answers a reply with no `result` element, so the row is empty and the
+    /// admission is the only source either half has, exactly as the case above
+    /// relies on. The records are distinct and carry points past a `u8`, so the
+    /// empty answer is the bound's and not `AppendAttachment`'s duplicate rule
+    /// emptying it, and the body is the `packed_appearance` the finding names
+    /// rather than a value built for this test.
+    ///
+    /// Both observables are read because they witness different halves. The
+    /// counter says the refusal was reported under `avatar.rows` and not taken
+    /// silently, and the look says what the refusal answered: the empty vector an
+    /// admission that carried none answers. That second one is also what makes
+    /// the frame's side bounded by the same charge and not by a second one —
+    /// `Request::Arrive`'s `None` leg seeds the presence's attachment model from
+    /// this look's records, so a look that carries none seeds none, and
+    /// `take_slot`'s bound paragraph names this site for that reason.
+    #[tokio::test]
+    async fn an_admitted_attachment_array_past_the_bound_is_refused_on_the_login() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_avatar_service(
+            Some(Arc::clone(&frame)),
+            "<ServerResponse></ServerResponse>",
+        )
+        .await;
+        let wide: Vec<(i32, Uuid, Uuid)> = (0..=4096)
+            .map(|index| {
+                (
+                    index as i32,
+                    Uuid::from_u128(0x911_0000 + index),
+                    Uuid::from_u128(0xD11_0000 + index),
+                )
+            })
+            .collect();
+        assert_eq!(wide.len(), 4097, "one record past `avatar.rows`' 4,096");
+        let before = limit_hits(ferroan_diag::AVATAR_ROWS, "refuse");
+        let first = harness.admit_carrying(false, false, &wide).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+
+        assert_eq!(
+            limit_hits(ferroan_diag::AVATAR_ROWS, "refuse"),
+            before + 1,
+            "the refusal reports avatar.rows"
+        );
+        assert!(
+            look.outfit.attachments.is_empty(),
+            "the look carries no attachment records, and not the records that \
+             fit under the bound"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q899 FIX 1 on the **stale** service reply, which is the other leg the
+    /// review asked to be covered and the one where the two halves part company
+    /// on purpose.
+    ///
+    /// A login that waited out `WAIT_BOUND` with a write still queued takes
+    /// Q917 FIX 6's leg: the rows it read may be the session before it's, so
+    /// `stored_attachments` becomes `None` and the presence keeps what it has
+    /// while the next save leaves the resident's stored records alone. The look
+    /// now falls through to the admission for those records rather than
+    /// answering the empty vector, which is the same choice [`login_outfit`]
+    /// makes for the layers when the row answers nothing — and a different one
+    /// from the layers' here, where the row wins because the stale leg re-read
+    /// it and the lay-over did not find an entry.
+    ///
+    /// So the look's layers are the row's and not the admission's, and its
+    /// attachment records are the admission's and not the row's. Both are
+    /// asserted, because either half alone would pass on a look built from the
+    /// other half. The row is `fixtures/avatar/appearance.json`'s recorded
+    /// "empty and extended slots" read, which carries the two `_ap_` keys at
+    /// point 5 the capture `connector.json` does not, and is the one
+    /// `the_arrivals_look_carries_the_outfit_the_avatar_service_answered`
+    /// already compares against the pin's own reader.
+    ///
+    /// The count is raised by hand for the reason
+    /// `a_login_that_waited_out_the_bound_seeds_its_baseline_unreadable` gives:
+    /// the wait ends in time in every other walk in this file, so the stale leg
+    /// and the second read are what this raises.
+    #[tokio::test]
+    async fn a_stale_login_seats_an_owner_whose_look_takes_the_rows_layers_and_the_admitted_attachments()
+     {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("empty and extended slots"))
+            .expect("the recorded read this case answers");
+
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        // The agent the fixture's own login carries, read before the admission
+        // because the wait is the first thing `serve_agent` reaches.
+        let login: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        let agent: Uuid = login["agent_id"]
+            .as_str()
+            .expect("the login fixture names its agent")
+            .parse()
+            .expect("the login fixture's agent id is a uuid");
+        frame.pending_writes().begin(agent);
+
+        let hat = (
+            4,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        );
+        let first = harness.admit_carrying(false, false, &[hat]).await;
+        assert_eq!(
+            first.agent_id, agent,
+            "the admission used another agent than the one the count was raised for"
+        );
+
+        // No socket and no `held` poll: the look is a frame request, and the
+        // bound is `WAIT_BOUND`'s five seconds plus a margin rather than
+        // `scene_until`'s three, because the wait runs inside the arrival this
+        // reads after it.
+        let look = scene_until_within(
+            &frame,
+            |f| f.presence_look(agent).unwrap(),
+            Option::is_some,
+            Duration::from_secs(20),
+        )
+        .await
+        .expect("the crossed login seated a viewer whose look the frame reads");
+
+        // The layers are the row's: twenty-one slots against the admission's
+        // fifteen, and slot 4 carrying none of the admission's ids.
+        let layers = read["appearance"]["wearables"]
+            .as_array()
+            .expect("the recorded wearables");
+        assert_eq!(
+            look.outfit.wearables.len(),
+            layers.len(),
+            "the stale leg re-read the row and kept it, so the look holds the \
+             width the row produced and not the admission's"
+        );
+        let admitted = admitted_outfit();
+        assert_ne!(
+            look.outfit.wearables.len(),
+            admitted.len(),
+            "the recorded read and the captured login differ in width, or this \
+             case cannot tell the two sources apart"
+        );
+
+        // The records are the admission's and not the row's, which carry a
+        // record at point 5 and none at 4 or 6.
+        assert_eq!(
+            look.outfit.attachments,
+            vec![ferroan_scene::AttachmentRecord {
+                point: hat.0,
+                item: hat.1,
+                asset: hat.2,
+            }],
+            "Q917 FIX 6 dropped the row's attachment records on a stale login, \
+             so the look takes the admission's instead of answering nothing"
         );
         harness.finish().await.unwrap();
     }
@@ -34257,6 +35030,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Re".to_string(),
                 last_name: "Connected".to_string(),
                 title: String::new(),
@@ -35431,7 +36205,7 @@ mod tests {
         assert_eq!(harness.started.count.load(Ordering::Acquire), 1);
 
         let third = {
-            let login = harness.submit_login(true, false);
+            let login = harness.submit_login(true, false, &[]);
             tokio::pin!(login);
             tokio::select! {
                 _ = &mut login => panic!("the replacement login finished while the root logout was held"),
@@ -36608,6 +37382,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Terrain".to_owned(),
                 last_name: "Commit".to_owned(),
                 title: String::new(),
@@ -36739,6 +37514,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -36822,6 +37598,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -36954,6 +37731,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -37100,6 +37878,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -37184,6 +37963,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -37346,6 +38126,7 @@ mod tests {
                         seeds_sent: Arc::new(true.into()),
                         circuit_open: Arc::new(true.into()),
                         look: Arc::new(ferroan_scene::AvatarLook {
+                            outfit: Default::default(),
                             first_name: "Test".into(),
                             last_name: "User".into(),
                             title: String::new(),
@@ -37548,6 +38329,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -37713,6 +38495,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -37912,6 +38695,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -39129,6 +39913,7 @@ mod tests {
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -40661,6 +41446,7 @@ mod tests {
             draw_distance: 255.0,
         };
         let look = Arc::new(ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),
@@ -41040,6 +41826,7 @@ mod tests {
         let feed = frame.new_feed();
         let agent = Uuid::from_u128(90);
         let look = Arc::new(ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Chat".to_string(),
             last_name: "Bot".to_string(),
             title: String::new(),
@@ -41152,6 +41939,7 @@ mod tests {
         let feed = frame.new_feed();
         let agent = Uuid::from_u128(62918);
         let look = Arc::new(ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Sitter".to_string(),
             last_name: "Npc".to_string(),
             title: String::new(),
@@ -41205,6 +41993,7 @@ mod tests {
             ferroan_scene::terse::AvatarBoard::default(),
         ));
         let look = ferroan_scene::AvatarLook {
+            outfit: Default::default(),
             first_name: "Seated".to_string(),
             last_name: "Resident".to_string(),
             title: String::new(),
@@ -41308,6 +42097,7 @@ mod tests {
                     seeds_sent: Arc::new(true.into()),
                     circuit_open: Arc::new(true.into()),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Test".into(),
                         last_name: "User".into(),
                         title: String::new(),
@@ -42552,6 +43342,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "First".to_owned(),
                 last_name: "Last".to_owned(),
                 title: String::new(),
@@ -43819,6 +44610,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             seeds_sent: Arc::new(true.into()),
             circuit_open: Arc::new(true.into()),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Test".into(),
                 last_name: "User".into(),
                 title: String::new(),
@@ -44965,6 +45757,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                         circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                         look: Arc::new(ferroan_scene::AvatarLook {
+                            outfit: Default::default(),
                             first_name: "Sound".to_owned(),
                             last_name: "Resident".to_owned(),
                             title: String::new(),
@@ -45114,6 +45907,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Sound".to_owned(),
                         last_name: "Gated".to_owned(),
                         title: String::new(),
@@ -45203,6 +45997,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Sound".to_owned(),
                         last_name: "Trigger".to_owned(),
                         title: String::new(),
@@ -45325,6 +46120,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     look: Arc::new(ferroan_scene::AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Region".to_owned(),
                         last_name: "Info".to_owned(),
                         title: String::new(),

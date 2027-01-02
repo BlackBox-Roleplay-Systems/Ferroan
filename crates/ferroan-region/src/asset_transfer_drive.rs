@@ -1238,6 +1238,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Wearer".to_owned(),
                 last_name: "Notecard".to_owned(),
                 title: String::new(),

@@ -409,6 +409,7 @@ fn attach_look(frame: &TerrainFrame, agent: Uuid, look: Arc<AvatarLook>, god: bo
 /// tool's `GenerateAgentData` gives it with those parameters set.
 fn look_of_params(first: &str, last: &str, visual: &[u8]) -> Arc<AvatarLook> {
     Arc::new(AvatarLook {
+        outfit: Default::default(),
         first_name: first.to_owned(),
         last_name: last.to_owned(),
         title: String::new(),
@@ -427,6 +428,7 @@ fn look_of_params(first: &str, last: &str, visual: &[u8]) -> Arc<AvatarLook> {
 /// 33 are the same array and not a coincidence of two defaults.
 fn default_appearance() -> crate::npc::NpcAppearance {
     crate::npc::NpcAppearance {
+        outfit: Default::default(),
         visual_params: ferroan_types::DEFAULT_VISUAL_PARAMS.to_vec(),
         texture: Vec::new(),
         height: LOOK_HEIGHT,

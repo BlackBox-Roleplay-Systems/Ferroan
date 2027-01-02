@@ -1748,15 +1748,19 @@ pub(crate) fn outfit_name_within_bound(outfit_name: &str, route: &str) -> bool {
 }
 
 /// Charge the copied look's bytes before the write keeps another copy: the
-/// total of the visual-parameter and texture bytes against
-/// [`OUTFIT_APPEARANCE_BYTES`], reporting
+/// total of the visual-parameter and texture bytes and the two legs' id bytes
+/// (Q899) against [`OUTFIT_APPEARANCE_BYTES`], reporting
 /// `region.bot-outfit-appearance-bytes` under `route` and answering false
 /// past it. The measurement is the NPC create door's
 /// ([`crate::npc::appearance_within_bound`], Q628) and the value the two doors
 /// share; the pin reads no cap on any of it (Q515, `docs/found/Q515.md`).
 /// The lengths are added saturatingly, as the NPC door adds them.
 pub(crate) fn outfit_look_within_bound(look: &NpcAppearance, route: &str) -> bool {
-    let total = look.visual_params.len().saturating_add(look.texture.len());
+    let total = look
+        .visual_params
+        .len()
+        .saturating_add(look.texture.len())
+        .saturating_add(usize::try_from(look.outfit.bytes()).unwrap_or(usize::MAX));
     if total > OUTFIT_APPEARANCE_BYTES {
         ferroan_diag::refuse(
             ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES,
@@ -1826,6 +1830,7 @@ pub(crate) fn tags_within_bound(tags: &TagSet, tag: &str, route: &str) -> bool {
 /// values, and what a fix would have to settle.
 pub(crate) fn empty_appearance() -> NpcAppearance {
     NpcAppearance {
+        outfit: Default::default(),
         visual_params: Vec::new(),
         texture: Vec::new(),
         height: 0.0,
@@ -1836,11 +1841,13 @@ pub(crate) fn empty_appearance() -> NpcAppearance {
 /// The appearance the owner's own look carries (`BotManager.cs` 507–514, which
 /// clones `ownerSP.Appearance`). Ferroan's [`crate::avatars::AvatarLook`]
 /// carries the four fields [`NpcAppearance`] has beside the names and the
-/// title, so the clone is those four: the pin copies the whole appearance and
-/// the packets read the same four off it (`LLClientView.cs` 7524,
-/// `ScenePresence.cs` 4571–4600).
+/// title, so the clone is those four and the two legs the pin's wide copy rides
+/// (`AvatarAppearance.cs` 259–275 and 291–294, Q899): the pin copies the whole
+/// appearance and the packets read the same four off it (`LLClientView.cs`
+/// 7524, `ScenePresence.cs` 4571–4600).
 pub(crate) fn look_appearance(look: &crate::avatars::AvatarLook) -> NpcAppearance {
     NpcAppearance {
+        outfit: look.outfit.clone(),
         visual_params: look.visual_params.clone(),
         texture: look.texture.clone(),
         height: look.height,
@@ -2058,6 +2065,7 @@ mod tests {
         assert!(store.appearance(owner, "winter").is_none());
         assert!(store.names(owner).is_empty());
         let first = NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![1],
             texture: vec![2],
             height: 1.5,
@@ -2068,6 +2076,7 @@ mod tests {
             "the name is inside the bound"
         );
         let second = NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![9],
             texture: Vec::new(),
             height: 2.0,
@@ -2090,6 +2099,7 @@ mod tests {
         let owner = Uuid::new_v4();
         let other = Uuid::new_v4();
         let look = NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![7],
             texture: Vec::new(),
             height: 0.0,

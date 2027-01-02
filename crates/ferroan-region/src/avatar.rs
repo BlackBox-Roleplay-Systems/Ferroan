@@ -45,6 +45,26 @@ use uuid::Uuid;
 
 use crate::grid::{GridError, service_fields, service_form};
 
+/// `avatar.rows`: the attachment records an admitted appearance may carry. The
+/// pin bounds none of the three array counts a packed appearance holds — the
+/// layer resize (978), the attachment append loop (1053-1056) and the two
+/// baked-cache walks (1013-1021, 1026-1034) — and neither does the
+/// create-agent body's own parse: `attachments_from` (`simulation_client.rs`
+/// 1751) collects what the `attachments` array holds, and the only cap between
+/// that array and [`login_attachments`] is the 1 MiB `MAX_BODY` (71), which at
+/// the 104 bytes one record carries on the wire admits a little over ten
+/// thousand of them.
+///
+/// The same 4,096 the service's own reader answers under and the stored-row
+/// unpack charges in `ferroan-scene`'s `appearance_data`, and no new id: the
+/// row at `docs/limits/avatar.rows.md` names this site with the others.
+const MAX_ROWS: u64 = 4096;
+
+/// The route the refusal reports. The service's own reader answers under the
+/// same one, so `avatar.rows`' readout names one door for the avatar half of
+/// the login rather than two.
+const ROUTE: &str = "avatar";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AvatarError {
     #[error(transparent)]
@@ -66,19 +86,34 @@ pub enum AvatarError {
 /// attachment rows to the frame between the viewer's attach and its arrival and
 /// Q917 posts the outfit beside them, so the caller hands both on.
 ///
-/// `attachments` is an `Option` and its `None` is not an empty list (Q571g). A
-/// failed fetch keeps the constructor look and answers no rows, and it did not
-/// say the resident wears nothing: it failed. An empty vector is the different
-/// answer — the service replied and the reply carries no rows, which is what an
-/// empty URI and a null result both say — and the frame wears it and saves it. A
-/// `None` reaches the frame the same way and the presence remembers it never read
-/// the rows, so the next appearance save leaves the resident's stored rows alone
+/// `attachments` is an `Option` and its `None` is not an empty list (Q571g). Two
+/// legs answer `None`, and they are one leg: a failed fetch, and a URI the grid
+/// configured no service for. Neither read anything, so neither says the resident
+/// wears nothing — the first failed and the second never asked — and the
+/// constructor appearance is the whole of the answer for both. An empty vector is
+/// the different answer: the service replied and the reply carries no rows, which
+/// is what a null result says, and the frame wears it and saves it. A `None`
+/// reaches the frame the same way and the presence remembers it never read the
+/// rows, so the next appearance save leaves the resident's stored rows alone
 /// instead of replacing them with a list nobody read (`AvatarService.SetAvatar`
 /// deletes every row the written appearance does not carry, `AvatarService.cs`
-/// 112 at Pin10 `7dbaf74dd6`). The caller turns a failed read's no rows into the
-/// constructor's outfit through [`login_outfit`] rather than posting an empty
-/// baseline: C# keeps `new AvatarAppearance()` for a null row
+/// 112 at Pin10 `7dbaf74dd6`). The caller turns a no read's constructor
+/// appearance into the outfit through [`login_outfit`] rather than posting an
+/// empty baseline: C# keeps `new AvatarAppearance()` for a null row
 /// (`LLLoginService.cs` 1070-1073), which is not an empty list.
+///
+/// Q899's review FIX 1 moved the empty-URI leg onto `None`, and the reason is
+/// the frame's rather than this module's. The leg used to answer `Some(vec![])`
+/// — "the service was asked and said nothing" — and `circuit_dispatch.rs` 1903
+/// posted that to the presence it was arriving into, which drained the empty
+/// list into its model and marked the model read. Both owner copy doors then
+/// substituted that empty model for the admitted records the look carried, so a
+/// grid with no avatar-service URI seated an owner whose admitted attachments
+/// were gone from the list both copy doors read, and the next save wrote an
+/// empty outfit over them. The pin reaches that leg no differently from any
+/// other: `Scene.cs` 3436 seats the circuit's appearance into the presence it
+/// creates and `BotManager.cs` 1610 copies the presence's one object, whatever
+/// the read did.
 pub async fn load(
     uri: &str,
     agent_id: Uuid,
@@ -86,14 +121,16 @@ pub async fn load(
     last_name: &str,
 ) -> (AvatarWire, StoredAppearance) {
     let mut wire = AvatarWire::standing(agent_id, 0, first_name, last_name);
-    // The rows start unread, and a read that never comes back leaves them so:
-    // the `None` is the failure, and the empty vector below is the answer.
+    // The rows start unread, and a leg that never read them leaves them so: the
+    // `None` is the failure and the no-service leg below, and the empty vector a
+    // fetch answers is the answer.
     let mut stored = StoredAppearance::default();
     if uri.is_empty() {
         // No service is configured, so the constructor appearance is the whole
-        // answer and there are no rows to have missed: an empty vector is what
-        // an empty URI answers, and not the `None` a failed read leaves.
-        stored.attachments = Some(Vec::new());
+        // answer and no read happened to have missed rows. The leg returns before
+        // it fetches, which is the `None` a failed read leaves and not the empty
+        // vector an answered read does: an empty vector says the service was
+        // asked, and here nothing asked it.
         return (wire, stored);
     }
     match fetch(uri, agent_id).await {
@@ -166,6 +203,109 @@ pub fn login_outfit(
             layer
         })
         .collect()
+}
+
+/// The attachment records the arriving look carries — [`login_outfit`]'s
+/// attachment half, and for the same reason (Q899 FIX 1).
+///
+/// The pin has one source and not two. `MakeAgent`
+/// (`LLLoginService.cs` 1070-1073) packs the appearance the login fetched,
+/// `Scene.cs` 3436 hands that packed appearance to
+/// `CreateAndAddChildScenePresence`, `ScenePresence.cs` 1239 assigns it to the
+/// presence, and `Unpack` appends every element of the `attachments` array
+/// (1049-1062) through `AppendAttachment` (582-605) in the array's own order.
+/// Ferroan reads the same records a second time, as the stored `_ap_` rows, and
+/// the two answers have to agree or the look a bot is cloned from an owner and
+/// the presence that owner sits in wear different objects.
+///
+/// The rows are the first chance and the admitted appearance the second, for
+/// the reason [`login_outfit`] gives: this region's read is the one that can
+/// fail, and a login the service answered nothing for still has the appearance
+/// its circuit carried. The two chances are told apart by the [`Option`] and not
+/// by the length of what it holds, and that is the pin's line:
+/// `ToAvatarAppearance` builds a fresh `new AvatarAppearance()` (276), returns it
+/// untouched only when the row's `Data` is empty (278), and otherwise clears the
+/// wearables (281) and adds an attachment for every `_ap_` key it finds
+/// (397–413), so a valid record whose last attachment was removed answers no rows
+/// and the appearance the circuit carried is not in the answer.
+/// `fixtures/avatar/appearance.json` records that for the thirteen reads whose
+/// fields carry no `_ap_` key and record an appearance, every one of them
+/// `attachments: []`, the fixture's nine malformed reads recording no appearance
+/// at all. An admission that carried none, and a read that answered none over no
+/// admission, leave the empty vector — which is what `new AvatarAppearance()`
+/// holds, its parameterless constructor building an empty dictionary (190) and
+/// filling no attachment.
+///
+/// The layers are the one half that keeps no such line, [`login_outfit`] taking a
+/// slice and not an [`Option`]. The records cannot collapse the same way: the
+/// frame's drain reads this same `Option` to decide whether the presence was ever
+/// told, so the two halves of one answer have to name the same leg.
+///
+/// The admitted records are projected through `AppendAttachment` and not
+/// through the `_ap_` row's clear rule, because that is the routine the pin's
+/// own reader calls: `Unpack` appends each element with the point as written
+/// and no `0x80` strip (1055), so a point the array carries with the bit set
+/// stays set here, and a second element naming an item the same point already
+/// holds is dropped (596-600) exactly as it is there. `None` is the stale leg
+/// and the failed read alike — Q917 FIX 6 replaces the rows with it when a
+/// write was still in flight — and both fall through to the admission, which
+/// is this session's own and not the session before it's.
+///
+/// The admitted array's own length is charged here and nowhere else, under
+/// [`MAX_ROWS`], and it is charged over the array and not over the records this
+/// answers. The duplicate test below is a scan of every record against every
+/// record already held, so the count drives a quadratic walk as well as the
+/// allocation: a body carrying one record repeated ten thousand times answers
+/// one record and still walks the lot. The records go on to seed
+/// `AppearanceAttachments` on the frame's arrival, where one distinct point
+/// costs one entry-array slot (`ferroan-scene`'s `frame/scene_detach.rs`,
+/// `take_slot`), and that model is the one both owner copies read — so this is
+/// the bound on a third writer to it and not only on the look. A refusal
+/// answers what an admission that carried none answers, and reports the
+/// observed length under [`ROUTE`].
+pub fn login_attachments(
+    stored: Option<&[StoredAttachment]>,
+    admitted: Option<&crate::simulation_client::Appearance>,
+) -> Vec<ferroan_scene::AttachmentRecord> {
+    // A read that answered is the whole answer, and an answer that carries no rows
+    // carries none: `worn_attachments` over the empty slice is the empty vector,
+    // which is what the pin's fresh appearance holds when no `_ap_` key matched
+    // one of its rows. Only the `None` below falls through to the admission.
+    if let Some(rows) = stored {
+        return ferroan_scene::worn_attachments(rows);
+    }
+    let Some(appearance) = admitted else {
+        return Vec::new();
+    };
+    // 1053-1056 appends every element with no bound, and the array reached here
+    // is the create-agent body's own and not a stored row's, so nothing between
+    // the wire and this loop charges it.
+    let observed = appearance.attachments.len() as u64;
+    if observed > MAX_ROWS {
+        ferroan_diag::refuse(
+            ferroan_diag::AVATAR_ROWS,
+            ferroan_diag::Kind::Hard,
+            MAX_ROWS,
+            observed,
+            ROUTE,
+        );
+        return Vec::new();
+    }
+    let mut records: Vec<ferroan_scene::AttachmentRecord> = Vec::new();
+    for attachment in &appearance.attachments {
+        let held = records
+            .iter()
+            .any(|record| record.point == attachment.point && record.item == attachment.item);
+        if held {
+            continue;
+        }
+        records.push(ferroan_scene::AttachmentRecord {
+            point: attachment.point,
+            item: attachment.item,
+            asset: attachment.asset,
+        });
+    }
+    records
 }
 
 async fn fetch(uri: &str, agent_id: Uuid) -> Result<StoredAppearance, AvatarError> {
@@ -528,6 +668,180 @@ mod tests {
             login_outfit(&[], None).len(),
             15,
             "the constructor's list is the fifteen slots `AvatarWearable.DefaultWearables` builds (226-232), as the captured read holds"
+        );
+    }
+
+    /// Q899 FIX 1's attachment half, and the review's FIX on it: the row's own
+    /// records when the read answered with rows, **nothing** when it answered and
+    /// carried none, and the admitted appearance's records only when no read
+    /// answered at all.
+    ///
+    /// The empty `Some` and the `None` are told apart by the `Option` and not by
+    /// the length of what it holds, and the difference is a valid avatar record
+    /// whose last attachment was removed. `ToAvatarAppearance` builds a fresh
+    /// `AvatarAppearance` (`IAvatarService.cs` 276) and adds an attachment only
+    /// for a `_ap_` key it finds (398), so the answer carries nothing the circuit
+    /// carried. `fixtures/avatar/appearance.json` records that answer for the
+    /// thirteen reads whose fields carry no `_ap_` key and record an appearance,
+    /// "tied layers across 48 rows" among them.
+    ///
+    /// `None` is the failed read and Q917 FIX 6's stale leg alike, and both take
+    /// the admission: the rows the stale leg drops belong to the session before
+    /// it, and the appearance the circuit carried is this session's own.
+    #[test]
+    fn the_login_attachments_take_the_stored_rows_then_the_admission() {
+        let rows = vec![
+            StoredAttachment {
+                point: 6,
+                item: None,
+            },
+            StoredAttachment {
+                point: 6,
+                item: Some(stored_item("33333333-3333-3333-3333-333333333333")),
+            },
+        ];
+        let admitted = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": [{
+                "point": 4,
+                "item": "11111111-1111-1111-1111-111111111111",
+                "asset": "22222222-2222-2222-2222-222222222222"
+            }]
+        }));
+        let admitted_record = ferroan_scene::AttachmentRecord {
+            point: 4,
+            item: stored_item("11111111-1111-1111-1111-111111111111"),
+            asset: stored_item("22222222-2222-2222-2222-222222222222"),
+        };
+
+        assert_eq!(
+            login_attachments(Some(&rows), Some(&admitted)),
+            ferroan_scene::worn_attachments(&rows),
+            "the rows the service answered win, and they go through the row \
+             reader's own clear rule (645-646) and not the admission's append"
+        );
+        assert_eq!(
+            login_attachments(Some(&[]), Some(&admitted)),
+            Vec::new(),
+            "the read answered and carried no rows, which is an answer and not a \
+             silence: a fresh appearance the pin builds at 276 takes an attachment \
+             only from a `_ap_` key it finds at 398, so the admission does not \
+             stand in for it and the resident wears nothing"
+        );
+        assert_eq!(
+            login_attachments(None, Some(&admitted)),
+            vec![admitted_record],
+            "the failed read and the stale leg alike fall through to the admission"
+        );
+        assert_eq!(
+            login_attachments(None, None),
+            Vec::new(),
+            "neither answered: `new AvatarAppearance()` holds an empty dictionary"
+        );
+        assert_eq!(
+            login_attachments(Some(&[]), None),
+            Vec::new(),
+            "an empty row read and no admission carry nothing between them"
+        );
+    }
+
+    /// The admitted records are projected through `AppendAttachment` (582-605)
+    /// and not through the row reader's clear rule, because that is the routine
+    /// the pin's own reader calls for a packed appearance: `Unpack` appends each
+    /// element with the point as written and no `0x80` strip (1055), a second
+    /// element naming an item the same point already holds is dropped (596-600),
+    /// and the same item at another point is a second record. A missing `item`
+    /// or `asset` reads `UUID.Zero` (74-80) and is *not* dropped, which is the
+    /// one place this projection differs from `AvatarWearable.Add`'s.
+    #[test]
+    fn the_admitted_attachments_keep_the_pins_append_rule() {
+        let admitted = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": [
+                {"point": 4, "item": "11111111-1111-1111-1111-111111111111",
+                 "asset": "aaaaaaaa-0000-4000-8000-000000000001"},
+                {"point": 4, "item": "11111111-1111-1111-1111-111111111111",
+                 "asset": "bbbbbbbb-0000-4000-8000-000000000001"},
+                {"point": 6, "item": "11111111-1111-1111-1111-111111111111",
+                 "asset": "cccccccc-0000-4000-8000-000000000001"},
+                {"point": 132, "item": "33333333-3333-3333-3333-333333333333"},
+                {"item": "44444444-4444-4444-4444-444444444444",
+                 "asset": "dddddddd-0000-4000-8000-000000000001"}
+            ]
+        }));
+        assert_eq!(
+            login_attachments(None, Some(&admitted)),
+            vec![
+                ferroan_scene::AttachmentRecord {
+                    point: 4,
+                    item: stored_item("11111111-1111-1111-1111-111111111111"),
+                    asset: stored_item("aaaaaaaa-0000-4000-8000-000000000001"),
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: 6,
+                    item: stored_item("11111111-1111-1111-1111-111111111111"),
+                    asset: stored_item("cccccccc-0000-4000-8000-000000000001"),
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: 132,
+                    item: stored_item("33333333-3333-3333-3333-333333333333"),
+                    asset: Uuid::nil(),
+                },
+                ferroan_scene::AttachmentRecord {
+                    point: 0,
+                    item: stored_item("44444444-4444-4444-4444-444444444444"),
+                    asset: stored_item("dddddddd-0000-4000-8000-000000000001"),
+                },
+            ],
+            "the repeated item at point 4 is dropped and its first asset kept, \
+             point 132 keeps the bit the row reader's strip would have taken, \
+             and the element with no point or no asset reads zero for it as \
+             `AvatarAttachment.Unpack` does (70-80)"
+        );
+    }
+
+    /// The admitted array's length is charged under [`MAX_ROWS`] before the
+    /// projection walks it, and the charge is over the array and not over the
+    /// records the projection answers.
+    ///
+    /// Both halves are the witness. One record past the bound refuses the
+    /// admission whole and answers what an admission that carried none answers,
+    /// and one step below the bound answers every record it holds — so the empty
+    /// answer is the bound's and not the parse's, and not 596-600's duplicate
+    /// rule emptying it. The records are distinct in both arrays, which is what
+    /// makes the at-bound leg a reading of the bound rather than of the
+    /// projection, and they carry points past a `u8` as well, which is the shape
+    /// the frame's arrival seeds from and not the wear door's.
+    #[test]
+    fn an_admitted_attachment_array_past_the_bound_is_refused_and_leaves_nothing() {
+        let array = |count: usize| -> serde_json::Value {
+            serde_json::Value::Array(
+                (0..count)
+                    .map(|index| {
+                        serde_json::json!({
+                            "point": index as i32,
+                            "item": format!("{index:032x}"),
+                            "asset": format!("{:032x}", index + 1),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let at_bound = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": array(MAX_ROWS as usize)
+        }));
+        assert_eq!(
+            login_attachments(None, Some(&at_bound)).len(),
+            MAX_ROWS as usize,
+            "an array at the bound answers every record it holds"
+        );
+
+        let over = crate::simulation_client::appearance_from_json(&serde_json::json!({
+            "attachments": array(MAX_ROWS as usize + 1)
+        }));
+        assert_eq!(
+            login_attachments(None, Some(&over)),
+            Vec::new(),
+            "one record past the bound refuses the admission whole"
         );
     }
 
@@ -938,14 +1252,27 @@ mod tests {
         assert_eq!(stored.attachments.as_deref(), Some(&[][..]));
     }
 
-    /// No service configured is a third answer and not a failure: the
-    /// constructor appearance is the whole of it, and there are no rows to have
-    /// missed. The save queue is closed on this region anyway, so nothing writes
-    /// over a stored row.
+    /// No service configured is not a third answer at all: the leg returns before
+    /// it fetches, so no read happened and the `None` a failed read leaves is the
+    /// honest answer for it too. The constructor appearance is the whole of what
+    /// the resident wears, and [`login_attachments`] projects it either way.
+    ///
+    /// Q899's review FIX 1 is why the two legs now answer alike. The leg used to
+    /// set `Some(vec![])` — "the service was asked and said nothing" — and the
+    /// frame took that for an answer: it drained the empty list into the
+    /// presence's model, marked the model read, and both owner copy doors then
+    /// substituted the empty model for the admitted records the look carried. A
+    /// grid with no avatar-service URI seated an owner whose admitted attachments
+    /// were gone from the list both doors read, and the next save wrote an empty
+    /// outfit over them.
     #[tokio::test]
     async fn an_empty_uri_answers_the_constructor_appearance_and_no_rows() {
         let (_wire, stored) = load("", AGENT, "Wearer", "One").await;
 
-        assert_eq!(stored.attachments.as_deref(), Some(&[][..]));
+        assert!(
+            stored.attachments.is_none(),
+            "nothing was asked, so nothing was read: `None` and not the empty list \
+             an answered read leaves"
+        );
     }
 }

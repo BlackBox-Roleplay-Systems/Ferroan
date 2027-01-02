@@ -8516,6 +8516,7 @@ mod p575b_rules {
 
     pub(crate) fn look(first_name: &str) -> Arc<AvatarLook> {
         Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first_name.to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),

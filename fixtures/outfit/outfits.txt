@@ -1,0 +1,245 @@
+# The pin's wide copy and the `appearance_data` row it writes, at Pin10.
+# Two outfits differing in one wearable layer (SHIRT) and one attachment (point 4);
+# save, change, change back, every item and asset id compared.
+# A third reaching its points 6, 4, 8 and lifting 6 and 8, whose records come back 8, 4, 6.
+# A fourth wearing UNIVERSAL, layer 16, so its copy carries seventeen layers and its row is
+# the one that takes `wrbls8`: that key ahead of `wearables`, and `Unpack` concatenating the
+# tail after it rather than placing it at its own index.
+# Regenerate with `cargo xtask outfit generate`; verify with `cargo xtask outfit verify`.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# columns: see fixtures/outfit/README.md
+default_layers 15
+default_bakes 64
+default_serial 0
+case save
+serial 0
+height 1.9
+aphz 0
+visual_params 218
+layers 15
+layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+layer 6
+layer 7
+layer 8
+layer 9
+layer 10
+layer 11
+layer 12
+layer 13
+layer 14
+attach 2
+attachpoint 4 55555555-5555-5555-5555-555555555555:66666666-6666-6666-6666-666666666666
+attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+xml <llsd><map><key>serial</key><integer>0</integer><key>height</key><real>1.899999976158142</real><key>aphz</key><real>0</real><key>wearables</key><array><array><map><key>item</key><uuid>99999999-9999-9999-9999-999999999999</uuid><key>asset</key><uuid>aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-024e-585989bfabc9</uuid><key>asset</key><uuid>77c41e39-38f9-f75a-024e-585989bbabbb</uuid></map></array><array><map><key>item</key><uuid>d342e6c1-b9d2-11dc-95ff-0800200c9a66</uuid><key>asset</key><uuid>d342e6c0-b9d2-11dc-95ff-0800200c9a66</uuid></map></array><array><map><key>item</key><uuid>cdc31054-eed8-4021-994f-4e0c6e861b50</uuid><key>asset</key><uuid>4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7</uuid></map></array><array><map><key>item</key><uuid>11111111-1111-1111-1111-111111111111</uuid><key>asset</key><uuid>22222222-2222-2222-2222-222222222222</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-0000-5859892f1111</uuid><key>asset</key><uuid>00000000-38f9-1111-024e-222222111120</uuid></map></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array></array><key>te8</key><binary>wijRz0tdS6iE9ImaB5aqlwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</binary><key>visualparams</key><binary>IT1VFzp/P1U/KgBVPyRVX5k/IgA/bViEP4hRVWeIfwCWlpZ/AAAAAAB/AAD/f3J/Yz9/jH9/AAAAvwBoAAAAAAAAAAAAkdiFAH8Af6oAAH9/bVV/fz9VKpaWlpaWlpYZlpaWAH8AAJBVf4R/VQB/f39/f387f1V/f2ovT39/zAKNQgAAf38AAAAAfwCfAACyfyRVg39/f5lfAIxLG39/AJaWxgAAPx5/pdHGf3+ZzDMz////zAD/lpaWlpaWlpaWlgCWlpaWlgB/f5aWlpaWlpaWAACWM4SWlpY=</binary><key>attachments</key><array><map><key>point</key><integer>4</integer><key>item</key><uuid>55555555-5555-5555-5555-555555555555</uuid><key>asset</key><uuid>66666666-6666-6666-6666-666666666666</uuid></map><map><key>point</key><integer>6</integer><key>item</key><uuid>cccccccc-cccc-cccc-cccc-cccccccccccc</uuid><key>asset</key><uuid>bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb</uuid></map></array></map></llsd>
+unpack_layers 15
+unpack_layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+unpack_layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+unpack_layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+unpack_layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+unpack_layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+unpack_layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+unpack_layer 6
+unpack_layer 7
+unpack_layer 8
+unpack_layer 9
+unpack_layer 10
+unpack_layer 11
+unpack_layer 12
+unpack_layer 13
+unpack_layer 14
+unpack_attach 2
+unpack_attachpoint 4 55555555-5555-5555-5555-555555555555:66666666-6666-6666-6666-666666666666
+unpack_attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+unpack_height 1.9
+case change
+serial 0
+height 1.9
+aphz 0
+visual_params 218
+layers 15
+layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+layer 4 33333333-3333-3333-3333-333333333333:44444444-4444-4444-4444-444444444444
+layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+layer 6
+layer 7
+layer 8
+layer 9
+layer 10
+layer 11
+layer 12
+layer 13
+layer 14
+attach 2
+attachpoint 4 77777777-7777-7777-7777-777777777777:88888888-8888-8888-8888-888888888888
+attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+xml <llsd><map><key>serial</key><integer>0</integer><key>height</key><real>1.899999976158142</real><key>aphz</key><real>0</real><key>wearables</key><array><array><map><key>item</key><uuid>99999999-9999-9999-9999-999999999999</uuid><key>asset</key><uuid>aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-024e-585989bfabc9</uuid><key>asset</key><uuid>77c41e39-38f9-f75a-024e-585989bbabbb</uuid></map></array><array><map><key>item</key><uuid>d342e6c1-b9d2-11dc-95ff-0800200c9a66</uuid><key>asset</key><uuid>d342e6c0-b9d2-11dc-95ff-0800200c9a66</uuid></map></array><array><map><key>item</key><uuid>cdc31054-eed8-4021-994f-4e0c6e861b50</uuid><key>asset</key><uuid>4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7</uuid></map></array><array><map><key>item</key><uuid>33333333-3333-3333-3333-333333333333</uuid><key>asset</key><uuid>44444444-4444-4444-4444-444444444444</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-0000-5859892f1111</uuid><key>asset</key><uuid>00000000-38f9-1111-024e-222222111120</uuid></map></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array></array><key>te8</key><binary>wijRz0tdS6iE9ImaB5aqlwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</binary><key>visualparams</key><binary>IT1VFzp/P1U/KgBVPyRVX5k/IgA/bViEP4hRVWeIfwCWlpZ/AAAAAAB/AAD/f3J/Yz9/jH9/AAAAvwBoAAAAAAAAAAAAkdiFAH8Af6oAAH9/bVV/fz9VKpaWlpaWlpYZlpaWAH8AAJBVf4R/VQB/f39/f387f1V/f2ovT39/zAKNQgAAf38AAAAAfwCfAACyfyRVg39/f5lfAIxLG39/AJaWxgAAPx5/pdHGf3+ZzDMz////zAD/lpaWlpaWlpaWlgCWlpaWlgB/f5aWlpaWlpaWAACWM4SWlpY=</binary><key>attachments</key><array><map><key>point</key><integer>4</integer><key>item</key><uuid>77777777-7777-7777-7777-777777777777</uuid><key>asset</key><uuid>88888888-8888-8888-8888-888888888888</uuid></map><map><key>point</key><integer>6</integer><key>item</key><uuid>cccccccc-cccc-cccc-cccc-cccccccccccc</uuid><key>asset</key><uuid>bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb</uuid></map></array></map></llsd>
+unpack_layers 15
+unpack_layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+unpack_layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+unpack_layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+unpack_layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+unpack_layer 4 33333333-3333-3333-3333-333333333333:44444444-4444-4444-4444-444444444444
+unpack_layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+unpack_layer 6
+unpack_layer 7
+unpack_layer 8
+unpack_layer 9
+unpack_layer 10
+unpack_layer 11
+unpack_layer 12
+unpack_layer 13
+unpack_layer 14
+unpack_attach 2
+unpack_attachpoint 4 77777777-7777-7777-7777-777777777777:88888888-8888-8888-8888-888888888888
+unpack_attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+unpack_height 1.9
+case change-back
+serial 0
+height 1.9
+aphz 0
+visual_params 218
+layers 15
+layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+layer 6
+layer 7
+layer 8
+layer 9
+layer 10
+layer 11
+layer 12
+layer 13
+layer 14
+attach 2
+attachpoint 4 55555555-5555-5555-5555-555555555555:66666666-6666-6666-6666-666666666666
+attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+xml <llsd><map><key>serial</key><integer>0</integer><key>height</key><real>1.899999976158142</real><key>aphz</key><real>0</real><key>wearables</key><array><array><map><key>item</key><uuid>99999999-9999-9999-9999-999999999999</uuid><key>asset</key><uuid>aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-024e-585989bfabc9</uuid><key>asset</key><uuid>77c41e39-38f9-f75a-024e-585989bbabbb</uuid></map></array><array><map><key>item</key><uuid>d342e6c1-b9d2-11dc-95ff-0800200c9a66</uuid><key>asset</key><uuid>d342e6c0-b9d2-11dc-95ff-0800200c9a66</uuid></map></array><array><map><key>item</key><uuid>cdc31054-eed8-4021-994f-4e0c6e861b50</uuid><key>asset</key><uuid>4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7</uuid></map></array><array><map><key>item</key><uuid>11111111-1111-1111-1111-111111111111</uuid><key>asset</key><uuid>22222222-2222-2222-2222-222222222222</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-0000-5859892f1111</uuid><key>asset</key><uuid>00000000-38f9-1111-024e-222222111120</uuid></map></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array></array><key>te8</key><binary>wijRz0tdS6iE9ImaB5aqlwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</binary><key>visualparams</key><binary>IT1VFzp/P1U/KgBVPyRVX5k/IgA/bViEP4hRVWeIfwCWlpZ/AAAAAAB/AAD/f3J/Yz9/jH9/AAAAvwBoAAAAAAAAAAAAkdiFAH8Af6oAAH9/bVV/fz9VKpaWlpaWlpYZlpaWAH8AAJBVf4R/VQB/f39/f387f1V/f2ovT39/zAKNQgAAf38AAAAAfwCfAACyfyRVg39/f5lfAIxLG39/AJaWxgAAPx5/pdHGf3+ZzDMz////zAD/lpaWlpaWlpaWlgCWlpaWlgB/f5aWlpaWlpaWAACWM4SWlpY=</binary><key>attachments</key><array><map><key>point</key><integer>4</integer><key>item</key><uuid>55555555-5555-5555-5555-555555555555</uuid><key>asset</key><uuid>66666666-6666-6666-6666-666666666666</uuid></map><map><key>point</key><integer>6</integer><key>item</key><uuid>cccccccc-cccc-cccc-cccc-cccccccccccc</uuid><key>asset</key><uuid>bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb</uuid></map></array></map></llsd>
+unpack_layers 15
+unpack_layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+unpack_layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+unpack_layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+unpack_layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+unpack_layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+unpack_layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+unpack_layer 6
+unpack_layer 7
+unpack_layer 8
+unpack_layer 9
+unpack_layer 10
+unpack_layer 11
+unpack_layer 12
+unpack_layer 13
+unpack_layer 14
+unpack_attach 2
+unpack_attachpoint 4 55555555-5555-5555-5555-555555555555:66666666-6666-6666-6666-666666666666
+unpack_attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+unpack_height 1.9
+case order
+serial 0
+height 1.9
+aphz 0
+visual_params 218
+layers 15
+layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+layer 6
+layer 7
+layer 8
+layer 9
+layer 10
+layer 11
+layer 12
+layer 13
+layer 14
+attach 3
+attachpoint 8 d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5:d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6
+attachpoint 4 d3d3d3d3-d3d3-4d3d-8d3d-d3d3d3d3d3d3:d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4
+attachpoint 6 d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1:d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2
+xml <llsd><map><key>serial</key><integer>0</integer><key>height</key><real>1.899999976158142</real><key>aphz</key><real>0</real><key>wearables</key><array><array><map><key>item</key><uuid>99999999-9999-9999-9999-999999999999</uuid><key>asset</key><uuid>aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-024e-585989bfabc9</uuid><key>asset</key><uuid>77c41e39-38f9-f75a-024e-585989bbabbb</uuid></map></array><array><map><key>item</key><uuid>d342e6c1-b9d2-11dc-95ff-0800200c9a66</uuid><key>asset</key><uuid>d342e6c0-b9d2-11dc-95ff-0800200c9a66</uuid></map></array><array><map><key>item</key><uuid>cdc31054-eed8-4021-994f-4e0c6e861b50</uuid><key>asset</key><uuid>4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7</uuid></map></array><array><map><key>item</key><uuid>11111111-1111-1111-1111-111111111111</uuid><key>asset</key><uuid>22222222-2222-2222-2222-222222222222</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-0000-5859892f1111</uuid><key>asset</key><uuid>00000000-38f9-1111-024e-222222111120</uuid></map></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array></array><key>te8</key><binary>wijRz0tdS6iE9ImaB5aqlwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</binary><key>visualparams</key><binary>IT1VFzp/P1U/KgBVPyRVX5k/IgA/bViEP4hRVWeIfwCWlpZ/AAAAAAB/AAD/f3J/Yz9/jH9/AAAAvwBoAAAAAAAAAAAAkdiFAH8Af6oAAH9/bVV/fz9VKpaWlpaWlpYZlpaWAH8AAJBVf4R/VQB/f39/f387f1V/f2ovT39/zAKNQgAAf38AAAAAfwCfAACyfyRVg39/f5lfAIxLG39/AJaWxgAAPx5/pdHGf3+ZzDMz////zAD/lpaWlpaWlpaWlgCWlpaWlgB/f5aWlpaWlpaWAACWM4SWlpY=</binary><key>attachments</key><array><map><key>point</key><integer>8</integer><key>item</key><uuid>d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5</uuid><key>asset</key><uuid>d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6</uuid></map><map><key>point</key><integer>4</integer><key>item</key><uuid>d3d3d3d3-d3d3-4d3d-8d3d-d3d3d3d3d3d3</uuid><key>asset</key><uuid>d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4</uuid></map><map><key>point</key><integer>6</integer><key>item</key><uuid>d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1</uuid><key>asset</key><uuid>d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2</uuid></map></array></map></llsd>
+unpack_layers 15
+unpack_layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+unpack_layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+unpack_layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+unpack_layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+unpack_layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+unpack_layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+unpack_layer 6
+unpack_layer 7
+unpack_layer 8
+unpack_layer 9
+unpack_layer 10
+unpack_layer 11
+unpack_layer 12
+unpack_layer 13
+unpack_layer 14
+unpack_attach 3
+unpack_attachpoint 8 d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5:d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6
+unpack_attachpoint 4 d3d3d3d3-d3d3-4d3d-8d3d-d3d3d3d3d3d3:d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4
+unpack_attachpoint 6 d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1:d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2
+unpack_height 1.9
+case universal
+serial 0
+height 1.9
+aphz 0
+visual_params 218
+layers 17
+layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+layer 6
+layer 7
+layer 8
+layer 9
+layer 10
+layer 11
+layer 12
+layer 13
+layer 14
+layer 15
+layer 16 e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1:e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2
+attach 2
+attachpoint 4 55555555-5555-5555-5555-555555555555:66666666-6666-6666-6666-666666666666
+attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+xml <llsd><map><key>serial</key><integer>0</integer><key>height</key><real>1.899999976158142</real><key>aphz</key><real>0</real><key>wrbls8</key><array><array><map><key>item</key><uuid>e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1</uuid><key>asset</key><uuid>e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2</uuid></map></array></array><key>wearables</key><array><array><map><key>item</key><uuid>99999999-9999-9999-9999-999999999999</uuid><key>asset</key><uuid>aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-024e-585989bfabc9</uuid><key>asset</key><uuid>77c41e39-38f9-f75a-024e-585989bbabbb</uuid></map></array><array><map><key>item</key><uuid>d342e6c1-b9d2-11dc-95ff-0800200c9a66</uuid><key>asset</key><uuid>d342e6c0-b9d2-11dc-95ff-0800200c9a66</uuid></map></array><array><map><key>item</key><uuid>cdc31054-eed8-4021-994f-4e0c6e861b50</uuid><key>asset</key><uuid>4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7</uuid></map></array><array><map><key>item</key><uuid>11111111-1111-1111-1111-111111111111</uuid><key>asset</key><uuid>22222222-2222-2222-2222-222222222222</uuid></map></array><array><map><key>item</key><uuid>77c41e39-38f9-f75a-0000-5859892f1111</uuid><key>asset</key><uuid>00000000-38f9-1111-024e-222222111120</uuid></map></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array><array></array></array><key>te8</key><binary>wijRz0tdS6iE9ImaB5aqlwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</binary><key>visualparams</key><binary>IT1VFzp/P1U/KgBVPyRVX5k/IgA/bViEP4hRVWeIfwCWlpZ/AAAAAAB/AAD/f3J/Yz9/jH9/AAAAvwBoAAAAAAAAAAAAkdiFAH8Af6oAAH9/bVV/fz9VKpaWlpaWlpYZlpaWAH8AAJBVf4R/VQB/f39/f387f1V/f2ovT39/zAKNQgAAf38AAAAAfwCfAACyfyRVg39/f5lfAIxLG39/AJaWxgAAPx5/pdHGf3+ZzDMz////zAD/lpaWlpaWlpaWlgCWlpaWlgB/f5aWlpaWlpaWAACWM4SWlpY=</binary><key>attachments</key><array><map><key>point</key><integer>4</integer><key>item</key><uuid>55555555-5555-5555-5555-555555555555</uuid><key>asset</key><uuid>66666666-6666-6666-6666-666666666666</uuid></map><map><key>point</key><integer>6</integer><key>item</key><uuid>cccccccc-cccc-cccc-cccc-cccccccccccc</uuid><key>asset</key><uuid>bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb</uuid></map></array></map></llsd>
+unpack_layers 17
+unpack_layer 0 99999999-9999-9999-9999-999999999999:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+unpack_layer 1 77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb
+unpack_layer 2 d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66
+unpack_layer 3 cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7
+unpack_layer 4 11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222
+unpack_layer 5 77c41e39-38f9-f75a-0000-5859892f1111:00000000-38f9-1111-024e-222222111120
+unpack_layer 6
+unpack_layer 7
+unpack_layer 8
+unpack_layer 9
+unpack_layer 10
+unpack_layer 11
+unpack_layer 12
+unpack_layer 13
+unpack_layer 14
+unpack_layer 15
+unpack_layer 16 e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1:e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2
+unpack_attach 2
+unpack_attachpoint 4 55555555-5555-5555-5555-555555555555:66666666-6666-6666-6666-666666666666
+unpack_attachpoint 6 cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+unpack_height 1.9
+change_back_matches_save true

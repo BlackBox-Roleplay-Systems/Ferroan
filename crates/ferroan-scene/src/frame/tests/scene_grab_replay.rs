@@ -586,6 +586,7 @@ fn grab_seat(frame: &TerrainFrame, agent: Uuid) {
         seeds_sent: Arc::clone(&seeds),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: GRAB_TOUCHER_FIRST.to_owned(),
             last_name: GRAB_TOUCHER_LAST.to_owned(),
             title: String::new(),

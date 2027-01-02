@@ -918,6 +918,7 @@ mod tests {
                 group_title: String::new(),
                 group_id: Uuid::nil(),
                 appearance: ferroan_scene::npc::NpcAppearance {
+                    outfit: Default::default(),
                     visual_params: vec![7, 7],
                     texture: vec![8],
                     height: 1.9,

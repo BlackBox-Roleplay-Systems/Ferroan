@@ -1100,6 +1100,7 @@ mod tests {
                     seeds_sent: Arc::new(AtomicBool::new(false)),
                     circuit_open: Arc::new(AtomicBool::new(true)),
                     look: Arc::new(AvatarLook {
+                        outfit: Default::default(),
                         first_name: "Rita".into(),
                         last_name: "Receiver".into(),
                         title: String::new(),

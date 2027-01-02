@@ -404,6 +404,7 @@ fn frame_names_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLi
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first.to_owned(),
             last_name: last.to_owned(),
             title: String::new(),

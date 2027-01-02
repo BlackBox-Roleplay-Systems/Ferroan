@@ -850,6 +850,7 @@ fn speed_seat(frame: &TerrainFrame, agent: Uuid, pose: Presence) {
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             // `SceneHelpers.GenerateAgentData`'s two names.
             first_name: "testfirstname".to_owned(),
             last_name: "testlastname".to_owned(),

@@ -975,6 +975,7 @@ fn fl_seat(frame: &TerrainFrame, on: Uuid) {
         seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: FL_SITTER_FIRST.to_owned(),
             last_name: FL_SITTER_LAST.to_owned(),
             title: String::new(),

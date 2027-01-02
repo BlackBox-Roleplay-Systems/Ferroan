@@ -445,6 +445,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -563,6 +564,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -839,6 +841,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),

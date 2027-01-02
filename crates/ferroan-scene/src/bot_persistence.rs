@@ -78,10 +78,22 @@
 //! capacity test (262–285); those are scene and land reads this crate reaches
 //! through the frame, and the row that wires them is Q550.
 //! [`PersistentBotWrite`] therefore takes the values the pin would have read —
-//! the ids, the names, the position, the rotation and the appearance bytes —
-//! and the store does the work the pin does in its own file: the disabled and
+//! the ids, the names, the position, the rotation and the appearance — and the
+//! store does the work the pin does in its own file: the disabled and
 //! already-persistent tests, the three caps in their order, the TTL arithmetic,
 //! the insert and the persistent set.
+//!
+//! The appearance is [`AppearanceCell`], the look and the pair the row carries
+//! beside it, and the store packs it with [`crate::appearance_data::pack`]
+//! instead of binding bytes a caller had (Q899 FIX 4). 294–310 serialises
+//! `sp.Appearance.Pack(new EntityTransferContext())` off the presence the pin
+//! reads, so the column's form is the codec's and [`APPEARANCE_BYTES`] measures
+//! what the codec wrote; [`PersistentBotPose::appearance`] is the same cell on
+//! the position save, which packs off the dirty bot's presence at 716–720.
+//! [`PersistentBotRecord::stored_appearance`] is the read door beside it: the
+//! column stays the bytes a file carried, because the load's charge and its
+//! `substr` fetch measure those and not a pack, and the codec's answer to them
+//! is one call away.
 //!
 //! Three behaviours of the pin are worth naming because they are not what a
 //! reader expects.
@@ -111,6 +123,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use glam::{Quat, Vec3};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
+
+use crate::appearance_data::{self, AppearanceDataError, Imported, Stored};
+use crate::avatars::AvatarLook;
 
 /// The config section `Initialize` looks up (121). Nini matches the section
 /// name exactly, so `[botpersistence]` is not this section and leaves
@@ -484,6 +499,41 @@ pub const SCHEMA_STATEMENTS: [&str; 4] = [
 /// the file Ferroan writes carry the same `-wal` and `-shm` neighbours.
 pub const JOURNAL_MODE_WAL: &str = "PRAGMA journal_mode=WAL;";
 
+/// One bot's appearance for the two doors that write the column: the look the
+/// store packs and the pair the row carries beside it.
+///
+/// The pin packs off the presence it reads and not off bytes a caller hands it —
+/// `SetPersistent` serialises `sp.Appearance.Pack(new EntityTransferContext())`
+/// (294–310) and `SaveAllPositions` the dirty bot's (716–720) — so the caller
+/// hands over the appearance and [`crate::appearance_data::pack`] decides the
+/// column's form. [`Imported`] rides beside the look because the row carries the
+/// serial and the baked cache the look has no field for (785, 845–853), and a
+/// caller that loaded a row and saves it again hands back what it read rather
+/// than dropping both.
+///
+/// [`AppearanceCell::new`] is the appearance Ferroan builds: `Imported::default`
+/// is the parameterless constructor's own, so the row carries the zero serial
+/// (184) and neither cache key, which is the shape every row in
+/// `fixtures/bot-persistence/store.txt` and `fixtures/outfit/outfits.txt` has.
+#[derive(Debug, Clone)]
+pub struct AppearanceCell {
+    /// The look the presence carries, `sp.Appearance` as the pin reads it.
+    pub look: AvatarLook,
+    /// The two fields the row carries and [`AvatarLook`] does not.
+    pub imported: Imported,
+}
+
+impl AppearanceCell {
+    /// One look and the appearance the parameterless constructor builds beside
+    /// it, which is what an appearance Ferroan built carries.
+    pub fn new(look: AvatarLook) -> Self {
+        Self {
+            look,
+            imported: Imported::default(),
+        }
+    }
+}
+
 /// One bot's stored row: the values `SetPersistent` (250–380) reads out of the
 /// scene and then writes.
 ///
@@ -512,11 +562,13 @@ pub struct PersistentBotWrite {
     pub position: Vec3,
     /// `rotation_x` to `rotation_w` (201–204), `sp.Rotation` (349–352).
     pub rotation: Quat,
-    /// `appearance_data` (206), the bot's own appearance: the UTF-8 bytes of the
-    /// LLSD XML `SerializeLLSDXmlString` gives the presence's packed appearance
-    /// (294–310). `None` stores SQL NULL, which is what the pin stores when the
-    /// presence has no appearance (295–296) or when packing throws (305–309).
-    pub appearance: Option<Vec<u8>>,
+    /// `appearance_data` (206), the bot's own appearance: the look the store
+    /// packs with [`crate::appearance_data::pack`] and binds as the UTF-8 bytes
+    /// of the LLSD XML `SerializeLLSDXmlString` gives the presence's packed
+    /// appearance (294–310). `None` stores SQL NULL, which is what the pin
+    /// stores when the presence has no appearance (295–296) or when packing
+    /// throws (305–309).
+    pub appearance: Option<AppearanceCell>,
     /// `tags` (207), the bot's own tag list in the order `GetBotTags` returns it:
     /// `BotData.Tags` is a `HashSet<string>` (`BotManager.cs` 67) and 313 takes
     /// `data.Tags.ToList()`, so the order is that set's enumeration order — its
@@ -852,6 +904,13 @@ WHERE owner_id = ? AND region_id = ? AND active = 1",
     /// arithmetic (287–292), the two bounds, the `tags` cell and the insert
     /// (318–364).
     ///
+    /// The appearance is the codec's and not the caller's. 294–310 packs off the
+    /// presence, so [`PersistentBotWrite::appearance`] carries the look, this
+    /// packs it with [`crate::appearance_data::pack`], charges
+    /// [`APPEARANCE_BYTES`] over what the codec wrote and binds those bytes
+    /// (Q899 FIX 4). `None` is the only way to reach SQL NULL, which is the pin's
+    /// own shape for a presence without one (295–296).
+    ///
     /// The pin's permission, presence and parcel reads (262–280) are the
     /// caller's; this row does not reach the scene. The insert is the pin's
     /// `INSERT OR REPLACE` with the same column list and the same value order,
@@ -877,10 +936,24 @@ WHERE owner_id = ? AND region_id = ? AND active = 1",
         if cap != BotPersistError::Ok {
             return cap;
         }
-        // Ferroan's own bounds, which the pin does not have: the appearance and
-        // the two names are bytes and text from outside, charged before any of
-        // them reaches the statement.
-        if !within_bounds(write, SET_ROUTE) {
+        // 294–310's pack, and the bound on it. The column holds the codec's
+        // bytes and not whatever the caller had, so the appearance is charged
+        // here — after the capacity test, which a refused bot must not pay a
+        // pack for, and before the names, the order the two reports were read
+        // in while the appearance was still the caller's own.
+        let appearance = match write.appearance.as_ref() {
+            None => None,
+            Some(cell) => {
+                let packed = appearance_data::pack(&cell.look, &cell.imported);
+                if !appearance_within_bound(&packed, SET_ROUTE) {
+                    return BotPersistError::NotFound;
+                }
+                Some(packed)
+            }
+        };
+        // Ferroan's own bounds, which the pin does not have: the two names are
+        // text from outside and charged before either reaches the statement.
+        if !names_within_bounds(write, SET_ROUTE) {
             return BotPersistError::NotFound;
         }
         // 313–316's cell, and the bound Ferroan puts on it: the encoder is charged
@@ -910,7 +983,6 @@ WHERE owner_id = ? AND region_id = ? AND active = 1",
         };
         let created = round_trip(&now);
         let region_id = self.region_id.to_string();
-        let appearance = write.appearance.as_deref();
         let inserted = async {
             sqlx::query(
                 "INSERT OR REPLACE INTO persistent_bots
@@ -943,7 +1015,7 @@ VALUES
             .bind(write.rotation.y)
             .bind(write.rotation.z)
             .bind(write.rotation.w)
-            .bind(appearance)
+            .bind(appearance.as_deref())
             .bind(tags.as_deref())
             .bind(&created)
             .bind(&created)
@@ -1489,6 +1561,12 @@ WHERE bot_id = ? AND active = 1",
     /// position-and-rotation statement (735–741), so the position still saves and
     /// the over-size bytes never reach the file.
     ///
+    /// The dirty bot's appearance is [`crate::appearance_data::pack`]'s and not
+    /// the caller's, as the insert's is (Q899 FIX 4):
+    /// [`PersistentBotPose::appearance`] carries the look and this packs it, so
+    /// 716–720's read of `sp.Appearance` lands in the column as the codec writes
+    /// it and the bound measures the row rather than the bytes a caller had.
+    ///
     /// Answers how many rows it wrote, which the pin's void return does not; the
     /// frame loop and the tests read it, the pin's behaviour does not depend on it.
     pub async fn save_all_positions(&self, world: &impl BotPersistenceWorld) -> usize {
@@ -1528,15 +1606,21 @@ WHERE bot_id = ? AND active = 1",
             };
             let id = bot_id.to_string();
             // 710: `dirtySet.Contains(botID) && sp.Appearance != null`. The
-            // appearance is bytes a presence carries, so Ferroan's bound charges
-            // it before the statement — the same `region.bot-appearance-bytes`
-            // the insert charges — and an over-size one falls back to the pin's
-            // own position-and-rotation statement (735–741) instead of reaching
-            // the file; a non-dirty bot's appearance is not written either way,
-            // so it is not charged either.
+            // appearance is packed here the way the insert packs it (716–720
+            // reads `sp.Appearance` off the presence the caller hands over), so
+            // Ferroan's bound charges what the codec wrote and not what a caller
+            // had — the same `region.bot-appearance-bytes` the insert charges —
+            // and an over-size pack falls back to the pin's own
+            // position-and-rotation statement (735–741) instead of reaching the
+            // file; a non-dirty bot's appearance is not written either way, so
+            // it is not packed or charged either.
             let appearance = if dirty.contains(bot_id) {
-                pose.appearance
-                    .and_then(|bytes| charge_appearance(bytes, POSITION_SAVE_ROUTE))
+                pose.appearance.as_ref().and_then(|cell| {
+                    charge_appearance(
+                        appearance_data::pack(&cell.look, &cell.imported),
+                        POSITION_SAVE_ROUTE,
+                    )
+                })
             } else {
                 None
             };
@@ -1557,7 +1641,7 @@ WHERE bot_id = ? AND active = 1",
                 .bind(pose.rotation.y)
                 .bind(pose.rotation.z)
                 .bind(pose.rotation.w)
-                .bind(appearance)
+                .bind(appearance.as_deref())
                 .bind(&now)
                 .bind(&id)
                 .execute(&mut *transaction)
@@ -1925,18 +2009,24 @@ impl std::fmt::Display for ReadFailure {
 
 impl std::error::Error for ReadFailure {}
 
-/// Charge [`APPEARANCE_BYTES`] over one appearance blob and answer it, or `None`
-/// with a `region.bot-appearance-bytes` report under `route`. The pin reads no
-/// cap on this column anywhere — `SetPersistent` writes whatever the presence
-/// carries (294–310, 353–354), `SaveAllPositions` binds `sp.Appearance`
-/// (743–752) and `LoadPersistentBots` reads the column back (917–979) — so this
-/// is Ferroan's bound, the same class as [`BotPersistenceStore::bound_active_rows`]:
-/// a legitimate value is never refused (the test is `>`, and the insert admits
-/// at the bound), and an over-size one never reaches the statement or the
-/// record. The load's SELECT fetches the column through
-/// `substr(appearance_data, 1, APPEARANCE_BYTES + 1)`, so the over-size bytes
-/// are never materialised on that path either.
-fn charge_appearance(bytes: Vec<u8>, route: &str) -> Option<Vec<u8>> {
+/// Charge [`APPEARANCE_BYTES`] over one appearance blob and answer whether it is
+/// inside the bound, reporting `region.bot-appearance-bytes` under `route` past
+/// it. The pin reads no cap on this column anywhere — `SetPersistent` writes
+/// whatever the presence carries (294–310, 353–354), `SaveAllPositions` binds
+/// `sp.Appearance` (743–752) and `LoadPersistentBots` reads the column back
+/// (917–979) — so this is Ferroan's bound, the same class as
+/// [`BotPersistenceStore::bound_active_rows`]: a legitimate value is never
+/// refused (the test is `>`, and the insert admits at the bound), and an
+/// over-size one never reaches the statement or the record. The load's SELECT
+/// fetches the column through `substr(appearance_data, 1, APPEARANCE_BYTES + 1)`,
+/// so the over-size bytes are never materialised on that path either.
+///
+/// What the three doors charge differs, because what each of them measures
+/// differs. The two write doors charge what [`crate::appearance_data::pack`]
+/// wrote for the cell they were handed (Q899 FIX 4), 294–310 and 716–720 packing
+/// off the presence; the load charges the bytes a file carried, which are not
+/// necessarily the codec's.
+fn appearance_within_bound(bytes: &[u8], route: &str) -> bool {
     let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if total > APPEARANCE_BYTES {
         ferroan_diag::refuse(
@@ -1946,9 +2036,21 @@ fn charge_appearance(bytes: Vec<u8>, route: &str) -> Option<Vec<u8>> {
             total,
             route,
         );
-        None
+        false
     } else {
+        true
+    }
+}
+
+/// [`appearance_within_bound`] over a blob the caller keeps: the answer is the
+/// blob, or `None` with the report. Only the two doors that read a column back
+/// have a value to keep, so the insert charges through the predicate and binds
+/// the pack itself.
+fn charge_appearance(bytes: Vec<u8>, route: &str) -> Option<Vec<u8>> {
+    if appearance_within_bound(&bytes, route) {
         Some(bytes)
+    } else {
+        None
     }
 }
 
@@ -2207,30 +2309,17 @@ fn tags_cell(tags: &[String], route: &str) -> Result<Option<String>, ()> {
     Ok(Some(text))
 }
 
-/// Charge the two bounds this row adds before any of `write` is bound into a
-/// statement: the appearance bytes against [`APPEARANCE_BYTES`] and each name
-/// against [`NAME_BYTES`], each reporting its own id under `route` and answering
+/// Charge [`NAME_BYTES`] over each of the two names before either is bound into
+/// a statement, reporting `region.bot-name-bytes` under `route` and answering
 /// false past it.
 ///
-/// The pin reads neither cap. `SetPersistent` writes whatever the presence
-/// carries (294–310, 344–345), so these are Ferroan's bounds, listed in
-/// `docs/LIMITS.md` beside `region.npc-appearance-bytes` and
-/// `region.bot-outfit-name-bytes`, which bound the same two classes of value at
-/// the same numbers.
-fn within_bounds(write: &PersistentBotWrite, route: &str) -> bool {
-    if let Some(appearance) = write.appearance.as_deref() {
-        let total = u64::try_from(appearance.len()).unwrap_or(u64::MAX);
-        if total > APPEARANCE_BYTES {
-            ferroan_diag::refuse(
-                ferroan_diag::BOT_APPEARANCE_BYTES,
-                ferroan_diag::Kind::Hard,
-                APPEARANCE_BYTES,
-                total,
-                route,
-            );
-            return false;
-        }
-    }
+/// The pin reads no cap. `SetPersistent` writes whatever the presence carries
+/// (344–345), so this is Ferroan's bound, listed in `docs/LIMITS.md` beside
+/// `region.bot-outfit-name-bytes`, which bounds the same class of value at the
+/// same number. The appearance's own bound is charged apart from this, in
+/// [`set_persistent`]'s pack: the bytes it measures are the codec's and not the
+/// caller's, so they do not exist until the pack has run.
+fn names_within_bounds(write: &PersistentBotWrite, route: &str) -> bool {
     for name in [&write.first_name, &write.last_name] {
         let total = u64::try_from(name.len()).unwrap_or(u64::MAX);
         if total > NAME_BYTES {
@@ -2294,20 +2383,21 @@ pub struct BotParcel {
 
 /// A persistent bot's current pose for [`BotPersistenceStore::save_all_positions`]:
 /// the three values `SaveAllPositions` reads off the presence (743–752) plus the
-/// packed appearance it writes when the bot is dirty (710–731).
+/// appearance it packs and writes when the bot is dirty (710–731).
 ///
-/// The appearance is the UTF-8 bytes of the LLSD XML `SerializeLLSDXmlString`
-/// gives the packed look (716–720), already packed by the caller, or `None` for
-/// the SQL NULL the pin stores when the presence has no appearance (295–296) or
-/// packing throws (305–309).
+/// The appearance is the look the caller reads off the presence (716–720), which
+/// the store packs and charges as the insert packs its own (Q899 FIX 4), or
+/// `None` for the SQL NULL the pin stores when the presence has no appearance
+/// (295–296) or when packing throws (305–309).
 #[derive(Debug, Clone)]
 pub struct PersistentBotPose {
     /// `sp.AbsolutePosition` (743–745).
     pub position: Vec3,
     /// `sp.Rotation` (746–749).
     pub rotation: Quat,
-    /// The packed appearance bytes, or `None` (see [`PersistentBotPose`]).
-    pub appearance: Option<Vec<u8>>,
+    /// The appearance the dirty bot's presence carries, or `None` (see
+    /// [`PersistentBotPose`]).
+    pub appearance: Option<AppearanceCell>,
 }
 
 /// One row `LoadPersistentBots` (903–1016) read back and validated, the fields
@@ -2336,7 +2426,14 @@ pub struct PersistentBotRecord {
     pub position: Vec3,
     /// `rotation` (950–952), the four `GetFloat` columns.
     pub rotation: Quat,
-    /// `appearance_data` (958–962), the BLOB or `None`.
+    /// `appearance_data` (958–962), the BLOB or `None`: the column's own bytes,
+    /// fetched through `substr(appearance_data, 1, APPEARANCE_BYTES + 1)` and
+    /// charged under the load's route. They are the bytes a writer put in the
+    /// file and not necessarily the codec's — the pin's `SpawnBot` unpacks them
+    /// (1074–1091), and a row an OAR, an older writer or a seeded file carried
+    /// may not be the shape [`crate::appearance_data::unpack`] reads — so
+    /// [`Self::stored_appearance`] is the door that hands the codec's answer to
+    /// the caller that spawns.
     pub appearance: Option<Vec<u8>>,
     /// `tags` (953), the JSON text [`tags_cell`] writes or `None` for the SQL NULL
     /// 314–315 stores for a bot with no tags. Q632 stored SQL NULL on every row it
@@ -2353,6 +2450,33 @@ pub struct PersistentBotRecord {
     pub updated_at: DateTime<Utc>,
     /// `expires_at` (967–968), `None` when the column is SQL NULL.
     pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl PersistentBotRecord {
+    /// The codec's answer for [`Self::appearance`]: what `SpawnBot`'s
+    /// `DeserializeLLSDXml` into a `new AvatarAppearance()` whose `Unpack` fills
+    /// it (1074–1091) would have handed the bot, and so the row this store
+    /// restored rather than the bytes it found. `None` when the column is SQL
+    /// NULL, which is the pin's own shape for a presence without an appearance
+    /// (295–296) and for the over-size column the load's charge refused.
+    ///
+    /// The error is the codec's and not the store's: a column that is not the
+    /// shape `unpack` reads — a `textures` face list, a row an older writer left,
+    /// a cell the `substr` fetch truncated — answers
+    /// [`AppearanceDataError`], and the caller lands on the constructor
+    /// appearance the way the pin's catch at 1064–1067 does rather than on a
+    /// refusal of the bot. The door answers the error instead of degrading
+    /// because which of the two a caller wants is the spawn row's decision and
+    /// not this file's — the same split
+    /// `docs/decisions/D-Q633-bot-persistence-wiring-deferred.md` draws over
+    /// `SpawnBot`'s unpack at 1069–1153, the respawn queue, the timers and the
+    /// two console commands.
+    pub fn stored_appearance(&self) -> Result<Option<Stored>, AppearanceDataError> {
+        match self.appearance.as_deref() {
+            None => Ok(None),
+            Some(bytes) => appearance_data::unpack(bytes).map(Some),
+        }
+    }
 }
 
 /// One row `ListActiveBots` (1287–1330) read for the `list persistent bots`
@@ -2480,6 +2604,9 @@ fn parse_stored_time(text: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::outfit::{AttachmentRecord, Outfit, wearable_layers};
+    use ferroan_services::avatar::DEFAULT_ITEMS;
     use sqlx::Row;
     use std::collections::HashMap;
 
@@ -2502,6 +2629,80 @@ mod tests {
         Uuid::from_u128(n)
     }
 
+    /// The appearance a bot's stored row carries: the pin's six default wearable
+    /// slots (`DEFAULT_ITEMS`, `AvatarWearable.cs` 50–55 filled by
+    /// `SetDefaultWearables`, `AvatarAppearance.cs` 327–330), one attachment
+    /// record and a texture, so the column holds a row with both halves of an
+    /// outfit in it and not the three keys `pack` writes for a look with no
+    /// texture.
+    ///
+    /// The texture is not decoration and the stand-in is not a shortcut. 789–790
+    /// returns before either half is written, and the pin reaches that return
+    /// through the wide copy constructor's `m_texture = null` at 273, refilled at
+    /// 275–277 only when the source carries one — so a null `m_texture` is a live
+    /// leg and not one a real appearance escapes, which is why [`pack`] stands in
+    /// for it with an empty vector rather than by always writing the wide form.
+    /// A look built here carries no texture, so the rig has to name one or the
+    /// six slots and the record above never reach the column and every test that
+    /// compares the column against [`packed`] compares it against three keys.
+    /// The look is far under [`APPEARANCE_BYTES`] whatever its contents, which is
+    /// why the bound's own test builds a wide one rather than reusing this.
+    fn cell() -> AppearanceCell {
+        AppearanceCell::new(AvatarLook {
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: Vec::new(),
+            texture: vec![0xC1; 12],
+            height: 1.9,
+            hover: 0.0,
+            outfit: Outfit {
+                wearables: wearable_layers(
+                    &DEFAULT_ITEMS
+                        .iter()
+                        .map(|item| vec![*item])
+                        .collect::<Vec<_>>(),
+                ),
+                attachments: vec![AttachmentRecord {
+                    point: 5,
+                    item: id(0xA1),
+                    asset: id(0xB1),
+                }],
+            },
+        })
+    }
+
+    /// A pose whose appearance is the codec's row for a look carrying `marker` in
+    /// its `te8` bytes. The position-save tests compare the column against a value
+    /// the test chose and against the row the create wrote, so the marker has to
+    /// survive the pack and read back out of the column, and `te8` is the one key
+    /// that carries arbitrary bytes: `pack` writes serial, height and aphz only
+    /// for a look whose texture is empty (789–790), and the look's name, title and
+    /// outfit are not keys the row carries as text.
+    fn pose_cell(marker: &[u8]) -> AppearanceCell {
+        let mut look = cell().look;
+        look.texture = marker.to_vec();
+        AppearanceCell::new(look)
+    }
+
+    /// The bytes both write doors bind for one cell: the pack of its look and of
+    /// the pair beside it, which is what the column holds and what the bound
+    /// charges.
+    fn packed(cell: &AppearanceCell) -> Vec<u8> {
+        appearance_data::pack(&cell.look, &cell.imported)
+    }
+
+    /// A cell whose pack is past [`APPEARANCE_BYTES`]. The look's own fields are
+    /// small and `te8` is the one key that scales, so the width is the texture's
+    /// and the bound is crossed at the codec's own rate — `te8` is base64, which
+    /// inflates the bytes by a quarter — rather than at a packed length the test
+    /// had to compute for itself.
+    fn wide_cell() -> AppearanceCell {
+        let mut look = cell().look;
+        look.texture = vec![b'x'; APPEARANCE_BYTES as usize + 1];
+        AppearanceCell::new(look)
+    }
+
     /// A write with fixed values, so a test changes one field and nothing else.
     fn write(bot: Uuid, owner: Uuid, parcel: Uuid) -> PersistentBotWrite {
         PersistentBotWrite {
@@ -2514,7 +2715,7 @@ mod tests {
             last_name: "Resident".to_owned(),
             position: Vec3::new(128.0, 256.0, 300.0),
             rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-            appearance: Some(b"<osd/>".to_vec()),
+            appearance: Some(cell()),
             tags: Vec::new(),
             ttl_seconds: 0,
         }
@@ -3722,20 +3923,45 @@ mod tests {
         dir.assert_removed();
     }
 
+    /// The column holds the codec's pack of the cell, and SQL NULL when the cell
+    /// is `None`.
     #[tokio::test]
-    async fn the_appearance_is_stored_as_the_bots_own_bytes_and_null_when_absent() {
+    async fn the_appearance_is_stored_as_the_packed_cell_and_null_when_absent() {
         // 294–310 and 353–354: the column holds the appearance bytes packed for
         // this bot, and SQL NULL when there are none. The fixture's
         // `appearance-data` scenario records the same from the pin, where the
-        // bytes are the LLSD XML of the bot's own presence.
+        // bytes are the LLSD XML of the bot's own presence. Q899 FIX 4 moved the
+        // pack into the store, so the comparison is against what the codec wrote
+        // for the cell and not against a marker the test chose — which is what
+        // makes this the write half of
+        // `a_row_the_store_wrote_restores_the_look_it_packed` beside it.
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-look");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
             .await
             .expect("open");
         let pool = store.pool.as_ref().expect("open");
-        let marker = b"<osd><map><key>bot-marker</key><key>owner-marker</key></map></osd>";
+        let cell = cell();
+        let want = packed(&cell);
+        // The row is the codec's and not an empty map: a pack of nothing would
+        // compare equal to a column that never wrote.
+        assert!(
+            want.len() > 64,
+            "the cell packs to a row with something in it"
+        );
+        // And it is the wide form and not the three keys 789–790 answers for a
+        // look with no texture. Both halves of the outfit are keys [`pack`]
+        // writes only past that return, so the cell carrying a texture is what
+        // makes this the write half of the pair beside it: without it the
+        // comparison below would hold between a column that carries the six
+        // slots and the record and one that carries neither.
+        let row = String::from_utf8(want.clone()).expect("the row is LLSD XML");
+        assert!(
+            row.contains("<key>te8</key>") && row.contains("<key>attachments</key>"),
+            "the cell packs to the wide form, so the column it is compared \
+             against carries both halves of the outfit"
+        );
         let mut row = write(id(1), id(2), id(3));
-        row.appearance = Some(marker.to_vec());
+        row.appearance = Some(cell.clone());
         assert_eq!(store.set_persistent(&row).await, BotPersistError::Ok);
         let mut bare = write(id(4), id(5), id(6));
         bare.appearance = None;
@@ -3748,7 +3974,11 @@ mod tests {
         .await
         .expect("the row");
         let appearance: Option<Vec<u8>> = stored.try_get("appearance_data").expect("blob");
-        assert_eq!(appearance.as_deref(), Some(&marker[..]));
+        assert_eq!(
+            appearance.as_deref(),
+            Some(want.as_slice()),
+            "the column holds the pack of the cell"
+        );
         // 355–357: tags and custom_data are NULL on this row's insert.
         let tags: Option<String> = stored.try_get("tags").expect("tags");
         let custom: Option<String> = stored.try_get("custom_data").expect("custom");
@@ -3760,6 +3990,90 @@ mod tests {
                 .await
                 .expect("the row");
         assert!(bare.is_none());
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// FIX 4's other direction: a row this store wrote, read back by the load the
+    /// respawn queue takes its rows from, and restored by the codec's door.
+    #[tokio::test]
+    async fn a_row_the_store_wrote_restores_the_look_it_packed() {
+        // Both halves of the outfit and the four fields the row carries beside
+        // them, so a column that lost an attachment record or reordered a layer
+        // reddens here and not only in `tests/outfit_recording.rs`, which holds
+        // the codec against the pin's document and not against a row the store
+        // wrote and read back through its own load.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-restore");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        // A look with both binaries in it. `pack` writes the row early — serial,
+        // height and aphz only — when the texture is empty (789–790), and the two
+        // keys a row then lacks answer the pin's own defaults rather than the
+        // empty vectors they were built from (FIX 6), so a look carrying the
+        // defaults would compare equal whether the codec wrote the keys or dropped
+        // them. These two are not either default.
+        let mut look = cell().look;
+        look.visual_params = vec![0xAA; 8];
+        look.texture = vec![0xBB; 12];
+        // FIX 5's pair and not `Imported::default`, because the look has no field
+        // for either half and a store that packed with a default would write the
+        // zero serial and neither cache key with every other assertion here still
+        // green. The serial is the witness: `pack` takes one `&Imported` and
+        // writes both halves from it, so a pair that crosses carries the cache
+        // with it, and `an_imported_serial_and_cache_survive_the_load_and_the_save`
+        // holds the cache's own round trip inside the codec.
+        let cell = AppearanceCell {
+            look,
+            imported: Imported {
+                serial: 4242,
+                baked_cache: None,
+            },
+        };
+        let mut row = write(id(1), id(2), id(3));
+        row.appearance = Some(cell.clone());
+        assert_eq!(store.set_persistent(&row).await, BotPersistError::Ok);
+        // The load runs the sweep before it queues, and the sweep orphans a row
+        // whose creator object is gone, so the world answers the part the write
+        // names (188, 943).
+        let world = TestWorld::default().with_part(id(0xB0));
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(plan.queue.len(), 1, "the row the store wrote queues");
+        let record = &plan.queue[0];
+        assert_eq!(record.bot_id, id(1));
+        assert_eq!(
+            record.appearance.as_deref(),
+            Some(packed(&cell).as_slice()),
+            "the column holds the pack of the cell the write took"
+        );
+        let stored = record
+            .stored_appearance()
+            .expect("a row this store wrote reads")
+            .expect("and the column is not NULL");
+        // The counts first, so a row that came back empty reddens on the count
+        // and not only on the comparison below it.
+        assert_eq!(
+            stored.outfit.wearables.len(),
+            cell.look.outfit.wearables.len(),
+            "every layer came back"
+        );
+        assert_eq!(
+            stored.outfit.attachments.len(),
+            cell.look.outfit.attachments.len(),
+            "and every attachment record"
+        );
+        assert_eq!(
+            stored.outfit, cell.look.outfit,
+            "both halves, item for item"
+        );
+        assert_eq!(stored.height, cell.look.height);
+        assert_eq!(stored.hover, cell.look.hover);
+        assert_eq!(stored.visual_params, cell.look.visual_params);
+        assert_eq!(stored.texture, cell.look.texture);
+        assert_eq!(
+            stored.imported, cell.imported,
+            "and the pair the row carries beside the look"
+        );
         store.close().await;
         dir.assert_removed();
     }
@@ -3779,13 +4093,20 @@ mod tests {
         // second raiser landed inside the window (`left: 3, right: 2`) — so the
         // save and load phases joined the insert's rather than standing beside
         // it, the way npc.rs's cap gate holds all of its refusals in one test.
+        //
+        // Q899 FIX 4 moved the pack into the store, so the two write phases build
+        // a cell and the column holds the codec's pack of it: a refusal is over a
+        // pack and not over a byte count, which is why `wide_cell` crosses the
+        // bound at the codec's own rate and the last phase holds the `>` and not
+        // `>=` at the charge itself, where the blob is the column's own bytes and
+        // its length is exact.
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-bound");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
             .await
             .expect("open");
         let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
         let mut row = write(id(1), id(2), id(3));
-        row.appearance = Some(vec![b'x'; APPEARANCE_BYTES as usize + 1]);
+        row.appearance = Some(wide_cell());
         assert_eq!(store.set_persistent(&row).await, BotPersistError::NotFound);
         assert_eq!(
             limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
@@ -3798,9 +4119,14 @@ mod tests {
             .await
             .expect("count");
         assert_eq!(count, 0);
-        // At the bound it is admitted, so the test is `>` and not `>=`.
+        // Under the bound it is admitted, and the column holds the pack.
         let mut at = write(id(4), id(5), id(6));
-        let admitted = vec![b'x'; APPEARANCE_BYTES as usize];
+        let admitted = cell();
+        let admitted_bytes = packed(&admitted);
+        assert!(
+            (admitted_bytes.len() as u64) < APPEARANCE_BYTES,
+            "the admitted cell packs under the bound"
+        );
         at.appearance = Some(admitted.clone());
         assert_eq!(store.set_persistent(&at).await, BotPersistError::Ok);
 
@@ -3816,7 +4142,7 @@ mod tests {
             PersistentBotPose {
                 position: Vec3::new(10.0, 20.0, 30.0),
                 rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                appearance: Some(vec![b'z'; APPEARANCE_BYTES as usize + 1]),
+                appearance: Some(wide_cell()),
             },
         );
         assert_eq!(
@@ -3838,30 +4164,30 @@ mod tests {
         let appearance: Option<Vec<u8>> = saved.try_get("appearance_data").expect("blob");
         assert_eq!(
             appearance.as_deref(),
-            Some(&admitted[..]),
+            Some(admitted_bytes.as_slice()),
             "the column keeps the bytes the insert admitted"
         );
         let position_x: f64 = saved.try_get("position_x").expect("position");
         assert_eq!(position_x, 10.0, "the fallback wrote the position");
 
-        // An appearance at the bound is written by the save too: no report, and
-        // the column carries the bound's worth.
+        // A cell under the bound is written by the save too: no report, and the
+        // column carries that cell's pack.
         store.mark_appearance_dirty(id(4));
         let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
-        let at_bound = vec![b'y'; APPEARANCE_BYTES as usize];
+        let rewritten_cell = pose_cell(b"q899-under-the-bound");
         let world = TestWorld::default().with_pose(
             id(4),
             PersistentBotPose {
                 position: Vec3::new(11.0, 21.0, 31.0),
                 rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                appearance: Some(at_bound.clone()),
+                appearance: Some(rewritten_cell.clone()),
             },
         );
         assert_eq!(store.save_all_positions(&world).await, 1);
         assert_eq!(
             limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
             before,
-            "at the bound nothing is reported"
+            "under the bound nothing is reported"
         );
         let rewritten = sqlx::query("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
             .bind(id(4).to_string())
@@ -3870,7 +4196,11 @@ mod tests {
             .expect("the row");
         let written_appearance: Option<Vec<u8>> =
             rewritten.try_get("appearance_data").expect("blob");
-        assert_eq!(written_appearance.as_deref(), Some(&at_bound[..]));
+        assert_eq!(
+            written_appearance.as_deref(),
+            Some(packed(&rewritten_cell).as_slice()),
+            "the save wrote the pack of the pose's cell"
+        );
 
         // The load's read side: a file seeded elsewhere with an over-size blob
         // must not pull an unbounded blob into the record. The pin reads the
@@ -3917,6 +4247,30 @@ mod tests {
             limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
             before + 1,
             "only the over-size column reports"
+        );
+
+        // The `>` and not `>=` at the charge itself, where the blob is the
+        // column's own bytes and its length is exact. The three doors above
+        // cannot hold it, because each takes a cell and not a blob: what a write
+        // door charges is the pack's length, and that length moves in steps of
+        // four with the texture because `te8` is base64, so no test can ask a
+        // door for an appearance of exactly the bound's length. All three doors
+        // reach this predicate — the two write ones through the packs above and
+        // the load through the fetch below — so the comparison is held here and
+        // not at one of them.
+        let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
+        assert!(
+            appearance_within_bound(&vec![0u8; APPEARANCE_BYTES as usize], SET_ROUTE),
+            "the bound's own bytes are admitted"
+        );
+        assert!(
+            !appearance_within_bound(&vec![0u8; APPEARANCE_BYTES as usize + 1], SET_ROUTE),
+            "one byte past the bound is refused"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
+            before + 1,
+            "only the byte past the bound reports"
         );
         store.close().await;
         dir.assert_removed();
@@ -4424,7 +4778,7 @@ mod tests {
                 PersistentBotPose {
                     position: Vec3::new(10.0, 0.0, 0.0),
                     rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                    appearance: Some(b"<osd/><first/>".to_vec()),
+                    appearance: Some(pose_cell(b"<osd/><first/>")),
                 },
             )
             .with_pose(
@@ -4432,7 +4786,7 @@ mod tests {
                 PersistentBotPose {
                     position: Vec3::new(20.0, 0.0, 0.0),
                     rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                    appearance: Some(b"<osd/><second/>".to_vec()),
+                    appearance: Some(pose_cell(b"<osd/><second/>")),
                 },
             );
         store.on_region_shutdown(&world).await;
@@ -4441,8 +4795,8 @@ mod tests {
             .await
             .expect("the file survives the close");
         for (bot, want) in [
-            (id(1), b"<osd/><first/>".as_slice()),
-            (id(4), b"<osd/><second/>".as_slice()),
+            (id(1), pose_cell(b"<osd/><first/>")),
+            (id(4), pose_cell(b"<osd/><second/>")),
         ] {
             let got: Option<Vec<u8>> =
                 sqlx::query("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
@@ -4454,7 +4808,7 @@ mod tests {
                     .expect("a BLOB column");
             assert_eq!(
                 got.as_deref(),
-                Some(want),
+                Some(packed(&want).as_slice()),
                 "the shutdown saved every persistent bot's appearance, the clean one included"
             );
         }
@@ -4822,7 +5176,7 @@ mod tests {
                 number("column_rotation_z"),
                 number("column_rotation_w"),
             ),
-            appearance: Some(b"<osd/>".to_vec()),
+            appearance: Some(cell()),
             tags: Vec::new(),
             ttl_seconds: 0,
         };
@@ -6048,7 +6402,7 @@ mod tests {
             last_name: "Resident".to_owned(),
             position: Vec3::new(0.5, 0.0, 0.0),
             rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-            appearance: Some(b"<osd/>".to_vec()),
+            appearance: Some(cell()),
             tags: Vec::new(),
             ttl_seconds: 600,
         }
@@ -6285,13 +6639,15 @@ VALUES
             BotPersistError::Ok
         );
 
+        let first = pose_cell(b"q633-first-new");
+        let second = pose_cell(b"q633-second-new");
         let world = TestWorld::default()
             .with_pose(
                 obot(1),
                 PersistentBotPose {
                     position: Vec3::new(111.5, 222.25, 33.75),
                     rotation: Quat::from_xyzw(0.5, 0.25, 0.125, 0.0625),
-                    appearance: Some(b"q633-first-new".to_vec()),
+                    appearance: Some(first.clone()),
                 },
             )
             .with_pose(
@@ -6299,7 +6655,7 @@ VALUES
                 PersistentBotPose {
                     position: Vec3::new(44.5, 55.25, 66.5),
                     rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                    appearance: Some(b"q633-second-new".to_vec()),
+                    appearance: Some(second.clone()),
                 },
             );
         store.mark_appearance_dirty(obot(1));
@@ -6336,19 +6692,20 @@ VALUES
             "save-positions",
             "bot1_rotation_written"
         ));
-        // The dirty bot's appearance was rewritten to the pose's bytes; the clean
-        // bot's still carries what its create wrote. The fixture records the same
-        // two verdicts as flags, against the pin's packed form.
+        // The dirty bot's appearance was rewritten to the pack of its pose's
+        // cell; the clean bot's still carries the pack of the cell its create
+        // wrote. The fixture records the same two verdicts as flags, against the
+        // pin's packed form.
         let appearance1 = appearance_of(&store, obot(1)).await;
         let appearance2 = appearance_of(&store, obot(2)).await;
         assert_eq!(
             appearance1.as_deref(),
-            Some(&b"q633-first-new"[..]),
+            Some(packed(&first).as_slice()),
             "the dirty bot's appearance was not rewritten"
         );
         assert_eq!(
             appearance2.as_deref(),
-            Some(&b"<osd/>"[..]),
+            Some(packed(&cell()).as_slice()),
             "the clean bot's appearance was rewritten"
         );
         assert!(recorded_bool(
@@ -6367,12 +6724,12 @@ VALUES
         store.save_all_positions(&world).await;
         assert_eq!(
             appearance_of(&store, obot(2)).await.as_deref(),
-            Some(&b"<osd/>"[..]),
+            Some(packed(&cell()).as_slice()),
             "the second save rewrote the clean bot's appearance"
         );
         assert_eq!(
             appearance_of(&store, obot(1)).await.as_deref(),
-            Some(&b"q633-first-new"[..]),
+            Some(packed(&first).as_slice()),
             "the second save did not keep the dirty bot's appearance"
         );
         store.close().await;
@@ -6414,7 +6771,7 @@ VALUES
                 PersistentBotPose {
                     position: Vec3::new(111.5, 222.25, 33.75),
                     rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                    appearance: Some(b"q633-rollback-new".to_vec()),
+                    appearance: Some(pose_cell(b"q633-rollback-new")),
                 },
             )
             .with_pose(
@@ -6422,7 +6779,7 @@ VALUES
                 PersistentBotPose {
                     position: Vec3::new(44.5, 55.25, 66.5),
                     rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
-                    appearance: Some(b"q633-rollback-new2".to_vec()),
+                    appearance: Some(pose_cell(b"q633-rollback-new2")),
                 },
             );
         store.mark_appearance_dirty(obot(1));
@@ -6436,7 +6793,7 @@ VALUES
         );
         // Neither row moved: the other bot's live write rolled back with the
         // transaction, and the dirty bot's appearance stayed cleared (692–697
-        // runs before the try, as the pin's does), so the create's bytes remain.
+        // runs before the try, as the pin's does), so the create's pack remains.
         assert_eq!(
             position_of(&store, obot(1)).await,
             (0.5, 0.0, 0.0),
@@ -6449,7 +6806,7 @@ VALUES
         );
         assert_eq!(
             appearance_of(&store, obot(1)).await.as_deref(),
-            Some(&b"<osd/>"[..]),
+            Some(packed(&cell()).as_slice()),
             "the dirty bot's appearance was not rewritten"
         );
         store.close().await;

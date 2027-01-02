@@ -151,10 +151,13 @@ pub(super) struct Scene {
     /// not arrived and nothing else — the same shape [`Self::viewers`] and
     /// [`Self::presences`] hold, and no bound of its own.
     ///
-    /// The `Option` is Q571g's: `None` is a login `getavatar` that failed, which
-    /// the region posts in place of a list it could not read, and the drain
-    /// marks the presence's `attachments_unread` instead of wearing an empty half
-    /// over the resident's stored rows.
+    /// The `Option` is Q571g's: `None` says no read answered — a login
+    /// `getavatar` that failed, or a grid that configures no avatar service for
+    /// the URI to fetch (Q899 FIX 1) — which the region posts in place of a list
+    /// it could not read, and the drain then seeds the presence's model from the
+    /// records its viewer link's look carries and marks the presence's
+    /// `attachments_unread`, rather than wearing an empty half over the
+    /// resident's stored rows.
     pub(super) pending_attachments:
         HashMap<Uuid, Option<Vec<crate::attachments::StoredAttachment>>>,
     /// The outfit each attached viewer is wearing, as
@@ -1497,7 +1500,7 @@ pub(super) struct Scene {
     /// The reads one viewer holds open, `transfer.inflight`
     /// (`docs/limits/transfer.inflight.md`). The map holds one entry per viewer
     /// that holds a read, and a departure removes the last
-    /// (`frame.rs` 16040, beside the group-service copy). `transfer.bytes` is
+    /// (`frame.rs` 18158, beside the group-service copy). `transfer.bytes` is
     /// not here: it is the viewer's feed's own figure, measured against what the
     /// circuit has not taken
     /// (`docs/limits/transfer.bytes.md`).

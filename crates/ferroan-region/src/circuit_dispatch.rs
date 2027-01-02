@@ -294,7 +294,7 @@ pub(super) async fn dispatch_circuits(
     // offer's name and the offer's alone: the accept and the decline read
     // `LLClientView.Name` (451) off the client `serve_agent` hands the module at
     // `OnNewClient`, and the same reach already serves the frame at
-    // `startup.rs` 2143-2147. All of it is one configured URI and a clone.
+    // `startup.rs` 2396-2400. All of it is one configured URI and a clone.
     let friendships = Arc::new(ferroan_region::friends::Friendships::new(
         config.friends.clone(),
         Arc::new(std::sync::Mutex::new(
@@ -326,7 +326,7 @@ pub(super) async fn dispatch_circuits(
         // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
         // and that neither the circuit nor the module carries, because the
         // circuit holds the viewer's packet and not the region's `RegionInfo`.
-        // The region id is the configured one: `main.rs` 283-295 proves the
+        // The region id is the configured one: `main.rs` 284-296 proves the
         // stored row is looked up by it and so carries it, which is what the
         // frame's own `im_region_id` resolves to. The estate parent 97 stamps is
         // deliberately not read here. The pin reads it per message — 9135 builds
@@ -576,7 +576,7 @@ pub(super) async fn dispatch_circuits(
         // `GroupsModule.cs` 1448, which the pin reads off
         // `m_sceneList[0].RegionInfo` (1413). The frame holds the same value
         // behind `set_im_region` and does not expose it, and `im_region_id_of`
-        // (main.rs 310-315) answers `config.id` whenever no loaded section names
+        // (main.rs 311-316) answers `config.id` whenever no loaded section names
         // one, so the dispatch takes it here; `docs/found/Q760.md` records it.
         let im_region_id = config.id;
         circuit.set_login_scene(Arc::new(move |agent, call| {
@@ -846,7 +846,7 @@ pub(super) async fn dispatch_circuits(
                 // `circuit_avatar_picker.rs` 289-294 answers `None` for anything
                 // but an `Ok(SceneReply::AvatarPicker(..))` and the circuit then
                 // sends nothing. The empty list the frame's own fall-through arm
-                // answers (`scene_call.rs` 726-755) is **not** the same thing: it
+                // answers (`scene_call.rs` 755-784) is **not** the same thing: it
                 // is what an enabled module with no account service answers, and
                 // it puts a count-zero (28) on the wire.
                 if !picker_module.enabled() {
@@ -1855,6 +1855,37 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // no level.
         let god_level = staff.god_level(expect.agent_id).await;
         let god = staff.god_controller(expect.agent_id, god_level);
+        // Q899 FIX 1: the two halves of `AvatarAppearance` the look carries,
+        // and they are the two the presence is seeded with above and not the
+        // read alone. The pin has one appearance and not two: the login packs
+        // it, `Scene.cs` 3436 seats it and `ScenePresence.cs` 1239 assigns it,
+        // so the presence the viewer sits in and the look a bot is cloned from
+        // that presence hold the same records. Reading only the service row
+        // here left the two apart whenever that row answered nothing — an
+        // empty avatar-service URI, a failed `getavatar` or a read still
+        // behind the previous session's write — and the admitted appearance
+        // the circuit carried was spent on the bake and the baseline and never
+        // on the look. `login_outfit` and `login_attachments` are the one
+        // answer both halves now take.
+        //
+        // Q899's review round put the same seat on the frame's side, and it is
+        // the reason the attachment half is not only a clone's business:
+        // `Request::Arrive` seeds the presence's model from this look's records
+        // on every leg no read answered, as `Scene.cs` 3436 seats the circuit's
+        // appearance into the presence it creates. So the two halves below are
+        // the appearance the viewer sits in until a read replaces it, and the
+        // `stored_attachments` post below is a replay over that seat and not
+        // the seat's only source — which is what makes a leg that never read
+        // anything leave the admission standing. An attach this path refused
+        // posts nothing, so the arrival drains no rows and neither seeds the
+        // model nor marks it unread.
+        let outfit = ferroan_scene::Outfit {
+            wearables: stored_wearables.clone(),
+            attachments: ferroan_region::avatar::login_attachments(
+                stored_attachments.as_deref(),
+                agent.appearance.as_ref(),
+            ),
+        };
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             // Q941: the seated viewer's feed, carrying this circuit's own
@@ -1867,6 +1898,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 circuit_open: Arc::clone(&circuit_open),
                 teleport_flags: Arc::clone(&agent.teleport_flags_cell),
                 look: Arc::new(ferroan_scene::AvatarLook {
+                    outfit,
                     first_name: avatar.first_name.clone(),
                     last_name: avatar.last_name.clone(),
                     title: avatar.title.clone(),
@@ -1890,14 +1922,18 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 // from the presence's construction, posted between the attach
                 // and the arrival the circuit raises inside `serve_login`
                 // below. The frame answers requests in the order they arrive,
-                // so the arrival finds them. `None` is the failed `getavatar`
-                // `load` answers with (Q571g), and it rides the same post: the
-                // arrival marks the presence as never having read the rows, so
-                // the next appearance save keeps the resident's stored ones
-                // instead of writing an empty set over them. A refusal leaves
-                // the arriving presence with the constructor's empty attachment
-                // half. An attach that failed posts nothing, because there is no
-                // viewer for the rows to wait beside.
+                // so the arrival finds them. `None` is the leg a failed
+                // `getavatar` and a grid that configures no avatar service both
+                // answer with (Q571g, and Q899 FIX 1 for the empty URI), and it
+                // rides the same post: the arrival seeds the presence's model
+                // from the look's records and marks the presence as never
+                // having read the rows, so the admission stands in the list the
+                // two owner copies read and the next appearance save keeps the
+                // resident's stored ones instead of writing an empty set over
+                // them. A refusal leaves the arriving presence with the
+                // constructor's empty attachment half. An attach that failed
+                // posts nothing, because there is no viewer for the rows to
+                // wait beside.
                 if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"

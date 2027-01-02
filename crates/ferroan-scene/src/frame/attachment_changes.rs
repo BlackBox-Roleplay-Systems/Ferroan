@@ -244,10 +244,11 @@ impl Scene {
     /// Record one explicit attachment change on a presence (Q887).
     ///
     /// A presence whose stored rows were read records nothing: its model already
-    /// carries the change and its save writes the model. The delta exists for
-    /// the presence the login `getavatar` failed, whose model holds only what
-    /// the wearer has done since and whose save therefore has to carry what it
-    /// knows.
+    /// carries the change and its save writes the model. The delta exists for the
+    /// presence no read answered — a login `getavatar` that failed (Q571g), or a
+    /// grid that configures no avatar service (Q899 FIX 1) — whose model holds
+    /// the admitted records beside what the wearer has done since, and whose save
+    /// carries `None` rows and so has to carry what it knows.
     ///
     /// The call sits beside the `changed` answer the pin's own save queue sits
     /// beside (`AttachmentsModule.cs` 1415–1421 for the wear, 858–861 for the
@@ -387,7 +388,7 @@ mod tests {
         let worn = Uuid::from_u128(0x571c_0000_0000_4000_8000_0000_0000_00a1);
         let mut model = AppearanceAttachments::default();
         // The reader's own pair for one stored item: the point's clear, then the
-        // item (`crates/ferroan-region/src/avatar.rs` 187).
+        // item (`crates/ferroan-region/src/avatar.rs` 389–400).
         model.load(&[
             crate::attachments::StoredAttachment {
                 point: 5,
