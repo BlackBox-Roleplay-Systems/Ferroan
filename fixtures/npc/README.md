@@ -362,11 +362,15 @@ second group and from `null`, both taking the first group's host with them.
 `bot_collision_matches_the_bot_collision_oracle` in
 `crates/ferroan-scene/src/frame/tests/bot_collision_replay.rs` compares every
 key that has a counterpart; the two subscriber counts, the delegate and actor
-references, the doubled region's persistence manager and the `removed_` keys of
-a record the session has dropped are skipped with the reasons recorded at the
-test, and `the_collision_fixture_accounts_for_every_key` panics on a key
-neither of them names. One scenario is not driven: `collision-remove-region`
-records `RemoveRegion`'s cleanup (235–249), and the frame holds no
+references and the doubled region's persistence manager are skipped with the
+reasons recorded at the test, and
+`the_collision_fixture_accounts_for_every_key` panics on a key neither of them
+names. The removed record's block is not a skip:
+`collision-remove-after-register` compares its six state keys too, read off the
+record the removal's drop took and not off the session, and the two subscriber
+counts are the only keys of that block the walk does not reach. One scenario is
+not driven: `collision-remove-region` records `RemoveRegion`'s cleanup
+(235–249), and the frame holds no
 bot-region-removal walk to run it against. The row's other half is not recorded
 here at all: the pin's `PathEventScripts` (102) is the list `FirePathEvent`
 (366–417) posts to, no scenario raises it, and
