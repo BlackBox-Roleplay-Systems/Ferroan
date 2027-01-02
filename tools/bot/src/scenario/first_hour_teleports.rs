@@ -125,11 +125,13 @@
 //!   there after it.
 //!
 //! The order the walk does them in is the order of [`crate::first_hour::STEPS`], and
-//! `log-out-in` at position 38 is not the last knocked step of the list and does not
-//! have to be: Q937's `edit-shirt-save` at 39 is, it is the last step the list carries,
-//! and it runs in the session the relogin opened and not in one the relogin ends. The
-//! list already ran that way, so nothing was reordered and the test at the bottom of
-//! this file holds the order from the other side in place of one.
+//! `log-out-in` is **last** of it at 39. Q937's `edit-shirt-save` moved from 39 to 38
+//! to put it there: the relogin replaces the owner session and the shirt edit posts to
+//! the capability the **first** login cached, `BunchOfCaps.cs` 246 registering a fresh
+//! path and `CapsHandlers.cs` 139 removing the old POST handler, so an edit run after
+//! the relogin gets an HTTP 404 before it can edit anything -- which both saved
+//! recordings of 1 January 2027 show. The test at the bottom of this file holds the
+//! order from the other side.
 //!
 //! Nothing here bounds a size of its own. Every packet is decoded by
 //! `ferroan-protocol`, whose reader bounds every block against the body it was handed;
@@ -314,12 +316,11 @@ const NO_LANDMARK: &str = "the landmark step left no item to fetch after the rel
 /// disjoint: a step named in two would be delegated to the earlier and never reach
 /// here, and a test in each file holds the three apart.
 ///
-/// `log-out-in` is last of the five because it ends the session the other four run on.
-/// It is not the last knocked step in [`crate::first_hour::STEPS`] order and does not
-/// have to be: Q937's `edit-shirt-save` is, at 39, it is the last step the list carries,
-/// and it runs in the session the relogin opened and not in one the relogin ends. The
-/// list already ran that way, so nothing was reordered, and the test at the bottom of
-/// this file holds the order from the other side in place of one.
+/// `log-out-in` is last of the five because it ends the session the other four run on,
+/// and it is last of [`crate::first_hour::STEPS`] too: Q937's `edit-shirt-save` moved
+/// from 39 to 38 to put it there, because the shirt edit posts to the capability the
+/// first login cached and the relogin replaces it. The test at the bottom of this file
+/// holds the order from the other side.
 pub(super) const HANDLED: &[&str] = &[
     "teleport-landmark",
     "teleport-home",
@@ -1688,20 +1689,32 @@ mod tests {
     }
 
     #[test]
-    fn the_relogin_step_comes_after_every_step_of_its_own_module_it_preserves() {
-        // The item's order rule, held in place of a reordering: `log-out-in` ends the
-        // session the other four run on, so whatever they changed has to be changed
-        // before it and nothing of theirs may run after it. Nothing reorders
-        // [`crate::first_hour::STEPS`] -- the walk runs them in list order -- so the
-        // claim is a position claim and not a "last knocked step" one: the other four
-        // of [`HANDLED`] all come before it, and the only knocked step behind it is
-        // Q937's `edit-shirt-save`, which is the last step of the list and runs in the
-        // session the relogin opened rather than in one the relogin ends.
+    fn the_relogin_step_is_the_last_step_of_the_walk() {
+        // The item's order rule, held from the end of the list: `log-out-in` ends the
+        // session the other four doors run on, so whatever they changed has to be
+        // changed before it and nothing may be walked after it. Q931's
+        // `edit-shirt-save` used to sit behind it at 39 and broke the rule rather than
+        // preserving it, because the edit posts to a capability the **first** login
+        // cached -- `BunchOfCaps.cs` 246 registers a fresh path on the new login and
+        // `CapsHandlers.cs` 139 removes the old POST handler -- so an edit run after
+        // the relogin gets an HTTP 404 before it can edit anything, which both saved
+        // recordings of 1 January 2027 show. The two traded places and the test now
+        // holds the rule at the end of the list instead of at the one knocked step
+        // behind the relogin.
         let order: Vec<&str> = first_hour::STEPS.iter().map(|step| step.id).collect();
         let here = order
             .iter()
             .position(|id| *id == "log-out-in")
             .expect("the walk does not knock on the relogin");
+        assert_eq!(
+            order[here], "log-out-in",
+            "the relogin is not where this test looked for it"
+        );
+        assert_eq!(
+            order[order.len() - 1], "log-out-in",
+            "a step was put behind the relogin, so whatever it changes is changed in a \
+             session the relogin replaced"
+        );
         for id in HANDLED {
             if *id == "log-out-in" {
                 continue;
@@ -1715,25 +1728,13 @@ mod tests {
                 "{id} is walked after the relogin, so what it changed is gone before it runs"
             );
         }
-        let behind: Vec<&str> = order[here + 1..]
-            .iter()
-            .copied()
-            .filter(|id| first_hour::KNOCKED.contains(id))
-            .collect();
+        // And the step immediately in front of it is the one that traded places with
+        // it, which is the pair the rule is about and not an inference from the two
+        // assertions above: either of them alone would still hold with the shirt edit
+        // anywhere in front.
         assert_eq!(
-            behind,
-            ["edit-shirt-save"],
-            "a knocked step behind the relogin changed something the relogin has to find"
-        );
-        // And the one knocked step behind it is the last the list carries, which is
-        // what the comment above claims and what makes "the session the relogin
-        // opened" a session no other step runs in. Appending a step behind it would
-        // not break `behind`, so it is held here and not inferred from there.
-        assert_eq!(
-            order[order.len() - 1],
-            "edit-shirt-save",
-            "a step was appended behind the relogin's one knocked neighbour, so that \
-             step is no longer the last one the list carries"
+            order[here - 1], "edit-shirt-save",
+            "the shirt edit is no longer the step immediately in front of the relogin"
         );
     }
 

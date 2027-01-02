@@ -4661,8 +4661,8 @@ mod tests {
     /// [`teleports`] knocks on. [`crate::first_hour::KNOCKED`] holds them in
     /// [`crate::first_hour::STEPS`] order, so the list under test says the walk's
     /// own order too and not only its membership -- which is what leaves
-    /// `log-out-in` second to last of the thirty, and [`super::teleports`] holds
-    /// that from the other side.
+    /// `log-out-in` last of the thirty, behind Q931's `edit-shirt-save` at 38, and
+    /// [`super::teleports`] holds that from the other side.
     #[test]
     fn the_knocked_steps_and_the_reasons_agree() {
         /// Whether [`knock`] sends this step at all: an entry in [`answers`], a
