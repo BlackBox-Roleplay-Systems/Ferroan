@@ -29826,7 +29826,8 @@ mod tests {
         ),
         (
             "create-the-first-add-is-refused",
-            "Q941, which `CREATE_NOT_YET` names for the same reason: `addRefusals` is \
+            "Q941, which `CREATE_NOT_YET` lists beside the create road's own gap \
+             and this walk beside the rig's: `addRefusals` is \
              a queue and not a knob, its first add is refused and its second is \
              served, and the service behind this walk answers every write with one \
              status; it is also the only case carrying the two call verbs \
