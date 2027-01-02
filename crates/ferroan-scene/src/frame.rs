@@ -46520,7 +46520,10 @@ mod tests {
     // (6476) and on a success (6496), which the harness's sleep counter does not
     // count, and the over-distance refusal (6466-6469) the recording was missing
     // until this row added it as `Sets/Rez.cs`'s fifth section. The rig adds
-    // the region's script-rez worker's half, which no frame test has had.
+    // the region's script-rez worker's half, which no frame test has had. The
+    // tenth and eleventh sections are the pair the same six bytes cannot separate:
+    // a four-unit cut naming a lone high surrogate half against the same cut over
+    // a read-back name whose fourth unit is a genuine U+FFFD.
     mod rez_lane_replay;
     mod rez_linked;
     // Q897's new-script row's own tests: the four `rez_script_cases` the pin's
