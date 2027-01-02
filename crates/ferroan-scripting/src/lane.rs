@@ -2288,8 +2288,10 @@ mod tests {
             ]
         );
 
-        // The entry's own bounds: a leg neither kind names, and a component
-        // count of zero or past the widest kind, are refusals and not wires.
+        // The entry's own bounds, and all three of them refused inside it: a leg
+        // neither kind names, and a component count of zero or past the widest
+        // kind, are refusals and not wires. The Rust wrapper adds no count bound
+        // of its own, so nothing below is caught on this side of the call.
         assert!(crate::executor::lane_wire_probe(2, &[1.0, 2.0, 3.0]).is_none());
         assert!(crate::executor::lane_wire_probe(0, &[]).is_none());
         assert!(crate::executor::lane_wire_probe(0, &[1.0, 2.0, 3.0, 4.0, 5.0]).is_none());

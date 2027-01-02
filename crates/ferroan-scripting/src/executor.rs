@@ -7227,13 +7227,12 @@ unsafe extern "C" {
 /// count of zero or past four, or an output buffer too small — and not a wire
 /// the arm could have packed. The caller's own buffer bound is the widest kind's
 /// sixteen component bytes beside its kind byte, so the cap passed here is that
-/// figure and not an arbitrary number.
+/// figure and not an arbitrary number. The wrapper states no count bound of its
+/// own: the count is the entry's, `kLaneWireProbeMaxComponents`, and a second
+/// copy here would be a second number to keep in step with it.
 #[cfg(all(feature = "conformance", test))]
 pub(crate) fn lane_wire_probe(leg: i32, components: &[f32]) -> Option<Vec<u8>> {
     const OUT_CAP: usize = 1 + 4 * std::mem::size_of::<f32>();
-    if components.is_empty() || components.len() > 4 {
-        return None;
-    }
     let mut out = vec![0u8; OUT_CAP];
     let mut out_len = 0usize;
     // SAFETY:
@@ -7243,10 +7242,11 @@ pub(crate) fn lane_wire_probe(leg: i32, components: &[f32]) -> Option<Vec<u8>> {
     // Lifetime: the shim stores no pointer past the call.
     // Threading: the call is on the test thread that owns the slice and the
     // buffer, and the entry touches no VM, no session and no shared state.
-    // Bounds: `components.len()` is checked above and the shim refuses a count
-    // past four, and `OUT_CAP` is the widest wire either kind can produce, so
-    // the shim's own cap check cannot be reached by a caller that passed a
-    // shorter slice.
+    // Bounds: the shim refuses a count of zero or past four before it reads a
+    // component, so a slice of any length is safe to hand over and an empty
+    // slice's dangling pointer is never dereferenced. `OUT_CAP` is the widest
+    // wire either kind can produce, so the shim's own cap check cannot be
+    // reached by a caller that passed a shorter slice.
     let status = unsafe {
         ferroan_lane_wire_probe(
             leg,
