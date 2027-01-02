@@ -1274,8 +1274,8 @@ pub(crate) fn drop_cargo_run_environment(command: &mut Command) {
 /// and the `cargo test -p <crate>` an oracle verify task runs are all children of
 /// the `cargo run -p xtask` that started the task.
 /// `every_cargo_command_in_the_crate_comes_from_the_constructor` in the tests
-/// below reads each source file and requires these to be the only place in the
-/// crate that names the program. (Q993)
+/// below reads every source file under `xtask/src` and requires the program to
+/// be named nowhere else in the crate. (Q993)
 pub(crate) fn nested_cargo_build() -> Command {
     let mut command = Command::new("cargo");
     drop_cargo_run_environment(&mut command);
@@ -1283,9 +1283,11 @@ pub(crate) fn nested_cargo_build() -> Command {
 }
 
 /// The program a nested build runs: the one `CARGO` names when the task has one,
-/// and `cargo` otherwise. This task's own legs and the proofs that have resolved
-/// it this way since before Q993 keep it; the resolution is not what Q993 is
-/// about and only the drop is new. (Q993)
+/// and `cargo` otherwise. The resolution is the one this crate made at those
+/// commands before Q993 and is not what the item is about -- only the drop is
+/// new -- but it sits here so that the one function naming the program is also
+/// the one reading `CARGO`, and so that a caller cannot name the program without
+/// passing through it. (Q993)
 pub(crate) fn cargo_program() -> OsString {
     env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
@@ -5131,13 +5133,24 @@ fn main() {
     /// of step and leave every step paying the cascade with the suite green. The
     /// two live builds are not the only nested cargo commands in the crate: the
     /// oracle verify tasks run `cargo test -p <crate>` the same way, from the
-    /// fifteen files beside this one, and each of those is a child of the same
+    /// files beside this one, and each of those is a child of the same
     /// `cargo run -p xtask`.
-    /// So the census reads every source file of `xtask/src` and requires the
-    /// production half -- everything before the file's own test module, which
-    /// builds its commands on purpose -- to name a cargo program twice in the
-    /// whole crate, both times at the top of this file where the two builders get
-    /// it, and both builders to be the ones that drop. (Q993)
+    ///
+    /// So the census walks every source file under `xtask/src`, directories
+    /// included, and requires the production half of the crate -- everything
+    /// before a file's own test module, which builds its commands on purpose --
+    /// to name the program in three spellings and nowhere else: the argument of
+    /// a `Command::new(`, the `"cargo"` literal and the `"CARGO"` name. Every
+    /// such naming must fall inside one of the four items of this file allowed
+    /// to make one, and both builders must be the ones that drop.
+    ///
+    /// Matching a shape rather than two spellings is what makes that a guard and
+    /// not a tautology: a call site holding the program in a binding
+    /// (`let cargo = "cargo"; Command::new(cargo)`) names it without either of
+    /// the two literals the first version of this test matched, inherited all 17
+    /// variables and left the suite green, and a module in a subdirectory of
+    /// `xtask/src` was never read at all. The residual hole is a name assembled
+    /// from parts neither spelling contains, which no text scan sees. (Q993)
     #[test]
     fn every_cargo_command_in_the_crate_comes_from_the_constructor() {
         /// Everything before the file's own test module.
@@ -5146,65 +5159,138 @@ fn main() {
                 .map_or(text, |(head, _)| head)
         }
 
-        /// The two ways a source file names the program a nested build runs.
-        fn cargo_programs(text: &str) -> usize {
-            text.matches("Command::new(\"cargo\")").count()
-                + text.matches("var_os(\"CARGO\")").count()
+        /// The items of this file's production half allowed to name the program,
+        /// each with the range of text it covers: the list of names the drop
+        /// removes, and the three functions that hand out or resolve a command.
+        /// All four are top-level items, so the first line holding only the
+        /// item's closing bracket ends it.
+        fn allowed_ranges(text: &str) -> Vec<(&'static str, usize, usize)> {
+            const ITEMS: [(&str, &str); 4] = [
+                ("const CARGO_RUN_ENVIRONMENT", "\n]"),
+                ("fn nested_cargo_build()", "\n}"),
+                ("fn cargo_program()", "\n}"),
+                ("fn nested_cargo_build_from_cargo()", "\n}"),
+            ];
+            ITEMS
+                .map(|(item, close)| {
+                    let start = text
+                        .find(item)
+                        .unwrap_or_else(|| panic!("`{item}` is gone from live.rs"));
+                    let stop = start
+                        + text[start..]
+                            .find(close)
+                            .map_or(text.len() - start, |at| at + close.len());
+                    (item, start, stop)
+                })
+                .to_vec()
+        }
+
+        /// Every naming of the program in `text`: the offset it starts at, which
+        /// of the three spellings it is, and what it says. The spellings are the
+        /// argument of a `Command::new(` when that argument names cargo, and
+        /// every quoted `"cargo"` and `"CARGO"` token. An argument is read to the
+        /// next `)`, which for every spelling in this crate is the one closing the
+        /// call, so a name later in it is still seen; the crate's other arguments
+        /// -- `git`, `docker`, `rustc`, a built binary -- name nothing of the sort.
+        fn namings(text: &str) -> Vec<(usize, usize, String)> {
+            let mut found = Vec::new();
+            for (at, _) in text.match_indices("Command::new(") {
+                let rest = &text[at + "Command::new(".len()..];
+                let argument = rest
+                    .get(..rest.find(')').unwrap_or(rest.len()))
+                    .unwrap_or(rest);
+                if argument.to_ascii_lowercase().contains("cargo") {
+                    found.push((at, 0, format!("Command::new({argument})")));
+                }
+            }
+            for (kind, needle) in [(1, "\"cargo\""), (2, "\"CARGO\"")] {
+                for (at, _) in text.match_indices(needle) {
+                    found.push((at, kind, needle.into()));
+                }
+            }
+            found
+        }
+
+        /// Every `.rs` file under `dir`, subdirectories included. The depth bound
+        /// bounds the walk and not the tree: `xtask/src` holds one subdirectory
+        /// and no module here is nested two deep, so the only way to reach it is
+        /// a symlink loop, and a red test is a better failure than one that never
+        /// ends.
+        fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+            assert!(
+                depth < 8,
+                "`{}` is nested deeper than the census walks",
+                dir.display()
+            );
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, depth + 1, files);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
         }
 
         let sources = crate::repo_root().join("xtask").join("src");
-        let mut census: Vec<(String, usize)> = Vec::new();
-        for entry in fs::read_dir(&sources).unwrap() {
-            let path = entry.unwrap().path();
-            if !path.extension().is_some_and(|ext| ext == "rs") {
-                continue;
-            }
-            let text = fs::read_to_string(&path).unwrap();
-            census.push((
-                path.file_name().unwrap().to_string_lossy().into_owned(),
-                cargo_programs(production_half(&text)),
-            ));
-        }
-        census.sort();
+        let live_path = sources.join("live.rs");
+        let live_text = fs::read_to_string(&live_path).unwrap();
+        let live = production_half(&live_text);
+        let allowed = allowed_ranges(live);
+        let mut files = Vec::new();
+        walk(&sources, 0, &mut files);
+        files.sort();
         assert!(
-            census.len() > 100,
+            files.len() > 100,
             "the census read {} files from {}, which is not this crate's src",
-            census.len(),
+            files.len(),
             sources.display()
         );
-        let carriers: Vec<&str> = census
-            .iter()
-            .filter(|(_, count)| *count > 0)
-            .map(|(name, _)| name.as_str())
-            .collect();
-        let total: usize = census.iter().map(|(_, count)| count).sum();
-        assert_eq!(
-            carriers,
-            ["live.rs"],
-            "a nested build that names the program itself inherits what `cargo run` \
-             set for the task, and the workspace's build scripts read that name as a \
-             change: take the command from `nested_cargo_build`"
+        let mut counts = [0usize; 3];
+        let mut stray: Vec<String> = Vec::new();
+        for path in &files {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let whole = fs::read_to_string(path).unwrap();
+            let text = production_half(&whole);
+            for (at, kind, naming) in namings(text) {
+                let inside = path == &live_path
+                    && allowed
+                        .iter()
+                        .any(|(_, start, stop)| *start <= at && at < *stop);
+                if inside {
+                    counts[kind] += 1;
+                } else {
+                    stray.push(format!("{name} byte {at}: {naming}"));
+                }
+            }
+        }
+        assert!(
+            stray.is_empty(),
+            "a file outside the four items names the cargo program, and a nested \
+             build that names it itself inherits what `cargo run` set for the task: \
+             the workspace's build scripts read that name as a change, so the two \
+             invocations of one step disagree and each pays the cascade. Take the \
+             command from `nested_cargo_build` or `nested_cargo_build_from_cargo`. \
+             Found {}",
+            stray.join("; ")
         );
         assert_eq!(
-            total, 2,
-            "the crate's production half names a cargo program {total} times and must \
-             name it twice, once in each constructor"
+            counts,
+            [2, 2, 2],
+            "the crate's production half names the program {counts:?} times over the \
+             three spellings and must name it twice in each: the argument of each \
+             builder's `Command::new(`, the `\"cargo\"` literal in `nested_cargo_build` \
+             and in `cargo_program`'s fallback, and the `\"CARGO\"` name in \
+             `CARGO_RUN_ENVIRONMENT` and in `cargo_program`'s read of it"
         );
-        let live = fs::read_to_string(sources.join("live.rs")).unwrap();
-        let production = production_half(&live);
-        for constructor in [
-            "fn nested_cargo_build()",
-            "fn nested_cargo_build_from_cargo()",
-        ] {
-            let at = production
-                .find(constructor)
-                .expect("live.rs is the one file the census counted");
-            let body = &production[at..];
-            let body = body.split_once("\n}").map_or(body, |(head, _)| head);
+        for (name, start, stop) in &allowed {
+            if !name.starts_with("fn nested_cargo_build") {
+                continue;
+            }
             assert!(
-                body.contains("drop_cargo_run_environment(&mut command)"),
-                "`{constructor}` no longer applies the drop, so every nested build in \
-                 the crate inherits the 17 variables again"
+                live[*start..*stop].contains("drop_cargo_run_environment(&mut command)"),
+                "`{name}` no longer applies the drop, so every nested build in the \
+                 crate inherits the 17 variables again"
             );
         }
     }
