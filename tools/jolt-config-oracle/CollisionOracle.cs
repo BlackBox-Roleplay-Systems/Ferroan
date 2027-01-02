@@ -4,7 +4,10 @@
 // Calls pinned JoltScene.DispatchContacts (JoltScene.cs 3253-3416) and the
 // collision sound gate (SceneObjectPart.cs 3036-3062). Prim actors are
 // uninitialized and carry no body the backend created. IsBodyAwake is the
-// only backend call. Script events are not subscribed.
+// only backend call. No LSL script is started and no script engine is
+// subscribed, which is what the manifest's `scripts not_called` line still
+// says: Q932's case subscribes three EventManager C# delegates, and those
+// are not script events.
 //
 // Q611 (P5.72a) adds the `collision-sound` case: the pinned
 // PhysicsCollision -> CollisionSounds.PartCollisionSound -> SendCollisionSound
@@ -34,6 +37,15 @@
 // while the child's own field stays false, and the recorded actor column is the
 // resolved value read back off the prim. The oracle refuses to write that line
 // when the resolution did not happen.
+//
+// Q932 (P4.20d3d) adds the `collision-raise` case: PhysicsCollision's three
+// object events (SceneObjectPart.cs 3098-3111), its empty update's end raise
+// (2992-3008) and the started and ended lists they read (3050-3053, 3060-3064
+// and 3091-3096), run per probe against a recording sink subscribed to the
+// three EventManager delegates the pin notifies. The mask each probe runs under
+// is recorded as the two ScriptEvents values 2990 unions, and the sink records
+// the local id notified and the ColliderArgs it built, so the recording says
+// which of the three fired, for whom, and over which list.
 
 using System.Collections;
 using System.Globalization;
@@ -269,6 +281,7 @@ static class CollisionOracle
         text.Append(SoundText());
         text.Append(CollisionSoundText());
         text.Append(AvatarCollisionSoundText());
+        text.Append(CollisionRaiseText());
         return text.ToString();
     }
 
@@ -2452,6 +2465,669 @@ static class CollisionOracle
         internal double Gain => gain;
         internal OpenMetaverse.Vector3 Position => position;
         internal ulong Handle => handle;
+    }
+
+    // ---- Q932 (P4.20d3d): the three object events a prim raises ----
+    //
+    // PhysicsCollision (SceneObjectPart.cs 2982-3129) builds three lists out of
+    // one update and raises three events out of two of them: `startedColliders`
+    // (3050-3053 and 3060-3064, the ids this update named that the previous one
+    // did not), `endedColliders` (3091-3096, the ids the previous update
+    // committed that this one did not name), and `m_lastColliders` itself, which
+    // 3111 hands to `collision` rather than the list this update built. The
+    // empty update at 2992-3009 raises the end over the committed list and then
+    // clears it. Q611's case records what the sound gate does with the same
+    // contacts; this one records what the raises do with the same lists.
+    //
+    // The sink is the pin's own. `SendCollisionEvent` (2937-2961) hands a
+    // `ScriptCollidingNotification` to `EventManager.TriggerScriptCollidingStart`,
+    // `TriggerScriptColliding` and `TriggerScriptCollidingEnd`
+    // (EventManager.cs 3045-3104), which invoke `OnScriptColliderStart`,
+    // `OnScriptColliding` and `OnScriptCollidingEnd` (649, 663, 676). The case
+    // subscribes a recording delegate to those three public events, so what is
+    // recorded is the local id the pin notified and the `ColliderArgs` it built,
+    // not a stand-in the oracle wrote. No LSL interpreter runs.
+    //
+    // Three things are deliberately not recorded and must not be read as
+    // missing. The `combinedEvents` mask at 3100-3111 is recorded as the two
+    // `ScriptEvents` values 2990 unions and every probe states both, so the
+    // recording says which half of the union a raise came from; the frame does
+    // not gate on it at all and lets the script thread's own subscription scan
+    // answer, which is D256's approximation. `CreateDetObject`'s position,
+    // rotation, velocity, name, owner and group columns are Q928's, already
+    // recorded by the detect replay, and are not repeated here. The land halves
+    // at 3113-3124 with `SendLandCollisionEvent` (2963-2980) and
+    // `CreateDetObjectForGround` (2887-2901) are a later row; the one probe that
+    // touches them records only what the object half reads off them, and none of
+    // its masks carries a land bit, so no land event could fire there anyway.
+
+    internal static readonly UUID RaiseOwner = new("93233333-3333-3333-3333-333333333310");
+    internal static readonly UUID RaiseStruck = new("93233333-3333-3333-3333-333333333311");
+    internal static readonly UUID RaisePartner = new("93233333-3333-3333-3333-333333333312");
+    internal static readonly UUID RaisePartnerThree = new("93233333-3333-3333-3333-333333333313");
+    internal static readonly UUID RaiseRoot = new("93233333-3333-3333-3333-333333333314");
+    // The fourth partner's own uuid, and not `RaisePartner` again: two parts of
+    // one scene cannot carry one uuid, and the replay reads the detect key off
+    // the store, so a `start` and an `end` that name different local ids would
+    // say the same key and the recording would not tell them apart.
+    internal static readonly UUID RaisePartnerFour = new("93233333-3333-3333-3333-333333333315");
+
+    /// The four mask bits the probes set, read off the compiled `scriptEvents`
+    /// enum (SceneObjectGroup.cs 101-160) so a pin move that renumbered one
+    /// fails the run instead of recording a number Ferroan reads differently.
+    static void RaiseFlagLegend(StringBuilder text)
+    {
+        foreach (string name in new[] { "collision", "collision_end", "collision_start", "anyobjcollision" })
+        {
+            if (!Enum.TryParse<scriptEvents>(name, out scriptEvents value))
+                throw new InvalidOperationException("the pin's scriptEvents enum has no " + name);
+            text.Append("flag ").Append(name).Append(' ')
+                .Append(((ulong)value).ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+    }
+
+    static string CollisionRaiseText()
+    {
+        var text = new StringBuilder();
+        text.Append("\ncase collision-raise\n");
+        text.Append("source PhysicsCollision SceneObjectPart.cs 2982-3129\n");
+        text.Append("source SendCollisionEvent SceneObjectPart.cs 2937-2961\n");
+        text.Append("source CreateColliderArgs SceneObjectPart.cs 2903-2933\n");
+        text.Append("source CreateDetObject SceneObjectPart.cs 2847-2862\n");
+        text.Append("sink OnScriptColliderStart OnScriptColliding OnScriptCollidingEnd EventManager.cs 649 663 676 3045-3104\n");
+        RaiseFlagLegend(text);
+
+        scriptEvents all = scriptEvents.collision | scriptEvents.collision_end | scriptEvents.collision_start;
+
+        // One probe: configure, strike, record. The build action does the
+        // striking so a probe reads as the sequence of updates it is.
+        void Run(string name, Action<CRaiseCase> build)
+        {
+            var c = new CRaiseCase();
+            build(c);
+            c.Record(text, name);
+        }
+
+        // ---- the three kinds apart, and the list `collision` reads ----
+        //
+        // Four updates over one part. The first names a collider that has never
+        // struck, so it starts and both other lists are empty. The second names
+        // the same collider again, so nothing starts and nothing ends, and
+        // `collision` names it because 3111 passes the list the first update
+        // committed. The third is the empty update, which raises the end over
+        // that same list and then clears it. The fourth finds the state empty
+        // and returns at 2995 without raising or clearing.
+        Run("three-kinds", c =>
+        {
+            c.SetMask(all);
+            c.AddOther(2, RaisePartner);
+            c.StrikeIds(2);
+            c.StrikeIds(2);
+            c.StrikeNone();
+            c.StrikeNone();
+        });
+
+        // ---- started and ended in one delivery ----
+        //
+        // Each update raises at least one kind and the second raises all three,
+        // so the order 3102, 3104 and 3110 put them in is recorded rather than
+        // assumed. `collision` names the previous update's list every time: 2
+        // then 2,3 then 3.
+        Run("started-and-ended", c =>
+        {
+            c.SetMask(all);
+            c.AddOther(2, RaisePartner);
+            c.AddOther(3, RaisePartnerThree);
+            c.AddOther(4, RaisePartnerFour);
+            c.StrikeIds(2, 3);
+            c.StrikeIds(3, 4);
+            c.StrikeIds(4);
+        });
+
+        // ---- the order of the three in one delivery ----
+        //
+        // The second update starts 3, ends 2 and collides over 2: three raises
+        // in one update, and the `seq` column is the sink's own call counter
+        // across all three delegates, so the order is witnessable and not
+        // merely three lines that happen to sit together.
+        Run("order-of-the-three", c =>
+        {
+            c.SetMask(all);
+            c.AddOther(2, RaisePartner);
+            c.AddOther(3, RaisePartnerThree);
+            c.StrikeIds(2);
+            c.StrikeIds(3);
+        });
+
+        // ---- each mask bit alone, and the mask clear ----
+        //
+        // 3100 gates the start and end raises on `anyobjcollision` and 3110
+        // gates `collision` on its own bit, so one bit set raises one kind.
+        // `mask-collision-only` is the sharpest of the four: the only raise it
+        // records is `collision`, over the *previous* update's list, which no
+        // implementation reading `thisHitColliders` at 3111 can produce.
+        // `mask-clear` raises nothing at all and still commits and clears the
+        // state, which is what separates the gate from the bookkeeping.
+        void MaskProbe(string name, scriptEvents mask) => Run(name, c =>
+        {
+            c.SetMask(mask);
+            c.AddOther(2, RaisePartner);
+            c.AddOther(3, RaisePartnerThree);
+            c.StrikeIds(2);
+            c.StrikeIds(3);
+        });
+        MaskProbe("mask-start-only", scriptEvents.collision_start);
+        MaskProbe("mask-end-only", scriptEvents.collision_end);
+        MaskProbe("mask-collision-only", scriptEvents.collision);
+        MaskProbe("mask-clear", scriptEvents.None);
+
+        // ---- 3108's volume-detect gate ----
+        //
+        // A detector raises start and end but not `collision`. The empty
+        // update's end raise is *not* gated: 3002 sits above 3108, which is
+        // inside the non-empty branch, so the third update raises the end over
+        // 3 even though the part is a detector.
+        Run("volume-detect", c =>
+        {
+            c.SetMask(all);
+            c.SetVolumeDetect(true);
+            c.AddOther(2, RaisePartner);
+            c.AddOther(3, RaisePartnerThree);
+            c.StrikeIds(2);
+            c.StrikeIds(3);
+            c.StrikeNone();
+        });
+
+        // ---- the two arms of the 3021 sound gate build the same lists ----
+        //
+        // The same two updates, once down the arm that builds no sound info and
+        // once down the arm that does, with the second update's speeds either
+        // side of the 0.2 compare at 3056. That compare sits *inside* the
+        // started test, so a collider under it still starts and is still listed;
+        // the raises must come out identical or the recording says which arm a
+        // wrong implementation took.
+        Run("quiet-arm", c =>
+        {
+            c.SetMask(all);
+            c.SetSoundType(-1);
+            c.AddOther(2, RaisePartner);
+            c.AddOther(3, RaisePartnerThree);
+            c.AddOther(4, RaisePartnerFour);
+            c.StrikeIds(2);
+            c.StrikeIds(3, 4);
+        });
+        Run("sound-arm", c =>
+        {
+            c.SetMask(all);
+            c.SetSoundType(0);
+            c.AddOther(2, RaisePartner);
+            c.AddOther(3, RaisePartnerThree);
+            c.AddOther(4, RaisePartnerFour);
+            c.Strike(new[] { (2u, 0.1f, CRaiseCase.RaisePos) });
+            c.Strike(new[]
+            {
+                (3u, 4f, CRaiseCase.RaisePos),
+                (4u, 0.1f, CRaiseCase.RaisePos),
+            });
+        });
+
+        // ---- an id that resolves to nothing ----
+        //
+        // 2913 and 2921 look every id up, and an id that is neither a part nor a
+        // presence contributes no DetectedObject, so 2945 stands the notify down
+        // and the raise is made and never reaches the sink. The state still
+        // commits the id at 3127, which is what makes the next update's empty
+        // end raise have a detect count of 0 too. The `resolving` column of
+        // `cstrike` is the pin's own lookup applied to the update's ids, so the
+        // zero is stated rather than inferred from a line that is absent.
+        Run("unknown-collider", c =>
+        {
+            c.SetMask(all);
+            c.StrikeIds(77);
+            c.StrikeNone();
+        });
+
+        // ---- the empty update whose committed collider no longer resolves ----
+        //
+        // The first update names a registered part and raises the start over a
+        // detect count of 1. The part is then taken out of the scene graph, and
+        // the empty update raises the end over the list that still holds its id:
+        // the lookup fails, the detect count is 0, and 2945 notifies nobody.
+        // `cstate` still clears, so the update was processed and the silence is
+        // the detect count and not a skipped update.
+        Run("empty-update-after-removal", c =>
+        {
+            c.SetMask(all);
+            c.AddOther(2, RaisePartner);
+            c.StrikeIds(2);
+            c.RemoveOther(2);
+            c.StrikeNone();
+        });
+
+        // ---- the linkset: 2990's union and 2952-2959's root branch ----
+        //
+        // The struck part is a child of a root the case owns. With the child's
+        // mask clear and the root's set, the only raise goes to the root's local
+        // id. With both set and `PassCollisions` clear, 2948 returns after the
+        // child's own notify and the root is never told. With `PassCollisions`
+        // set, both are told, child first, and the `seq` column records which.
+        Run("linkset-root", c =>
+        {
+            c.MakeRoot(9, RaiseRoot, all);
+            c.SetMask(scriptEvents.None);
+            c.AddOther(2, RaisePartner);
+            c.StrikeIds(2);
+        });
+        Run("linkset-nopass", c =>
+        {
+            c.MakeRoot(9, RaiseRoot, all);
+            c.SetMask(all);
+            c.SetPassCollisions(false);
+            c.AddOther(2, RaisePartner);
+            c.StrikeIds(2);
+        });
+        Run("linkset-pass", c =>
+        {
+            c.MakeRoot(9, RaiseRoot, all);
+            c.SetMask(all);
+            c.SetPassCollisions(true);
+            c.AddOther(2, RaisePartner);
+            c.StrikeIds(2);
+        });
+
+        // ---- terrain's 0 in the object lists ----
+        //
+        // 3029 and 3077 take id 0 down the land arm, so it enters neither
+        // `thisHitColliders` nor `startedColliders` and every object list here
+        // is empty: nothing raises. `m_lastLandCollide` still commits true at
+        // 3128, which is the second half of 2995's guard, so the empty update
+        // that follows does not return early — it raises no object end because
+        // 3001's list is empty, and it clears. The land raises themselves are
+        // the later row.
+        Run("land-flag-only", c =>
+        {
+            c.SetMask(all);
+            c.StrikeIds(0);
+            c.StrikeNone();
+        });
+
+        return text.ToString();
+    }
+
+    /// One probe of the three raises: a struck part carrying a real event mask,
+    /// the parts its updates name, and a sink subscribed to the three
+    /// `EventManager` notifications. Every gate the case controls is read back
+    /// off the part it was set on, so a setter that did not take fails the run
+    /// instead of recording the wrong case.
+    sealed class CRaiseCase
+    {
+        internal static readonly (float, float, float) RaisePos = (4f, 5f, 6f);
+        internal const float RaiseSpeed = 4f;
+
+        internal Scene scene;
+        internal SceneObjectPart part;
+        internal SceneObjectGroup group;
+        internal RecordingCollider sink;
+        internal readonly List<RaiseOther> others = new();
+        internal readonly List<RaiseStrike> strikes = new();
+
+        /// The parts this probe took out of the scene graph between two updates,
+        /// each recorded as the index of the update it follows. The replay needs
+        /// it: a `cstrike` row carries the ids the update named and not the ones
+        /// the scene still holds, so which partner left is otherwise only
+        /// guessable from the shape of the case, and a guess the recording could
+        /// have stated is not a witness.
+        internal readonly List<(int AfterStrike, uint LocalId)> removed = new();
+
+        internal CRaiseCase()
+        {
+            // The region handle and the scene shape Q611's case uses: a bare
+            // Scene with an EventManager of its own (Scene.cs 1275). No sound
+            // module is registered, so the sound arm of 3021 reaches
+            // SendCollisionSound's null check at 3142 and returns; the two arms
+            // differ here in the lists they build and in nothing the recording
+            // carries, which is what the two probes compare.
+            var region = new OpenSim.Framework.RegionInfo { WorldLocX = 1024, WorldLocY = 2048 };
+            scene = new Scene(region);
+            sink = new RecordingCollider();
+            scene.EventManager.OnScriptColliderStart += sink.Start;
+            scene.EventManager.OnScriptColliding += sink.Colliding;
+            scene.EventManager.OnScriptCollidingEnd += sink.End;
+            part = NewRaisePart(1u, RaiseStruck);
+            group = new SceneObjectGroup(part);
+            Set(group, "m_scene", scene);
+            // The quiet arm by default. The two arms are compared by the
+            // quiet-arm and sound-arm probes, and the sound path itself is
+            // Q611's recording.
+            part.CollisionSoundType = -1;
+        }
+
+        internal static SceneObjectPart NewRaisePart(uint localId, UUID uuid)
+        {
+            var created = new SceneObjectPart();
+            created.LocalId = localId;
+            created.Flags = PrimFlags.Physics;
+            created.OwnerID = RaiseOwner;
+            created.UUID = uuid;
+            return created;
+        }
+
+        /// 2990's first half: the struck part's own `ScriptEvents`, which the
+        /// property reads off the public `AggregatedScriptEvents` field (1384).
+        internal void SetMask(scriptEvents mask) => part.AggregatedScriptEvents = mask;
+
+        /// 3108's gate, `m_flags & PrimFlags.JointLP2P` (310-318).
+        internal void SetVolumeDetect(bool detect)
+        {
+            part.Flags = detect ? part.Flags | PrimFlags.JointLP2P : part.Flags & ~PrimFlags.JointLP2P;
+            if (part.VolumeDetectActive != detect)
+                throw new InvalidOperationException(
+                    $"VolumeDetectActive reads {part.VolumeDetectActive} after being set to {detect}");
+        }
+
+        internal void SetSoundType(sbyte soundType) => part.CollisionSoundType = soundType;
+
+        /// 2948's `PassCollisions`. The property's setter marks the group
+        /// changed, which reaches the scene's persist path, so the field the
+        /// gate reads is set and the property reads it back.
+        internal void SetPassCollisions(bool pass)
+        {
+            Set(part, "m_passCollisions", pass);
+            if (part.PassCollisions != pass)
+                throw new InvalidOperationException(
+                    $"PassCollisions reads {part.PassCollisions} after being set to {pass}");
+        }
+
+        /// A part a strike may name. It goes into the scene graph the way Q611's
+        /// case puts them, because 2913's lookup is what turns an id into a
+        /// DetectedObject.
+        internal void AddOther(uint localId, UUID uuid, scriptEvents mask = scriptEvents.None)
+        {
+            var added = NewRaisePart(localId, uuid);
+            added.AggregatedScriptEvents = mask;
+            var addedGroup = new SceneObjectGroup(added);
+            Set(addedGroup, "m_scene", scene);
+            Parts(scene)[localId] = added;
+            others.Add(new RaiseOther(localId, uuid, added));
+        }
+
+        /// Take a part out of the scene graph between two updates. The pin's own
+        /// lookup is what then fails to resolve it, so a list that still holds
+        /// its id has a detect count of 0 for it.
+        ///
+        /// The removal is recorded against the update it follows, and two guards
+        /// stand ahead of it: an id this case never added would name no part of
+        /// the recording, and a removal before the first update would leave
+        /// nothing for `AfterStrike` to point at.
+        internal void RemoveOther(uint localId)
+        {
+            bool known = false;
+            foreach (RaiseOther other in others)
+                known |= other.Id == localId;
+            if (!known)
+                throw new InvalidOperationException(
+                    $"part {localId} was never added, so its removal names no part of this case");
+            if (strikes.Count == 0)
+                throw new InvalidOperationException(
+                    "a removal before the first update is not a case this recording carries");
+            Parts(scene).Remove(localId);
+            if (scene.GetSceneObjectPart(localId) != null)
+                throw new InvalidOperationException($"part {localId} still resolves after removal");
+            removed.Add((strikes.Count - 1, localId));
+        }
+
+        /// Wire the struck part as a child of a root the case owns, so 2990's
+        /// union and the root branch at 2952-2959 are both observable.
+        /// `SceneObjectGroup.AddPart` is not used: it renumbers `LinkNum` from
+        /// the part count and invalidates the link maps, and the case wants the
+        /// child's link number to be the one the recording states.
+        internal void MakeRoot(uint localId, UUID uuid, scriptEvents mask)
+        {
+            var root = NewRaisePart(localId, uuid);
+            root.AggregatedScriptEvents = mask;
+            group.SetRootPart(root);
+            part.ParentID = localId;
+            part.LinkNum = 2;
+            if (group.RootPart.LocalId != localId || part.ParentID != localId || part.LinkNum != 2)
+                throw new InvalidOperationException("the linkset wiring did not take");
+        }
+
+        internal void StrikeIds(params uint[] ids)
+        {
+            var colliders = new (uint id, float speed, (float, float, float) pos)[ids.Length];
+            for (int i = 0; i < ids.Length; i++)
+                colliders[i] = (ids[i], RaiseSpeed, RaisePos);
+            Strike(colliders);
+        }
+
+        /// The empty update: an update whose `m_objCollisionList` named nothing,
+        /// which is what 2992's `ncollisions == 0` tests.
+        internal void StrikeNone() =>
+            Strike(Array.Empty<(uint id, float speed, (float, float, float) pos)>());
+
+        internal void Strike(params (uint id, float speed, (float, float, float) pos)[] colliders)
+        {
+            int first = sink.Calls.Count;
+            var update = new CollisionEventUpdate();
+            foreach (var collider in colliders)
+            {
+                update.AddCollider(collider.id, new ContactPoint(
+                    new OpenMetaverse.Vector3(collider.pos.Item1, collider.pos.Item2, collider.pos.Item3),
+                    new OpenMetaverse.Vector3(0f, 0f, 1f),
+                    0f)
+                { RelativeSpeed = collider.speed });
+            }
+
+            // The resolve column: 2910 takes 0 down the land arm without looking
+            // it up, and every other id is looked up the way CreateColliderArgs
+            // looks it up (2913-2927: a part, then a presence, and an id that is
+            // neither contributes nothing). With the collision filter at its
+            // default type 0, which 2828 answers `false` to, a resolving id is a
+            // detected one, so this column is the detect count an update of these
+            // ids would produce.
+            int resolving = 0;
+            foreach (var collider in colliders)
+            {
+                if (collider.id == 0)
+                    continue;
+                if (scene.GetSceneObjectPart(collider.id) != null || scene.GetScenePresence(collider.id) != null)
+                    resolving++;
+            }
+
+            part.PhysicsCollision(update);
+
+            strikes.Add(new RaiseStrike(
+                sink.Calls.GetRange(first, sink.Calls.Count - first),
+                colliders,
+                new List<uint>((List<uint>)Get(part, "m_lastColliders")),
+                (bool)Get(part, "m_lastLandCollide"),
+                resolving));
+        }
+
+        /// One probe's rows, in the order a replay reads them:
+        ///
+        ///     crase <name> <mask> <rootmask> <pass> <voldetect> <soundtype> <nstrikes> <nothers>
+        ///     cpart struck <localid> <uuid> <mask> <parentid> <linknum>
+        ///     cpart root <localid> <uuid> <mask> <parentid> <linknum>   (only when the root is not the struck part)
+        ///     cpart other <localid> <uuid> <mask> <parentid> <linknum>
+        ///     cstrike <index> <count> <resolving> (<id> <speed> <x> <y> <z>)*
+        ///     craise <index> <seq> <kind> <dest> <count> (<keyuuid>)*
+        ///     cstate <index> <count> (<id>)* <land>
+        ///     cremove <index> <localid>     (only when a part left the graph after that update)
+        ///
+        /// The two float columns are hex bits and not decimals, so a position or
+        /// a speed reads back exactly. `resolving` is the pin's own lookup
+        /// applied to the update's ids and `kind` is the sink's own name for the
+        /// event, so neither is inferred from a row that is absent.
+        internal void Record(StringBuilder text, string name)
+        {
+            SceneObjectPart root = group.RootPart;
+            text.Append("crase ").Append(name).Append(' ')
+                .Append(Mask(part.AggregatedScriptEvents)).Append(' ')
+                .Append(Mask(root.AggregatedScriptEvents)).Append(' ')
+                .Append(CSoundCase.Flag(part.PassCollisions)).Append(' ')
+                .Append(CSoundCase.Flag(part.VolumeDetectActive)).Append(' ')
+                .Append(part.CollisionSoundType.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(strikes.Count.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(others.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            text.Append("cpart struck ").Append(part.LocalId.ToString(CultureInfo.InvariantCulture))
+                .Append(' ').Append(part.UUID).Append(' ')
+                .Append(Mask(part.AggregatedScriptEvents)).Append(' ')
+                .Append(part.ParentID.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(part.LinkNum.ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            // The root's own row, and only when the root is not the struck part:
+            // the `crase` row carries the root's mask and the struck row carries
+            // the root's local id as its parent, but neither carries the root's
+            // uuid, which the replay needs to build the one group the two share.
+            if (root.LocalId != part.LocalId)
+            {
+                text.Append("cpart root ").Append(root.LocalId.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ').Append(root.UUID).Append(' ')
+                    .Append(Mask(root.AggregatedScriptEvents)).Append(' ')
+                    .Append(root.ParentID.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(root.LinkNum.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            }
+
+            foreach (RaiseOther other in others)
+            {
+                text.Append("cpart other ").Append(other.Id.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ').Append(other.Uuid).Append(' ')
+                    .Append(Mask(other.Part.AggregatedScriptEvents)).Append(' ')
+                    .Append(other.Part.ParentID.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(other.Part.LinkNum.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            }
+
+            for (int i = 0; i < strikes.Count; i++)
+            {
+                RaiseStrike strike = strikes[i];
+                text.Append("cstrike ").Append(i.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ').Append(strike.Colliders.Length.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ').Append(strike.Resolving.ToString(CultureInfo.InvariantCulture));
+                foreach (var collider in strike.Colliders)
+                {
+                    text.Append(' ').Append(collider.id.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(FloatBits(collider.speed))
+                        .Append(' ').Append(FloatBits(collider.pos.Item1))
+                        .Append(' ').Append(FloatBits(collider.pos.Item2))
+                        .Append(' ').Append(FloatBits(collider.pos.Item3));
+                }
+                text.Append('\n');
+
+                foreach (ColliderCall call in strike.Calls)
+                {
+                    text.Append("craise ").Append(i.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(call.Seq.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(call.Kind).Append(' ')
+                        .Append(call.Dest.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(call.Colliders.Count.ToString(CultureInfo.InvariantCulture));
+                    foreach (DetectedObject detected in call.Colliders)
+                        text.Append(' ').Append(detected.keyUUID);
+                    text.Append('\n');
+                }
+
+                text.Append("cstate ").Append(i.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ').Append(strike.LastColliders.Count.ToString(CultureInfo.InvariantCulture));
+                foreach (uint id in strike.LastColliders)
+                    text.Append(' ').Append(id.ToString(CultureInfo.InvariantCulture));
+                text.Append(' ').Append(CSoundCase.Flag(strike.LastLandCollide)).Append('\n');
+
+                // The part this probe took out of the scene graph after this
+                // update, if it took one out. It rides here and not among the
+                // `cpart` rows because the two lists answer different questions:
+                // a `cpart other` row says what the case added, and this says
+                // when it stopped being there.
+                foreach ((int afterStrike, uint localId) in removed)
+                {
+                    if (afterStrike != i)
+                        continue;
+                    text.Append("cremove ").Append(i.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(localId.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                }
+            }
+        }
+
+        static string Mask(scriptEvents value) => ((ulong)value).ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// A part a probe's updates may name, held so the recording can read its
+    /// mask back off the part rather than off what the case asked for.
+    sealed class RaiseOther
+    {
+        internal uint Id { get; }
+        internal UUID Uuid { get; }
+        internal SceneObjectPart Part { get; }
+
+        internal RaiseOther(uint id, UUID uuid, SceneObjectPart part)
+        {
+            Id = id;
+            Uuid = uuid;
+            Part = part;
+        }
+    }
+
+    /// One `PhysicsCollision` call and everything the pin produced from it: the
+    /// sink's calls sliced out of the probe's call list, the update's ids, and
+    /// the two state fields 3127-3128 committed.
+    sealed class RaiseStrike
+    {
+        internal List<ColliderCall> Calls { get; }
+        internal (uint id, float speed, (float, float, float) pos)[] Colliders { get; }
+        internal List<uint> LastColliders { get; }
+        internal bool LastLandCollide { get; }
+        internal int Resolving { get; }
+
+        internal RaiseStrike(
+            List<ColliderCall> calls,
+            (uint id, float speed, (float, float, float) pos)[] colliders,
+            List<uint> lastColliders, bool lastLandCollide, int resolving)
+        {
+            Calls = calls;
+            Colliders = colliders;
+            LastColliders = lastColliders;
+            LastLandCollide = lastLandCollide;
+            Resolving = resolving;
+        }
+    }
+
+    /// One notification the pin made: which of the three delegates fired, the
+    /// local id it notified, and the `ColliderArgs` it built. `Seq` counts
+    /// calls across all three, so the order 3102, 3104 and 3110 put them in is
+    /// recorded and not merely implied by three separate lists.
+    sealed class ColliderCall
+    {
+        internal int Seq { get; }
+        internal string Kind { get; }
+        internal uint Dest { get; }
+        internal List<DetectedObject> Colliders { get; }
+
+        internal ColliderCall(int seq, string kind, uint dest, List<DetectedObject> colliders)
+        {
+            Seq = seq;
+            Kind = kind;
+            Dest = dest;
+            Colliders = colliders;
+        }
+    }
+
+    /// The recording sink: the three `EventManager` notifications
+    /// `PhysicsCollision` reaches through `SendCollisionEvent`, subscribed as
+    /// `SceneObjectPart` reaches them and recording what they carry.
+    sealed class RecordingCollider
+    {
+        internal int Seq;
+        internal readonly List<ColliderCall> Calls = new();
+
+        internal void Start(uint localID, ColliderArgs colliders) => Add("start", localID, colliders);
+        internal void Colliding(uint localID, ColliderArgs colliders) => Add("collision", localID, colliders);
+        internal void End(uint localID, ColliderArgs colliders) => Add("end", localID, colliders);
+
+        void Add(string kind, uint localID, ColliderArgs colliders)
+        {
+            Seq++;
+            Calls.Add(new ColliderCall(Seq, kind, localID, new List<DetectedObject>(colliders.Colliders)));
+        }
     }
 
     /// The reflection read half of `Set` below: the stamp fields are private,

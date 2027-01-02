@@ -346,6 +346,11 @@ impl TerrainFrame {
         let frame_wake = Arc::clone(&wake);
         let board = AvatarBoard::default();
         let local_ids = Arc::new(LocalIds::default());
+        // The region's actor counter (Q981's fix round), beside the local id
+        // space and for the same reason: one region-wide identity the frame
+        // thread hands out and every presence's body holds. The handle needs
+        // nothing of it, because the handle never builds a presence.
+        let actor_serials = Arc::new(ActorSerials::default());
         let objects = Arc::new(StoredScene::admit(
             groups,
             limits,
@@ -521,6 +526,7 @@ impl TerrainFrame {
             now_wearing: outfit_window.clone(),
             board: board.clone(),
             local_ids: Arc::clone(&local_ids),
+            actor_serials: Arc::clone(&actor_serials),
             watch: Arc::clone(&watch),
             parcels: parcels.clone(),
             parcel_out: None,
@@ -654,6 +660,7 @@ impl TerrainFrame {
             sit_waiting: Vec::new(),
             physics_sit_gate: false,
             physics_placed: HashMap::new(),
+            physics_gate_uncertain: std::collections::BTreeSet::new(),
             held_bodies: Vec::new(),
             #[cfg(test)]
             pending_rays: 0,

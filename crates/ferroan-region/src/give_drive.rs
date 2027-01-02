@@ -71,7 +71,10 @@
 //! the sender, and no packet or message is posted, which is what
 //! [`FolderResult::Halted`] reproduces;
 //! `AddFolder` does not catch (344-358), so its transport failure throws the
-//! same way and stops the job.
+//! same way and stops the job; and the item give's own `AddInventoryItem`
+//! throw stops it too, since neither 1577's nor 1510's call carries a `try`
+//! and one level down the throw escapes the recursion at 1519 with it
+//! (Q771's review round).
 //!
 //! `Scene.AddInventoryItem`'s `ChangePlacement` branch — the alert and the
 //! remove-and-re-add a viewer gets when the first `AddItem` was refused and the
@@ -141,11 +144,11 @@ async fn run(
 
 /// One admitted offer: the service sequence, then the answer posted back. A
 /// folder job that stopped midway — the pin's null-collection throw, an
-/// `AddFolder` transport failure, or one of the job's ceilings — posts the
-/// alerts it had already raised: the copies stored before the stop stay with
-/// the recipient, the per-item refusal alerts the pin had sent when its throw
-/// came (1512, 1578) still reach the sender, and no packet or message is
-/// posted — the state the pin's own throw leaves.
+/// `AddFolder` transport failure, an item give whose store threw, or one of
+/// the job's ceilings — posts the alerts it had already raised: the copies
+/// stored before the stop stay with the recipient, the per-item refusal alerts
+/// the pin had sent when its throw came (1512, 1578) still reach the sender,
+/// and no packet or message is posted — the state the pin's own throw leaves.
 async fn give_job(
     job: GiveJob,
     frame: &TerrainFrame,
@@ -210,7 +213,7 @@ async fn give_job(
 /// copy there and skips the resolution — the copy's folder is not zero, so
 /// 1398's test fails.
 #[allow(clippy::too_many_arguments)]
-async fn give_service(
+pub async fn give_service(
     frame: &TerrainFrame,
     item_id: Uuid,
     sender: Uuid,
@@ -249,6 +252,8 @@ async fn give_service(
         creator_id: item.creator_id.clone(),
         creator_data: item.creator_data.clone(),
         owner: item.owner,
+        // 1267: `ExperienceID = item.ExperienceID`.
+        experience_id: item.experience_id,
     };
     let input = CopyInput {
         recipient,
@@ -333,6 +338,13 @@ async fn give_service(
             }
         }
         GiveAdd::Stored | GiveAdd::Refused => {}
+        GiveAdd::AddThrew => {
+            // 1431's throw leaves `GiveInventoryItem` ahead of 1433-1440, so the
+            // removal below does not run. The copy is with the service if the
+            // throw was 652's and was never stored if it was 616's, and the
+            // assets moved at 1429 in either case.
+            return GiveOutcome::AddThrew;
+        }
     }
 
     // 1433-1440: a source the recipient may not copy is removed after the copy
@@ -348,16 +360,20 @@ async fn give_service(
     // The pin ignores `AddInventoryItem`'s answer at 1431 and returns the copy
     // alike, so a refused store still gives the recipient the bulk update and
     // the message (`fixtures/give/cases.json`, `folder-add-fails`), and the
-    // removal above runs whatever the store answered (1433-1440).
+    // removal above runs whatever the store **answered** (1433-1440). A store
+    // that threw is not an answer and is the arm above, which returns before
+    // this line: the pin never reaches 1433 with one.
     GiveOutcome::Given(copy)
 }
 
 /// The folder branch's service result (Q626). [`FolderResult::Halted`] is the
-/// pin's own throw state, reached three ways: a `GetFolderContent` the service
+/// pin's own throw state, reached four ways: a `GetFolderContent` the service
 /// refused (`CheckReturn` false, `XInventoryServicesConnector.cs` 215-216)
 /// answers null and the pin's `foreach` over it throws (1508, 1565); an
 /// `AddFolder` transport failure throws the same way (the connector does not
-/// catch there, 344-358); and one of the job's ceilings stops it
+/// catch there, 344-358); an item give whose `AddInventoryItem` threw escapes
+/// 1577's or 1510's call and, one level down, the recursion at 1519 with it
+/// (Q771's review round); and one of the job's ceilings stops it
 /// ([`MAX_GIVE_FOLDERS`], [`MAX_GIVE_ITEMS`], the walk's two). The copies
 /// stored before the stop stay with the recipient and no packet or message is
 /// posted, but the halted job carries the per-item refusal alerts it raised on
@@ -580,9 +596,11 @@ async fn give_folder_service(
         // 1573-1580 (top) / 1508-1514 (children): the items. The top's are
         // filtered by the bucket's id set (1567, 1575 — `ids.Remove` admits
         // only the ids the viewer named); the recursion's are all given. Each
-        // goes through the item give (P5.32) into the new folder, and a
-        // refusal is the per-item alert (1578, 1512) — the folder is still
-        // created, still walked and still messaged.
+        // goes through the item give (P5.32) into the new folder, a refusal is
+        // the per-item alert (1578, 1512) — the folder is still created, still
+        // walked and still messaged — and a store that **threw** stops the
+        // whole give, because 1577's and 1510's calls carry no `try` and the
+        // pin's throw escapes the recursion (Q771's review round).
         for item in &items {
             if let Level::Top = level
                 && !ids.remove(&item.id)
@@ -600,7 +618,7 @@ async fn give_folder_service(
                 return FolderResult::Halted { alerts };
             }
             items_given += 1;
-            if let GiveOutcome::Refused(text) = give_service(
+            match give_service(
                 frame,
                 item.id,
                 sender,
@@ -612,7 +630,44 @@ async fn give_folder_service(
             )
             .await
             {
-                alerts.push(text);
+                // The item give answered null and `message` holds its refusal,
+                // which the pin alerts to the sender inside the walk (1578,
+                // 1512); the folder is still created, still walked and still
+                // messaged.
+                GiveOutcome::Refused(text) => alerts.push(text),
+                GiveOutcome::Given(_) => {}
+                // Unreachable: `give_service` answers a folder outcome only for
+                // a folder target, and this call passes the new folder's id,
+                // which 1398's `IsZero()` test fills before 1431 runs. The log
+                // keeps a future variant from passing silently, the way the
+                // notice attachment's own folder-outcome arm does.
+                GiveOutcome::FolderGiven(_) | GiveOutcome::FolderHalted { .. } => {
+                    tracing::error!(
+                        "ferroan-region: the give of item {} in {sender}'s folder {folder_id} answered a folder outcome, which the item branch does not produce; the walk goes on",
+                        item.id
+                    );
+                }
+                // 1577 (top) / 1510 (children): `AddInventoryItem` **threw**
+                // inside the item give, and neither 1577's nor 1510's call
+                // carries a `try`. On the top level the throw leaves the
+                // `foreach` at 1573 and 1589's return with it; one level down
+                // it leaves the recursive `GiveInventoryFolder` at 1519 and
+                // with it the parent's own loop at 1584-1587, so a child's
+                // failed store stops the whole give and not only that branch.
+                // Either way the module's call at
+                // `InventoryTransferModule.cs` 200 throws, and 213's bulk
+                // update and 257's message never run: the copies stored before
+                // the stop stay with the recipient and the partial folder is
+                // not announced. The alerts the walk already raised travel out
+                // with the halt.
+                GiveOutcome::AddThrew => {
+                    tracing::warn!(
+                        "ferroan-region: the give of item {} in {sender}'s folder {folder_id} threw; the folder give stops as the pin's uncaught throw stops it, carrying {} alert(s) out with it",
+                        item.id,
+                        alerts.len()
+                    );
+                    return FolderResult::Halted { alerts };
+                }
             }
         }
         // 1584-1587 (top) / 1517-1520 (children): the subfolders, pushed
@@ -910,12 +965,34 @@ enum GiveAdd {
     Moved { folder: InvFolder },
     /// Both stores failed, or the fallback found no folder to store in (650).
     Refused,
+    /// 616's or 652's `AddItem` **threw** rather than answered. The connector
+    /// catches nothing in 413-445 and rethrows at
+    /// `XInventoryServicesConnector.cs` 847, `AddInventoryItem` carries no `try`
+    /// around either call and 1431 carries none either, so the pin leaves
+    /// `GiveInventoryItem` where the throw stands: before 625-650's fallback when
+    /// it is 616's, and before 1433-1440's removal whichever it is. This is not
+    /// [`GiveAdd::Refused`] read the other way. A false at 616 is the pin's own
+    /// route into the fallback, and a throw there skips it; a false at 652 is
+    /// 650's refused store, and a throw there leaves the method.
+    AddThrew,
 }
 async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) -> GiveAdd {
     let mut item = to_inv_item(copy);
     let attempted = !copy.folder.is_nil();
-    if attempted && inventory.add_item(&item).await.unwrap_or(false) {
-        return GiveAdd::Stored;
+    if attempted {
+        // 616's `AddItem`. A false is what sends the fallback below; a throw is
+        // not, and nothing between here and 847's rethrow catches one.
+        match inventory.add_item(&item).await {
+            Ok(true) => return GiveAdd::Stored,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the store of given item {} threw: {error}; Scene.Inventory.cs 616's AddItem leaves the method and 625-650's fallback never runs",
+                    copy.id
+                );
+                return GiveAdd::AddThrew;
+            }
+        }
     }
     // 625-650: the folder the first store was refused in.
     let mut found = None;
@@ -954,25 +1031,33 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
     };
     copy.folder = folder.id;
     item.folder = folder.id;
-    if inventory.add_item(&item).await.unwrap_or(false) {
-        if attempted {
-            GiveAdd::Moved { folder }
-        } else {
-            // 657's `originalFolder.IsNotZero()` is false: the caller named no
-            // folder for 661 to tell the recipient was wrong about.
-            GiveAdd::Stored
+    // 652, the fallback's own store. A throw here escapes `AddInventoryItem` the
+    // way 616's does, and 1431 carries no `try` to catch it.
+    match inventory.add_item(&item).await {
+        Ok(true) => {
+            if attempted {
+                GiveAdd::Moved { folder }
+            } else {
+                // 657's `originalFolder.IsNotZero()` is false: the caller named no
+                // folder for 661 to tell the recipient was wrong about.
+                GiveAdd::Stored
+            }
         }
-    } else {
-        GiveAdd::Refused
+        Ok(false) => GiveAdd::Refused,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the fallback store of given item {} threw: {error}; Scene.Inventory.cs 652's AddItem leaves the method and 1433-1440's removal never runs",
+                copy.id
+            );
+            GiveAdd::AddThrew
+        }
     }
 }
 
-/// The stored row `AddItem` posts (616): every field the connector writes,
-/// with the copy's cleared group and sale values. The experience id is the nil
-/// uuid because [`GiveCopy`] carries none — the give path snapshots no link —
-/// which is what the pin's own `InventoryItemBase` initializer leaves when the
-/// copy has none (`docs/found/Q28f.md` 58).
-fn to_inv_item(copy: &GiveCopy) -> InvItem {
+/// The stored row `AddItem` posts (616): every field the connector writes, with
+/// the copy's cleared group and sale values and 1267's experience link, which
+/// the copy carries off the sender's item and none of 1424-1427 clears.
+pub fn to_inv_item(copy: &GiveCopy) -> InvItem {
     InvItem {
         id: copy.id,
         asset_id: copy.asset_id,
@@ -995,7 +1080,7 @@ fn to_inv_item(copy: &GiveCopy) -> InvItem {
         sale_price: copy.sale_price,
         sale_type: i32::from(copy.sale_type),
         creation_date: copy.creation_date,
-        experience_id: Uuid::nil(),
+        experience_id: copy.experience_id,
     }
 }
 
@@ -1099,6 +1184,17 @@ mod tests {
         /// The `ADDITEM` answers, consumed in order. Empty means every one
         /// answers true.
         adds: Arc<Mutex<Vec<bool>>>,
+        /// How many `ADDITEM` calls the service has answered, which is the
+        /// ordinal `fail_adds` names.
+        adds_seen: Arc<Mutex<usize>>,
+        /// The `ADDITEM` ordinals that answer a transport failure instead of a
+        /// result — the connector's uncaught throw, which `AddInventoryItem`
+        /// carries no `try` around at either 616 or 652. A failure is a status
+        /// and not an answer, so it sits beside `adds` and not inside it: 616's
+        /// false is the pin's own route into 625-650's fallback and a throw
+        /// there skips it, while a throw at 652 leaves the method. The
+        /// ordinals count `ADDITEM` posts from zero.
+        fail_adds: Arc<Mutex<Vec<usize>>>,
         recorded: Arc<Mutex<Vec<String>>>,
         /// Q626's folder state. The `GETFOLDER` answers by folder id; a folder
         /// the map lacks answers `RESULT False`, the null the connector folds a
@@ -1129,6 +1225,8 @@ mod tests {
                 typed: Arc::new(Mutex::new(None)),
                 root: Arc::new(Mutex::new(None)),
                 adds: Arc::new(Mutex::new(Vec::new())),
+                adds_seen: Arc::new(Mutex::new(0)),
+                fail_adds: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
                 folders: Arc::new(Mutex::new(HashMap::new())),
                 contents: Arc::new(Mutex::new(HashMap::new())),
@@ -1375,12 +1473,20 @@ mod tests {
                     } else if body.contains("METHOD=GETROOTFOLDER") {
                         lock(&give.root).clone().unwrap_or_default()
                     } else if body.contains("METHOD=ADDITEM") {
+                        let ordinal = {
+                            let mut seen = lock(&give.adds_seen);
+                            *seen += 1;
+                            *seen - 1
+                        };
                         let mut adds = lock(&give.adds);
                         let success = if adds.is_empty() {
                             true
                         } else {
                             adds.remove(0)
                         };
+                        if lock(&give.fail_adds).contains(&ordinal) {
+                            status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                        }
                         result_reply(success)
                     } else if body.contains("METHOD=ADDFOLDER") {
                         if *lock(&give.fail_folder_adds) {
@@ -1717,6 +1823,105 @@ mod tests {
             .expect("the removal");
         assert!(delete.contains(&format!("PRINCIPAL={SENDER}")), "{delete}");
         assert!(delete.contains(&format!("ITEMS[]={ITEM}")), "{delete}");
+    }
+
+    /// Q771 FIX 2 on the offer path, from the worker's side: 616's add
+    /// **threw**, so `AddInventoryItem` left the method before 625-650's
+    /// fallback and 1431's throw left `GiveInventoryItem` before 1433-1440's
+    /// removal. The pin's connector catches nothing in 413-445 and rethrows at
+    /// 847, and neither the add nor 1431 carries a `try`.
+    ///
+    /// Before the round the add folded the error into a false, which is 616's
+    /// own route into the fallback, and the give's tail answered `Given` because
+    /// 1431 discards the boolean alike — so the offer continued to a copy the
+    /// service never stored. A no-copy source is the control: absent the throw
+    /// the removal at 1433-1440 would run, as
+    /// `a_refused_store_still_removes_a_no_copy_source` holds over two refused
+    /// stores, so its absence here is the throw and not a copyable row. What the
+    /// frame does with the answer — the job spends itself and posts nothing to
+    /// either viewer — is the scene's own test over [`TerrainFrame::give_done`].
+    #[tokio::test]
+    async fn an_admitted_offer_whose_add_threw_is_answered_and_not_given() {
+        let give = MockGive::new();
+        *lock(&give.item) = Some(item_reply(NO_COPY));
+        *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
+        *lock(&give.fail_adds) = vec![0];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert!(
+            matches!(outcome, GiveOutcome::AddThrew),
+            "1431's throw leaves the method and the job answers with it, got {outcome:?}"
+        );
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM"
+            ],
+            "1217's read, 1398-1421's folder and 616's add that threw: no second lookup opens the fallback, no add at 652, and no DELETEITEMS at 1433-1440"
+        );
+    }
+
+    /// Q771's second store: 616 answered a **false** — the pin's own route into
+    /// 625-650's fallback — and 652's add **threw**. The fallback resolved the
+    /// folder and asked again, and that second store is the one whose throw
+    /// leaves `AddInventoryItem` and with it `GiveInventoryItem` at 1431, so
+    /// 1433-1440's removal never runs.
+    ///
+    /// The route is a false at 616 and not a nil folder, which is what the pin
+    /// makes of it: 1398's `itemCopy.Folder.IsZero()` fills the folder before
+    /// 1431 calls `AddInventoryItem`, so 616's `IsNotZero()` guard holds on
+    /// every give and the first add is never skipped. A nil folder is therefore
+    /// not a door into 652, and the round's notice-attachment case — which
+    /// carries 15b's bucket — cannot reach it either. `Scene.Inventory.cs` 616,
+    /// 625-650 and 652.
+    #[tokio::test]
+    async fn a_give_whose_fallback_store_threw_reports_nothing_and_removes_nothing() {
+        let give = MockGive::new();
+        *lock(&give.item) = Some(item_reply(NO_COPY));
+        *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
+        *lock(&give.adds) = vec![false];
+        *lock(&give.fail_adds) = vec![1];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert!(
+            matches!(outcome, GiveOutcome::AddThrew),
+            "652's throw leaves the method the same way, got {outcome:?}"
+        );
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM"
+            ],
+            "1217's read, 1398-1421's folder, 616's refused store, the fallback's own lookup and 652's add that threw; no DELETEITEMS at 1433-1440"
+        );
     }
 
     /// Q941 FIX 1: a give's fallback tells the seated recipient where the copy
@@ -3252,6 +3457,167 @@ mod tests {
             alerts,
             ["Item doesn't have the Transfer permission."],
             "the alert the pin raised at 1578 before the throw travels out with the halt"
+        );
+    }
+
+    /// Q771's review round: the folder branch's **item give threw**. 1577's
+    /// `GiveInventoryItem` carries no `try`, and neither does the 6 argument
+    /// `GiveInventoryFolder` whose call the module makes at
+    /// `InventoryTransferModule.cs` 200, so the throw escapes 200 and the
+    /// module never reaches the bulk update at 213 or the offer message at
+    /// 257: the folder copy the give already stored stays with the recipient
+    /// and nobody is told about it. A bucket of two items therefore stops at
+    /// the first — the second is never read and never copied, and the answer
+    /// is the halt and not [`FolderResult::Given`].
+    ///
+    /// What the drive did before this round is the other half of the claim:
+    /// the item loop read only [`GiveOutcome::Refused`], so a throw fell
+    /// through, the walk went on to the next item and the partial folder was
+    /// announced as given. The frame's own side of it — the halted job
+    /// delivers the alerts it raised and sends the recipient no packet and no
+    /// message — is `deliver_give`'s `FolderHalted` arm, which the scene's
+    /// two-alert halt test reads off both feeds.
+    #[tokio::test]
+    async fn a_folder_item_whose_store_threw_halts_the_walk_before_the_next_item() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[],
+                &[
+                    item_row(ITEM_A, "ItemA", FULL),
+                    item_row(ITEM_C, "ItemC", FULL),
+                ],
+            ),
+        );
+        lock(&give.items).insert(ITEM_A, item_reply_for(ITEM_A, "ItemA", FULL));
+        lock(&give.items).insert(ITEM_C, item_reply_for(ITEM_C, "ItemC", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        // 616's add answers the transport failure the connector does not catch
+        // (344-358, 847), which neither 616's call nor 1431's carries a `try`
+        // around. The ordinal counts `ADDITEM` posts, so 0 is the first item's.
+        *lock(&give.fail_adds) = vec![0];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A, ITEM_C]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM"
+            ],
+            "the walk stops at the item whose store threw, so ITEM_C's `GETITEM` and `ADDITEM` pair never reaches the service"
+        );
+        let FolderResult::Halted { alerts } = outcome else {
+            panic!("1577's throw leaves the folder give: {outcome:?}");
+        };
+        assert!(
+            alerts.is_empty(),
+            "neither item was refused before the store threw, so no alert was raised: {alerts:?}"
+        );
+    }
+
+    /// The same throw one level down, out of the 5 argument recursion's 1510
+    /// call: the exception escapes the recursive `GiveInventoryFolder` at 1519
+    /// and with it the parent's own loop at 1584-1587, so a child's failed
+    /// store stops the whole folder give and not only that child's branch. The
+    /// alert the top raised at 1578 before it travels out with the halt, the
+    /// way `a_halted_give_carries_the_item_alerts_it_already_raised` carries
+    /// one out of a refused content read.
+    #[tokio::test]
+    async fn a_folder_item_throwing_inside_a_subfolder_halts_the_whole_walk() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.folders).insert(
+            CHILD_FOLDER,
+            getfolder_reply(CHILD_FOLDER, GIVEN_FOLDER, 6, 3, "ChildFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[folder_row(
+                    CHILD_FOLDER,
+                    GIVEN_FOLDER,
+                    6,
+                    3,
+                    "ChildFolder",
+                    SENDER,
+                )],
+                &[item_row(ITEM_A, "ItemA", FULL & !PERM_TRANSFER)],
+            ),
+        );
+        lock(&give.contents).insert(
+            CHILD_FOLDER,
+            content_reply(&[], &[item_row(ITEM_D, "ItemD", FULL)]),
+        );
+        lock(&give.items).insert(
+            ITEM_A,
+            item_reply_for(ITEM_A, "ItemA", FULL & !PERM_TRANSFER),
+        );
+        lock(&give.items).insert(ITEM_D, item_reply_for(ITEM_D, "ItemD", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        // The child's item is the only `ADDITEM` the give makes, so ordinal 0
+        // is the throw.
+        *lock(&give.fail_adds) = vec![0];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM"
+            ],
+            "the top's refused item costs one read, the child is copied and its item read, and the walk stops at the child's store that threw"
+        );
+        let FolderResult::Halted { alerts } = outcome else {
+            panic!("1510's throw escapes the recursion and the whole give: {outcome:?}");
+        };
+        assert_eq!(
+            alerts,
+            ["Item doesn't have the Transfer permission."],
+            "the top's refusal alert was raised at 1578 before the child threw, and travels out with the halt"
         );
     }
 

@@ -522,7 +522,7 @@ pub(crate) fn moved_item(
 /// unconditional (`Scene.Inventory.cs` 711–715 discards the method's `bool` and
 /// sends the update whatever it answered). The gate differs and the payload does
 /// not.
-pub(crate) fn create_update_item(item: &InvItem) -> CreateUpdateItem {
+pub fn create_update_item(item: &InvItem) -> CreateUpdateItem {
     CreateUpdateItem {
         item_id: item.id,
         asset_id: item.asset_id,

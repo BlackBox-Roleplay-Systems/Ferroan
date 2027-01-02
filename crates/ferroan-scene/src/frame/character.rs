@@ -13,11 +13,16 @@
 //   (ApplyCharacterState 183-213 and KeepInRegion 221-234, which `apply`
 //   follows, at Pin9 and Pin10 alike; the create's own push is
 //   CreateCharacterInternal 155-174 with PushMovement 239-248 and the position
-//   set is the Position setter 281-293, both at Pin9 and Pin10 alike)
+//   set is the Position setter 281-293, both at Pin9 and Pin10 alike; Q981's
+//   press is AvatarJump 370-377)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //   (the AbsolutePosition setter 829-843, which forwards the position set to
 //   the actor, and AddToPhysicalScene 5550-5559, which sets `SetAlwaysRun`
-//   after the create; at Pin10, and the same numbers at Pin9)
+//   after the create; at Pin10, and the same numbers at Pin9; Q981's press
+//   arrives through Jump 6293-6296 at Pin10, 6283-6286 at Pin9)
+//   Source/OpenSim.Region.Framework/Scenes/Animation/ScenePresenceAnimator.cs
+//   (Q981's two press sites, DetermineMovementAnimation 433-490 at 449 and 465;
+//   the file is identical at both pins)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // This port remains available under MPL-2.0 and forms part of Ferroan's
@@ -108,14 +113,45 @@
 //!
 //! ## What this row does not do
 //!
-//! A jump is not wired: nothing in
-//! Ferroan calls the pin's `AvatarJump` (`JoltCharacter.cs` 370-375), so the
-//! latch this module carries is always false and the record exists so a later
-//! row does not re-derive it from a pose. Physics off skips the heartbeat, so no
-//! state arrives and a character avatar holds its last pose; falling back to the
-//! stand-in there would be two writers, which is what this module exists to
-//! prevent. Each of these is recorded in
+//! Physics off skips the heartbeat, so no state arrives and a character avatar
+//! holds its last pose; falling back to the stand-in there would be two writers,
+//! which is what this module exists to prevent. Recorded in
 //! [docs/found/Q153c.md](../../../../docs/found/Q153c.md).
+//!
+//! ## What Q981 wired here
+//!
+//! This row left the jump unwired and the latch always false: nothing called the
+//! pin's `AvatarJump` (`JoltCharacter.cs` 370-377), and the field the record
+//! carried existed so a later row would not re-derive it from a pose. Q981 is
+//! that row. [`work_for`] takes the press the animator reports
+//! ([`super::Body::take_jump_press`]) off every stepping presence, writes it
+//! through [`jump_latch_on_press`] onto the seat that presence holds, and the
+//! push at the end of the same post carries it: the pin's one `Jump(9.4f)` call
+//! (`ScenePresenceAnimator.cs` 449, 465), split across the frame because the
+//! animator here reports a fact and does not call out to the presence.
+//! [`apply`]'s drain keeps releasing it through [`jump_latch_after_drain`], so a
+//! held key's movement writes between the two cannot cancel the launch and the
+//! latch goes once the avatar has actually left the ground.
+//!
+//! A region the stand-in owns never reaches [`work_for`], so [`heartbeat_work`]'s
+//! own arm takes the press off every presence and drops it: the pin's actor there
+//! is a `BasicActor` or a `POSCharacter` whose `AvatarJump` is empty, and a press
+//! left on the presence would launch on the first later post that placed a seat.
+//!
+//! The number a press is tied to is the region's and not the presence's.
+//! [`super::Body::jump_generation`] is drawn from [`crate::motion::ActorSerials`]
+//! and not counted up inside the body, because [`work_for`]'s reconcile moves a
+//! seat forward to the number its presence holds and every count starts at zero:
+//! a presence that logged out and back in under one physics pause arrived level
+//! with the latch its seat had inherited, and the replacement launched on the
+//! previous session's press. A sit and a stand before the press put the arrival
+//! below the worker's entry instead, and the movement was refused. The pin needs
+//! no number for either, because it disposes the actor with the presence
+//! (`ScenePresence.cs` 1289) and builds another on arrival (1633), taking
+//! `_jumpLatched` (`JoltCharacter.cs` 56) with it, while the seat here survives
+//! the pause behind `frame/run.rs`'s `physics_enabled` gate.
+//! [D-Q981](../../../../docs/decisions/D-Q981-the-region-owns-one-actor-counter.md)
+//! records the divergence and the alternatives it declined.
 //!
 //! ## What Q153e added here
 //!
@@ -141,8 +177,8 @@ use ferroan_physics::{
     Arrival, AvatarTuning, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
     CharacterTransform, CharacterWork, DEFAULT_AVATAR_SIZE, Intent, MarkerRequest,
     PHYS_NUMBER_COLLISIONS, SceneCharacterState, arrival_landing, desired_velocity,
-    jump_latch_after_drain, keep_in_region, marker_descriptor, movement_sends_latch,
-    stand_half_for, terrain_height_at, try_compute_unbury,
+    jump_latch_after_drain, jump_latch_on_press, keep_in_region, marker_descriptor,
+    movement_sends_latch, stand_half_for, terrain_height_at, try_compute_unbury,
 };
 
 /// The centimetres `ArrivalCentreZ` lifts an arriving character above its
@@ -347,12 +383,29 @@ pub(crate) struct CharacterSeat {
     /// (`ScenePresence.cs` 1204, `JoltScene.cs` 1157). The drained state carries
     /// it back, so it is what keys an answer to this presence.
     pub(crate) local_id: u32,
-    /// `JoltCharacter._jumpLatched` (`JoltCharacter.cs` 370-375), which
+    /// `JoltCharacter._jumpLatched` (`JoltCharacter.cs` 370-377), which
     /// `PushMovement` forwards (`JoltCharacter.cs` 245) and `ApplyCharacterState`
-    /// clears (`JoltCharacter.cs` 205-209). Ferroan writes no jump yet, so this
-    /// stays false; the field exists so the latch is one fact and a later row
-    /// does not re-derive it from a pose.
+    /// clears (`JoltCharacter.cs` 205-209). [`work_for`] writes it from the
+    /// press the animator reports (Q981) and [`apply`] releases it, so the
+    /// movement writes a held key pushes between the two cannot cancel the
+    /// launch. The field is the latch and nothing re-derives it from a pose.
+    ///
+    /// It is stamped with [`Self::generation`], because a latch on its own cannot
+    /// say which actor it was written under (Q981). The pin's needs no stamp:
+    /// `_jumpLatched` lives on the `JoltCharacter` (`JoltCharacter.cs` 56, 372)
+    /// and `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) destroys the
+    /// object with it. Ferroan keeps this seat and its handle across a sit and a
+    /// stand that land between two posts, so the handle outlives the actor and a
+    /// latch written under the one before would be forwarded by the next push.
+    /// [`work_for`] therefore clears a latch whose generation has fallen behind
+    /// its presence's before it writes or reads one.
     pub(crate) latched: bool,
+    /// `Body::jump_generation` as it stood when [`Self::latched`] was last
+    /// written (Q981). [`CharacterSeat::asked`] stamps a seat with the number of
+    /// the actor it was asked for, and [`work_for`] brings it up to the presence's
+    /// number on the first post that sees it, so the seat is never ahead of the
+    /// presence and the comparison is always "behind, or level".
+    pub(crate) generation: u64,
     /// The position the worker's character is believed to hold, and what
     /// [`work_for`] compares the presence's pose against to decide whether this
     /// frame's post carries a `SetCharacterTransform`.
@@ -376,12 +429,22 @@ impl CharacterSeat {
     /// A seat asked for and not yet answered, at the position its descriptor
     /// carries — which is what the worker's character will hold, so the frame's
     /// record of it is true from the moment the seat exists.
+    ///
+    /// `generation` is the number of the actor this seat was asked for, and the
+    /// caller reads it off the presence's body rather than counting one here
+    /// (Q981's fix round). The region's one counter ([`crate::motion::ActorSerials`])
+    /// is the only thing that hands actor numbers out, so a seat stamped with a
+    /// number of its own could land level with an actor already in the region, or
+    /// below one that left, and inherit that actor's latch. A seat built by hand
+    /// carries zero until [`work_for`]'s reconcile raises it, which is the safe
+    /// side: an unlatched seat has no latch to be stale.
     #[must_use]
-    pub(crate) fn asked(local_id: u32, position: [f32; 3]) -> Self {
+    pub(crate) fn asked(local_id: u32, position: [f32; 3], generation: u64) -> Self {
         Self {
             handle: UNPLACED,
             local_id,
             latched: false,
+            generation,
             held: position,
         }
     }
@@ -696,6 +759,13 @@ pub(crate) fn arrival_seated(
 /// a frame, and the pin's own `CreateAvatar` is one of those posts taken on the
 /// login thread.
 ///
+/// The create carries the actor's number beside the descriptor, and not only the
+/// push that follows it: the entry the worker makes starts at that number, so
+/// the seat and the worker agree from creation and not from the first movement
+/// that reaches either. A push refused below would leave the entry under the
+/// seat, and an old number's jump would then be admitted for a handle no
+/// movement had reached yet (Q981, the independent review's one point).
+///
 /// Every refusal leaves no seat and [`work_for`] asks again, and a paused region
 /// creates nothing at all, the create being the heartbeat's moved earlier. The
 /// bounds behind a refusal are the worker's own and already
@@ -713,14 +783,14 @@ pub(crate) fn create_at_arrival(
     };
     // Two gates: `uses_characters`, the one [`heartbeat_work`] answers default
     // work on and `arrival_seated` reads above the call, and `physics_enabled`,
-    // the one `frame/run.rs` 626 puts that heartbeat under. The create moved out.
+    // the one `frame/run.rs` 735 puts that heartbeat under. The create moved out.
     if !scene.pose_owner.uses_characters() || !scene.physics_enabled {
         return;
     }
     let tuning = physics.avatar_tuning();
     // Everything the create reads comes off the presence, and the borrow ends
     // here: the seat below goes into the same scene.
-    let (position, rotation, desired, jump, flying) = {
+    let (position, rotation, desired, jump, flying, generation) = {
         let Some(avatar) = scene.presences.get(&agent) else {
             return;
         };
@@ -738,6 +808,14 @@ pub(crate) fn create_at_arrival(
             desired,
             jump,
             flying,
+            // The number of the actor this arrival builds, read off the presence
+            // and not counted (Q981's fix round), so the seat below and the
+            // character the direct door tells the worker about start at one
+            // number and neither is behind the other before anything has moved.
+            // It rides the create and not the push below it: a push the worker
+            // refuses would leave the entry under the seat, and the seat's own
+            // number is what the next post is measured against.
+            avatar.body.jump_generation(),
         )
     };
     // A presence the reconcile already seated keeps its seat: this is the create
@@ -760,7 +838,7 @@ pub(crate) fn create_at_arrival(
         subscribed_ms: SUBSCRIBED_MS,
         user_data: local_id,
     });
-    match physics.add_scene_character(desc) {
+    match physics.add_scene_character_at(desc, generation) {
         Ok(handle) => {
             // The intent, straight after the create, as `CreateCharacterInternal`
             // sends it. A push the worker refuses leaves the character in place
@@ -778,6 +856,7 @@ pub(crate) fn create_at_arrival(
                     handle,
                     local_id,
                     latched: false,
+                    generation,
                     held: centre,
                 },
             );
@@ -872,12 +951,35 @@ pub(crate) fn acknowledge(scene: &mut Scene) {
 /// The tuning comes off the worker and not off a second [`ferroan_physics::load`]:
 /// `Physics::start` parses the region's ini and logs its warnings, and a second
 /// parse here would log the same lines twice.
+///
+/// A region the stand-in owns posts no character work and takes the jump presses
+/// with it. [`work_for`] is the only taker of the press the animator reports, so a
+/// region that never reaches it would keep the press on the presence for as long
+/// as the animator holds it — and the animator stamps under this owner too, since
+/// [`super::Body::steps`] has no pose-owner term and `heartbeat_end` is ungated —
+/// and the first post that did place a seat would launch on a report possibly
+/// seconds earlier. The pin drops the press at the report instead: the two
+/// no-collision engines [`super::physics_selection`] names give the avatar a
+/// `BasicActor` or a `POSCharacter`, and `AvatarJump` is empty in both
+/// (`BasicPhysicsActor.cs` 210, `POSCharacter.cs` 247, identical at both pins)
+/// against the one body that latches in `JoltCharacter.cs` 370-377. Taking it off
+/// every presence here and dropping it is that empty call.
+///
+/// The arm is on this post's door, so a heartbeat skipped by physics off leaves
+/// the press on the presence. Nothing launches on it there either way: with no
+/// post running, [`work_for`] runs for no owner and no seat is written or pushed,
+/// and a characters region's actor is the `JoltCharacter` whose `_jumpLatched` the
+/// pin's own `PhysicsEnabled = false` leaves set for the same reason — the flag
+/// stops the scene stepping (`Scene.cs` 99-115) and takes no actor away.
 pub(crate) fn heartbeat_work(
     physics: &Physics,
     scene: &mut Scene,
     map: Option<&Heightmap>,
 ) -> CharacterWork {
     if !scene.pose_owner.uses_characters() {
+        for avatar in scene.presences.values_mut() {
+            let _ = avatar.body.take_jump_press();
+        }
         return CharacterWork::default();
     }
     work_for(physics.avatar_tuning(), scene, map)
@@ -921,6 +1023,79 @@ pub(crate) fn work_for(
             work.remove.push(seat.handle);
         }
     }
+    // The latches whose actor is gone, and the one place that can see both maps
+    // (Q981's fix round). `Body::drop_jump_press` is the one function that ends a
+    // press and it raises the presence's actor count, but the seat is the frame's
+    // record and not the presence's, so the latch it holds is cleared here rather
+    // than there: a seat whose generation has fallen behind its presence's holds
+    // a latch written under an actor this presence no longer has.
+    //
+    // The route that needs it is a sit and a stand **between two posts**. The
+    // pin takes the actor away on the sit (`ScenePresence.cs` 3950) and builds a
+    // fresh one on the stand (3418), so the latch dies with the object; Ferroan
+    // keeps the seat and its handle, and when both halves land inside one frame
+    // `steps()` is true again at the next post, so the remove above pushes
+    // nothing, the seat is never rebuilt and its latch survives the actor. The
+    // press then rides the push below and the replacement actor launches on a key
+    // the viewer let go before it existed.
+    //
+    // Before the press collection and not after, because a press reported on this
+    // post belongs to the actor the presence has *now*: the reconcile only ever
+    // moves a seat forward to the number its presence holds, so a press written
+    // after it is stamped with the same number and the two cannot disagree.
+    for (agent, seat) in &mut scene.characters {
+        let Some(avatar) = scene.presences.get(agent) else {
+            continue;
+        };
+        let generation = avatar.body.jump_generation();
+        if seat.generation != generation {
+            seat.latched = false;
+            seat.generation = generation;
+        }
+    }
+    // The jump presses, after the removes and before the creates and the pushes
+    // (Q981). The pin's `ScenePresenceAnimator` calls out to the presence it
+    // belongs to: `m_scenePresence.Jump(9.4f)` (`ScenePresenceAnimator.cs` 449
+    // and 465) is `PhysicsActor?.AvatarJump(impulseZ)` (`ScenePresence.cs`
+    // 6293-6296), and `AvatarJump` (`JoltCharacter.cs` 370-377) sets
+    // `_jumpLatched` and calls `PushMovement` straight after. Ferroan's animator
+    // runs on the frame thread and reports the press instead of calling out
+    // ([`super::Body::take_jump_press`]), so the two halves of that one call are
+    // this drain and the push at the end of this post: the latch is written here
+    // and every placed stepping seat is pushed with it below, in the pin's own
+    // order. A press collected here launches on this post and not on the next.
+    //
+    // The take is off every presence and the write is only where a seat survived
+    // the removes above. A presence with no seat is the pin's null `PhysicsActor`
+    // and the press is dropped as `PhysicsActor?.` drops it, which covers two of
+    // them here: a presence whose create this post has not answered yet (the pin
+    // has no window there because it creates the actor at attach) and one that
+    // sat or crossed between the report and the post. The third is the stand-in
+    // owner, under which [`heartbeat_work`] never reaches this function, so the
+    // drop is not here either: [`heartbeat_work`]'s stand-in arm takes the press
+    // off every presence and drops it, because the pin's actor there is a
+    // `BasicActor` or a `POSCharacter` whose `AvatarJump` is empty
+    // (`BasicPhysicsActor.cs` 210, `POSCharacter.cs` 247).
+    //
+    // A press a frame's post has already run is collected on the next one. That
+    // is the residual [docs/found/Q153c.md](../../../../docs/found/Q153c.md)
+    // records for the velocity and the same one `FRAME_TIME` long: the loop takes
+    // the heartbeat before its tick, so a press from the `AgentUpdate` door rides
+    // this frame's post and one from `RegionHeartbeatEnd` rides the next.
+    let mut pressed: Vec<(Uuid, f32)> = Vec::new();
+    for (agent, avatar) in &mut scene.presences {
+        if let Some(impulse) = avatar.body.take_jump_press() {
+            pressed.push((*agent, impulse));
+        }
+    }
+    for (agent, impulse) in pressed {
+        if let Some(seat) = scene.characters.get_mut(&agent) {
+            // `AvatarJump` stores the latch and ignores `forceZ`
+            // (`JoltCharacter.cs` 370-375), which is the law's own statement;
+            // the impulse is passed because the pin passes it.
+            seat.latched = jump_latch_on_press(impulse);
+        }
+    }
     // The creates, in the presence map's order, each with a local id from the
     // region's one id space and each carrying the intent the presence already
     // holds. The pin takes the id from `ScenePresence.LocalId`; Ferroan's local
@@ -953,9 +1128,14 @@ pub(crate) fn work_for(
             desired,
             jump,
             flying,
+            // Read here, where the presence is still in scope, and carried
+            // through the tuple: the create and the seat are both stamped with
+            // the number of the actor this presence has, and not with a number
+            // of its own (Q981's fix round).
+            avatar.body.jump_generation(),
         ));
     }
-    for (agent, position, rotation, desired, jump, flying) in fresh {
+    for (agent, position, rotation, desired, jump, flying, generation) in fresh {
         let local_id = scene.local_ids.allocate();
         // The one arithmetic, and the same call the region's own ask and the
         // arrival packet go through (Q829, Q833): the descriptor cannot carry a
@@ -987,13 +1167,14 @@ pub(crate) fn work_for(
             desired,
             jump,
             flying,
+            generation,
         });
         // The seat's record of the worker's position starts at the centre the
         // descriptor carries, which is what the worker's character holds when
         // `CreateAvatar` answers.
         scene
             .characters
-            .insert(agent, CharacterSeat::asked(local_id, centre));
+            .insert(agent, CharacterSeat::asked(local_id, centre, generation));
     }
     // The position sets, for the placed seats whose pose is not what the worker
     // holds. This is `ScenePresence.AbsolutePosition`'s setter, which forwards
@@ -1057,6 +1238,12 @@ pub(crate) fn work_for(
     //
     // A seat is placed by the answer to an earlier post and not by this one, so a
     // create on this post is skipped here — its intent rode with it.
+    //
+    // The push carries the seat's actor generation beside the latch (Q981), so
+    // the worker can tell a movement that belongs to the actor it steps from one
+    // that belongs to the one before it. The reconcile above has already brought
+    // the seat level with its presence, so the number stamped here is the
+    // presence's own and the latch beside it is that actor's.
     for (agent, seat) in &scene.characters {
         if !seat.placed() {
             continue;
@@ -1073,6 +1260,7 @@ pub(crate) fn work_for(
             desired,
             jump,
             flying,
+            generation: seat.generation,
         });
     }
     // Q909's second FIX: the record's per-step capture rides this post, so the
@@ -1296,13 +1484,13 @@ fn log_spawn(step: u64, local_id: u32, centre: [f32; 3], step_height: f32, wante
 ///
 /// `Body::step_physics` leaves one field of the body this leg does not write:
 /// `last_finite`, whose only reader is the finite guard in `handle_movement`
-/// (`motion.rs` 1069-1077), which restores it when the pose handed to it is not
+/// (`motion.rs` 1404-1410), which restores it when the pose handed to it is not
 /// finite. That guard cannot fire for an avatar this leg owns, because a drained
 /// state whose position or velocity is not finite never reaches the pose;
 /// [`state_is_usable`] refuses it. The inbound path that reaches the guard is
 /// not gated on the pose owner either (`frame/inbound.rs` 910 calls
 /// `Body::apply` for every presence), so it records the drained position into
-/// `last_finite` at `motion.rs` 1076 on every update whose movement half runs.
+/// `last_finite` at `motion.rs` 1410 on every update whose movement half runs.
 /// The field can therefore lag only across the frames an update carries no
 /// significant movement, and nothing reads it there.
 ///

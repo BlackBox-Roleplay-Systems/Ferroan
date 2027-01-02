@@ -987,7 +987,7 @@ fn dh_say_integer(say: &(i32, Vec<u8>), key: &str) -> i32 {
 /// because no public `Request` wears one.
 fn dh_worn_scene(groups: Vec<ObjectGroup>, allow_damage: bool) -> (Scene, Arc<ScriptThread>) {
     let mut scene = object_scene(groups, crate::culling::settings(true, true, 5000.0, 32.0));
-    let mut avatar = Avatar::new(dh_target(), pose_at([0.0, 0.0, 22.0]), false);
+    let mut avatar = Avatar::new(dh_target(), pose_at([0.0, 0.0, 22.0]), false, serials());
     // `ScenePresence.cs` 598: a presence starts invulnerable and the door's
     // guard at 5822 takes the batch, so only the false direction is used.
     avatar.health.set_invulnerable(false);
@@ -1296,7 +1296,7 @@ fn the_scene_section_records_the_defaults_the_other_sections_turn() {
         !scene.allow_damage,
         "the raw scene enables damage, and the recording's scene section says it does not"
     );
-    let fresh = Avatar::new(dh_target(), pose_at([0.0, 0.0, 22.0]), false);
+    let fresh = Avatar::new(dh_target(), pose_at([0.0, 0.0, 22.0]), false, serials());
     assert_eq!(
         fresh.health.health(),
         section.health[0],

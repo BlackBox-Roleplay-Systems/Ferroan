@@ -2283,7 +2283,7 @@ fn the_non_default_actor_mass_survives_the_removal() {
         .set_attachment(root, crate::attachments::LEFT_HAND_POINT);
     scene.presences.insert(
         wearer,
-        Avatar::new(wearer, pose_at([128.0, 128.0, 25.0]), false),
+        Avatar::new(wearer, pose_at([128.0, 128.0, 25.0]), false, serials()),
     );
     scene
         .presences
@@ -2473,7 +2473,7 @@ fn the_wearer_mass_follows_the_box_at_every_branch_of_the_clamp() {
             .set_attachment(root, crate::attachments::LEFT_HAND_POINT);
         scene.presences.insert(
             wearer,
-            Avatar::new(wearer, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(wearer, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         scene
             .presences

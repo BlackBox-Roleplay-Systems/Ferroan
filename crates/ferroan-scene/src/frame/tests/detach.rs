@@ -184,7 +184,7 @@ fn detach_scene() -> (
 fn seat_detach_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
     scene.presences.insert(
         agent,
-        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
     let feed = Arc::new(ViewerFeed::with_objects(
         scene.board.clone(),
@@ -500,7 +500,7 @@ fn the_refusals_leave_the_wear_alone() {
     let other = Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0005);
     scene.presences.insert(
         other,
-        Avatar::new(other, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(other, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
     // The 854–855 gate would refuse `other` on land `agent` owns — a mutation
     // that disables the 839 gate then changes nothing and this leg reads as
@@ -1043,7 +1043,7 @@ fn the_detach_outcomes_match_the_detach_oracle() {
         if actor != wearer {
             scene.presences.insert(
                 actor,
-                Avatar::new(actor, pose_at([64.0, 64.0, 25.0]), false),
+                Avatar::new(actor, pose_at([64.0, 64.0, 25.0]), false, serials()),
             );
         }
 

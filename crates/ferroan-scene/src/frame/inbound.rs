@@ -716,10 +716,14 @@ pub(super) enum Inbound {
     /// both through the route `ferroan-scripting`'s `SendCollisionEvent` rule
     /// runs. One inbound slot, no answer, as the delivery above.
     ///
-    /// Nothing posts it yet: the row that does is Q932, which keeps
-    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
-    /// three calls per delivery with them. The production producer is
-    /// [`super::TerrainFrame::collision_events`], and the tests drive it
+    /// Q932's raise does not post it. `PhysicsCollision`'s five lists and its
+    /// three calls per delivery live in `super::scene_collision_raise`, which
+    /// runs on the frame thread beside the delivery and reaches
+    /// `Scene::send_collision_event` directly, in the pin's order, instead of
+    /// through a second inbound hop that would apply the three events on a
+    /// later drain and after the state commit. The production producer of this
+    /// variant is therefore still [`super::TerrainFrame::collision_events`],
+    /// the door a caller outside the frame asks through, and the tests drive it
     /// directly.
     CollisionEvents {
         event: ObjectEvent,
@@ -1538,21 +1542,23 @@ pub(super) fn apply(post: Inbound, scene: &mut Scene) {
 /// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
 /// posts do not, and [`apply`] is their two-argument entry.
 ///
-/// No worker rides this entry. The one post that reads one is
+/// No worker rides this entry. The two posts that read one are
 /// [`Inbound::CollisionEvents`], whose detect records take the colliders'
-/// actor values from the region's worker (Q928's first finding), and a post a
-/// test applies on its own has no region's worker to ask. The frame's own
-/// drain goes through [`apply_inbound_with_physics`], the entry that carries
-/// it; a test that wants the actor leg places a worker and asks through the
-/// door instead.
+/// actor values from the region's worker (Q928's first finding), and
+/// [`Inbound::CollisionSound`], whose prim door raises the three collision
+/// events through the same detect array since Q932; a post a test applies on
+/// its own has no region's worker to ask. The frame's own drain goes through
+/// [`apply_inbound_with_physics`], the entry that carries it; a test that wants
+/// the actor leg places a worker and asks through the door instead.
 #[cfg(test)]
 pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
     apply_inbound_with_physics(post, scene, map, None);
 }
 
 /// `apply_inbound` with the region's physics worker, which is what the
-/// frame's drain has and the tests' posts do not. The worker reaches exactly
-/// one arm, [`Inbound::CollisionEvents`], and one method with it. The plain
+/// frame's drain has and the tests' posts do not. The worker reaches two arms,
+/// [`Inbound::CollisionEvents`] and [`Inbound::CollisionSound`], and the one
+/// method the second reaches with it. The plain
 /// code span and not a link is deliberate: `apply_inbound` is a test entry and
 /// a doc build without `cfg(test)` would resolve no target for it.
 pub(super) fn apply_inbound_with_physics(
@@ -1957,7 +1963,7 @@ pub(super) fn apply_inbound_with_physics(
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
+        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery, physics),
         Inbound::CollisionEvents {
             event,
             prim,
@@ -2218,8 +2224,21 @@ pub(super) fn apply_inbound_with_physics(
 }
 
 impl Avatar {
-    pub(super) fn new(agent: Uuid, pose: Presence, fly_slow: bool) -> Self {
-        let mut body = Body::new(&pose);
+    /// A presence, and its first actor drawn from the region's counter.
+    ///
+    /// `serials` is the region's one [`ActorSerials`] and the same handle the
+    /// scene holds, so the number this presence's actor carries and the number
+    /// a seat built for it is stamped with come from one counter and agree
+    /// before either is written (Q981's fix round). Every route that builds a
+    /// presence goes through here, which is what makes the draw region-wide and
+    /// not per presence.
+    pub(super) fn new(
+        agent: Uuid,
+        pose: Presence,
+        fly_slow: bool,
+        serials: Arc<ActorSerials>,
+    ) -> Self {
+        let mut body = Body::new(&pose, serials);
         body.set_agent(agent);
         body.set_fly_slow(fly_slow);
         let interest = Interest {
@@ -2349,6 +2368,11 @@ impl Avatar {
     /// flag twice and clears the contact, as a new actor's does.
     /// Q465a's review round, FIX 1.
     pub(super) fn add_actor(&mut self, stored_height: f32) {
+        // `AddToPhysicalScene` (1628, 1633) calls `scene.AddAvatar` (5550) for a
+        // fresh actor, and a fresh `CharacterVirtual`'s `_jumpLatched` starts
+        // false (`JoltCharacter.cs` 56): any press the animator still holds
+        // belonged to the actor this one replaces and dies here (Q981).
+        self.body.drop_jump_press();
         self.body.new_actor();
         let box_size = crate::sit::avatar_box_for_height(stored_height);
         self.mass = ferroan_physics::mass_for(box_size);
@@ -2360,12 +2384,25 @@ impl Avatar {
     /// call is at 1791) is the call this port reaches; the sit, crossing and
     /// teleport paths reach the same method at the pin (1289, 1885, 1901, 2776,
     /// 3520, 3738, 3817, 3950, 4961, 5358) and Ferroan takes no actor away on
-    /// any of them, so nothing is lost by writing it here and not there.
+    /// any of them, so nothing is lost by writing it here and not there — except
+    /// the jump press, which belonged to the actor each of those ten took away
+    /// and would have been written onto the next one (Q981). Seven of the ten
+    /// clear it through the same `Body::drop_jump_press` — 1885, 1901, 2776,
+    /// 3520, 3738, 3817 and 3950 — and three need nothing: 1289, where the
+    /// presence itself goes, 4961, which has no counterpart here, and 5358,
+    /// whose call sits inside the pin's own comment block at 5353-5361.
+    /// docs/found/Q981.md has the row for each.
     ///
     /// A presence that holds no actor keeps what it remembered: the pin's
     /// `Interlocked.Exchange` finds null and the `if (pa != null)` body does not
     /// run (1823-1824). Q465a's review round.
     pub(super) fn remove_actor(&mut self) {
+        // 1821-1836's `Interlocked.Exchange` nulls `m_physActor` and the scene
+        // destroys the `CharacterVirtual` and the query marker with it
+        // (`JoltScene.cs` 1000-1003), so the latch the removed actor took goes
+        // too and is not carried to the next one (Q981). Ungated as the pin's is:
+        // only the mass below remembers a presence that holds none.
+        self.body.drop_jump_press();
         if self.body.has_actor() && self.mass > 0.0 {
             self.last_known_mass = self.mass;
         }

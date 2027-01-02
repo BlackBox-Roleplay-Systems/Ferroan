@@ -217,3 +217,13 @@ two failed-read cases with the hat alone, against the admission and the hat;
 removing the reconcile fails the last four with the rows alone — `[shirt]`
 against `[shirt, hat]` on the adding side, and the hat's row back against nothing
 on the removing side.
+
+The two halves are witnessed beside each other and not asserted here.
+`src/appearance_data.rs`'s `pack` and `unpack` are held against
+`AvatarAppearance.Pack` (781–869) and `Unpack` (939–1068), the LLSD shape the
+column holds being [the stored-row entry](appearance-data-q899.md)'s, and the
+layers and attachment records this module carries, enumerated in the order
+`src/frame/scene_detach.rs`'s free list answers, are recorded by
+[tools/outfit-oracle](../../../tools/outfit-oracle/README.md) and checked by
+`cargo xtask outfit verify`, whose four cases
+[docs/testing/oracles/outfit.md](../../../docs/testing/oracles/outfit.md) names.

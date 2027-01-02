@@ -42,12 +42,13 @@ use ferroan_protocol::msgs::{
     ObjectUpdate,
 };
 use ferroan_protocol::{Msg, parse_packet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::animation::{Movement, STAND, default_animation};
 use crate::frame::{FRAME_TIME, Presence};
 use crate::height::Heightmap;
-use crate::motion::{Body, CONTROL_AT_POS, MotionUpdate};
+use crate::motion::{ActorSerials, Body, CONTROL_AT_POS, MotionUpdate};
 use crate::terse::{AvatarTerse, LastSent, UNIT_W, avatar_block};
 use crate::walk;
 
@@ -293,11 +294,21 @@ fn tick(body: &mut Body, pose: &mut Presence, map: &Heightmap, now_ms: u64) {
     body.step_physics(pose, terrain, edge, edge, FRAME_TIME, now_ms);
 }
 
+/// A counter of its own, for the one body each of these replays builds outside a
+/// region. Every case here steps a single avatar and reads it back, as
+/// `motion.rs`'s own tests do, so no second body shares a number; the region's
+/// counter — the one `frame::scene_open` builds and `frame` hands to a presence
+/// (Q981's fix round) — is not reachable from a fixture replay, which builds no
+/// scene to hand one from.
+fn serials() -> Arc<ActorSerials> {
+    Arc::default()
+}
+
 /// Without a clock: the first forward update is applied before tick 1 and
 /// held. Returns the tick whose X and Y equal the first terse block.
 fn first_send_tick(walk: &Walk, map: &Heightmap) -> u64 {
     let mut pose = login_pose(walk);
-    let mut body = Body::new(&pose);
+    let mut body = Body::new(&pose, serials());
     let forward = walk.updates[0];
     assert_eq!(forward.control_flags, CONTROL_AT_POS);
     body.apply(&forward, 0, &mut pose);
@@ -345,7 +356,7 @@ fn the_csharp_walk_matches_the_stand_in_and_the_terse_thresholds() {
     // arrived before a frame's time is applied before that frame's step.
     let end = walk.last_ms as f64;
     let mut pose = login_pose(&walk);
-    let mut body = Body::new(&pose);
+    let mut body = Body::new(&pose, serials());
     let mut pending = walk.updates.iter().peekable();
     let mut samples = Vec::new();
     let mut k = 1u64;
@@ -477,7 +488,7 @@ fn the_csharp_walk_animates_walk_then_stand_on_the_heartbeat() {
     // The replay: the arrival's actor before tick 0, every input on the
     // clock, each tick's step, then the heartbeat's end.
     let mut pose = login_pose(&walk);
-    let mut body = Body::new(&pose);
+    let mut body = Body::new(&pose, serials());
     body.set_agent(agent);
     body.new_actor();
     let initial = body.animator().animations().arrays();
