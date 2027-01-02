@@ -6197,7 +6197,7 @@ mod tests {
     /// The pin's harness seeds `m_userCacheByID` directly. This region's name cache
     /// is seeded by an arrival and by nothing a (26) writes —
     /// [`Harness::admit_as`] submits the login whose `first_name` and `last_name`
-    /// `circuit_dispatch.rs` 1269 hands to `Scene.CacheUserName` — so a replay that
+    /// `circuit_dispatch.rs` 2010 hands to `Scene.CacheUserName` — so a replay that
     /// wants the recording's own ids and names in the cache has to seat an arrival
     /// carrying them. The id matters as much as the names: the (28)'s rows carry it
     /// (`LLClientView.cs` 3119), so a replay that seated the fixture's agent under
@@ -16207,7 +16207,7 @@ mod tests {
     /// `agent.lock_lifecycle()`: `notify_root_arrival` (3186) and the settle's
     /// `notify_logout` (3212), and the circuit's `biased` select lists
     /// `report_ready` and `promotions` ahead of `serving`
-    /// (`circuit_dispatch.rs` 1766, 1813-1909, 1985), and the arm awaits the
+    /// (`circuit_dispatch.rs` 1798, 1845-1941, 2017), and the arm awaits the
     /// report even when the serve ends under it (1841-1846), so every exit that
     /// reaches `settle` (2042) has run or drained the report.
     ///
@@ -16251,7 +16251,7 @@ mod tests {
         // The snapshot is taken when the logout is posted, which on this region is
         // always after the report — `settle` runs behind the circuit's loop, and
         // the loop's `report_ready` arm awaits the report even when the serve ends
-        // under it (`circuit_dispatch.rs` 1839-1847).
+        // under it (`circuit_dispatch.rs` 1871-1879).
         //
         // `LogoutRequest` is what ends the circuit. Dropping the socket instead
         // leaves the serve running to its own deadline — the path
@@ -25685,7 +25685,7 @@ mod tests {
         /// [`Harness::admit`] and [`Harness::admit_other`] take the fixture's
         /// names; a replay of the recorded search cases needs the recording's own,
         /// because the region's name cache is seeded by an arrival — this body's
-        /// `first_name` and `last_name` are what `circuit_dispatch.rs` 1269 hands
+        /// `first_name` and `last_name` are what `circuit_dispatch.rs` 2010 hands
         /// to `Scene.CacheUserName` — and a (26)'s rows carry the arriving agent's
         /// id. The pin's harness seeds its cache directly and this one cannot.
         ///

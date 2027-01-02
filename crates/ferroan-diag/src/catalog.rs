@@ -135,7 +135,7 @@ pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
 /// since `TransferInfo` and its `TransferPacket`s are cut together. The figure
 /// is bytes **outstanding** and not bytes spent — `AvatarPackets` charges a
 /// chunk as it queues it and gives it back as the circuit takes it
-/// (`crates/ferroan-scene/src/avatars.rs` 1065-1190) — so it dies with the seat
+/// (`crates/ferroan-scene/src/avatars.rs` 1429-1731) — so it dies with the seat
 /// rather than with the tally, and a relogin starts from zero with nothing to
 /// clear. A session total would be a different and wrong bound: the circuit
 /// drains the feed, so the total never comes down and the 129th read of an

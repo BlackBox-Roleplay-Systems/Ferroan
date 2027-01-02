@@ -745,7 +745,7 @@ impl Scene {
     /// viewer's feed still carries of transfer answers the circuit has not
     /// taken: `AvatarPackets` charges a chunk's data as it queues the chunk and
     /// gives it back as [`ViewerFeed::take_avatar_packets`] hands it over
-    /// (`crates/ferroan-scene/src/avatars.rs` 1065-1190), so a viewer who reads a
+    /// (`crates/ferroan-scene/src/avatars.rs` 1429-1731), so a viewer who reads a
     /// notecard, has it taken and reads another is charged only for the run
     /// still waiting, and an ordinary session can keep opening items. What the
     /// bound stops is one viewer filling its own feed with runs the circuit has

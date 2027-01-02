@@ -251,7 +251,7 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
     // `Request::Pose` writes the pin's constructor flag — `ScenePresence` sets
     // `IsChildAgent = true` at 1185 — and nothing clears it until
     // `MakeRootAgent` (1484), which every real login reaches through
-    // `Circuit::login_position`'s `SceneCall::Arrive` (`circuit.rs` 11606) and
+    // `Circuit::login_position`'s `SceneCall::Arrive` (`circuit.rs` 11644) and
     // which lands here as `arrive_at_rest`. `LocateClientObject` (581) tests
     // exactly that flag, so a seat that stops at the pose is a child to every
     // door below and `a_friend_who_is_only_a_child_is_counted_and_hears_nothing`
@@ -1837,7 +1837,7 @@ async fn the_termination_deletes_both_directions_and_reaches_both_viewers() {
 ///
 /// Every figure is the pin's own order read off `FriendsModule.cs`: 806's two
 /// deletes are two `deletefriend` calls and 810's and 1020's are two `getfriends`,
-/// as the client names them at `friends.rs:606` and `:527`, and 1018's (300) is
+/// as the client names them at `friends.rs:603` and `:524`, and 1018's (300) is
 /// one packet on the friend's feed.
 #[tokio::test]
 async fn the_requesters_echo_arrives_while_the_friend_s_cache_read_is_held() {
@@ -2490,7 +2490,7 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
 /// `LocalGrantRights` (`FriendsModule.cs` 1028-1054) pushes the notice at 1038 or
 /// 1040 and the (321) at 1044, and Ferroan's frame enqueued them **one at a time**
 /// while `friends.rs` counted posting to the frame as delivery.
-/// `AvatarPackets::push` (`avatars.rs` 1394) refuses at `queued() >=
+/// `AvatarPackets::push` (`avatars.rs` 1429) refuses at `queued() >=
 /// MAX_AVATAR_PACKETS` with `REGION_AVATAR_PACKETS`, so with one slot free the
 /// first packet landed and the second was refused — and the caller had already
 /// counted success. `AvatarPackets::push_all` (1456) measures
@@ -2861,7 +2861,7 @@ async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it
 /// XOR at 0 and an empty batch returned at the door before the slot was reached.
 ///
 /// What stands in the feed now is a **record** of what that viewer is owed by
-/// that other agent (`AvatarPackets::push_owed`, `avatars.rs` 1523), and a later
+/// that other agent (`AvatarPackets::push_owed`, `avatars.rs` 1558), and a later
 /// change merges into it: it overwrites the rights and it never removes an owed
 /// notice unless a newer notice replaces it. So the
 /// drain hands back 1040's (323) naming the requester and then 1044's (321) at
@@ -4221,7 +4221,7 @@ impl Recording {
 /// `session-id` is dropped from every row. 4171 stamps the sending viewer's own
 /// session on the (300) and 13442 on the (321), so the fixture's friend-side
 /// rows carry `…0866` where the region writes nil:
-/// `crates/ferroan-client/src/circuit.rs` 7509 stamps it from the circuit's own
+/// `crates/ferroan-client/src/circuit.rs` 7517 stamps it from the circuit's own
 /// session when the friend's feed is read, and a region test has no circuit to
 /// read from, which is what this file's own header at 34-37 says.
 /// `circuit_tests.rs:33435` witnesses the stamp on the client side.
@@ -4300,7 +4300,7 @@ fn render(value: &Value, rec: &Recording) -> String {
 /// cannot write them. [`AlertMessage::NAME`] is a (134) that
 /// `LLClientView.SendAlertMessage` (3186-3192) builds, and
 /// `Friendships::alert` writes `ViewerAlert::Dialog`, the (135)
-/// `SendAgentAlertMessage` (3232-3244) builds; `friends.rs:1325-1332` records
+/// `SendAgentAlertMessage` (3232-3244) builds; `friends.rs:1322-1329` records
 /// that divergence as the entry's rather than the port's. Neither is reachable
 /// from this side in any case: `DeleteFriendship` (1150-1155) and `StoreRights`
 /// (1133-1137) each answer their own `true`, both doors discard the answer, and

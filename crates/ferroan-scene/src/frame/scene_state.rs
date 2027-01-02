@@ -2144,7 +2144,7 @@ impl Drop for NotecardSlot {
 /// `transfer.bytes` is **not** here. It is the bytes of transfer answer the
 /// viewer's feed still carries, charged as a chunk is queued and given back as
 /// the circuit takes it, and the queue is the only place that knows what has
-/// left (`crates/ferroan-scene/src/avatars.rs` 1025-1195,
+/// left (`crates/ferroan-scene/src/avatars.rs` 1357-1736,
 /// `docs/limits/transfer.bytes.md`). A figure kept here instead would be a
 /// session total: it never comes down, so a viewer who opens 128 notecards and
 /// reads every one of them is refused the 129th, with silence, forever.

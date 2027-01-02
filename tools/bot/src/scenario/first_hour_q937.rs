@@ -757,7 +757,7 @@ fn now_wearing(agent_id: Uuid, session_id: Uuid, item: Uuid) -> AgentIsNowWearin
 /// Four seconds is inside [`first_hour::STEP_WAIT`]'s fifteen on both servers: the
 /// pin's `Thread.Sleep(4000)` at 1279, and Ferroan's `WEARABLES_DELAY`
 /// (`crates/ferroan-client/src/viewer_bakes.rs`), which `note_wearables`
-/// (`crates/ferroan-client/src/circuit.rs` 6151-6166) arms on the same packet. No
+/// (`crates/ferroan-client/src/circuit.rs` 6356-6371) arms on the same packet. No
 /// other step of the walk sends this request, so the first reply the step sees is the
 /// reply to this one and cannot be another question's traffic.
 fn wearables_request(agent_id: Uuid, session_id: Uuid) -> AgentWearablesRequest {
@@ -4549,7 +4549,7 @@ mod tests {
     ///
     /// [`posts_of`] counts datagrams, which is right for the shirt step's claim of one
     /// transaction per shirt and wrong for a count of questions. A resend reuses the
-    /// sequence it was first sent under (`circuit.rs` 5469-5472, `wire(payload, seq,
+    /// sequence it was first sent under (`circuit.rs` 5674-5677, `wire(payload, seq,
     /// true, true)` over the unacked set), and the stand-in here acks nothing, so a
     /// step that asked **once** and had its one request resent would answer `>= 2` on a
     /// count of datagrams and pass a claim about two questions. Sequences are distinct

@@ -23907,7 +23907,7 @@ fn the_captured_csharp_instant_message_is_the_packet_the_door_builds() {
 /// (`packet.rs` 336-341). Nothing else in the workspace can catch that
 /// substitution:
 /// `AvatarPacket::InstantMessage` is constructed in one place only, the region's
-/// feed adapter at `main.rs` 2688-2689, which is production code, and the feed
+/// feed adapter at `main.rs` 2654-2655, which is production code, and the feed
 /// adapters in this file queue `Animations`, `EconomyData`, `MoneyBalanceReply`,
 /// `PayPriceReply` and `Health`. This is the test that fails on it. The Health arm
 /// has the same shape at `the_health_packet_leaves_the_outbox_as_the_captured_packet`,
