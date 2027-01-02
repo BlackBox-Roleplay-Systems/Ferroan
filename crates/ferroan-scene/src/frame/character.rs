@@ -759,6 +759,13 @@ pub(crate) fn arrival_seated(
 /// a frame, and the pin's own `CreateAvatar` is one of those posts taken on the
 /// login thread.
 ///
+/// The create carries the actor's number beside the descriptor, and not only the
+/// push that follows it: the entry the worker makes starts at that number, so
+/// the seat and the worker agree from creation and not from the first movement
+/// that reaches either. A push refused below would leave the entry under the
+/// seat, and an old number's jump would then be admitted for a handle no
+/// movement had reached yet (Q981, the independent review's one point).
+///
 /// Every refusal leaves no seat and [`work_for`] asks again, and a paused region
 /// creates nothing at all, the create being the heartbeat's moved earlier. The
 /// bounds behind a refusal are the worker's own and already
@@ -805,6 +812,9 @@ pub(crate) fn create_at_arrival(
             // and not counted (Q981's fix round), so the seat below and the
             // character the direct door tells the worker about start at one
             // number and neither is behind the other before anything has moved.
+            // It rides the create and not the push below it: a push the worker
+            // refuses would leave the entry under the seat, and the seat's own
+            // number is what the next post is measured against.
             avatar.body.jump_generation(),
         )
     };
@@ -828,7 +838,7 @@ pub(crate) fn create_at_arrival(
         subscribed_ms: SUBSCRIBED_MS,
         user_data: local_id,
     });
-    match physics.add_scene_character(desc) {
+    match physics.add_scene_character_at(desc, generation) {
         Ok(handle) => {
             // The intent, straight after the create, as `CreateCharacterInternal`
             // sends it. A push the worker refuses leaves the character in place

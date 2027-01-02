@@ -1713,8 +1713,34 @@ impl Physics {
     /// orientation is refused. A character past 256 live characters is
     /// refused before any allocation and reported as
     /// `physics.scene-characters`; removal frees the slot.
+    ///
+    /// The entry starts at the actor number zero holds, which is the number a
+    /// character built by hand carries. The frame's arrival knows the number
+    /// before the entry exists and takes
+    /// [`Self::add_scene_character_at`].
     pub fn add_scene_character(&self, desc: crate::MarkerDesc) -> Result<u32, NativeError> {
         self.with_scene(move |scene| scene.add_character(&desc))
+    }
+
+    /// [`Self::add_scene_character`] with the actor number the new entry starts
+    /// at, which is the number the frame stamps the seat it builds with
+    /// (`CharacterMovement::generation`).
+    ///
+    /// The pin needs no such argument because one character belongs to one
+    /// actor: the jump latch lives on the `JoltCharacter` (`JoltCharacter.cs`
+    /// 56) and `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it
+    /// with the object. Ferroan's seat outlives its presence, so the worker's
+    /// entry carries the number too, and it is handed over with the create and
+    /// not with the create's own push: a push the worker refuses would otherwise
+    /// leave the entry at zero below a seat already stamped with the actor's
+    /// number, and an old number's jump would be admitted for a handle no
+    /// movement had reached yet (Q981, the independent review's one point).
+    pub fn add_scene_character_at(
+        &self,
+        desc: crate::MarkerDesc,
+        generation: u64,
+    ) -> Result<u32, NativeError> {
+        self.with_scene(move |scene| scene.add_character_at(&desc, generation))
     }
 
     /// `SetCharacterMovement` (3954): the intent the character's next step

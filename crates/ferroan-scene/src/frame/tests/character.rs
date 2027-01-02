@@ -40,9 +40,9 @@ use crate::motion::{
 };
 use ferroan_config::Config;
 use ferroan_physics::{
-    AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
-    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, StepRecord, desired_velocity,
-    stand_half_for,
+    AvatarTuning, CharacterAnswer, CharacterMovement, CharacterOp, CharacterRefusal, CharacterWork,
+    DEFAULT_AVATAR_SIZE, Intent, JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState,
+    StepRecord, desired_velocity, stand_half_for,
 };
 
 /// The frame clock the answers in this module that set no delayed stop hand to
@@ -8402,5 +8402,184 @@ fn a_replacement_below_the_old_actor_number_does_not_launch_either() {
         "and it leaves the ground it stands at {}, rising to {}",
         run.ground,
         run.pressed.z
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Q981: the independent review's one point. The immediate arrival leaves the
+// worker's entry at the actor number zero holds while its seat already carries
+// the actor's, so an old number's jump is admitted for a handle no movement has
+// reached yet.
+// ---------------------------------------------------------------------------
+
+/// One movement posted on a list the frame did not build, which is the review's
+/// probe: a jump for a handle, addressed at an actor number, before any
+/// movement has run. The answer is the centre Z, the vertical velocity and the
+/// substeps the post ran.
+fn q981_inject(physics: &Physics, handle: u32, generation: u64) -> (f32, f32, i32) {
+    let work = CharacterWork {
+        movement: vec![CharacterMovement {
+            handle,
+            desired: [0.0, 0.0, 0.0],
+            jump: true,
+            flying: false,
+            generation,
+        }],
+        ..CharacterWork::default()
+    };
+    let (_, answer) = physics
+        .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), work)
+        .expect("the injected post reaches the worker");
+    assert!(
+        answer.refused.is_empty(),
+        "a movement the worker drops as an older one is not a refusal"
+    );
+    assert_eq!(answer.states.len(), 1, "one character answers the post");
+    (
+        answer.states[0].position[2],
+        answer.states[0].linear_velocity[2],
+        answer.steps_run,
+    )
+}
+
+/// The settle the review's probe ran ahead of its injection: empty posts, no
+/// movement and therefore no number written, until the character rests on the
+/// ground. A jump fires only from walkable ground (`native/avatar.rs` 3184, the
+/// pin's 4186), and a character the worker has just made has made no contact.
+fn q981_settle(physics: &Physics) -> f32 {
+    let mut z = 0.0;
+    for _ in 0..Q981_REST {
+        let (_, answer) = physics
+            .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), CharacterWork::default())
+            .expect("the settle post reaches the worker");
+        assert!(answer.refused.is_empty());
+        assert_eq!(answer.states.len(), 1, "one character answers the post");
+        z = answer.states[0].position[2];
+    }
+    z
+}
+
+/// **The review's probe.** A returning arrival creates its worker character
+/// through [`crate::frame::character::create_at_arrival`], the create the
+/// heartbeat's moved earlier, and that create carried no actor number: the entry
+/// the worker made started at zero while the seat beside it was stamped with the
+/// returning actor's number. The review injected a generation-1 jump for that
+/// handle before the first generation-2 movement, and the worker accepted it —
+/// `1 < 0` is false — and launched the character at +3.7820857 m/s.
+///
+/// The number now rides the create (`Physics::add_scene_character_at`), so the
+/// entry holds the actor's number from the moment it exists and the old jump is
+/// dropped as the older post it is. The control leg is the other half: the same
+/// handle, the same jump, addressed at the number the seat holds, still launches
+/// — the comparison has to keep admitting the actor that is here now, which is
+/// the half a test that refused every injection would pass.
+///
+/// The pin has no case to compare against, because it destroys the actor: the
+/// latch lives on the `JoltCharacter` (`JoltCharacter.cs` 56) and
+/// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it with the
+/// object, and `AddToPhysicalScene` builds another on arrival (1633). The rise
+/// the review measured is the expectation here, and the launch speed is the
+/// worker's own tuning as `the_uninterrupted_actor_still_launches_on_its_own_
+/// press` reads it.
+#[test]
+fn an_immediate_arrival_starts_its_worker_entry_at_the_actor_number() {
+    let (physics, mut scene, agent, map) = q910_rig(0x981_0020);
+    let seat_at = [128.0, 128.0, 0.0];
+
+    // The first session, under the pause the review's own regressions run: the
+    // presence draws the region's first number, `create_at_arrival` is gated on
+    // `physics_enabled` and so creates nothing, and no seat is held.
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+    scene.physics_enabled = false;
+    let _ = q910_arrive(&physics, &mut scene, agent, &map, seat_at);
+    q910_finish(&physics, &mut scene, &map);
+    let first = scene.presences[&agent].body.jump_generation();
+
+    // The departure. `Request::Remove` takes the presence and nothing else
+    // (`frame.rs` 15494-15569), and with the physics off the seat is not the
+    // heartbeat's to drop.
+    use crate::frame::Request;
+    let (reply, _leaving) = tokio::sync::oneshot::channel();
+    assert!(
+        answer(
+            Request::Remove {
+                agent,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            Some(&map),
+            &[],
+            0,
+            no_physics(),
+            Some(&physics),
+        ),
+        "the departure was answered"
+    );
+    assert!(
+        !scene.presences.contains_key(&agent),
+        "the presence is gone"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "and the paused first session never seated it, so the returning arrival \
+         has the create door in front of it"
+    );
+
+    // The returning arrival with the physics on: the door under test. The seat
+    // map is empty, so `create_at_arrival` posts the create and the push.
+    scene.physics_enabled = true;
+    let _ = q910_arrive(&physics, &mut scene, agent, &map, seat_at);
+    let after = scene.presences[&agent].body.jump_generation();
+    assert!(
+        after > first,
+        "the returning presence drew a number above the one the first session \
+         built, {} against {}, so the seat has somewhere to fall behind to",
+        after,
+        first
+    );
+    let seat = scene.characters[&agent];
+    assert_eq!(
+        seat.generation, after,
+        "the seat is stamped with the returning actor's number"
+    );
+    let handle = seat.handle;
+
+    // The settle, and then the probe's own injection one number below the seat.
+    let ground = q981_settle(&physics);
+    let (old_z, old_vz, old_steps) = q981_inject(&physics, handle, after - 1);
+    assert!(
+        old_steps >= 1,
+        "the injected post ran a step, so the jump had somewhere to launch from"
+    );
+    assert!(
+        old_vz.abs() < 1.0,
+        "an old number's jump for a handle before the first movement is refused: \
+         the worker launched at {} m/s and the seat's actor is at {}",
+        old_vz,
+        after
+    );
+    assert!(
+        old_z - ground <= Q910_SETTLE,
+        "and the character stayed on the ground it settled at {}, rising to {}",
+        ground,
+        old_z
+    );
+
+    // The control leg: the same handle and the same jump at the number the seat
+    // holds. Level, not older, so it is admitted and launches.
+    let (ctrl_z, ctrl_vz, _ctrl_steps) = q981_inject(&physics, handle, after);
+    assert!(
+        ctrl_vz > 2.0 && ctrl_vz < tuning().jump_speed,
+        "the control leg launches at {} m/s, so the refusal above was the stale \
+         number and not a character the arrival had put out of use",
+        ctrl_vz
+    );
+    assert!(
+        ctrl_z - ground > 0.2,
+        "and it leaves the ground it settled at {}, rising to {}",
+        ground,
+        ctrl_z
     );
 }

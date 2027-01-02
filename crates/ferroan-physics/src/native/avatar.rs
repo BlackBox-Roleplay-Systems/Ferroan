@@ -1493,15 +1493,15 @@ impl RegionScene {
             }
         }
         for create in &work.create {
-            match self.add_character(&create.desc) {
+            match self.add_character_at(&create.desc, create.generation) {
                 Ok(handle) => {
                     answer.created.push((create.desc.user_data, handle));
-                    // The create's own push carries the actor's number, so the
-                    // entry starts level with the seat the frame stamps for it
-                    // and not below it (Q981's fix round). Nothing here is
-                    // refused: a fresh entry holds zero and the region's counter
-                    // never hands one out, so the comparison below is always
-                    // "level or newer".
+                    // The create's own push carries the actor's number as well,
+                    // and the entry already holds it: `add_character_at` seeded
+                    // it from the same create, so the comparison below is "level
+                    // or newer" and nothing here is refused (Q981's fix round).
+                    // The push is what writes the intent, which is the half of
+                    // `CreateCharacterInternal`'s `PushMovement` this loop carries.
                     if self
                         .set_character_movement(
                             handle,
@@ -1559,6 +1559,18 @@ impl RegionScene {
         answer
     }
 
+    /// [`Self::add_character_at`] at the number a character built by hand
+    /// carries, which is the one a fresh entry has always held.
+    ///
+    /// The zero form is what [`Physics::add_scene_character`] posts, the pin's
+    /// own direct door: its caller holds the seat and waits on the answer, so
+    /// nothing can have replaced the actor between the call and the worker's
+    /// apply. The frame's two doors both know the number before the entry
+    /// exists and take [`Self::add_character_at`] instead (Q981).
+    pub(crate) fn add_character(&mut self, desc: &MarkerDesc) -> Result<u32, NativeError> {
+        self.add_character_at(desc, 0)
+    }
+
     /// `CreateCharacter` (3024). The descriptor's position must be finite and
     /// its orientation usable (2033-2041); C# throws there, the thread API
     /// answers `Bounds`. Every other float field must be finite too — the pin
@@ -1588,7 +1600,24 @@ impl RegionScene {
     /// allocation and stores nothing for it, reported through
     /// `physics.scene-characters`. Removal frees the slot, so the bound
     /// counts live characters, not arrivals.
-    pub(crate) fn add_character(&mut self, desc: &MarkerDesc) -> Result<u32, NativeError> {
+    ///
+    /// `generation` is the actor number the entry starts at, and the pin has no
+    /// field for it: the latch lives on the `JoltCharacter` (`JoltCharacter.cs`
+    /// 56) and `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it
+    /// with the object, so one actor per character is the pin's own guarantee and
+    /// Ferroan's seat outliving its presence is what needs the number
+    /// ([`CharacterMovement::generation`]). It is handed over **here** and not
+    /// with the create's own push, because the push is the first movement the
+    /// character answers and a push the worker refuses leaves the entry at zero
+    /// below a seat already stamped with the actor's number — which is how an old
+    /// number's jump came to be admitted for a handle no movement had reached yet
+    /// (Q981, the independent review's one point). Every entry the scene holds is
+    /// made here, so every one starts level with the seat built for it.
+    pub(crate) fn add_character_at(
+        &mut self,
+        desc: &MarkerDesc,
+        generation: u64,
+    ) -> Result<u32, NativeError> {
         if self.characters.len() >= super::REGION_MAX_CHARACTERS {
             ferroan_diag::refuse(
                 ferroan_diag::PHYSICS_SCENE_CHARACTERS,
@@ -1801,7 +1830,10 @@ impl RegionScene {
                 desired: [0.0; 3],
                 jump_requested: false,
                 flying: false,
-                generation: 0,
+                // The number the frame stamped the seat with, so the two agree
+                // from creation and not from the first movement that reaches the
+                // entry (Q981).
+                generation,
                 push: [0.0; 3],
                 pending_push: [0.0; 3],
                 push_allowance,
