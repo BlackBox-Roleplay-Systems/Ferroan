@@ -3118,12 +3118,12 @@ mod tests {
 
     #[test]
     fn the_relogin_fold_says_one_thing_per_shape() {
-        // Six shapes, and the fold is the whole of the step's reasoning: three of its
-        // four halves need a login server and a loopback region between them, so the
-        // shapes that need neither are read here and the two that can be reached
-        // without them are read by the region tests below. The two the review asked for
-        // are in `the_relogin_step_does_not_pass_on_the_fetch_alone` below, and the
-        // four sentences the PASS is built from are in the test after that one.
+        // Six invocations over five of the fold's seven shapes, and the fold is the
+        // whole of the step's reasoning: three of its four halves need a login server
+        // and a loopback region between them, so the shapes that need neither are read
+        // here. The two the review asked for are in
+        // `the_relogin_step_does_not_pass_on_the_fetch_alone` below, and the four
+        // sentences the PASS is built from are in the test after that one.
         let folder = FOLDER;
         let created = first_hour_inventory::Created {
             item: ITEM,
