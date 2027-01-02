@@ -21,7 +21,8 @@ The Rust side replays every section: `crates/ferroan-scene/src/landmark_oracle_t
 declared from `landmark_asset.rs`, runs with the ordinary test suite and needs no reference
 checkout. Floats are compared as the IEEE-754 bit patterns the file carries and not as its
 decimals, because .NET spells an infinity `Infinity` and a subnormal in a notation Rust's
-`Display` does not; the region handle is compared as a decimal too, being an exact integer.
+`Display` does not; the region handle is compared as the exact integer its own
+hexadecimal word carries.
 Two sections have a reader in another crate, and the scene's file discloses the second rather
 than the replay dropping it in silence. `lookupOutcomes` is read by
 `crates/ferroan-client/src/lookup_outcome_replay.rs`, because a lookup outcome is a circuit
