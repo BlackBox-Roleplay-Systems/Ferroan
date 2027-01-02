@@ -1,0 +1,2117 @@
+{
+  "tool": "tools/friends-module-oracle",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs",
+    "Source/OpenSim.Services.Interfaces/IFriendsService.cs",
+    "Source/OpenSim.Services.Interfaces/IPresenceService.cs",
+    "Source/OpenSim.Services.Connectors/Friends/FriendsSimConnector.cs",
+    "Source/OpenSim.Services.Friends/FriendsService.cs",
+    "Source/OpenSim.Data.SQLite/SQLiteFriendsData.cs",
+    "Source/OpenSim.Data.SQLite/SQLiteGenericTableHandler.cs",
+    "Source/OpenSim.Framework/GridInstantMessage.cs",
+    "Source/OpenSim.Framework/ThrottleOutPacketType.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/OpenSimUDPBase.cs",
+    "Source/OpenSim.Framework.Monitoring/JobEngine.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestLLUDPServer.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestClient.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs"
+  ],
+  "env": {
+    "openmetaverse": "1.2.0.0",
+    "ids": [
+      {
+        "name": "offerer",
+        "id": "00000000-0000-4000-8000-000000000862"
+      },
+      {
+        "name": "friend",
+        "id": "00000000-0000-4000-8000-000000000863"
+      },
+      {
+        "name": "region",
+        "id": "00000000-0000-4000-8000-000000000864"
+      },
+      {
+        "name": "offerer-session",
+        "id": "00000000-0000-4000-8000-000000000865"
+      },
+      {
+        "name": "friend-session",
+        "id": "00000000-0000-4000-8000-000000000866"
+      },
+      {
+        "name": "friend-secure-session",
+        "id": "00000000-0000-4000-8000-000000000867"
+      },
+      {
+        "name": "calling-card-folder",
+        "id": "00000000-0000-4000-8000-000000000868"
+      },
+      {
+        "name": "wire-message-id",
+        "id": "00000000-0000-4000-8000-000000000871"
+      },
+      {
+        "name": "wire-region-id",
+        "id": "00000000-0000-4000-8000-000000000872"
+      }
+    ],
+    "names": {
+      "offerer": "Q950offerer Viewer",
+      "offer-packet-from-agent-name": "Q950stranger Viewer"
+    },
+    "offer": {
+      "dialog": 38,
+      "message": "would you like to be friends?",
+      "message-id": "00000000-0000-4000-8000-000000000871",
+      "region-id": "00000000-0000-4000-8000-000000000872",
+      "parent-estate-id": 4242,
+      "timestamp": 1234567,
+      "binary-bucket": ""
+    },
+    "dialogs": [
+      38,
+      39,
+      40
+    ],
+    "rights": {
+      "none": 0,
+      "can-see-online": 1,
+      "can-see-on-map": 2,
+      "can-modify-objects": 4
+    },
+    "im-category": {
+      "name": "Unknown",
+      "value": -1
+    },
+    "can-instant-message": true
+  },
+  "cases": [
+    {
+      "case": "offer-here",
+      "shape": "here",
+      "door": "offer",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 38"
+        }
+      ],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Unknown",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 38,
+            "from-group": false,
+            "message": "would you like to be friends?",
+            "im-session-id": "00000000-0000-4000-8000-000000000862",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    },
+    {
+      "case": "offer-child",
+      "shape": "child",
+      "door": "offer",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": true,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
+        }
+      ],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "offer-absent",
+      "shape": "absent",
+      "door": "offer",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0,
+          "answer": true
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
+        }
+      ],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "offer-already-friends",
+      "shape": "here",
+      "door": "offer",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 0,
+                "their-flags": -1
+              }
+            ]
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "friend": "00000000-0000-4000-8000-000000000863",
+            "flags": 0
+          }
+        ],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": [
+              {
+                "principal-id": "00000000-0000-4000-8000-000000000862",
+                "friend": "00000000-0000-4000-8000-000000000863",
+                "my-flags": 0,
+                "their-flags": -1
+              }
+            ]
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
+      "service": [],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 0,
+              "their-flags": -1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000862",
+          "kind": "packet",
+          "detail": "AgentAlertMessage category Task"
+        }
+      ],
+      "offerer": {
+        "sent": [
+          {
+            "type": 65671,
+            "name": "AgentAlertMessage",
+            "category": 4,
+            "length": 131,
+            "mtu": 1400,
+            "bytes": "400000000000FFFF00870000000000004000800000000000086200672F5468697320706572736F6E20697320616C726561647920796F757220667269656E642E20506C656173652064656C65746520697420666972737420696620796F752077616E7420746F20726565737461626C6973682074686520667269656E64736869702E00"
+          }
+        ],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "offer-service-refuses",
+      "shape": "here",
+      "door": "offer",
+      "service-mode": "refuses",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0,
+          "answer": false
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 38"
+        }
+      ],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Unknown",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 38,
+            "from-group": false,
+            "message": "would you like to be friends?",
+            "im-session-id": "00000000-0000-4000-8000-000000000862",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    },
+    {
+      "case": "offer-service-fails",
+      "shape": "here",
+      "door": "offer",
+      "service-mode": "fails",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "threw": "InvalidOperationException"
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "threw": "InvalidOperationException"
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [],
+        "online-cache": []
+      },
+      "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0,
+          "threw": "InvalidOperationException"
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "accept-here",
+      "shape": "here",
+      "door": "accept",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF01290000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000008630100000000000040008000000000000868",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "answer": true
+        },
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1,
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "answer": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 39"
+        },
+        {
+          "seq": 1,
+          "to": "00000000-0000-4000-8000-000000000862",
+          "kind": "packet",
+          "detail": "OnlineNotification category Task"
+        }
+      ],
+      "offerer": {
+        "sent": [
+          {
+            "type": 65858,
+            "name": "OnlineNotification",
+            "category": 4,
+            "length": 27,
+            "mtu": 1400,
+            "bytes": "400000000000FFFF01420100000000000040008000000000000863"
+          }
+        ],
+        "online": [
+          "00000000-0000-4000-8000-000000000863"
+        ],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Q950offerer Viewer",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 39,
+            "from-group": false,
+            "message": "00000000-0000-4000-8000-000000000862",
+            "im-session-id": "00000000-0000-0000-0000-000000000001",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    },
+    {
+      "case": "accept-child",
+      "shape": "child",
+      "door": "accept",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": true,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF01290000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000008630100000000000040008000000000000868",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "answer": true
+        },
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1,
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "accept-absent",
+      "shape": "absent",
+      "door": "accept",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF01290000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000008630100000000000040008000000000000868",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "answer": true
+        },
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1,
+          "answer": true
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
+        }
+      ],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "accept-service-refuses",
+      "shape": "here",
+      "door": "accept",
+      "service-mode": "refuses",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF01290000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000008630100000000000040008000000000000868",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "answer": false
+        },
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1,
+          "answer": false
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "answer": []
+        },
+        {
+          "method": "GetFriends(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "answer": []
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 39"
+        },
+        {
+          "seq": 1,
+          "to": "00000000-0000-4000-8000-000000000862",
+          "kind": "packet",
+          "detail": "OnlineNotification category Task"
+        }
+      ],
+      "offerer": {
+        "sent": [
+          {
+            "type": 65858,
+            "name": "OnlineNotification",
+            "category": 4,
+            "length": 27,
+            "mtu": 1400,
+            "bytes": "400000000000FFFF01420100000000000040008000000000000863"
+          }
+        ],
+        "online": [
+          "00000000-0000-4000-8000-000000000863"
+        ],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Q950offerer Viewer",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 39,
+            "from-group": false,
+            "message": "00000000-0000-4000-8000-000000000862",
+            "im-session-id": "00000000-0000-0000-0000-000000000001",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    },
+    {
+      "case": "accept-service-fails",
+      "shape": "here",
+      "door": "accept",
+      "service-mode": "fails",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "threw": "InvalidOperationException"
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "threw": "InvalidOperationException"
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF01290000000000000000000000000000000000000000000000000000000000000000000000000000400080000000000008630100000000000040008000000000000868",
+      "service": [
+        {
+          "method": "StoreFriend",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1,
+          "threw": "InvalidOperationException"
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "decline-here",
+      "shape": "here",
+      "door": "decline",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF012A000000000000000000000000000000000000000000000000000000000000000000000000000040008000000000000863",
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 40"
+        }
+      ],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Q950offerer Viewer",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 40,
+            "from-group": false,
+            "message": "00000000-0000-4000-8000-000000000862",
+            "im-session-id": "00000000-0000-0000-0000-000000000001",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    },
+    {
+      "case": "decline-child",
+      "shape": "child",
+      "door": "decline",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": true,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF012A000000000000000000000000000000000000000000000000000000000000000000000000000040008000000000000863",
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "decline-absent",
+      "shape": "absent",
+      "door": "decline",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF012A000000000000000000000000000000000000000000000000000000000000000000000000000040008000000000000863",
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [
+        [
+          "00000000-0000-4000-8000-000000000863"
+        ]
+      ],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "decline-service-refuses",
+      "shape": "here",
+      "door": "decline",
+      "service-mode": "refuses",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF012A000000000000000000000000000000000000000000000000000000000000000000000000000040008000000000000863",
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": false
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": false
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": []
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": []
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 40"
+        }
+      ],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Q950offerer Viewer",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 40,
+            "from-group": false,
+            "message": "00000000-0000-4000-8000-000000000862",
+            "im-session-id": "00000000-0000-0000-0000-000000000001",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    },
+    {
+      "case": "decline-service-fails",
+      "shape": "here",
+      "door": "decline",
+      "service-mode": "fails",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "threw": "InvalidOperationException"
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "threw": "InvalidOperationException"
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF012A000000000000000000000000000000000000000000000000000000000000000000000000000040008000000000000863",
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "threw": "InvalidOperationException"
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": []
+      }
+    },
+    {
+      "case": "decline-after-accept-here",
+      "shape": "here",
+      "door": "decline",
+      "service-mode": "normal",
+      "presence": {
+        "offerer": {
+          "present": false
+        },
+        "friend": {
+          "present": true,
+          "child": false,
+          "deleted": false
+        }
+      },
+      "arrival": {
+        "service": [
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          },
+          {
+            "method": "GetFriends(UUID)",
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "answer": []
+          }
+        ],
+        "service-rows": [],
+        "presence-service": [],
+        "cache": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "refcount": 1,
+            "friends": []
+          },
+          {
+            "principal": "00000000-0000-4000-8000-000000000863",
+            "refcount": 1,
+            "friends": []
+          }
+        ],
+        "online-cache": []
+      },
+      "in": "400000000000FFFF012A000000000000000000000000000000000000000000000000000000000000000000000000000040008000000000000863",
+      "prelude": {
+        "door": "accept",
+        "observations": {
+          "service": [
+            {
+              "method": "StoreFriend",
+              "principal": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "flags": 1,
+              "answer": true
+            },
+            {
+              "method": "StoreFriend",
+              "principal": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "flags": 1,
+              "answer": true
+            },
+            {
+              "method": "GetFriends(UUID)",
+              "principal": "00000000-0000-4000-8000-000000000862",
+              "answer": [
+                {
+                  "principal-id": "00000000-0000-4000-8000-000000000862",
+                  "friend": "00000000-0000-4000-8000-000000000863",
+                  "my-flags": 1,
+                  "their-flags": 1
+                }
+              ]
+            },
+            {
+              "method": "GetFriends(UUID)",
+              "principal": "00000000-0000-4000-8000-000000000863",
+              "answer": [
+                {
+                  "principal-id": "00000000-0000-4000-8000-000000000863",
+                  "friend": "00000000-0000-4000-8000-000000000862",
+                  "my-flags": 1,
+                  "their-flags": 1
+                }
+              ]
+            }
+          ],
+          "service-rows": [
+            {
+              "principal": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "flags": 1
+            },
+            {
+              "principal": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "flags": 1
+            }
+          ],
+          "presence-service": [],
+          "connector": [],
+          "cache": [
+            {
+              "principal": "00000000-0000-4000-8000-000000000862",
+              "refcount": 1,
+              "friends": [
+                {
+                  "principal-id": "00000000-0000-4000-8000-000000000862",
+                  "friend": "00000000-0000-4000-8000-000000000863",
+                  "my-flags": 1,
+                  "their-flags": 1
+                }
+              ]
+            },
+            {
+              "principal": "00000000-0000-4000-8000-000000000863",
+              "refcount": 1,
+              "friends": [
+                {
+                  "principal-id": "00000000-0000-4000-8000-000000000863",
+                  "friend": "00000000-0000-4000-8000-000000000862",
+                  "my-flags": 1,
+                  "their-flags": 1
+                }
+              ]
+            }
+          ],
+          "online-cache": [],
+          "flags": {
+            "scenes": 1,
+            "needs-to-notify-status": [],
+            "needs-list-of-online-friends": []
+          },
+          "sends": [
+            {
+              "seq": 0,
+              "to": "00000000-0000-4000-8000-000000000863",
+              "kind": "instant-message",
+              "detail": "dialog 39"
+            },
+            {
+              "seq": 1,
+              "to": "00000000-0000-4000-8000-000000000862",
+              "kind": "packet",
+              "detail": "OnlineNotification category Task"
+            }
+          ],
+          "offerer": {
+            "sent": [
+              {
+                "type": 65858,
+                "name": "OnlineNotification",
+                "category": 4,
+                "length": 27,
+                "mtu": 1400,
+                "bytes": "400000000000FFFF01420100000000000040008000000000000863"
+              }
+            ],
+            "online": [
+              "00000000-0000-4000-8000-000000000863"
+            ],
+            "offline": []
+          },
+          "friend": {
+            "messages": [
+              {
+                "from-agent-id": "00000000-0000-4000-8000-000000000862",
+                "from-agent-name": "Q950offerer Viewer",
+                "to-agent-id": "00000000-0000-4000-8000-000000000863",
+                "dialog": 39,
+                "from-group": false,
+                "message": "00000000-0000-4000-8000-000000000862",
+                "im-session-id": "00000000-0000-0000-0000-000000000001",
+                "offline": 0,
+                "position": [
+                  0,
+                  0,
+                  0
+                ],
+                "binary-bucket": "",
+                "parent-estate-id": 1,
+                "region-id": "00000000-0000-0000-0000-000000000000",
+                "timestamp": "clock"
+              }
+            ]
+          }
+        }
+      },
+      "service": [
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "answer": true
+        },
+        {
+          "method": "Delete(UUID)",
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "answer": true
+        }
+      ],
+      "service-rows": [],
+      "presence-service": [],
+      "connector": [],
+      "cache": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "refcount": 1,
+          "friends": [
+            {
+              "principal-id": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "my-flags": 1,
+              "their-flags": 1
+            }
+          ]
+        }
+      ],
+      "online-cache": [],
+      "flags": {
+        "scenes": 1,
+        "needs-to-notify-status": [],
+        "needs-list-of-online-friends": []
+      },
+      "sends": [
+        {
+          "seq": 0,
+          "to": "00000000-0000-4000-8000-000000000863",
+          "kind": "instant-message",
+          "detail": "dialog 40"
+        }
+      ],
+      "offerer": {
+        "sent": [],
+        "online": [],
+        "offline": []
+      },
+      "friend": {
+        "messages": [
+          {
+            "from-agent-id": "00000000-0000-4000-8000-000000000862",
+            "from-agent-name": "Q950offerer Viewer",
+            "to-agent-id": "00000000-0000-4000-8000-000000000863",
+            "dialog": 40,
+            "from-group": false,
+            "message": "00000000-0000-4000-8000-000000000862",
+            "im-session-id": "00000000-0000-0000-0000-000000000001",
+            "offline": 0,
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "binary-bucket": "",
+            "parent-estate-id": 1,
+            "region-id": "00000000-0000-0000-0000-000000000000",
+            "timestamp": "clock"
+          }
+        ]
+      }
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}
