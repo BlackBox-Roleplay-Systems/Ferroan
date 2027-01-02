@@ -123,7 +123,10 @@ all: deleting the production zero-handle guard from `ferroan-region` reddened th
 test and **not one of the four replay tests**, because the replay supplied a guard of its own
 and the two never met. That is the finding the sharing answers — the four reductions now live
 in ferroan-client, the region's four sources call them, and the replay feeds them the recorded
-answer, so the guard exists once and a row that reddens reddens the code production runs.
+answer, so the guard exists once and a row that reddens reddens the code production runs. Re-run
+on the shared code the same deletion reddens both: the region's own test answers `Found(0)` where
+the pin answers nothing, and the replay's `map-zero-handle` row says "the pin left 0 packet(s)
+and the circuit left 1", the reply a `Low(310)` puts on the wire.
 
 **What no witness here reaches** is the viewer. A landmark teleport that lands in another
 region, a map block that arrives and is drawn, a throwing asset service on a grid whose
