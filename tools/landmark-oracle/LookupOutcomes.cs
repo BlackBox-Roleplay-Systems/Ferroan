@@ -1167,6 +1167,17 @@ static class LookupRig
         return builder.Append(')').ToString();
     }
 
+    /// One argument, rendered by its **runtime** type, which at each of these
+    /// three interfaces is the parameter's declared type. That is why the call
+    /// log is quoted asymmetrically, and why the replay's stubs render it the
+    /// same way: `IAssetService.Get(string id)` and its three-argument sibling
+    /// (IAssetService.cs 42-43) and `IGridUserService.GetGridUserInfo(string
+    /// userID)` (138) take a `string`, so those identifiers land in the quoted
+    /// arm, while `IGridService.GetRegionByUUID(UUID scopeID, UUID regionID)`
+    /// (63) and `GetRegionByPosition(UUID scopeID, int x, int y)` (72) take a
+    /// `UUID`, so both of theirs land in the bare arm. The recording carries the
+    /// split the pin's own signatures say and `lookup_outcome_replay.rs`
+    /// reproduces it argument for argument.
     static string Render(object value) => value switch
     {
         null => "null",
