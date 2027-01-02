@@ -30,8 +30,12 @@ The give's last is the one that matters: a placement element pushed through the
 oracle's CRC block would land in `crc.mismatched` and stale what that block
 witnesses, so the rig does not run one through it. Since Q941's FIX 4 and FIX 6 it
 records the placement bytes a different way — the `WriterHarness` drives a real
-`LLClientView` over the scene's own event queue for the three fallback cases, and
-the recording tokenises the CRC among the four varying fields.
+`LLClientView` over the scene's own event queue for the two fallback cases, and
+the recording tokenises the CRC among the four varying fields. The create's own
+refused-first-add case is the third road that reaches 661 and records the same
+three call strings through the proxy and no bodies, which
+[`refused-add-placement-q941.md`](../../../crates/ferroan-region/entries/refused-add-placement-q941.md)
+records with its reason.
 
 That token was the whole of the gap the review round after FIX 6 closed, and the
 sentence this entry used to end on — that the mask was "witnessed on both sides" —
