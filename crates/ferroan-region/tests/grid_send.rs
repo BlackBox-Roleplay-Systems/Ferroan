@@ -580,9 +580,14 @@ async fn a_message_to_a_person_in_another_region_is_sent_there() {
     assert_eq!(fake.call_count(), 1, "one message, one call");
     assert_eq!(route.undelivered(), 0);
     assert!(store.kept().is_empty(), "a success stores nothing");
+    // Wait on the map and not on the quiet above, as the second-lookup case
+    // below does: the worker writes the map after the post returns and the post
+    // returns after the receiving region was asked, so a fixed second measures
+    // the machine and not the fact. The quiet stays for the counts above, which
+    // are absences.
     assert_eq!(
-        route.remembered(AGENT),
-        Some(THERE),
+        arrives("the region the success was for", || route.remembered(AGENT)).await,
+        THERE,
         "567-575: the success is what the map is for"
     );
     route.close();
@@ -643,9 +648,12 @@ async fn a_failed_send_is_retried_once_and_the_new_region_carries_it() {
     assert_eq!(calls, 2, "and made one call per try");
     assert_eq!(route.undelivered(), 0, "the second try carried it");
     assert!(store.kept().is_empty());
+    // The retry's success is written after its post returns and the call above
+    // was recorded before it, so the map is waited for and not read once, as the
+    // first success is waited for at the second-lookup case.
     assert_eq!(
-        route.remembered(AGENT),
-        Some(ELSEWHERE),
+        arrives("the retry's region", || route.remembered(AGENT)).await,
+        ELSEWHERE,
         "the region that worked is the one remembered"
     );
     route.close();
