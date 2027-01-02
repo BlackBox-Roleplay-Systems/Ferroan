@@ -1025,9 +1025,21 @@ mod tests {
         // `refuse` has one side and no pair, and the refusal names the folder the
         // other side would have been kept in rather than reading `narrow`'s.
         let error = run_compare(&live, CASES[1]).expect_err("one side is not a pair");
+        // The folder is derived here and not spelled out, because the message
+        // carries the path as **this host** renders it: Windows separates the
+        // components with `\` where a literal written into this file carries `/`,
+        // and the assertion reddened on `windows-latest` for nothing but that.
+        // Both texts come from the same `live` and the same builder the run's arm
+        // and the compare both use, so they agree on every target. The fragment
+        // still tells the two cases apart -- a compare that read `narrow`'s folder
+        // names a path the `refuse` one is not inside -- and the folder's own
+        // spelling stays pinned by [`the_kept_paths_are_derived_and_not_found`],
+        // which compares `PathBuf`s and so reads components rather than
+        // separators.
+        let folder = kept_dir(&live, CASES[1], "ferroan").display().to_string();
         assert!(
-            error.contains("local-teleport/script-teleport-refuse/ferroan"),
-            "{error}"
+            error.contains(&folder),
+            "{error} does not name the {folder} folder"
         );
         remove(&live);
     }
