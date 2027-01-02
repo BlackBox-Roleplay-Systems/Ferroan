@@ -40,10 +40,15 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/exec-thre
 /// safety net, and hitting it fails the test.
 ///
 /// The cap counts resumes, and a window the engine opens closes only once more
-/// than `kSavedQuanta` of charged time has passed, so what the cap bounds is
-/// the work a handler does — 512 windows of it — and not how fast the host runs
-/// that work. A handler that never ends is preempted every window and reaches
-/// the cap; a host that is merely busy still finishes the handler inside it.
+/// than `kSavedQuanta` (2.5 ms) of charged time has passed, so what the cap
+/// bounds is 512 windows — at least 512 × `kSavedQuanta`, 1.28 s, of charged
+/// time, and no more. It does not bound how much of the handler each window
+/// carries: the window is wall clock, so a starved host gets less of the handler
+/// into each one and needs more resumes for the same work. A handler that never
+/// ends is preempted every window and reaches the cap on any host; whether 512
+/// is enough for a handler that does end is the battery's answer, from the
+/// margin [docs/found/Q940.md](../../../docs/found/Q940.md) measures, and not a
+/// property of the bound.
 const RESUME_CAP: usize = 512;
 
 fn fixture(rel: &str) -> &'static [u8] {
