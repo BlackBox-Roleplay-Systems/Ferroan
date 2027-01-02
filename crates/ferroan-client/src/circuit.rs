@@ -15056,6 +15056,20 @@ impl CircuitServer {
         }
     }
 
+    /// The region's name cache this circuit serves, and `None` before
+    /// [`Self::install_names`] has stored one. A clone shares the installed cache's
+    /// map and its schedule, which is how [`Self::cache_arrival_name`] writes
+    /// through one; the second reader is the region's own test module, which seats a
+    /// viewer as an arrival and then has to put one of them behind the clock
+    /// (`RegionNames::expire`), and the map is private to `ferroan-client`.
+    pub fn names(&self) -> Option<RegionNames> {
+        self.inner
+            .names
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
     pub fn cache_arrival_name(&self, agent: Uuid, first: &str, last: &str) {
         let names = self
