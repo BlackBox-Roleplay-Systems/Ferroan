@@ -1140,6 +1140,17 @@ mod tests {
         /// The `ADDITEM` answers, consumed in order. Empty means every one
         /// answers true.
         adds: Arc<Mutex<Vec<bool>>>,
+        /// How many `ADDITEM` calls the service has answered, which is the
+        /// ordinal `fail_adds` names.
+        adds_seen: Arc<Mutex<usize>>,
+        /// The `ADDITEM` ordinals that answer a transport failure instead of a
+        /// result — the connector's uncaught throw, which `AddInventoryItem`
+        /// carries no `try` around at either 616 or 652. A failure is a status
+        /// and not an answer, so it sits beside `adds` and not inside it: 616's
+        /// false is the pin's own route into 625-650's fallback and a throw
+        /// there skips it, while a throw at 652 leaves the method. The
+        /// ordinals count `ADDITEM` posts from zero.
+        fail_adds: Arc<Mutex<Vec<usize>>>,
         recorded: Arc<Mutex<Vec<String>>>,
         /// Q626's folder state. The `GETFOLDER` answers by folder id; a folder
         /// the map lacks answers `RESULT False`, the null the connector folds a
@@ -1170,6 +1181,8 @@ mod tests {
                 typed: Arc::new(Mutex::new(None)),
                 root: Arc::new(Mutex::new(None)),
                 adds: Arc::new(Mutex::new(Vec::new())),
+                adds_seen: Arc::new(Mutex::new(0)),
+                fail_adds: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
                 folders: Arc::new(Mutex::new(HashMap::new())),
                 contents: Arc::new(Mutex::new(HashMap::new())),
@@ -1416,12 +1429,20 @@ mod tests {
                     } else if body.contains("METHOD=GETROOTFOLDER") {
                         lock(&give.root).clone().unwrap_or_default()
                     } else if body.contains("METHOD=ADDITEM") {
+                        let ordinal = {
+                            let mut seen = lock(&give.adds_seen);
+                            *seen += 1;
+                            *seen - 1
+                        };
                         let mut adds = lock(&give.adds);
                         let success = if adds.is_empty() {
                             true
                         } else {
                             adds.remove(0)
                         };
+                        if lock(&give.fail_adds).contains(&ordinal) {
+                            status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                        }
                         result_reply(success)
                     } else if body.contains("METHOD=ADDFOLDER") {
                         if *lock(&give.fail_folder_adds) {
@@ -1758,6 +1779,105 @@ mod tests {
             .expect("the removal");
         assert!(delete.contains(&format!("PRINCIPAL={SENDER}")), "{delete}");
         assert!(delete.contains(&format!("ITEMS[]={ITEM}")), "{delete}");
+    }
+
+    /// Q771 FIX 2 on the offer path, from the worker's side: 616's add
+    /// **threw**, so `AddInventoryItem` left the method before 625-650's
+    /// fallback and 1431's throw left `GiveInventoryItem` before 1433-1440's
+    /// removal. The pin's connector catches nothing in 413-445 and rethrows at
+    /// 847, and neither the add nor 1431 carries a `try`.
+    ///
+    /// Before the round the add folded the error into a false, which is 616's
+    /// own route into the fallback, and the give's tail answered `Given` because
+    /// 1431 discards the boolean alike — so the offer continued to a copy the
+    /// service never stored. A no-copy source is the control: absent the throw
+    /// the removal at 1433-1440 would run, as
+    /// `a_refused_store_still_removes_a_no_copy_source` holds over two refused
+    /// stores, so its absence here is the throw and not a copyable row. What the
+    /// frame does with the answer — the job spends itself and posts nothing to
+    /// either viewer — is the scene's own test over [`TerrainFrame::give_done`].
+    #[tokio::test]
+    async fn an_admitted_offer_whose_add_threw_is_answered_and_not_given() {
+        let give = MockGive::new();
+        *lock(&give.item) = Some(item_reply(NO_COPY));
+        *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
+        *lock(&give.fail_adds) = vec![0];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert!(
+            matches!(outcome, GiveOutcome::AddThrew),
+            "1431's throw leaves the method and the job answers with it, got {outcome:?}"
+        );
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM"
+            ],
+            "1217's read, 1398-1421's folder and 616's add that threw: no second lookup opens the fallback, no add at 652, and no DELETEITEMS at 1433-1440"
+        );
+    }
+
+    /// Q771's second store: 616 answered a **false** — the pin's own route into
+    /// 625-650's fallback — and 652's add **threw**. The fallback resolved the
+    /// folder and asked again, and that second store is the one whose throw
+    /// leaves `AddInventoryItem` and with it `GiveInventoryItem` at 1431, so
+    /// 1433-1440's removal never runs.
+    ///
+    /// The route is a false at 616 and not a nil folder, which is what the pin
+    /// makes of it: 1398's `itemCopy.Folder.IsZero()` fills the folder before
+    /// 1431 calls `AddInventoryItem`, so 616's `IsNotZero()` guard holds on
+    /// every give and the first add is never skipped. A nil folder is therefore
+    /// not a door into 652, and the round's notice-attachment case — which
+    /// carries 15b's bucket — cannot reach it either. `Scene.Inventory.cs` 616,
+    /// 625-650 and 652.
+    #[tokio::test]
+    async fn a_give_whose_fallback_store_threw_reports_nothing_and_removes_nothing() {
+        let give = MockGive::new();
+        *lock(&give.item) = Some(item_reply(NO_COPY));
+        *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
+        *lock(&give.adds) = vec![false];
+        *lock(&give.fail_adds) = vec![1];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_service(
+            &frame,
+            ITEM,
+            SENDER,
+            RECIPIENT,
+            Uuid::nil(),
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert!(
+            matches!(outcome, GiveOutcome::AddThrew),
+            "652's throw leaves the method the same way, got {outcome:?}"
+        );
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=ADDITEM"
+            ],
+            "1217's read, 1398-1421's folder, 616's refused store, the fallback's own lookup and 652's add that threw; no DELETEITEMS at 1433-1440"
+        );
     }
 
     /// Q941 FIX 1: a give's fallback tells the seated recipient where the copy
