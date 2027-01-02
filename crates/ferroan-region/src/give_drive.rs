@@ -3458,6 +3458,167 @@ mod tests {
         );
     }
 
+    /// Q771's review round: the folder branch's **item give threw**. 1577's
+    /// `GiveInventoryItem` carries no `try`, and neither does the 6 argument
+    /// `GiveInventoryFolder` whose call the module makes at
+    /// `InventoryTransferModule.cs` 200, so the throw escapes 200 and the
+    /// module never reaches the bulk update at 213 or the offer message at
+    /// 257: the folder copy the give already stored stays with the recipient
+    /// and nobody is told about it. A bucket of two items therefore stops at
+    /// the first — the second is never read and never copied, and the answer
+    /// is the halt and not [`FolderResult::Given`].
+    ///
+    /// What the drive did before this round is the other half of the claim:
+    /// the item loop read only [`GiveOutcome::Refused`], so a throw fell
+    /// through, the walk went on to the next item and the partial folder was
+    /// announced as given. The frame's own side of it — the halted job
+    /// delivers the alerts it raised and sends the recipient no packet and no
+    /// message — is `deliver_give`'s `FolderHalted` arm, which the scene's
+    /// two-alert halt test reads off both feeds.
+    #[tokio::test]
+    async fn a_folder_item_whose_store_threw_halts_the_walk_before_the_next_item() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[],
+                &[
+                    item_row(ITEM_A, "ItemA", FULL),
+                    item_row(ITEM_C, "ItemC", FULL),
+                ],
+            ),
+        );
+        lock(&give.items).insert(ITEM_A, item_reply_for(ITEM_A, "ItemA", FULL));
+        lock(&give.items).insert(ITEM_C, item_reply_for(ITEM_C, "ItemC", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        // 616's add answers the transport failure the connector does not catch
+        // (344-358, 847), which neither 616's call nor 1431's carries a `try`
+        // around. The ordinal counts `ADDITEM` posts, so 0 is the first item's.
+        *lock(&give.fail_adds) = vec![0];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A, ITEM_C]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM"
+            ],
+            "the walk stops at the item whose store threw, so ITEM_C's `GETITEM` and `ADDITEM` pair never reaches the service"
+        );
+        let FolderResult::Halted { alerts } = outcome else {
+            panic!("1577's throw leaves the folder give: {outcome:?}");
+        };
+        assert!(
+            alerts.is_empty(),
+            "neither item was refused before the store threw, so no alert was raised: {alerts:?}"
+        );
+    }
+
+    /// The same throw one level down, out of the 5 argument recursion's 1510
+    /// call: the exception escapes the recursive `GiveInventoryFolder` at 1519
+    /// and with it the parent's own loop at 1584-1587, so a child's failed
+    /// store stops the whole folder give and not only that child's branch. The
+    /// alert the top raised at 1578 before it travels out with the halt, the
+    /// way `a_halted_give_carries_the_item_alerts_it_already_raised` carries
+    /// one out of a refused content read.
+    #[tokio::test]
+    async fn a_folder_item_throwing_inside_a_subfolder_halts_the_whole_walk() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.folders).insert(
+            CHILD_FOLDER,
+            getfolder_reply(CHILD_FOLDER, GIVEN_FOLDER, 6, 3, "ChildFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[folder_row(
+                    CHILD_FOLDER,
+                    GIVEN_FOLDER,
+                    6,
+                    3,
+                    "ChildFolder",
+                    SENDER,
+                )],
+                &[item_row(ITEM_A, "ItemA", FULL & !PERM_TRANSFER)],
+            ),
+        );
+        lock(&give.contents).insert(
+            CHILD_FOLDER,
+            content_reply(&[], &[item_row(ITEM_D, "ItemD", FULL)]),
+        );
+        lock(&give.items).insert(
+            ITEM_A,
+            item_reply_for(ITEM_A, "ItemA", FULL & !PERM_TRANSFER),
+        );
+        lock(&give.items).insert(ITEM_D, item_reply_for(ITEM_D, "ItemD", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        // The child's item is the only `ADDITEM` the give makes, so ordinal 0
+        // is the throw.
+        *lock(&give.fail_adds) = vec![0];
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM"
+            ],
+            "the top's refused item costs one read, the child is copied and its item read, and the walk stops at the child's store that threw"
+        );
+        let FolderResult::Halted { alerts } = outcome else {
+            panic!("1510's throw escapes the recursion and the whole give: {outcome:?}");
+        };
+        assert_eq!(
+            alerts,
+            ["Item doesn't have the Transfer permission."],
+            "the top's refusal alert was raised at 1578 before the child threw, and travels out with the halt"
+        );
+    }
+
     /// The recording's own call order for the plain tree: the rig's case names
     /// the folder and both of its top items, and the drive's sequence over the
     /// same tree — the fixture's own ids, the same two levels, the same three
