@@ -69,8 +69,19 @@
 //!   failed."` (2691). Every path sends **exactly one** alert, and it is an
 //!   `AgentAlertMessage` (135) and not the 134 a death message uses, because
 //!   `SendAlertToUser` (`DialogModule.cs` 84-87) calls `SendAgentAlertMessage`
-//!   (3232-3244) -- whose slash rule at 3237 touches none of these six sentences. The
-//!   harness's account is the estate owner and the default parcel is the estate
+//!   (3232-3244), and its slash rule at 3237-3238 is **not** inert over these six: it
+//!   prepends a slash to a message that is not modal, carries neither `ALERT: ` nor
+//!   `NOTIFY: ` and is not one of the two sentences the rule names itself --
+//!   `"Home position set."` and `"You died and have been teleported to your home
+//!   location"` -- and `SendAlertToUser` passes a literal `false` for `modal`. So the
+//!   success at 2687 goes out exactly as it is written and each of the other five goes
+//!   out prefixed: `"/Set Home request failed."`, `"/Set Home request failed. (User
+//!   Lookup)"`, `"/Set Home request failed. (HG visitor)"`, the first again, and
+//!   `"/You are not allowed to set your home location in this parcel."`. **Six
+//!   sentences, two shapes on the wire.** [`HOME_SET`] is the un-prefixed one and
+//!   [`home_read`] hands the wire form to the gate unaltered, which is why the gate
+//!   compares against the constant and not against the sentence spelled a second time.
+//!   The harness's account is the estate owner and the default parcel is the estate
 //!   owner's (`LandManagementModule.CreateDefaultParcel` 312-325), so the land-owner
 //!   case at 2666 lets the reference write it. The alert is therefore not the row: the
 //!   row is what happens next, `TeleportLandmarkRequest` with a **nil** id, which
@@ -256,6 +267,12 @@ const _: () = assert!(
 /// walk's own path is the last of the six and the alert the row expects is this one; a
 /// region that sent any other is a wrong answer and the sentence it sent is what the
 /// row carries.
+///
+/// Five of the six carry a slash in front of them on the wire and this one does not:
+/// `SendAgentAlertMessage` (3237-3238) exempts `"Home position set."` and prefixes
+/// every other non-modal message. The gate compares against this constant and not
+/// against a second spelling, so each of the five prefixed forms falls to the
+/// wrong-answer branch on its own.
 const HOME_SET: &str = "Home position set.";
 
 /// The text the offer carries, and the dialog byte the pin writes it in.
