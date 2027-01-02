@@ -4,8 +4,9 @@ not against a viewer. Q949 closes the half Q916 left open: Q916's rows said what
 was told and not which service answer produced it, so the replay took its input from the
 expected reply and a port could agree with the recording without ever asking a service.
 [fixtures/landmark/round.json](../../../../fixtures/landmark/round.json)'s `lookupOutcomes`
-section holds 28 cases, each carrying the four answers it arranges — the asset, the
-user-asset-server asset, the grid row and the grid user, each of found, absent, null, of
+section holds 28 cases, each carrying the answers it arranges — the asset, the
+user-asset-server asset, the grid row, the grid user and, on the two rows that leave the
+region, the destination leg's `GetRegionByPosition`, each of found, absent, null, of
 another type, malformed or throwing — beside what the pinned handler then did, and
 `crates/ferroan-client/src/lookup_outcome_replay.rs` drives all 28 back through the real
 `handle` over the same two doors, 23 of them through `TeleportLandmarkRequest` (65), eight of
@@ -42,11 +43,18 @@ that instead.
 
 Two of the replay's seven disclosures are the ones a reader should reach for first, and the
 rest are named with their row or their reason in the module's own header. **The cross-region
-leg.** ferroan-client holds no region directory, so the hop's leg restates `locate`'s three
-lines and asks `GetRegionByPosition` what the pin's module asked, from the recorded arguments;
-the recording carries that leg's arguments and the sentence and `MapBlock` buffer it reached
-and not its answer, so cases 2 and 19 witness the request the leg makes and not the reply it
-would get from a second region. **The scene.** `mod frame;` is private to the crate, so the
+leg.** ferroan-client holds no region directory, so the hop's leg stands in for `locate` with
+three parts that are the region's and none of them a restatement: `destination_corner` reduces
+the handle and the position as `EntityTransferModule.GetTeleportDestinationRegion` (847-876)
+does, so the call logged is the call production would log; `answer.position` is the recording's
+own answer to that call and not a conclusion drawn from the call's shape; and
+`report_unknown_region` is the region's miss branch, so the failure and the offline tile are
+the two packets production sends and not two the replay builds to match what the recording
+happened to hold. The first recording carried that leg's arguments and not its answer, which
+is what let a hop that stopped sending the tile pass; `position` is now a field on every case
+and null on all 28. What cases 2 and 19 still cannot witness is the reply a **row** would
+bring — the directory read and the second live region behind it. **The scene.** `mod frame;`
+is private to the crate, so the
 scene is a stub and `flatten_look` is restated beside it — and that restatement is witnessed
 rather than assumed by the two look-at rows, home's `[0,1,0.5]` arriving as `0,1,0` and every
 landmark row's `[0,0,0]` arriving as `1,0,0`, either of which a stub that dropped the fold
@@ -63,8 +71,15 @@ the seat's served count per case and not only that nothing went out. On the Ferr
 four rows' unwinding is contained by tokio's own task harness rather than by production: the
 panic is caught in the spawned read, the future is dropped so the seat's slot frees, and the
 panic is stored in a `JoinHandle` the spawn site discards, so the four print on stderr and
-reach no readout. Production answers those four with a `Failed` variant instead, and
-`map-grid-throws` is the one row of the four production matches.
+reach no readout. Production answers those four with a `Failed` variant instead, and the two
+fault conditions are kept distinct in the case verdicts and not folded into one: `Leg::read`
+takes which reading to answer, `gap` names the rows the two tell apart, and each has its own
+witness — the pin's against its own row and production's against the twin row's recording.
+Production's reading differs on the wire for three of the four, each answering the sentence
+its twin recorded, and on the seat for all four, because a caught error reaches the seat and
+is answered and an unwound leg never was. `map-grid-throws` is the one whose wire production
+matches: the map door answers silence for anything but a handle that is not zero, so its
+`Failed` is the silence the pin left.
 
 **The battery.** Thirteen mutations ran, one edit each, over the replay module alone, each
 beside a baseline that was green immediately before it, so no mutation could redden an
@@ -102,6 +117,13 @@ and compares masked wire bytes, so a payload the replay's `queued` did not look 
 answer `Unknown` and redden — which is mutation seven's kill — but a bucket the pin's own
 throttle engine had moved between the two lists would not, and the two lists are compared
 across the whole recording rather than per packet.
+
+The control the review ran is not one of the thirteen and is not a mutation of the replay at
+all: deleting the production zero-handle guard from `ferroan-region` reddened the region's own
+test and **not one of the four replay tests**, because the replay supplied a guard of its own
+and the two never met. That is the finding the sharing answers — the four reductions now live
+in ferroan-client, the region's four sources call them, and the replay feeds them the recorded
+answer, so the guard exists once and a row that reddens reddens the code production runs.
 
 **What no witness here reaches** is the viewer. A landmark teleport that lands in another
 region, a map block that arrives and is drawn, a throwing asset service on a grid whose

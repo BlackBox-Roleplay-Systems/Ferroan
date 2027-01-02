@@ -85,13 +85,18 @@ carries the culture answer in as many words.
   category row holds no literal: `SendRegionHandle`'s line names a `ThrottleOutPacketType`
   member, so its `sentence` is that member's name and its `stringLiterals` is empty.
 - `lookupOutcomes` — 28 cases, and the first of the seven that runs a handler rather than a
-  method. Each arranges the four answers a landmark or map lookup can meet — the asset, the
-  user-asset-server asset, the grid row and the grid user, each of found, absent, null, of
+  method. Each arranges the answers a landmark or map lookup can meet — the asset, the
+  user-asset-server asset, the grid row, the grid user and, on the two rows that leave the
+  region, the destination leg's `GetRegionByPosition`, each of found, absent, null, of
   another type, malformed or throwing — hands a real packet 65 or 309 to a real
   `LLClientView`, and records what the pinned handler then did: the packets off the server's
   outbox with their throttle category, `length` and `bytes`, the `MapBlock` buffer that
   reaches no outbox, and the calls the three services received with their arguments. The
-  rig, its two wait orders and its three blind spots are `LookupOutcomes.cs`'s file header.
+  position answer is recorded as `position` and is null on all 28, Q949's review having found
+  the first recording carrying that leg's arguments and not its result, so a replay could
+  restate the miss the pin's first guard (`EntityTransferModule.cs` 795-816) produces without
+  ever asking the grid. The rig, its two wait orders and its three blind spots are
+  `LookupOutcomes.cs`'s file header.
 
 ## The culture answer
 

@@ -215,7 +215,8 @@ Q949's section, and the first of the seven that runs a handler rather than a met
 rows recorded the sentences and the source lines but not the service answer that produced
 them: a row said what the viewer was told, and the replay took its input from that. Each of
 the 28 cases here holds the answer instead — the asset, the user-asset-server asset, the grid
-row and the grid user, each of found, absent, null, of another type, malformed or throwing —
+row, the grid user and, on the two rows that leave the region, the destination leg's
+`GetRegionByPosition`, each of found, absent, null, of another type, malformed or throwing —
 beside what the pinned handler then did with it.
 
 The rig is the presence oracle's: a real `LLClientView` over a `TestLLUDPServer` that is never
@@ -240,8 +241,10 @@ the `landmarkId` word on the request rather than a door of its own. The outcomes
 
 A case holds the request's own bytes and its words, the door's number, the presence the
 handler finds (`root`, `root-transit`, `absent`) and the view's `IsActive`; under `answer` the
-four legs and the two throw words, the row and the user record each carrying its handle, its
-location and its size as the pin's own types spell them; the calls in order, with arguments;
+five legs and the two throw words — `position` sits on every case and is null on all 28, the
+field Q949's review added because the first recording carried the destination leg's arguments
+and not its result — the row and the user record each carrying its handle, its location and
+its size as the pin's own types spell them; the calls in order, with arguments;
 `sent`, each packet with `type` as 65536 plus the message number, its `category` and
 `categoryName`, its `length` and its `bytes`; `buffers`, for the one packet that reaches
 neither outbox; and the `outcome`. `assetServerUri` sits on the case and not inside `answer`,
@@ -251,10 +254,11 @@ Three things are not observable on this rig and are recorded as such. The MTU sp
 sequence number and the appended acks are inside `LLUDPServer.SendPacket`, which the override
 replaces. The cross-region leg stops at `TeleportAgentToDifferentRegion`'s first guard
 (795-816), because going further needs a destination search, a caps URL and a second region;
-cases 2 and 19 therefore carry the leg's arguments and the sentence and `MapBlock` buffer it
-reached, and not its answer. And the pin's log lines are not captured — `JobEngine`'s own
-"Job ... failed" line is the one that would name a swallowed throw, and the call log carries
-that instead.
+cases 2 and 19 therefore carry the leg's arguments, its answer — `position`, null on every
+case in the file — and the sentence and `MapBlock` buffer the miss produced, and what a row
+instead of a null would need is that second live region. And the pin's log lines are not
+captured — `JobEngine`'s own "Job ... failed" line is the one that would name a swallowed
+throw, and the call log carries that instead.
 
 One consequence decides what the replay can witness. `RequestTeleportLandmark` 1660 chooses
 between the landmark's offset and the landmark's position by asking whether the handle's world
