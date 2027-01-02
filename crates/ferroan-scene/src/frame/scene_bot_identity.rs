@@ -241,7 +241,9 @@ impl Scene {
         // the `finally` still posts the return.
         if let Some(id) = Self::bot_call_id(raw) {
             let owner = self.bot_host_owner(call);
-            self.remove_bot(id, owner);
+            // The record the drop took is the frame's to read (Q639); the
+            // script's answer is void whatever the gate decided.
+            let _ = self.remove_bot(id, owner);
         }
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,

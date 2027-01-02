@@ -231,8 +231,8 @@ pub use functions::{
     iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
     iw_match_string, iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
     ll_sort_list_strided, ordinal_index_of, os_format_string, pst_wallclock_at, pst_wallclock_now,
-    single_text, strict_utf8_text, string_to_bytes_no_term, try_parse_double,
-    try_parse_float_component, try_parse_integer, uuid_try_parse,
+    single_text, strict_utf8_text, strict_utf8_text_with_unpaired, string_to_bytes_no_term,
+    try_parse_double, try_parse_float_component, try_parse_integer, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -334,9 +334,9 @@ pub use thread::{
     MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
     PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
     RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
-    RunState, SAVE_BOUND, SLEEP_HEAP, SavedLifecycle, SavedScript, Schedule, ScheduleError,
-    ScriptLifecycle, ScriptThread, ScriptUnload, SessionState, Sleeping, StatsError, THREAD_NAME,
-    TICK_FREQUENCY, TOUCH_INTERVAL_MS, ThreadError, TransferLaneFactory, Wake,
+    RezLaneFactory, RunState, SAVE_BOUND, SLEEP_HEAP, SavedLifecycle, SavedScript, Schedule,
+    ScheduleError, ScriptLifecycle, ScriptThread, ScriptUnload, SessionState, Sleeping, StatsError,
+    THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS, ThreadError, TransferLaneFactory, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

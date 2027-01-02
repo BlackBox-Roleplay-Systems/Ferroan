@@ -74,21 +74,33 @@ impl Scene {
     /// and nothing else); it reads the **NPC** record's owner, and an id the
     /// module does not hold answers false whatever the session holds.
     ///
-    /// [`Self::bot_door_gate`] (`frame.rs` 11749-11754) is the pin's
+    /// [`Self::bot_door_gate`] (`frame.rs` 23543-23548) is the pin's
     /// `GetBotWithPermission` (276-282) — this predicate **plus** the session's
     /// own record — and is what the four bot doors of this row run, the two
     /// move calls one level down inside the navigation door
-    /// ([`Self::set_bot_navigation_points`], `frame/scene_bot_nav.rs` 47-55) and
-    /// `osNpcSetRot` inside [`Self::set_bot_rotation`] (`frame.rs` 12003-12006).
+    /// ([`Self::set_bot_navigation_points`], `frame/scene_bot_nav.rs` 73-120) and
+    /// `osNpcSetRot` inside [`Self::set_bot_rotation`] (`frame.rs` 23797-23807).
     /// The two pose getters run the module's predicate alone and so cannot use
     /// it: the pin's bodies call `CheckPermission`, not `GetBotWithPermission`,
     /// and a bot the session dropped while the NPC record stands would answer
-    /// the two getters and be refused by the four doors. The owner the two read
-    /// is the one value both records carry for every create the module offers —
-    /// `CreateBotIn` (`BotManager.cs` 531-550) stores `npcOwner` on the session's
-    /// record and passes the same value to `CreateNPC` as the NPC's owner, as
-    /// `BotRecord.owner`'s own comment records (`bot.rs` 259-263).
-    fn npc_check_permissions(&self, id: Uuid, caller: Uuid) -> bool {
+    /// the two getters and be refused by the four doors.
+    ///
+    /// Q639's two collision doors (`frame/scene_bot_collision.rs`) read it as
+    /// well, which is the pin's own pair: `GetBotWithPermission` runs at 1803
+    /// and 1811, the session's record first and then this predicate. The owner
+    /// both read is the one value both records carry for every create the
+    /// module offers — `CreateBotIn` (`BotManager.cs` 531-550) stores `npcOwner`
+    /// on the session's record at 544 and passes the same value to `CreateNPC`
+    /// as the NPC's owner, as `BotRecord.owner`'s own comment records
+    /// (`bot.rs` 615-618) — and not for every id: `CreateNPC`'s ten-argument
+    /// form (158-160) takes a caller-chosen agent id beside its own owner,
+    /// 168-176 refuses a chosen id only against a **live** presence, and
+    /// `DeleteNPC` (417-449) touches `m_avatars` alone, so an id reused after a
+    /// delete parts the two records and the pin's gate reads the current one.
+    /// The two collision doors read the current one; `bot_door_gate` and
+    /// `remove_bot` (`frame.rs` 23478-23497) still read the session's.
+    /// [docs/found/Q639.md](../../../../docs/found/Q639.md) records the split.
+    pub(super) fn npc_check_permissions(&self, id: Uuid, caller: Uuid) -> bool {
         self.npcs
             .get(&id)
             .is_some_and(|record| crate::bot::permits(id, record.owner, caller))
@@ -108,7 +120,7 @@ impl Scene {
     /// `m_host.OwnerID` for one call: the calling part's owner, or the zero id
     /// for a part the store no longer holds. The same read
     /// [`Self::scene_ossl_check`] makes for the gate's caller
-    /// (`frame.rs` 23179-23182), and the value every one of the six bodies
+    /// (`frame.rs` 41677-41680), and the value every one of the six bodies
     /// hands the module as its caller.
     fn npc_host_owner(&self, call: &SceneCall) -> Uuid {
         self.scene_owner_local(&call.owner)
@@ -154,7 +166,7 @@ impl Scene {
     /// and the permission any of which answers `Vector3.Zero`, and then
     /// `World.GetScenePresence(id)?.AbsolutePosition ?? Vector3.Zero` — the
     /// seat's own world position, which the frame stores in the pose
-    /// (`ScenePresence.cs` 784-823, and `motion.rs` 668-670 records that the
+    /// (`ScenePresence.cs` 784-823, and `motion.rs` 854-856 records that the
     /// pin's getter reads the actor's position into `m_pos` first, so both
     /// sides read one value).
     pub(super) fn scene_npc_get_pos(&self, call: &SceneCall) -> SceneAnswer {
@@ -312,7 +324,7 @@ impl Scene {
     /// `GetBotWithPermission` (`BotManager.cs` 1399-1400) and whose write is
     /// `sp.Rotation = rotation` (1403).
     ///
-    /// [`Self::set_bot_rotation`] (`frame.rs` 12003-12013) is that port: the
+    /// [`Self::set_bot_rotation`] (`frame.rs` 23797-23807) is that port: the
     /// session's gate and then the presence's own `IsUsableRotation` guard
     /// (`ScenePresence.cs` 958-968, 987-991 — every component finite and a
     /// squared length of at least 1e-6), which keeps the previous rotation for
@@ -343,9 +355,9 @@ impl Scene {
     /// `StopAllMovement` (329-343), and the name says less than the body does:
     /// it ends the whole navigation, the follow and the wander with it, not
     /// only a move to a target. [`Self::bot_door_gate`] (`frame.rs`
-    /// 11749-11754) is the pin's `GetBotWithPermission` (276-282), which
+    /// 23543-23548) is the pin's `GetBotWithPermission` (276-282), which
     /// `StopMovement` runs at 1265-1266, and [`Self::stop_all_movement`]
-    /// (`frame/scene_bot_nav.rs` 152-165) is the body under it — the clears at
+    /// (`frame/scene_bot_nav.rs` 185-198) is the body under it — the clears at
     /// 331-339 and the module's `StopMoveToTarget` (340-342, `NPCModule.cs`
     /// 274-292), and the pause flag (75) it leaves alone (Q635). A seated NPC is
     /// not refused: the pin stops a seated NPC's move the same way.
@@ -356,8 +368,8 @@ impl Scene {
     /// the mode list, the two flags `MoveToNextNavPoint` resolved from it
     /// (710-711, 733-735), and the node the arrival test reads (733). The
     /// recording's stop section reads them back for that reason, and Ferroan's
-    /// record keeps them for the same reason — `bot.rs` 279-303 and
-    /// `scene_bot_nav.rs` 152-165.
+    /// record keeps them for the same reason — `bot.rs` 664-693 and
+    /// `scene_bot_nav.rs` 185-198.
     pub(super) fn scene_npc_stop_move_to_target(&mut self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         if let Err(error) = self.scene_ossl_check(ThreatLevel::High, "osNpcStopMoveToTarget", call)

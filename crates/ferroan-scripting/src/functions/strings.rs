@@ -1899,11 +1899,47 @@ fn strict_utf8(src: &[u8]) -> Vec<u8> {
 /// caller holds on the input is still a bound on the output, and no limit row
 /// moves. Text with no `ED` byte holds no surrogate encoding at all (`ED` is a
 /// lead byte, never a continuation), and is borrowed back unchanged.
+///
+/// [`strict_utf8_text_with_unpaired`] below is the same walk, and the one figure
+/// the bytes it answers cannot carry beside it.
 pub fn strict_utf8_text(src: &[u8]) -> Cow<'_, [u8]> {
+    strict_utf8_text_with_unpaired(src).0
+}
+
+/// [`strict_utf8_text`], and whether a replacement character in what it answers
+/// came from an **unpaired** UTF-16 unit and not from a genuine U+FFFD the engine
+/// had already written. The flag is set at the one place the walk replaces — a
+/// three-byte `ED` lead whose join failed, so the unit stands alone — and nowhere
+/// else. `EF BF BD` in the input is not such a lead and passes through as it
+/// came, which is what makes the two distinguishable at all.
+///
+/// A caller comparing the result ordinally against a stored string wants it. The
+/// engine hands an unpaired unit on in its three-byte form and .NET's UTF-8
+/// encoder answers the same unit with U+FFFD, so the six bytes `box` and U+D83D
+/// render to are the six bytes `box` and U+FFFD already are, and the rejoined
+/// text alone cannot say which the script meant. The pin does not have to say: it
+/// never decodes. Its .NET string holds the unit, `Op_Concat`
+/// (`Interpreter.Actions.cs` 1747-1756) rejoins a well-formed pair and leaves a
+/// lone half standing, and `FindInventoryItem` (`LSLSystemAPI.cs` 19519-19527,
+/// the comparison at 19524) compares the two strings unit by unit, where U+D83D
+/// is not equal to U+FFFD. A stored name on this side is a Rust `String`, which
+/// is well-formed UTF-8 and so holds no unpaired unit at all, so a name whose
+/// replacement characters came from one cannot match any row and the lookup's
+/// miss is the pin's. The one consumer is `llRezObject`'s and `llRezAtRoot`'s
+/// inventory name, read by `crate::dialog::strict_text_and_unpaired` in
+/// `ferroan-scene` and refused on by that crate's `find_inventory_item`, with the
+/// script-oracle `script-rez` set's tenth section `lone` and its eleventh
+/// `genuine` as the two witnesses.
+///
+/// No new bound: the flag is one `bool` and the walk is the same one, so
+/// everything above of size, of the borrowed case and of the `ED` triples that
+/// are not surrogate encodings holds here too.
+pub fn strict_utf8_text_with_unpaired(src: &[u8]) -> (Cow<'_, [u8]>, bool) {
     if !src.contains(&0xED) {
-        return Cow::Borrowed(src);
+        return (Cow::Borrowed(src), false);
     }
     let mut out = Vec::with_capacity(src.len());
+    let mut unpaired = false;
     let mut i = 0usize;
     while i < src.len() {
         if src[i] == 0xED
@@ -1941,6 +1977,11 @@ pub fn strict_utf8_text(src: &[u8]) -> Cow<'_, [u8]> {
                 i += 6;
                 continue;
             }
+            // A unit whose join failed stands alone, and the pin's encoder
+            // answers it with U+FFFD as this does. The flag records which of the
+            // two the replacement character came from, the bytes being the same
+            // either way and a genuine U+FFFD in the input never reaching here.
+            unpaired = true;
             out.extend_from_slice(b"\xEF\xBF\xBD");
             i += 3;
             continue;
@@ -1948,7 +1989,7 @@ pub fn strict_utf8_text(src: &[u8]) -> Cow<'_, [u8]> {
         out.push(src[i]);
         i += 1;
     }
-    Cow::Owned(out)
+    (Cow::Owned(out), unpaired)
 }
 
 #[cfg(test)]
@@ -2571,6 +2612,36 @@ mod tests {
                 strict_utf8_text(case).len()
             );
         }
+        // The flag, which is the one figure the bytes cannot carry: set for every
+        // shape above whose replacement character came from an unpaired unit, and
+        // clear for the pair, for the three borrowed cases and for the `ED`
+        // triples that are not surrogate encodings and pass through byte for byte.
+        assert!(!strict_utf8_text_with_unpaired(b"").1);
+        assert!(!strict_utf8_text_with_unpaired(engine_pair).1);
+        assert!(!strict_utf8_text_with_unpaired(native).1);
+        assert!(!strict_utf8_text_with_unpaired(text.as_bytes()).1);
+        assert!(!strict_utf8_text_with_unpaired(b"\xED\xA0").1);
+        assert!(!strict_utf8_text_with_unpaired(b"\xED\xC0\x80").1);
+        assert!(strict_utf8_text_with_unpaired(b"\xED\xA0\xBD").1);
+        assert!(strict_utf8_text_with_unpaired(b"a\xED\xA0\xBDb").1);
+        assert!(strict_utf8_text_with_unpaired(b"\xED\xB8\x80\xED\xA0\xBD").1);
+        assert!(strict_utf8_text_with_unpaired(b"\xED\xA0\xBD\x61").1);
+        // A pair truncated at the end sets it too: the high half stands alone and
+        // is replaced, while the two bytes after it pass through unwritten.
+        assert!(strict_utf8_text_with_unpaired(b"\xED\xA0\xBD\xED\xB8").1);
+        // The two names the flag exists for, and the collision between them: `box`
+        // and a lone half, and `box` and a genuine replacement character, render
+        // to the same six bytes and the flag is the only thing that tells the two
+        // apart. This is Q450f's `lone` and `genuine` sections at the function.
+        let (lone, lone_unpaired) = strict_utf8_text_with_unpaired(b"box\xED\xA0\xBD");
+        let (genuine, genuine_unpaired) = strict_utf8_text_with_unpaired("box\u{FFFD}".as_bytes());
+        assert_eq!(&*lone, &*genuine);
+        assert_eq!(lone.len(), 6);
+        assert!(lone_unpaired);
+        assert!(!genuine_unpaired);
+        // A genuine U+FFFD on its own never sets it: the walk rewrites a three-byte
+        // `ED` lead and `EF BF BD` is not one.
+        assert!(!strict_utf8_text_with_unpaired("\u{FFFD}".as_bytes()).1);
     }
 
     #[test]

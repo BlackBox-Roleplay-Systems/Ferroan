@@ -79,6 +79,20 @@ namespace OpenSim.Region.PhysicsModules.SharedBase
 
         /// <summary>Raises the pin's collision event, as the physics backend would.</summary>
         public void RaiseCollisionUpdate(EventArgs e) => OnCollisionUpdate?.Invoke(e);
+
+        /// <summary>
+        /// The delegates this actor's collision event carries. Not a pin member
+        /// and not a mirror of one: the real event has no reader, and this is
+        /// the doubled world's own window onto the subscription the pinned
+        /// `SubscribeBotCollision` adds (BotManager.cs 861) and
+        /// `UnsubscribeBotCollision` removes (867), so the Q639 recording can
+        /// witness the `+=` and the `-=` and not only the two fields the record
+        /// keeps beside them. Read here rather than by reflection into the
+        /// compiler-generated backing field, which no build of this tool checks
+        /// and a rename would turn into a silently empty list.
+        /// </summary>
+        public Delegate[] CollisionSubscribers
+            => OnCollisionUpdate?.GetInvocationList() ?? Array.Empty<Delegate>();
     }
 
     /// <summary>A doubled physics actor that notes the jump it was given.</summary>

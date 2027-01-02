@@ -194,6 +194,35 @@ here: `LSLSystemAPI.cs`'s `NpcSaveOutfit` and the two `osNpc*Appearance` forms,
 the five `bot*Outfit` functions and the six `bot*Tag` functions are
 script-engine code this oracle does not compile.
 
+Q639 adds the eleventh fixture, `bot-collision.txt`: nineteen scenarios that run
+the pinned `BotManager`'s two collision doors — `BotRegisterForCollisionEvents`
+(1801–1807) and `BotDeregisterFromCollisionEvents` (1809–1815) — over the
+subscription and its two guards `SubscribeBotCollision` (852–862) and
+`UnsubscribeBotCollision` (864–870) carry, the lazy attach `NavPollTick`'s last
+statements run (823–836), and the two joins `CreateBot` (423–431) and `RemoveBot`
+(558–574) make, over the Q638 doubles with no double added and one member added
+to the existing `PhysicsActor`: `CollisionSubscribers` (`BotStubs.cs` 94–95), the
+doubled actor's own invocation list, and the only witness of the `+=` at 861 and
+the `-=` at 867. Each stage records one block of eight lines — the stored host
+null or the group, the bridge actor null or the presence's own, the handler null
+or attached, and the actor's and the presence actor's subscriber counts —
+thirty-five blocks in all, beside the gate flags and the rig facts each scenario
+reads directly. The fixture witnesses both guards: a seat with no physics actor
+leaves the bridge unattached for the poll to retry (855–857), and an attached
+bridge answers a second registration without a second write (854). It witnesses
+what the doors do not do as well — the deregistration never compares the group it
+is handed against the stored host (1813), so
+`collision-deregister-ignores-host-argument` deregisters from a second group and
+from `null`, and both take the first group's host with them — and what the gate
+refuses: a stranger's caller, and a bot the session holds no record of.
+`collision-remove-region` records `RemoveRegion`'s cleanup (235–249), which
+unsubscribes every bot of one scene (242), drops the records (244) and
+unregisters the module interface (249); it is the one scenario the frame-side
+comparison does not drive, that crate holding no bot-region-removal walk. The LSL
+doors are not here: `LSLSystemAPI.cs`'s `botRegisterForCollisionEvents` and
+`botDeregisterFromCollisionEvents` (18884–18902) are script-engine code this
+oracle does not compile.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -210,9 +239,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 `fixtures/npc/navigation.txt` and its `navigation-digest.txt`,
 `fixtures/npc/movement.txt` and its `movement-digest.txt`,
 `fixtures/npc/bot-actions.txt` and its `bot-actions-digest.txt`,
-`fixtures/npc/bot-anim-profile.txt` and its `bot-anim-profile-digest.txt`, and
-`fixtures/npc/bot-outfits-tags.txt` and its `bot-outfits-tags-digest.txt`;
-`verify` regenerates all ten into memory, compares each byte for byte, names the
+`fixtures/npc/bot-anim-profile.txt` and its `bot-anim-profile-digest.txt`,
+`fixtures/npc/bot-outfits-tags.txt` and its `bot-outfits-tags-digest.txt`, and
+`fixtures/npc/bot-collision.txt` and its `bot-collision-digest.txt`;
+`verify` regenerates all eleven into memory, compares each byte for byte, names the
 first differing line, and then checks each digest. The
 run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
