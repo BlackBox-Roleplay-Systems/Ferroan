@@ -1199,9 +1199,10 @@ impl ViewerFeed {
     /// The wake is given only when the batch reached the queues. A parked batch
     /// waits for the circuit's next drain and the drain is what offers it back,
     /// so waking the circuit here would have it take and find the slot still
-    /// counted against the bound — the slot is measured by
-    /// [`AvatarPackets::fits`] beside the queues, so the two never exceed
-    /// [`crate::MAX_AVATAR_PACKETS`] together.
+    /// counted against the bound — [`AvatarPackets::fits`] measures the slot
+    /// beside the queues as one figure, so nothing is added beside it and the
+    /// only packets a viewer holds past [`crate::MAX_AVATAR_PACKETS`] are the
+    /// batch the slot holds itself.
     pub fn send_avatar_batch(&self, packets: Vec<AvatarPacket>) -> bool {
         if self.packets().push_batch(packets) {
             self.wake.notify_one();

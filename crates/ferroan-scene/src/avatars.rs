@@ -106,8 +106,13 @@ use crate::coarse::CoarseLocations;
 ///
 /// It counts the whole of what waits for one viewer and not only what the queues
 /// hold: a batch [`AvatarPackets::push_batch`] preserved past a refusal is still
-/// packets owed to that viewer, so it is measured against this same figure
-/// ([`AvatarPackets::fits`]) and the bound does not move for it.
+/// packets owed to that viewer, so **every** door that adds one is measured
+/// against this same figure ([`AvatarPackets::fits`]) — [`AvatarPackets::push`]
+/// one packet at a time and the two whole-batch doors a reply at once — and the
+/// bound does not move for the slot. What a viewer holds past the figure is the
+/// batch the slot itself holds and nothing added beside it: a batch parks only
+/// when the owed figure plus its own width is over the bound, and once one
+/// stands no door adds a packet.
 pub const MAX_AVATAR_PACKETS: usize = 4096;
 
 /// The throttle category one waiting avatar packet is written on, named in
@@ -1169,26 +1174,30 @@ impl AvatarPackets {
     /// viewer is already owed in both places the bound counts.
     ///
     /// The preserved batch is counted here and not in [`Self::queued`]: that
-    /// figure is the queues' own and [`AvatarPacket::push`] refuses against it,
-    /// while this one is the figure a **batch** door measures against, and a
-    /// batch already preserved is packets this viewer is owed exactly as much as
-    /// a queued packet is. Counting it is what keeps the bound one bound — the
-    /// viewer holds at most [`MAX_AVATAR_PACKETS`] packets across both — and it
-    /// costs nothing while the slot is empty, which is every case but a viewer
-    /// whose circuit has stopped draining.
+    /// figure is the queues' own, while this one is the figure **every** door
+    /// that adds a packet measures against — [`AvatarPackets::push`] one at a
+    /// time and the two whole-batch doors a reply at once — and a batch already
+    /// preserved is packets this viewer is owed exactly as much as a queued
+    /// packet is. Counting it is what keeps the bound one bound: a preserved
+    /// batch takes that much room out of the queues' share, so what the viewer
+    /// holds across both is [`MAX_AVATAR_PACKETS`] plus the batch the slot holds
+    /// and nothing added beside it. It costs nothing while the slot is empty,
+    /// which is every case but a viewer whose circuit has stopped draining.
     fn fits(&self, len: usize) -> bool {
         self.owed().saturating_add(len) <= MAX_AVATAR_PACKETS
     }
 
     /// What this viewer is owed: the packets the queues hold and the batch the
-    /// preserved slot holds. Every batch door measures [`MAX_AVATAR_PACKETS`]
-    /// against this figure, and only this figure.
+    /// preserved slot holds. Every door that adds a packet measures
+    /// [`MAX_AVATAR_PACKETS`] against this figure, and only this figure.
     fn owed(&self) -> usize {
         self.queued()
             .saturating_add(self.preserved.as_ref().map_or(0, Vec::len))
     }
 
-    /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] the packet is refused.
+    /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] of what this viewer is owed
+    /// ([`Self::owed`], the queues plus any preserved batch) the packet is
+    /// refused.
     /// A minimap update replaces one still waiting at the back: the circuit
     /// has not taken the older list, and the viewer keeps only the newest.
     ///
@@ -1207,12 +1216,15 @@ impl AvatarPackets {
             *last = packet;
             return true;
         }
-        if self.queued() >= MAX_AVATAR_PACKETS {
+        // One packet against the one figure every door measures, so a preserved
+        // batch takes its width out of the queues' share instead of standing
+        // beside them at the bound; the reason `fits` gives.
+        if !self.fits(1) {
             refuse(
                 REGION_AVATAR_PACKETS,
                 Kind::Hard,
                 MAX_AVATAR_PACKETS as u64,
-                self.queued() as u64 + 1,
+                self.owed() as u64 + 1,
                 "avatar-packets",
             );
             return false;
@@ -1241,10 +1253,11 @@ impl AvatarPackets {
     /// `CoarseLocationUpdate` that would replace one waiting at the back is
     /// counted a slot long; no reply this door carries does, and being strict here
     /// costs an answer that would have fitted rather than admitting one that would
-    /// not. [`Self::push`] keeps refusing on its own past the bound, because that
-    /// is the ordinary one-packet door's bound and not this one: a chunk that
-    /// reaches `push` from here has already been measured, and a chunk that gets
-    /// there any other way has not.
+    /// not. [`Self::push`] keeps refusing on its own past the bound — the same
+    /// figure, measured one packet at a time — because the two doors measure at
+    /// different moments: a chunk that reaches `push` from here has already been
+    /// measured under this one hold, and a chunk that gets there any other way
+    /// has not.
     ///
     /// The figure measured against is what the viewer is **owed** — [`Self::owed`]
     /// — and not only what the queues hold, so a batch this viewer's friendship
@@ -1297,9 +1310,12 @@ impl AvatarPackets {
     /// [`Self::offer_preserved`] puts it back at the head of the next drain that
     /// leaves room for it — the drain the circuit runs when its window opens
     /// again, which is the only thing that can free a slot. The park is measured
-    /// against the same [`MAX_AVATAR_PACKETS`] as the queues, so the bound does not
-    /// move and a viewer never holds more than it across both; the park is reported
-    /// on [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md)
+    /// against the same [`MAX_AVATAR_PACKETS`] as the queues, and every door that
+    /// adds a packet is measured against it too, so the bound does not move for
+    /// the slot: a preserved batch takes its width out of the queues' share and
+    /// the one figure a viewer holds past the bound is the batch the slot holds
+    /// itself. The park is reported on
+    /// [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md)
     /// with the slot's own figures, and `region.avatar-packets` is **not** fired,
     /// because nothing was refused out of the bound — the batch was kept inside it.
     ///
@@ -1578,6 +1594,45 @@ mod tests {
                 AvatarPacket::Kill(vec![u32::MAX]),
             ],
             "the preserved pair is delivered and the refused answer is not"
+        );
+        assert!(packets.is_empty());
+    }
+
+    #[test]
+    fn the_one_packet_door_is_measured_against_the_park_and_not_the_queues() {
+        // The same lock as the three above, and for the same reason: the refused
+        // push below fires `region.avatar-packets` while a counter is
+        // process-global and these tests run in parallel.
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // MAX-1 waiting and one slot free, and the pair a rights grant writes is
+        // two packets, so it does not fit the slot and parks in it.
+        assert!(!packets.push_batch(vec![
+            AvatarPacket::Kill(vec![u32::MAX - 1]),
+            AvatarPacket::Kill(vec![u32::MAX]),
+        ]));
+        // Now the door every frame push, kill, coarse list and terse packet goes
+        // through, arriving behind the park. The queues hold MAX-1 and a slot
+        // looks free, so measured against `queued()` this is admitted, the queues
+        // reach the bound and the viewer ends up holding MAX + 2 packets across
+        // both. Measured against what the viewer is owed it does not fit, and the
+        // refusal reports the owed figure the way `push_all` already does.
+        assert!(!packets.push(AvatarPacket::Kill(vec![u32::MAX - 2])));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
+        assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
+        // The bound's own drain: MAX-1 waiting, the pair after it and neither of
+        // the two refused packets among them.
+        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS - 1);
+        assert_eq!(
+            packets.take(usize::MAX),
+            [
+                AvatarPacket::Kill(vec![u32::MAX - 1]),
+                AvatarPacket::Kill(vec![u32::MAX]),
+            ],
+            "the preserved pair is delivered and neither refused packet is"
         );
         assert!(packets.is_empty());
     }

@@ -6748,7 +6748,8 @@ pub(crate) enum Request {
     /// the circuit only frames them. A viewer the scene holds no feed for takes
     /// none of them, and the module reads the seat first, 1014's and 1030's
     /// `LocateClientObject`, then reads this answer back after the post to
-    /// decide whether 1020's re-read and 1047's cache write run beside it.
+    /// decide whether 1047's cache write runs beside it; 1020's re-read runs
+    /// whenever the locate found the friend and gates on no answer.
     ///
     /// The answer is whether the feed took the **whole** batch, and Q972's FIX 3
     /// is the first reason a caller wants it: the two packets of a rights grant
@@ -7971,9 +7972,12 @@ impl TerrainFrame {
     /// writes the row 1033's XOR reads on the next grant, so a batch the feed
     /// refused has to leave that row where it was, or 1043's gate turns a repeat
     /// of the same grant into an empty batch and the pair is never written again.
-    /// `LocalFriendshipTerminated` reads it for the same reason at 1020, whose
-    /// `RecacheFriends` is the friend's list and not the notification. The pin
-    /// reads no answer from any of the three `OutPacket` calls it makes there
+    /// `LocalFriendshipTerminated` answers with the figure and gates nothing on
+    /// it: 1020's `RecacheFriends` is the friend's list and not the
+    /// notification, and it runs whenever 1017's locate found the friend, so a
+    /// termination over a full feed still re-reads the list and still answers
+    /// `NotHere` for a friend who is here. The pin reads no answer from any of
+    /// the three `OutPacket` calls it makes there
     /// (4173, 3461, 3477, 13452 all return nothing), so this is one figure the
     /// port has that the pin does not, and a stopped frame refuses the question
     /// like every other post. A batch the feed refused is not lost with it: the
