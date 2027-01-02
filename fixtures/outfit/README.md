@@ -147,7 +147,9 @@ the answer against both the `layer` and `attachpoint` lines and the `unpack_*`
 lines, so one document is read by two readers and compared three ways. Its
 second builds the equivalent `AvatarLook` from the same recorded ids and the
 pin's own two binaries, packs it, and holds the key order and the ids against the
-pin's document. The third is the vacuity guard for both: the change differs from
+pin's document, and its two layer arrays against the pin's one key at a time and
+beside their join, so the split's own boundary is compared and not only the list
+it answers. The third is the vacuity guard for both: the change differs from
 the save in exactly layer 4 and exactly the point-4 record, and not in anything
 else. The fourth holds `change-back`'s row byte for byte against `save`'s. The
 fifth is the order case: it holds the recorded sequence 8, 4, 6 against both the
@@ -157,6 +159,9 @@ case in the fixture can show. The sixth is the wide case: it holds seventeen
 layers on both sides of the row, the sixteen-under-`wearables` and one-under-
 `wrbls8` split, `wrbls8`'s place ahead of `wearables`, layer 15 empty and layer 16
 filled, and that the case is the save case plus those two layers and nothing else.
+The two counts are the pin's own document's, read at the two array lengths the
+test holds; the writer's side of the same split is the second test's, one key at a
+time.
 
 What no row here witnesses. The two binaries and the layer count are witnessed:
 `crate::appearance_data`'s `default_texture` and `default_wearables`, beside

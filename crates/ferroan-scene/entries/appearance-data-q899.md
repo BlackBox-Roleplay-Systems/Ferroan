@@ -197,7 +197,14 @@ after `aphz` and before `wearables`, which is where 817 and 828 put it and where
 `MAXWEARABLE_PV7` and the count 818 sets `count` back to, and the one layer past
 15 under `wrbls8`. `unpack` reads the two keys back in that order and answers
 seventeen layers, so the split is witnessed against the pin's own document and
-not only against a Rust round trip. Every recorded case has `serial 0` and a null
+not only against a Rust round trip. It is witnessed on the write's own side too,
+and one key at a time: the review of 1 January 21:02 changed `PV7_WEARABLES` (111)
+from 16 to 15 and found all six recording tests green, because the join `Unpack`
+answers carries the same seventeen ids in the same order under either boundary and
+the two counts above are read out of the pin's document and not out of `pack`'s.
+`outfit_recording.rs` holds the writer's two arrays against the pin's one key at a
+time beside that join, so the boundary is compared on both sides. Every recorded
+case has `serial 0` and a null
 `m_cacheitems`, so the recording witnesses the shape a row without an imported
 pair has and not the shape one with it has. The
 two cache keys land between the `te8` and the `visualparams`, where 835, 845–853
