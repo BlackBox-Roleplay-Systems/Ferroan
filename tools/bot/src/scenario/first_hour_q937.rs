@@ -628,6 +628,17 @@ async fn clothes(
         // on the probe's own words.
         return Knock::Heard(first);
     }
+    // The region named the item in [`WORN_SLOT`], and [`Built::worn`] is how Q970's
+    // relogin step at 39 knows what to compare the new session's (382) against. The
+    // pair is recorded here and not beside [`Built::look`] above, because that field
+    // covers the visual parameters and Pin10 keeps the wearable list apart from them:
+    // `AvatarFactoryModule.cs` 1344 assigns `sp.Appearance.Wearables` out of the merge
+    // and `LLClientView.SendWearables` (4552-4586) writes that array out one block per
+    // layer, so a region can keep every byte of the look and lose the shirt. Recording
+    // it after the probe and not before it makes what the relogin step requires a pair
+    // the region **proved** it holds and not a pair the step merely asked for -- the
+    // same distinction [`Built::look`] draws by waiting for the rebroadcast above.
+    built.worn = Some((WORN_SLOT, worn.item));
     match probe(owner, chat, built, walker, session_id, worn, resolved_read).await {
         Ok(heard) => Knock::Heard(heard),
         Err(error) => Knock::Refused(error),
@@ -709,7 +720,13 @@ async fn probe(
 /// `Read::Answer`, and the assertion the byte-for-byte test closes with -- that
 /// the capture carries *a* layer in `WORN_SLOT` -- holds at every index from 0
 /// to 5, the capture having a layer in each.
-const WORN_SLOT: u8 = 4;
+///
+/// `pub(super)` and not private, for one reason and one caller: [`clothes`] records
+/// `(WORN_SLOT, worn.item)` in [`Built::worn`] and [`super::teleports`]'s relogin step
+/// compares that pair against the (382) the new session answers, so its tests build
+/// both sides of the comparison out of this constant rather than out of a second copy
+/// of the pin's `AvatarWearable.SHIRT`.
+pub(super) const WORN_SLOT: u8 = 4;
 
 /// How many of the asked-about slot's layers a wrong reply's note lists before it
 /// stops. Three, because the row's note is cut to [`first_hour::NOTE_BYTES`], 240
@@ -772,9 +789,12 @@ fn now_wearing(agent_id: Uuid, session_id: Uuid, item: Uuid) -> AgentIsNowWearin
 /// Four seconds is inside [`first_hour::STEP_WAIT`]'s fifteen on both servers: the
 /// pin's `Thread.Sleep(4000)` at 1279, and Ferroan's `WEARABLES_DELAY`
 /// (`crates/ferroan-client/src/viewer_bakes.rs`), which `note_wearables`
-/// (`crates/ferroan-client/src/circuit.rs` 6151-6166) arms on the same packet. No
-/// other step of the walk sends this request, so the first reply the step sees is the
-/// reply to this one and cannot be another question's traffic.
+/// (`crates/ferroan-client/src/circuit.rs` 6151-6166) arms on the same packet. The only
+/// other step of the walk that sends this request is the relogin at 39, thirty-four steps
+/// later and on a session of its own, so the first reply this step sees is the reply to
+/// this one and cannot be another question's traffic -- and [`super::teleports`] reads
+/// that reply against a session id as well as an agent id, so the two cannot reach each
+/// other from either side.
 fn wearables_request(agent_id: Uuid, session_id: Uuid) -> AgentWearablesRequest {
     AgentWearablesRequest {
         agent_data: agent_wearables_request::AgentData {

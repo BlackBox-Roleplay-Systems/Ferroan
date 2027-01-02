@@ -878,6 +878,32 @@ struct Built {
     /// stored, and [`super::teleports::relogin`] says so in the row instead of
     /// claiming a look it never saw.
     look: Option<Vec<u8>>,
+    /// Q970: the wearable slot and the item the region proved it holds in that slot,
+    /// which [`Built::look`] covers no part of and
+    /// [`super::teleports::relogin`] compares the new session's reply against.
+    ///
+    /// **The pair the look does not carry**, and the reason this is a third field and
+    /// not a second reading of [`Built::look`]: Pin10 stores the wearable list
+    /// **apart** from the visual parameters -- `AvatarFactoryModule.cs` 1344 assigns
+    /// `sp.Appearance.Wearables` out of the merge and `LLClientView.SendWearables`
+    /// (4552-4586) writes that array out one block per layer with
+    /// `WearableType = (byte)i` -- so a region can keep every byte of the posted look
+    /// and lose the shirt, and a comparison of the look alone would not see it. The
+    /// review's FIX asked for the observed worn slot and item to be compared across
+    /// the two sessions, and this is the half the walk holds before the (252).
+    ///
+    /// Set by Q937's `change-clothes` alone and only once its **first** probe
+    /// answered: `q937::worn_read` answers on the listing carrying `WORN_SLOT` with
+    /// the item, so what is recorded here is the pair the region proved it holds and
+    /// not merely the pair the step asked it to store. That step is at 5 and the
+    /// relogin at 39, and it is the only one of the thirty-nine that puts an item in
+    /// a wearable slot.
+    ///
+    /// [`super::teleports::relogin`] requires it: a row with no pair to compare gets no
+    /// PASS, for the reason [`super::teleports::relogin_row`] gives, and `None` here is
+    /// the walk's own empty hand and not the region's -- a clothes step whose probe
+    /// never answered proved nothing about what the region holds.
+    worn: Option<(u8, Uuid)>,
     /// A prim the walking account owns and the region still holds, set by the first
     /// of the two steps that need one and read by the second.
     ///

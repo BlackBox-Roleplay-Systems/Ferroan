@@ -146,7 +146,20 @@
 //!   launched with -- `ScenePresence.cs` 2451 hands the position to `MoveAgentIntoRegion`
 //!   and 2496 sends the avatar's own appearance -- so the (250) and the
 //!   `AvatarAppearance` that are already in the owner's inbox when [`super::enter`]
-//!   returns are the region's answer to *did you put them back where they were*. This is
+//!   returns are the region's answer to *did you put them back where they were*.
+//!   **And the outfit is a third fact and not part of the look's bytes**:
+//!   `AvatarFactoryModule.cs` 1344 stores the wearable list on the appearance object
+//!   beside the visual parameters, and `Client_OnRequestWearables` (1275) answers a
+//!   (381) out of that list four seconds later (1279) through `SendWearables` (1284),
+//!   which is the only live caller of a (382) at the pin and whose one other call site
+//!   is commented out at 1172 -- so a region can keep the bytes of the look and lose the
+//!   shirt, and the relogin asks the new session for the list and compares the slot and
+//!   the item against what Q937's clothes step proved it held. **And the position is
+//!   three axes and not one**: `MoveAgentIntoRegion` (1059-1095) writes the position it
+//!   was handed, a last login clamps `X` and `Y` only (`LLLoginService.cs` 786-787,
+//!   `ScenePresence.cs` 1518-1533) and the one adjustment left to `Z` is the ground
+//!   correction at 1549-1550, about a metre, so an arrival 500 m above the column the
+//!   walker stood on is refused and the correction's own metre is not. This is
 //!   why the step is **last** of the five and the last knocked step whose predecessors
 //!   it depends on: what was changed before it has to be there after it, and Q937's
 //!   clothes step is what leaves the look to compare against.
@@ -166,7 +179,11 @@
 //! body, every row of a (28) -- is cut by [`crate::first_hour::cut_note`] when the row
 //! is rendered; and the number of rows a note can name is the number in the one
 //! datagram it was read from, bounded by the two picker ids `ferroan-diag` already
-//! reports. The waits this module writes itself spend `first_hour::STEP_WAIT` and no
+//! reports. The (382) the relogin now reads is scanned for one pair and not stored, so
+//! the number of layers in it bounds neither a note nor an allocation --
+//! [`super::q937::worn_read`] carries a listing of its own because its note names three
+//! layers and [`outfit_of`] names none, only which of the four shapes the pair came
+//! back as. The waits this module writes itself spend `first_hour::STEP_WAIT` and no
 //! more. The three doors that travel, and `find-person` which moves nobody and so owes
 //! no way back either, spend at most [`super::people_travel::SETTLE`]'s half second plus
 //! four of them plus [`super::people_travel::RETURN_WAIT`]'s five: four and not two
@@ -184,9 +201,10 @@
 use std::cell::{Cell, RefCell};
 
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AgentMovementComplete, AvatarAppearance, AvatarPickerReply,
-    AvatarPickerRequest, ImprovedInstantMessage, LogoutReply, SetStartLocationRequest, StartLure,
-    TeleportLandmarkRequest, TeleportLureRequest, avatar_picker_reply, avatar_picker_request,
+    AgentAlertMessage, AgentMovementComplete, AgentWearablesRequest, AgentWearablesUpdate,
+    AvatarAppearance, AvatarPickerReply, AvatarPickerRequest, ImprovedInstantMessage, LogoutReply,
+    SetStartLocationRequest, StartLure, TeleportLandmarkRequest, TeleportLureRequest,
+    agent_wearables_request, avatar_picker_reply, avatar_picker_request,
     set_start_location_request, start_lure, teleport_landmark_request, teleport_lure_request,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
@@ -338,15 +356,26 @@ const NO_LANDMARK: &str = "the landmark step left no item to fetch after the rel
 ///
 /// A second copy of [`super::people_travel::NO_LANDING`] and reached by a different
 /// packet: `LLClientView.MoveAgentIntoRegion` writes `m_position` from
-/// `pinfo.LastPosition` and then **clamps** it to the region (`LLLoginService.cs`
-/// 785-788 and `LLClientView.cs` 1059-1090 at Pin10), and a clamp over a non-finite
-/// input is a non-finite output, so the position that comes back can be one of the
+/// `pinfo.LastPosition` and the position is clamped to the region on the way
+/// (`LLLoginService.cs` 786-787 and `ScenePresence.cs` 1518-1533 at Pin10, both over
+/// `X` and `Y` only), and a clamp over a non-finite input is a non-finite output --
+/// `Math.Clamp` compares and a non-finite operand compares false, and the illegal-position
+/// test at 1518 is `<` and `>=` -- so the position that comes back can be one of the
 /// three the walk cannot compare. The guard is the same and the text is not: the
 /// landing text says "landed the walker" and this one says "logged the walker back
 /// in", and a row that carried the landing's words for a login would say the step
 /// teleported the walker somewhere.
 const NO_ARRIVAL_PLACE: &str =
     "the region logged the walker back in at a position that is not a finite point";
+
+/// The clause every one of [`judged`]'s three outfit notes ends with.
+///
+/// A constant and not written three times, because the three shapes of [`Outfit`] differ
+/// in what the region lost and not in where the list a (382) is built from came from, and
+/// a reader comparing a red row against a red row from another run reads the same clause
+/// out of both.
+const OUTFIT_APART: &str = "and `AvatarFactoryModule.cs` 1344 stores the wearable list apart \
+                           from the look and 1284 answers a 381 out of it";
 
 /// The steps this module knocks on, in the walk's own order.
 ///
@@ -1114,17 +1143,26 @@ async fn find_person(
 /// the four halves need a login server and a loopback region between them.
 ///
 /// **Nothing is compared that the walk does not hold.** [`Built::walker`]'s `at` is the
-/// region's own last report of the walker's position and [`Built::look`] is what Q937's
-/// `change-clothes` proved the region had stored, and a walk whose clothes step never
-/// answered has neither. Each comparison is therefore skipped on its own when its value
-/// is missing, and the row says which it compared -- which is why the fold is handed a
-/// [`Restored`] and not a boolean: a PASS has to name what it witnessed and not only
-/// that it witnessed something, and a missing value that turned into a FAIL would turn
-/// an upstream `change-clothes` failure into this step's failure, the way
+/// region's own last report of the walker's position, [`Built::look`] is what Q937's
+/// `change-clothes` proved the region had stored and [`Built::worn`] the slot and item
+/// it proved it had worn in that slot, and a walk whose clothes step never answered has
+/// none of the three. The first two comparisons are therefore skipped on their own when
+/// their value is missing, and the row says which it compared -- which is why the fold
+/// is handed a [`Restored`] and not a boolean: a PASS has to name what it witnessed and
+/// not only that it witnessed something, and a missing value that turned into a FAIL
+/// would turn an upstream `change-clothes` failure into this step's failure, the way
 /// [`Built::moved`] is already coupled to the build step and run the wrong direction.
-/// The wait still asks for **both** packets on either shape, because an arrival the
-/// region never sent is not a fact about the look and
-/// [`super::super::require_avatar`] asks for the same pair over eight seconds.
+/// **The third is not skipped and cannot be**, which is the review's first FIX: the
+/// review reproduced a PASS on a position, a successful fetch and no outfit of the
+/// walk's own, and a region can keep the bytes of the look and lose the shirt since
+/// `AvatarFactoryModule.cs` 1344 stores the two apart. A missing pair therefore
+/// withholds the answer rather than narrowing the claim, and [`relogin_row`] names the
+/// walk's own empty hand and not the region's silence, because the clothes step is
+/// thirty-four steps upstream of this one. The wait still asks for **both** arrival
+/// packets on either shape, because an arrival the region never sent is not a fact about
+/// the look and [`super::super::require_avatar`] asks for the same pair over eight
+/// seconds, and asks for the (382) as a third when the pair is held -- sent **before**
+/// the wait and not from inside its reader, which is an `Fn` and cannot send.
 ///
 /// The relogin is skipped when the logout was not answered, because a session whose
 /// circuit never got a reply is not one worth logging in over, and the arrival and the
@@ -1153,13 +1191,15 @@ async fn relogin(
     folder: Uuid,
     created: first_hour_inventory::Created,
 ) -> Knock {
-    // Both values are read out of the walk before the (252) goes out and not after the
-    // new session is up, because [`people_travel::slice`] notes every packet it reads
-    // into `built.walker`, and the arrival packets the region sends the new session are
-    // exactly the packets that would overwrite the position the walk's last report held.
+    // All three values are read out of the walk before the (252) goes out and not after
+    // the new session is up, because [`people_travel::slice`] notes every packet it
+    // reads into `built.walker`, and the arrival packets the region sends the new
+    // session are exactly the packets that would overwrite the position the walk's last
+    // report held.
     let was = Restored {
         place: built.walker.at,
         look: built.look.clone(),
+        worn: built.worn,
     };
     let logout = match owner.logout(first_hour::STEP_WAIT).await {
         Ok(()) => Logout::Answered,
@@ -1182,6 +1222,31 @@ async fn relogin(
             // circuit it reads belongs to `owner`, which the borrow of `built` needs.
             let agent = owner.agent();
             let seen = Arrived::default();
+            // The (381) goes out **before** the wait and not from inside its reader, for
+            // one mechanical reason and one worth of its own: a reader is an `Fn` and
+            // cannot send, and the pin answers one four seconds after it
+            // (`AvatarFactoryModule.cs` 1279), so asking before the wait would not have
+            // saved a byte of the wait and asking from inside it would have needed a
+            // second circuit borrow. It goes out only when the walk holds a pair to
+            // compare the answer against, since [`relogin_row`] withholds the answer on
+            // that shape in any case and a listing with nothing to compare it to is a
+            // listing the row cannot use. The presence the pin looks up four seconds
+            // later is there by now: `Session::run_until_ready` does not return without a
+            // fresh (250) for this agent and session on this circuit, and the (250) is
+            // written by `MoveAgentIntoRegion` off a presence `GetScenePresence` (1281)
+            // has already found.
+            let mut refused = None;
+            if was.worn.is_some() {
+                let request = AgentWearablesRequest {
+                    agent_data: agent_wearables_request::AgentData {
+                        agent_id: agent.agent_id,
+                        session_id: agent.session_id,
+                    },
+                };
+                if let Err(error) = owner.send(&request, true).await {
+                    refused = Some(error.to_string());
+                }
+            }
             restored = people_travel::wait(
                 owner,
                 chat,
@@ -1190,6 +1255,17 @@ async fn relogin(
                 |packet, arrived| restored_read(packet, arrived, Where::Owner, agent, &was, &seen),
             )
             .await;
+            // A wait that ends on its deadline says nothing about **which** of the three
+            // facts it was waiting for, and the fold's own silent arm would then describe
+            // it as one it knew the answer to. See [`name_the_silence`].
+            name_the_silence(&mut restored, was.worn, &seen);
+            // A circuit that refused the send is a circuit the wait drove too, and
+            // [`people_travel::slice`] records the failure it hits; the send's own words
+            // stand in only where the wait recorded nothing, which is the shape where it
+            // broke between the two and left the wait nothing to read.
+            if restored.error.is_none() {
+                restored.error = refused;
+            }
             let want = first_hour_inventory::Shown::Present(created.item);
             fetched = fetch_witness(context, owner, chat, built, folder, &want).await;
         }
@@ -1249,6 +1325,26 @@ enum Logout {
 /// what it was wearing. That is the hole [`Restored`] exists to close, and closing it in
 /// the fold rather than in [`restored_read`] is what makes it testable without a login
 /// server. Both silent is a wrong answer naming both.
+///
+/// **And the arrival answering is not a PASS either**, which is the review's second FIX:
+/// the fold's first arm asked two questions and the arrival's answer was one of them, so
+/// a row could record a PASS on a position, a successful fetch and no evidence of the
+/// outfit at all. The review reproduced that verdict and the test below expected the
+/// success message for that case before the fix went in. The third axis is whether
+/// [`Restored::worn`] holds a pair, and a walk with no pair takes the wrong answer
+/// instead -- [`super::q937::clothes`] is what sets it and the relogin at 39 is
+/// thirty-four steps later, so the missing pair is the walk's own empty hand and not the
+/// region's silence, and the note says which of the two it is. Pin10 keeps the wearable
+/// list apart from the visual parameters (`AvatarFactoryModule.cs` 1344) and answers a
+/// (381) out of that list (1284), so the look's bytes and the worn pair are two facts
+/// and a row claims only the one it compared.
+///
+/// The axis is a third one and not a fifth field of [`Restored`], and [`Restored::claims`]
+/// keeps its four sentences over the two it was built for: on the arm the third one is
+/// withheld the note below says so, and on the arm where it is held the PASS names the
+/// slot beside the claim. A third axis inside [`Restored::claims`] would have doubled
+/// that function's sentences to eight to say, on one of those two arms, what the arm
+/// itself says.
 fn relogin_row(
     logout: Logout,
     reenter: Result<(), String>,
@@ -1279,14 +1375,28 @@ fn relogin_row(
     // that changing.
     heard.wrong = heard.wrong.or(restored.wrong).or(fetched.wrong);
     let name = super::name_of_id(LogoutReply::ID);
-    match (restored.answer, fetched.answer) {
-        (Some(_), Some(witness)) => {
+    match (restored.answer, compared.worn, fetched.answer) {
+        (Some(_), Some((slot, _)), Some(witness)) => {
             heard.answer = Some(format!(
-                "{name}, the walker came back {}, and the fetch shows {witness}",
+                "{name}, the walker came back {}, with the item it had on in wearable type \
+                 {slot}, and the fetch shows {witness}",
                 compared.claims()
             ));
         }
-        (Some(_), None) => {
+        (Some(_), None, Some(witness)) => {
+            heard.wrong.get_or_insert_with(|| {
+                format!(
+                    "the region answered {name}, the walker came back {} and the fetch of \
+                     {folder} after the relogin shows {witness}, and the walk holds no worn \
+                     outfit of its own for the new session's reply to be compared against -- \
+                     `AvatarFactoryModule.cs` 1344 stores the wearable list apart from the \
+                     look's parameters and 1284 answers a 381 out of it, so a region that kept \
+                     the bytes of the look is not shown to have kept the shirt",
+                    compared.claims()
+                )
+            });
+        }
+        (Some(_), _, None) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name}, the walker came back {}, and the fetch of \
@@ -1295,7 +1405,7 @@ fn relogin_row(
                 )
             });
         }
-        (None, Some(_)) => {
+        (None, _, Some(_)) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name} and the fetch of {folder} shows the item {item} \
@@ -1304,7 +1414,7 @@ fn relogin_row(
                 )
             });
         }
-        (None, None) => {
+        (None, _, None) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name}, the fetch of {folder} after the relogin does \
@@ -1320,16 +1430,17 @@ fn relogin_row(
 /// What the walk held before it logged out, and what the new session was sent when it
 /// came back.
 ///
-/// The two halves are the same two facts, one of them read before the (252) and the
-/// other off the packets the region sends on arrival, which is what makes a comparison
-/// possible at all. `LLLoginService.cs` 785-788 reads the saved last position out of
+/// The two halves are the same facts, one of them read before the (252) and the other
+/// off the packets the region sends on arrival, which is what makes a comparison possible
+/// at all. `LLLoginService.cs` 785-788 reads the saved last position out of
 /// `pinfo.LastPosition` and 635 reads the saved appearance out of
 /// `m_AvatarService.GetAppearance`, and `ScenePresence.cs` 2451 hands the first to
 /// `MoveAgentIntoRegion` and 2496 sends the second as the avatar's own appearance, so
 /// what the walk held and what the new session is sent are both the region's saved
-/// values -- the position clamped to the region on the way (`LLClientView.cs`
-/// 1059-1090) and the look as `AvatarFactoryModule.cs` 238 left it on the object 267
-/// saves.
+/// values -- the position clamped on `X` and `Y` and raised on `Z` under the ground
+/// (`LLLoginService.cs` 786-787, `ScenePresence.cs` 1518-1533 and 1549-1550, and
+/// [`judged`] for what follows from that) and the look as `AvatarFactoryModule.cs` 238
+/// left it on the object 267 saves.
 struct Restored {
     /// The position the region last reported for the walker, `None` when it never
     /// reported one and the walk's comparison of places is skipped.
@@ -1338,6 +1449,22 @@ struct Restored {
     /// `None` when the clothes step's rebroadcast never answered and the walk's
     /// comparison of looks is skipped.
     look: Option<Vec<u8>>,
+    /// The wearable slot and the item the same step's first probe proved the region had
+    /// stored, `None` when that probe never answered and the row's claim of a restored
+    /// outfit is withheld.
+    ///
+    /// **Required, and not a third skipped comparison.** The two fields above are both
+    /// skipped when the walk holds nothing and [`judged`] measures what it can; this one
+    /// is asked for, because [`Built::look`] is the appearance's visual parameters and
+    /// Pin10 stores the wearable list **apart** from them -- `AvatarFactoryModule.cs`
+    /// 1344 assigns `sp.Appearance.Wearables` out of the merge and
+    /// `LLClientView.SendWearables` (4552-4586) writes that array out one block per
+    /// layer with `WearableType = (byte)i` -- so a region can keep every byte of the
+    /// look and lose the shirt, and a comparison of the look alone would not see it. The
+    /// review's second FIX asked for the observed worn slot and item to be compared
+    /// across the two sessions and for a missing baseline to leave the row without a
+    /// PASS, which is [`relogin_row`]'s second arm.
+    worn: Option<(u8, Uuid)>,
 }
 
 impl Restored {
@@ -1362,7 +1489,7 @@ impl Restored {
     }
 }
 
-/// What the new session has been sent so far, the two arrival facts apart.
+/// What the new session has been sent so far, the three arrival facts apart.
 ///
 /// `RefCell` and not a plain `Option`, and not `Cell` either: [`people_travel::wait`]'s
 /// reader is an `Fn` and not an `FnMut`, so the reader cannot own the accumulating state
@@ -1372,26 +1499,70 @@ impl Restored {
 struct Arrived {
     place: RefCell<Option<Vec3>>,
     look: RefCell<Option<Vec<u8>>>,
+    /// What the (382) the walk asked for on the new session said about
+    /// [`Restored::worn`], `None` until one arrives and `None` for the rest of the wait
+    /// when the walk held no pair and so sent no request.
+    ///
+    /// The verdict and not the listing, because the listing is the region's and runs to
+    /// every layer it has, and a note built out of it would be cut by
+    /// [`crate::first_hour::cut_note`] inside the first uuid -- the defect
+    /// [`super::q937::not_stored`] bounds a listing against by naming three layers and
+    /// the total beside them.
+    outfit: RefCell<Option<Outfit>>,
 }
 
-/// The relogin step's arrival predicate: the (250) and the `AvatarAppearance` the
-/// region sends the arriving agent on the circuit it arrived on.
+/// What the new session's `AgentWearablesUpdate` (382) said about [`Restored::worn`].
 ///
-/// Both are matched on identity before either is believed, and on the **new** session's
-/// ids and not the departing one's. `LLClientView.MoveAgentIntoRegion` writes
+/// Four shapes and not a boolean, because a row that failed on the outfit has to say
+/// **which** half of the pair the region lost: the slot carrying another item is a region
+/// that stored the slot and put something else in it, the item sitting in another slot is
+/// a region that stored the pair and put it in the wrong place, and neither is a region
+/// that never heard of it. [`super::q937::worn_read`] tells the last two apart the same
+/// way out of a listing it has to carry; the difference here is that the pair is the
+/// walk's own and already known, so what comes back is a shape and not a listing.
+#[derive(Debug)]
+enum Outfit {
+    /// The slot the walk held, carrying the item it held.
+    Matched,
+    /// The slot the walk held, carrying another item.
+    OtherItem(Uuid),
+    /// The item the walk held, sitting in another slot.
+    OtherSlot(u8),
+    /// Neither the slot nor the item anywhere in what the region answered.
+    Absent,
+}
+
+/// The relogin step's arrival predicate: the (250), the `AvatarAppearance` and the
+/// (382) the region sends the arriving agent on the circuit it arrived on.
+///
+/// All three are matched on identity before any of them is believed, and on the **new**
+/// session's ids and not the departing one's. `LLClientView.MoveAgentIntoRegion` writes
 /// `m_agentId` and `m_sessionId` at 1067 and 1071 and `Session::dispatch` compares both
 /// against the agent its own circuit carries before it counts an arrival
 /// (`tools/bot/src/session.rs` 676-687), so a (250) naming the session being closed is
 /// the region reporting the logout and not the login -- and the walk has already been
 /// told about that session. The appearance's sender block is written from `UUID` at
 /// `ScenePresence.cs` 4613 and matched the same way [`super::super::require_avatar`]
-/// matches it at 775.
+/// matches it at 775. `SendWearables` writes the agent's at 4555 and the session's at
+/// 4557, and the session is read here for the same reason the (250)'s is: a listing
+/// naming the session being closed is the departing session's set arriving late on the
+/// circuit the walk has just taken.
 ///
-/// Neither packet is the row's answer on its own. [`judged`] is called only once both
-/// are in hand and answers then, because a region that restored the position and
-/// dropped the outfit has answered half of the question and a row that recorded a PASS
-/// on the half it saw would be the hole this comparison exists to close, read from the
-/// other side.
+/// The (382) is the one packet of the three the walk asked for. [`relogin`] sends the
+/// (381) on the new session before this wait begins, and it is read here and not in a
+/// wait of its own because [`people_travel::wait`] already drives the circuit for the
+/// whole of [`first_hour::STEP_WAIT`] and the pin answers a (381) four seconds into it
+/// (`AvatarFactoryModule.cs` 1279), so a second wait would have cost a second budget for
+/// a packet that is already inside the first. [`super::q937::worn_read`] reads the same
+/// packet against the same kind of question and checks the agent id alone, which is
+/// enough there because that step sends the request on a circuit of its own and nothing
+/// else can be in flight on it; here the walk has just logged out and back in on this
+/// circuit, so both ids are read.
+///
+/// No packet is the row's answer on its own. [`judged`] is called once all three are in
+/// hand and answers then, because a region that restored the position and dropped the
+/// outfit has answered half of the question and a row that recorded a PASS on the half it
+/// saw would be the hole this comparison exists to close, read from the other side.
 fn restored_read(
     packet: &IncomingPacket,
     arrived: Where,
@@ -1442,25 +1613,102 @@ fn restored_read(
         *seen.look.borrow_mut() = Some(look);
         return judged(was, seen);
     }
+    if packet.id == AgentWearablesUpdate::ID {
+        let Ok(update) = packet.decode::<AgentWearablesUpdate>() else {
+            return Read::Wrong(people_travel::UNDECODABLE.to_string());
+        };
+        if update.agent_data.agent_id != agent.agent_id
+            || update.agent_data.session_id != agent.session_id
+        {
+            return Read::Other;
+        }
+        // A walk holding no pair sent no request, and at the pin a (382) has exactly one
+        // caller -- `Client_OnRequestWearables` at `AvatarFactoryModule.cs` 1284, with
+        // the only other call site commented out at 1172 -- so a listing with nothing
+        // asked for it is not an answer to any question this step put, and recording it
+        // would put a verdict in [`Arrived::outfit`] that [`judged`] has no pair to read
+        // it against.
+        let Some(worn) = was.worn else {
+            return Read::Other;
+        };
+        *seen.outfit.borrow_mut() = Some(outfit_of(worn, &update));
+        return judged(was, seen);
+    }
     Read::Other
 }
 
-/// Compare what the new session was sent with what the walk held, once both are in
+/// What `update` says about the pair `worn`, which is the walk's own and not the
+/// region's.
+///
+/// The four shapes are asked for in the order [`super::q937::resolved_read`] asks for
+/// them -- the pair as a whole first, then the item on its own, then the slot -- because
+/// the first two are the same question at two widths and a listing carrying neither has
+/// to be read once at the end and not three times over.
+fn outfit_of(worn: (u8, Uuid), update: &AgentWearablesUpdate) -> Outfit {
+    let (slot, item) = worn;
+    if update
+        .wearable_data
+        .iter()
+        .any(|layer| layer.wearable_type == slot && layer.item_id == item)
+    {
+        return Outfit::Matched;
+    }
+    if let Some(layer) = update
+        .wearable_data
+        .iter()
+        .find(|layer| layer.item_id == item)
+    {
+        return Outfit::OtherSlot(layer.wearable_type);
+    }
+    if let Some(layer) = update
+        .wearable_data
+        .iter()
+        .find(|layer| layer.wearable_type == slot)
+    {
+        return Outfit::OtherItem(layer.item_id);
+    }
+    Outfit::Absent
+}
+
+/// Compare what the new session was sent with what the walk held, once all three are in
 /// hand.
 ///
 /// `Other` until they are, because [`judged`]'s two callers are packet handlers and a
-/// comparison made on one fact alone is a comparison against a hole: the (250) and the
-/// `AvatarAppearance` arrive in either order and either can be the later one.
+/// comparison made on one fact alone is a comparison against a hole: the (250), the
+/// `AvatarAppearance` and the (382) arrive in any order and any of them can be the later
+/// one. The third is owed only when [`Restored::worn`] holds a pair, and that is the
+/// one shape a wait can end on without it: a walk with no pair sent no (381), and a
+/// comparison held open for a packet nobody asked for would run the whole of
+/// [`first_hour::STEP_WAIT`] to withhold a PASS [`relogin_row`] withholds anyway.
 ///
 /// The place is measured with [`people_travel::horizontal_gap`] against
 /// [`people_travel::LANDING_TOLERANCE`] and not compared for equality, and the tolerance
-/// is the same bound and not a new one, for the reason that bound's own paragraph gives:
-/// `LLClientView.MoveAgentIntoRegion` clamps the position it writes to the region
-/// (1059-1090) and `LLLoginService.cs` 785-788 clamps `LastPosition` against the
-/// region's own bounds before it, so the height that comes back is the region's and not
-/// the walk's. The look is compared byte for byte, because `params_read`
+/// is the same bound and not a new one, for the reason that bound's own paragraph gives.
+///
+/// **`Z` is measured against the same bound and not left out of the place**, which is the
+/// review's second FIX: the horizontal gap discards the axis, nothing put its place, and
+/// a region that logged the walker back 500 m above the column it stood on answered a
+/// question the row never asked. The pin does move `Z` on the way in, and by exactly one
+/// amount. A last login carries `TeleportFlags.ViaLogin` and nothing else
+/// (`LLLoginService.cs` 706, and the `pinfo.LastPosition` branch at 783-789 clamps `X`
+/// and `Y` only and adds no flag), so `checkPhysics`'s disjunction at `ScenePresence.cs`
+/// 1552-1558 is false and neither the physics raycast nor `CheckAndAdjustLandingPoint_OS`'s
+/// landing-point substitution (7023-7041) moves the walker. The illegal-position clamp at
+/// 1518-1533 is `X` and `Y` only too, and what is left is the ground correction at
+/// 1549-1550 -- `if (!carried && groundHeight > pos.Z) pos.Z = groundHeight`, a **raise**
+/// and not a lowering, by the terrain under the column plus the avatar's own half height
+/// and a tenth (1536 and 1544-1548), which is about a metre on a human avatar.
+/// `MoveAgentIntoRegion` (1059-1095) then writes the position it was handed, substituting
+/// `m_startpos` only when all three of its components are zero. So the height that comes
+/// back is the walk's own raised by at most about a metre, this bound covers the raise,
+/// and the review's 500 m is refused: one bound over one question, which is what
+/// [`people_travel::LANDING_TOLERANCE`] says of itself.
+///
+/// The look is compared byte for byte, because `params_read`
 /// (`tools/bot/src/scenario/first_hour_q937.rs` 966) already answers on an exact match
-/// and a tolerance over bytes would be a tolerance over nothing.
+/// and a tolerance over bytes would be a tolerance over nothing. The pair is compared
+/// through [`Outfit`] and not through a listing, because the slot and the item are two
+/// facts and the four shapes say which of them the region lost.
 ///
 /// **A mismatch is a [`Read::Wrong`] and not a [`Read::Answer`], and it costs the rest
 /// of the wait.** [`people_travel::slice`] ends a wait on an answer only, so a region
@@ -1473,9 +1721,13 @@ fn restored_read(
 fn judged(was: &Restored, seen: &Arrived) -> Read {
     let place = seen.place.borrow();
     let look = seen.look.borrow();
+    let outfit = seen.outfit.borrow();
     let (Some(place), Some(look)) = (place.as_ref(), look.as_ref()) else {
         return Read::Other;
     };
+    if was.worn.is_some() && outfit.is_none() {
+        return Read::Other;
+    }
     let mut wrong: Option<String> = None;
     if let Some(was) = was.place {
         let off = people_travel::horizontal_gap(*place, was);
@@ -1485,6 +1737,24 @@ fn judged(was: &Restored, seen: &Arrived) -> Read {
                  them at, and `LLLoginService.cs` 785 reads the saved last position out of \
                  `pinfo.LastPosition` for a last login"
             ));
+        }
+        // Z and not the horizontal gap: the pair above is two axes of one measure and
+        // this is the third, and the reason the third is inside the same bound is in the
+        // paragraph above. `place.z` is finite by the (250) arm's guard and so is
+        // `was.z`, which was itself a reported position, so the difference is too and
+        // `direction` cannot fall between the two words.
+        let raised = place.z - was.z;
+        let height = raised.abs();
+        if height > people_travel::LANDING_TOLERANCE {
+            let direction = if raised > 0.0 { "above" } else { "below" };
+            wrong.get_or_insert_with(|| {
+                format!(
+                    "the region logged the walker back {height:.1} m {direction} the place it \
+                     last reported them at, and a last login moves Z by the ground correction \
+                     alone -- `ScenePresence.cs` 1549-1550 raises `pos.Z` to the terrain under \
+                     the place plus the avatar's own half height and a tenth (1536, 1544-1548)"
+                )
+            });
         }
     }
     if let Some(was) = was.look.as_deref()
@@ -1498,10 +1768,80 @@ fn judged(was: &Restored, seen: &Arrived) -> Read {
             )
         });
     }
+    if let Some((slot, _)) = was.worn
+        && let Some(outfit) = outfit.as_ref()
+    {
+        // The slot and not the item in the three notes below, because each already carries
+        // one uuid of the region's own and a second would put the citation past
+        // [`crate::first_hour::NOTE_BYTES`], which is the cut [`super::q937::not_stored`]
+        // bounds a listing against; the walk's own item is "the item the walk held" and
+        // [`Restored::worn`] is where it came from.
+        let note = match outfit {
+            Outfit::Matched => None,
+            Outfit::OtherItem(other) => Some(format!(
+                "the region logged the walker back wearing {other} in wearable type {slot} and \
+                 not the item the walk held, {OUTFIT_APART}"
+            )),
+            Outfit::OtherSlot(other) => Some(format!(
+                "the region logged the walker back with the item the walk held in wearable type \
+                 {other} and not in the {slot} it stored, {OUTFIT_APART}"
+            )),
+            Outfit::Absent => Some(format!(
+                "the region logged the walker back listing neither the item the walk held nor \
+                 wearable type {slot} among the layers it answered with, {OUTFIT_APART}"
+            )),
+        };
+        // `or` and not `get_or_insert_with`, which is the shape the two notes above use
+        // because each of them is built inside a closure: `note` is here either way, and
+        // the place and look win over the outfit because they are the first two facts the
+        // walk compared and this is the third.
+        wrong = wrong.or(note);
+    }
     match wrong {
         Some(wrong) => Read::Wrong(wrong),
         None => Read::Answer,
     }
+}
+
+/// A wait that ran to its deadline with all three [`Heard`] fields empty says nothing
+/// about **which** of the three facts it was waiting for, and [`relogin_row`]'s two
+/// silent arms would then describe it as one it knew the answer to.
+///
+/// [`judged`] answers only with all three in hand, so the one shape a silent wait can
+/// leave after the arrival packets have come is the one where the first two arrived and
+/// the (382) did not: a region that answered the arrival and never answered the (381).
+/// [`Arrived::outfit`] holds the difference, and the note is written here and not in the
+/// fold because the fold is handed a [`Heard`] and not an [`Arrived`].
+///
+/// It fires on that shape and no other. A wrong or an error already recorded, or an
+/// answer, leaves the fold's own `get_or_insert_with` to keep whichever note is first
+/// and this returns; either arrival fact missing leaves [`Arrived`] unable to say which
+/// packet the wait was still waiting for, and the fold's sentence -- "neither an arrival
+/// position nor an arrival look" -- is the true one; and a walk with no pair never sent
+/// the request, in which case [`judged`] answers on the two arrival facts alone and the
+/// shape never reaches a silent wait at all.
+fn name_the_silence(restored: &mut Heard, worn: Option<(u8, Uuid)>, seen: &Arrived) {
+    if restored.answer.is_some() || restored.wrong.is_some() || restored.error.is_some() {
+        return;
+    }
+    if seen.place.borrow().is_none() || seen.look.borrow().is_none() {
+        return;
+    }
+    let Some((slot, _)) = worn else {
+        // Unreachable on the shape this guards, since [`judged`] answers on the two
+        // arrival facts alone when no pair was ever asked about. Guarded rather than
+        // unwrapped because the note would have to name an item the walk never held.
+        return;
+    };
+    // The slot and not the item, because the note is a wrong answer and [`super::resolve`]
+    // prefixes it with "the region answered, and it is not this: " and cuts the tail at
+    // [`crate::first_hour::NOTE_BYTES`]; naming the walk's own item as well would put a
+    // second uuid in front of the citation and push the citation out.
+    restored.wrong = Some(format!(
+        "the new session sent the arrival position and the arrival look within the step's wait \
+         and no `AgentWearablesUpdate` naming wearable type {slot} or the item the walk held, \
+         which the pin answers four seconds after a 381 (`AvatarFactoryModule.cs` 1279)"
+    ));
 }
 
 /// The walk's way back, spent by the three travel doors.
@@ -1958,6 +2298,7 @@ fn rows_of(rows: &[avatar_picker_reply::Data], want: Uuid) -> String {
 /// witness without a C# server.
 #[cfg(test)]
 mod tests {
+    use super::super::q937::WORN_SLOT;
     use super::super::resolve;
     use super::people_travel::tests::{
         Saw, failed_from, harness_with_neighbour, landing, loopback_session_on, packet_of,
@@ -1967,8 +2308,8 @@ mod tests {
     use super::*;
     use ferroan_protocol::msgs::{
         CreateInventoryItem, LogoutReply, LogoutRequest, PacketAck, TeleportLocationRequest,
-        TeleportStart, UpdateCreateInventoryItem, avatar_appearance, logout_reply, logout_request,
-        teleport_start, update_create_inventory_item,
+        TeleportStart, UpdateCreateInventoryItem, agent_wearables_update, avatar_appearance,
+        logout_reply, logout_request, teleport_start, update_create_inventory_item,
     };
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
@@ -2019,6 +2360,16 @@ mod tests {
     /// **departing** session on the owner's own circuit, and [`CHAT_SESSION`] is the
     /// **other viewer's** on the (253).
     const NEW_SESSION: Uuid = Uuid::from_u128(0x0009_7013);
+
+    /// The item a region that lost the walk's shirt put on in its place.
+    ///
+    /// A constant of its own and not [`ITEM`] or [`ASSET`] reused, because the three
+    /// shapes of [`Outfit`] the reader tests below build are told apart by an id that
+    /// is neither the walk's item nor nil: a listing carrying the walk's item under a
+    /// different slot and a listing carrying a different item under the walk's slot are
+    /// two different faults, and a fixture whose "other" id was one of the two ids the
+    /// comparison already knows would not tell them apart.
+    const OTHER: Uuid = Uuid::from_u128(0x0009_7014);
 
     /// What the loopback region answers a `TeleportLocationRequest` with.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3118,12 +3469,14 @@ mod tests {
 
     #[test]
     fn the_relogin_fold_says_one_thing_per_shape() {
-        // Six invocations over five of the fold's seven shapes, and the fold is the
+        // Six invocations over six of the fold's eight shapes, and the fold is the
         // whole of the step's reasoning: three of its four halves need a login server
         // and a loopback region between them, so the shapes that need neither are read
         // here. The two the review asked for are in
-        // `the_relogin_step_does_not_pass_on_the_fetch_alone` below, and the four
-        // sentences the PASS is built from are in the test after that one.
+        // `the_relogin_step_does_not_pass_on_the_fetch_alone` below, the arm the
+        // required baseline withholds a PASS on is in
+        // `the_relogin_step_does_not_pass_without_a_worn_outfit` after that, and the
+        // four sentences the PASS is built from are in the test after that one.
         let folder = FOLDER;
         let created = first_hour_inventory::Created {
             item: ITEM,
@@ -3137,11 +3490,15 @@ mod tests {
             answer: Some("the item".to_string()),
             ..Default::default()
         };
-        // Both of the walk's own values held, which is the shape a walk whose
-        // `change-clothes` answered and whose region reported a position reaches.
+        // All three of the walk's own values held, which is the shape a walk whose
+        // `change-clothes` answered and whose region reported a position reaches: the
+        // look at `first_hour_q937.rs` 620 before the first probe and the pair beside
+        // it after the probe answered, so one holding a pair and the other not is not a
+        // shape the walk can produce.
         let both = Restored {
             place: Some(HERE),
             look: Some(vec![9, 8, 7]),
+            worn: Some((WORN_SLOT, ITEM)),
         };
 
         let silent = relogin_row(
@@ -3222,10 +3579,13 @@ mod tests {
             shown.answer.as_deref(),
             Some(
                 "LogoutReply, the walker came back at the place it stood and in the look it was \
-                 wearing, and the fetch shows the item"
+                 wearing, with the item it had on in wearable type 4, and the fetch shows the item"
             ),
-            "the PASS does not name the message the step's witness is, or what the walker came \
-             back as"
+            "the PASS does not name the message the step's witness is, what the walker came back \
+             as, or the slot the walk's pair held. The 4 is the pin's `AvatarWearable.SHIRT` \
+             (`AvatarWearable.cs` 50-55) written out here and not interpolated from \
+             [`WORN_SLOT`], for the reason the literal `LogoutReply` above is: an expectation \
+             built out of the value the test handed the fold moves with it"
         );
         assert!(matches!(resolve(&shown), (first_hour::Verdict::Pass, _)));
 
@@ -3272,11 +3632,16 @@ mod tests {
             item: ITEM,
             asset: ASSET,
         };
-        // Both of the walk's own values held, so neither comparison is skipped and the
-        // shape is the one a walk whose `change-clothes` answered reaches.
+        // All three of the walk's own values held, so none of the three comparisons is
+        // skipped and the shape is the one a walk whose `change-clothes` answered
+        // reaches. Neither shape below turns on the pair -- both have an arrival that
+        // never answered -- and it is held anyway, because a fold that reached these
+        // two arms with nothing in [`Restored::worn`] would be reached by the row the
+        // required-baseline arm withholds a PASS on as well.
         let both = Restored {
             place: Some(HERE),
             look: Some(vec![9, 8, 7]),
+            worn: Some((WORN_SLOT, ITEM)),
         };
         let fetch_shown = Heard {
             answer: Some("the item".to_string()),
@@ -3338,6 +3703,12 @@ mod tests {
     /// ordinary shapes rather than defects. Held apart from the fold above because the
     /// four are a property of [`Restored`] and not of the fold's arms, and a fold that
     /// stopped calling `claims` would leave it green here and wrong there.
+    ///
+    /// **A pair is held on all four**, which is new and is not a fifth combination: the
+    /// fold withholds a PASS on a walk with no [`Restored::worn`], so the four sentences
+    /// are only ever reached through a row that holds one. [`claims`] keeps its four
+    /// arms over the two values it was built for and the third axis is the fold's own,
+    /// for the reason [`relogin_row`]'s paragraph gives.
     #[test]
     fn the_relogin_row_says_which_of_the_two_facts_it_compared() {
         let folder = FOLDER;
@@ -3362,40 +3733,44 @@ mod tests {
                 created.item,
             )
             .answer
-            .expect("both halves answered, so the row says something")
+            .expect("both halves answered and a pair held, so the row says something")
         };
 
         let both = pass(&Restored {
             place: Some(HERE),
             look: Some(vec![9, 8, 7]),
+            worn: Some((WORN_SLOT, ITEM)),
         });
         let place_only = pass(&Restored {
             place: Some(HERE),
             look: None,
+            worn: Some((WORN_SLOT, ITEM)),
         });
         let look_only = pass(&Restored {
             place: None,
             look: Some(vec![9, 8, 7]),
+            worn: Some((WORN_SLOT, ITEM)),
         });
         let neither = pass(&Restored {
             place: None,
             look: None,
+            worn: Some((WORN_SLOT, ITEM)),
         });
         assert_eq!(
             both,
-            "LogoutReply, the walker came back at the place it stood and in the look it was wearing, and the fetch shows the item"
+            "LogoutReply, the walker came back at the place it stood and in the look it was wearing, with the item it had on in wearable type 4, and the fetch shows the item"
         );
         assert_eq!(
             place_only,
-            "LogoutReply, the walker came back at the place it stood, the walk having no stored look to compare, and the fetch shows the item"
+            "LogoutReply, the walker came back at the place it stood, the walk having no stored look to compare, with the item it had on in wearable type 4, and the fetch shows the item"
         );
         assert_eq!(
             look_only,
-            "LogoutReply, the walker came back in the look it was wearing, the region having reported no place to compare, and the fetch shows the item"
+            "LogoutReply, the walker came back in the look it was wearing, the region having reported no place to compare, with the item it had on in wearable type 4, and the fetch shows the item"
         );
         assert_eq!(
             neither,
-            "LogoutReply, the walker came back to the region, the walk having neither a place nor a look of its own to compare, and the fetch shows the item"
+            "LogoutReply, the walker came back to the region, the walk having neither a place nor a look of its own to compare, with the item it had on in wearable type 4, and the fetch shows the item"
         );
         assert!(
             matches!(
@@ -3410,6 +3785,70 @@ mod tests {
                 (true, true, true, false, false, true)
             ),
             "the four sentences do not each name the fact they compared"
+        );
+    }
+
+    /// **The shape the review reproduced with no outfit baseline**: a place, no stored
+    /// look, an arrival that answers and a fetch that shows the item.
+    ///
+    /// The review ran this verdict by hand and named the test above as the one that
+    /// expects it -- `place_only` there asserts the success message for this shape -- and
+    /// the fix leaves that assertion standing: `place_only` above now holds a pair, so
+    /// it is the shape a walk whose first probe answered reaches, and what is withheld
+    /// here is the shape the review reproduced, one field apart from it. The walk's
+    /// outfit evidence is the pair [`super::q937::clothes`] proved at its first probe,
+    /// the slot and the item, and Pin10 stores that list **apart** from the visual
+    /// parameters (`AvatarFactoryModule.cs` 1344 assigns `sp.Appearance.Wearables` and
+    /// 1284 returns it) and answers a 381 from it 4 seconds later (1279), so a server
+    /// can keep every byte of the look and lose the shirt without the look's comparison
+    /// saying a word. A missing baseline is therefore not a skipped comparison: it is
+    /// the row's own reason to withhold the answer.
+    #[test]
+    fn the_relogin_step_does_not_pass_without_a_worn_outfit() {
+        let folder = FOLDER;
+        let created = first_hour_inventory::Created {
+            item: ITEM,
+            asset: ASSET,
+        };
+        let arrived = || Heard {
+            answer: Some("an arrival".to_string()),
+            ..Default::default()
+        };
+        let fetch_shown = || Heard {
+            answer: Some("the item".to_string()),
+            ..Default::default()
+        };
+        // A place and nothing else, which is an ordinary shape and not a defect: a
+        // `change-clothes` step whose rebroadcast never answered leaves no look at 620
+        // and never reaches the probe that would record the pair after it, so the two
+        // `None`s go together and the walk holds neither half of the outfit's evidence.
+        let place_only = Restored {
+            place: Some(HERE),
+            look: None,
+            worn: None,
+        };
+
+        let row = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            arrived(),
+            &place_only,
+            fetch_shown(),
+            folder,
+            created.item,
+        );
+        assert!(
+            row.answer.is_none(),
+            "the row passed on a position and a fetch and no outfit of its own: {:?}",
+            row.answer
+        );
+        assert!(matches!(resolve(&row), (first_hour::Verdict::Fail, _)));
+        assert!(
+            row.wrong
+                .as_deref()
+                .is_some_and(|note| note.contains("worn outfit")),
+            "the missing baseline was not named as the reason: {:?}",
+            row.wrong
         );
     }
 
@@ -3444,6 +3883,47 @@ mod tests {
         }
     }
 
+    /// An `AgentWearablesUpdate` answering `session` for `agent`, carrying one block per
+    /// layer and the three fields in the order `SendWearables` writes them
+    /// (`LLClientView.cs` 4571-4577 at Pin10: `WearableType = (byte)i`, then `AssetID`
+    /// and `ItemID` from the layer). The agent and the session are parameters and not
+    /// this step's own, because the two negatives in
+    /// [`the_arrival_read_asks_for_the_outfit_the_walk_held`]
+    /// witnesses are a listing naming another agent and one naming the departing session,
+    /// and a builder that could only write the right ids could not write either. A nil
+    /// asset and a serial of zero are not read by [`outfit_of`], so both stay at their
+    /// default.
+    fn wearing(agent: Uuid, session: Uuid, layers: &[(u8, Uuid)]) -> AgentWearablesUpdate {
+        let mut update = AgentWearablesUpdate::default();
+        update.agent_data.agent_id = agent;
+        update.agent_data.session_id = session;
+        update.wearable_data = layers
+            .iter()
+            .map(|(kind, item)| agent_wearables_update::WearableData {
+                item_id: *item,
+                asset_id: Uuid::nil(),
+                wearable_type: *kind,
+            })
+            .collect();
+        update
+    }
+
+    /// What the walk held before the logout, as the reader tests hold it: a place, a
+    /// look, and **no pair**.
+    ///
+    /// The pair being `None` is not a hole in those tests, it is the shape they are
+    /// about: [`judged`] owes no (382) to a walk that never sent a (381), so the two
+    /// arrival facts are the whole of what it measures and the order of the (250) and
+    /// the `AvatarAppearance` is the only thing left to witness. The third fact has its
+    /// own test below and holds a pair.
+    fn two_facts() -> Restored {
+        Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+            worn: None,
+        }
+    }
+
     /// The two arrival facts both in hand and both matching what the walk held, which
     /// is the shape a region that restored the position and the look answers with.
     #[test]
@@ -3453,10 +3933,7 @@ mod tests {
             session_id: NEW_SESSION,
             circuit_code: 42,
         };
-        let was = Restored {
-            place: Some(HERE),
-            look: Some(vec![9, 8, 7]),
-        };
+        let was = two_facts();
 
         // Each fact alone is not a judgement, and the order is the reader's own: the
         // (250) and the appearance arrive in either order and either can be the later
@@ -3568,10 +4045,7 @@ mod tests {
             session_id: NEW_SESSION,
             circuit_code: 42,
         };
-        let was = Restored {
-            place: Some(HERE),
-            look: Some(vec![9, 8, 7]),
-        };
+        let was = two_facts();
         let read = |place: Vec3, params: &[u8]| {
             let seen = Arrived::default();
             restored_read(
@@ -3653,6 +4127,269 @@ mod tests {
         );
     }
 
+    /// **The height the review asked for**: the same column as [`HERE`], 500 m up.
+    ///
+    /// [`people_travel::horizontal_gap`] discards `Z` and the review ran the verdict
+    /// path with a saved position of (128, 128, 24), an arrival at (128, 128, 524),
+    /// matching appearance bytes and a successful fetch, and got a PASS. The two
+    /// figures are the review's own and [`HERE`] is the first of them.
+    ///
+    /// The bound is [`LANDING_TOLERANCE`] and not a new one, and what the pin allows
+    /// on this path is stated in [`judged`]'s paragraph: a last login carries
+    /// `TeleportFlags.ViaLogin` and nothing else (`LLLoginService.cs` 706 and 783-788,
+    /// which clamps X and Y only), so `checkPhysics` at `ScenePresence.cs` 1552-1558
+    /// is false and the one height adjustment left is 1549-1550, which raises Z to the
+    /// ground under the place plus half the avatar. The control is a raise of that
+    /// order and has to answer.
+    #[test]
+    fn the_arrival_read_refuses_a_height_the_region_did_not_raise_to() {
+        let agent = Agent {
+            agent_id: walker_of(),
+            session_id: NEW_SESSION,
+            circuit_code: 42,
+        };
+        let was = two_facts();
+        let read = |at: Vec3| {
+            let seen = Arrived::default();
+            restored_read(
+                &packet_of(
+                    AgentMovementComplete::ID,
+                    &arriving(walker_of(), NEW_SESSION, at),
+                ),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            );
+            restored_read(
+                &packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            )
+        };
+
+        let high = read(Vec3::new(128.0, 128.0, 524.0));
+        assert!(
+            matches!(high, Read::Wrong(_)),
+            "an arrival 500 m above the place the walk was last reported at was judged as an \
+             answer, on the same column and with the same look"
+        );
+        let wrong = wrong_of(high);
+        assert!(
+            wrong.contains("500.0 m above the place"),
+            "the note does not carry the height the arrival missed by: {wrong}"
+        );
+
+        // The control: the correction at 1549-1550 raises Z and the saved height
+        // already carries the one the region gave the walker there, so a raise of the
+        // correction's own order is the region's and not a defect.
+        assert!(
+            matches!(read(Vec3::new(HERE.x, HERE.y, HERE.z + 1.0)), Read::Answer),
+            "the ground correction's own metre was refused, and the bound is over the \
+             height the region may raise Z to and not over the saved one"
+        );
+    }
+
+    /// **The third fact**, and the review's first FIX: the walk holds a pair, so the
+    /// (381) went out on the new session and what the (382) says decides the answer.
+    ///
+    /// The four shapes of [`Outfit`] and the note each of the three wrong ones carries,
+    /// against the one shape the four reader tests above hold instead -- no pair, no
+    /// request, and two facts that are the whole of the question. The packet is
+    /// [`wearing`]'s and its three fields are the pin's.
+    #[test]
+    fn the_arrival_read_asks_for_the_outfit_the_walk_held() {
+        let agent = Agent {
+            agent_id: walker_of(),
+            session_id: NEW_SESSION,
+            circuit_code: 42,
+        };
+        let was = Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+            worn: Some((WORN_SLOT, ITEM)),
+        };
+        // A pair is held, so the two arrival facts alone do not answer and the (382) is
+        // owed before [`judged`] will: the wait is not over, and a verdict made on two
+        // of the three is a verdict against a hole.
+        let owed = Arrived::default();
+        for packet in [
+            packet_of(
+                AgentMovementComplete::ID,
+                &arriving(walker_of(), NEW_SESSION, HERE),
+            ),
+            packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+        ] {
+            assert!(
+                matches!(
+                    restored_read(&packet, Where::Owner, Where::Owner, agent, &was, &owed),
+                    Read::Other
+                ),
+                "a pair was held and the arrival was judged without the (382) it asked for"
+            );
+        }
+        assert!(
+            owed.outfit.borrow().is_none(),
+            "no (382) had come, and the reader held one anyway"
+        );
+
+        // The (382) decides. Each call drives the whole arrival: the two facts and then
+        // the listing, so the shape below is [`Outfit`]'s and not the order the packets
+        // came in.
+        let read = |update: &AgentWearablesUpdate| {
+            let seen = Arrived::default();
+            restored_read(
+                &packet_of(
+                    AgentMovementComplete::ID,
+                    &arriving(walker_of(), NEW_SESSION, HERE),
+                ),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            );
+            restored_read(
+                &packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            );
+            let read = restored_read(
+                &packet_of(AgentWearablesUpdate::ID, update),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            );
+            (seen, read)
+        };
+
+        // The pair as a whole: the slot the walk held carrying the item it held.
+        let (seen, matched) = read(&wearing(walker_of(), NEW_SESSION, &[(WORN_SLOT, ITEM)]));
+        assert!(
+            matches!(matched, Read::Answer),
+            "the region logged the walker back wearing exactly what the walk held and the row \
+             did not answer"
+        );
+        assert!(
+            matches!(seen.outfit.borrow().as_ref(), Some(Outfit::Matched)),
+            "the shape the reader held was not [`Outfit::Matched`]: {:?}",
+            *seen.outfit.borrow()
+        );
+
+        // The slot carrying another item.
+        let (seen, other) = read(&wearing(walker_of(), NEW_SESSION, &[(WORN_SLOT, OTHER)]));
+        let note = wrong_of(other);
+        assert!(
+            matches!(
+                seen.outfit.borrow().as_ref(),
+                Some(Outfit::OtherItem(id)) if *id == OTHER
+            ),
+            "the shape the reader held was not [`Outfit::OtherItem`] naming {OTHER}: {:?}",
+            *seen.outfit.borrow()
+        );
+        assert!(
+            note.contains(&OTHER.to_string()) && note.contains(&WORN_SLOT.to_string()),
+            "the note does not name the item the region put on and the slot it put it in: \
+             {note}"
+        );
+
+        // The item sitting in another slot.
+        let (seen, moved) = read(&wearing(walker_of(), NEW_SESSION, &[(7, ITEM)]));
+        let note = wrong_of(moved);
+        assert!(
+            matches!(seen.outfit.borrow().as_ref(), Some(Outfit::OtherSlot(7))),
+            "the shape the reader held was not [`Outfit::OtherSlot`] naming 7: {:?}",
+            *seen.outfit.borrow()
+        );
+        assert!(
+            note.contains("wearable type 7") && !note.contains(&ITEM.to_string()),
+            "the note names the slot the region put the item in and not the walk's own: {note}"
+        );
+
+        // Neither the slot nor the item anywhere in what the region answered.
+        let (seen, absent) = read(&wearing(walker_of(), NEW_SESSION, &[]));
+        let note = wrong_of(absent);
+        assert!(
+            matches!(seen.outfit.borrow().as_ref(), Some(Outfit::Absent)),
+            "the shape the reader held was not [`Outfit::Absent`]: {:?}",
+            *seen.outfit.borrow()
+        );
+        assert!(
+            note.contains(&WORN_SLOT.to_string()) && !note.contains(&ITEM.to_string()),
+            "an empty listing was not named as the absence of both halves of the pair: {note}"
+        );
+
+        // A listing naming another agent, and one naming the departing session: neither
+        // is this circuit's answer. A (382) has exactly one caller at the pin
+        // (`AvatarFactoryModule.cs` 1284, the only other call site commented out at
+        // 1172), so a listing naming neither this agent nor this session is traffic the
+        // region wrote for somebody else's circuit.
+        for update in [
+            wearing(stranger(), NEW_SESSION, &[(WORN_SLOT, ITEM)]),
+            wearing(walker_of(), CHAT_SESSION, &[(WORN_SLOT, ITEM)]),
+        ] {
+            let (seen, read) = read(&update);
+            assert!(
+                matches!(read, Read::Other),
+                "a listing naming neither this agent nor this session was read as this step's \
+                 answer"
+            );
+            assert!(
+                seen.outfit.borrow().is_none(),
+                "a listing naming neither this agent nor this session was held as the third \
+                 fact"
+            );
+        }
+
+        // The other side of the same question: a walk holding **no** pair, which sent no
+        // (381), and a listing arriving anyway. [`two_facts`] is the shape the four
+        // reader tests above hold and never feed a (382); this is what they would see if
+        // one turned up, and [`judged`] answers on the two arrival facts and holds no
+        // verdict it has no pair to read against.
+        let bare = Arrived::default();
+        for packet in [
+            packet_of(
+                AgentMovementComplete::ID,
+                &arriving(walker_of(), NEW_SESSION, HERE),
+            ),
+            packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+            packet_of(
+                AgentWearablesUpdate::ID,
+                &wearing(walker_of(), NEW_SESSION, &[]),
+            ),
+        ] {
+            let read = restored_read(
+                &packet,
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &two_facts(),
+                &bare,
+            );
+            if matches!(packet.id, AvatarAppearance::ID) {
+                assert!(
+                    matches!(read, Read::Answer),
+                    "a walk holding no pair was held waiting for a (382) it never asked for"
+                );
+            } else {
+                assert!(matches!(read, Read::Other), "the two facts did not judge");
+            }
+        }
+        assert!(
+            bare.outfit.borrow().is_none(),
+            "a (382) nobody asked for was held as the third fact"
+        );
+    }
+
     /// A packet naming somebody else, and a packet on the circuit the step is not
     /// listening on: neither is this step's arrival.
     #[test]
@@ -3662,10 +4399,7 @@ mod tests {
             session_id: NEW_SESSION,
             circuit_code: 42,
         };
-        let was = Restored {
-            place: Some(HERE),
-            look: Some(vec![9, 8, 7]),
-        };
+        let was = two_facts();
         let ignored = |packet: &IncomingPacket, arrived: Where| {
             let seen = Arrived::default();
             assert!(

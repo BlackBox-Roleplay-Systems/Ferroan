@@ -167,6 +167,21 @@ pub(super) const AWAY: Vec3 = Vec3::new(140.0, 140.0, 24.0);
 /// same reason. It is one bound over one question -- how near a place off the wire has
 /// to be to the place the step chose -- and a second copy of it would be a second
 /// answer to that question.
+///
+/// [`super::teleports`]'s relogin door spends it on `Z` and not on `X` and `Y` alone, and
+/// the reason it can is that its arrival is not a teleport. A last login carries
+/// `TeleportFlags.ViaLogin` and nothing else (`LLLoginService.cs` 706, and the
+/// `pinfo.LastPosition` branch at 783-789 adds no flag), so `checkPhysics`'s disjunction
+/// (`ScenePresence.cs` 1552-1558) is false and neither the physics raycast nor
+/// `CheckAndAdjustLandingPoint_OS`'s landing-point substitution (7023-7041) moves the
+/// walker; the two clamps that are left, `LLLoginService.cs` 786-787 and
+/// `ScenePresence.cs` 1518-1533, are over `X` and `Y` only; and the single adjustment to
+/// `Z` is the ground correction at 1549-1550, which **raises** the place to the terrain
+/// under it plus the avatar's own half height and a tenth (1536, 1544-1548) -- about a
+/// metre on a human avatar, inside five. So `super::teleports::judged` measures the height
+/// against this bound and refuses an unexplained change of the review's 500 m, and the
+/// five travel doors above still leave `Z` out, because a teleport does run the
+/// substitutions this paragraph says a login does not.
 pub(super) const LANDING_TOLERANCE: f32 = 5.0;
 
 /// The region is 256 metres on each side, so a place inside it is inside on both
