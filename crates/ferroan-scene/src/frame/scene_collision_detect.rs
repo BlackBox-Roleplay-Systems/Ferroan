@@ -106,13 +106,19 @@
 //! What is **not** here is the raise. `PhysicsCollision` (2982-3129) keeps
 //! five lists between frames — the started, the ended, the continuing and the
 //! two land halves — and calls `SendCollisionEvent` once per list with the
-//! list it built; that state and those three calls are Q932, the item that
-//! raises the events from contacts. This file is the array and the route the
-//! calls need, and [`TerrainFrame::collision_events`] is the door they will
-//! reach it through. `SendLandCollisionEvent` (2963-2980) and its
-//! `CreateDetObjectForGround` (2887-2901) go with Q932: the ground record has
-//! no builder-side caller before the land raise does, and a port with no
-//! caller is dead code this crate's `-D warnings` refuses.
+//! list it built; the three collision lists, that state and the mask gate are
+//! Q932 (P4.20d3d), which has landed them in `scene_collision_raise.rs` and
+//! takes the subscription that decides who is told in
+//! `scene_contact_subscription.rs`. This file is the array and the route those
+//! calls need, and [`TerrainFrame::collision_events`] is the door they reach
+//! them through. `SendLandCollisionEvent` (2963-2980) and its
+//! `CreateDetObjectForGround` (2887-2901) are still out, and Q932 landed
+//! without them: the ground record has no builder-side caller before the land
+//! raise does, and a port with no caller is dead code this crate's `-D
+//! warnings` refuses. Which item takes them is open — the review of this row
+//! records the 31 December ruling on Q928 naming Q932 and the 29 December
+//! ruling with the held Q933 brief naming Q933 — so they go with whichever
+//! item takes them.
 
 use super::*;
 
@@ -799,11 +805,18 @@ impl Scene {
     /// the frame asks for it. [`ferroan_physics::Physics::scene_prim_states`]
     /// is the batched read [`Scene::inertia_answer`] already uses for the same
     /// purpose, and it is one post and one answer however long the list: the
-    /// walk is bounded by [`COLLIDER_LIST_CAP`], charged at the door, and the
-    /// worker is idle when the frame drains, because the frame is the only
-    /// thread that drives it and waits for each heartbeat. A read is therefore
-    /// one round trip per collision event and not per collider, and no work
-    /// starts that the event did not ask for.
+    /// walk is bounded by [`COLLIDER_LIST_CAP`] at the one door that charges it,
+    /// `TerrainFrame::collision_events`, and **not at the other door Q932's
+    /// raise comes through** — `raise_object_events` reaches this function
+    /// directly, so a delivery the pin delivers is walked and reserved here
+    /// uncharged. The reason it is left uncharged is `docs/found/Q932.md`'s: a
+    /// charge on that path refuses a delivery the pin delivers, and the state
+    /// commit (`SceneObjectPart.cs` 3127-3128) falls after the raises, so
+    /// neither side of it makes that refusal lossless. The worker is idle when
+    /// the frame drains, because the frame is the only thread that drives it
+    /// and waits for each heartbeat. A read is therefore one round trip per
+    /// collision event and not per collider, and no work starts that the event
+    /// did not ask for.
     ///
     /// A list with no worker - a post a test applied on its own - answers an
     /// empty map, and so does a read the worker refuses. The two refusals are
@@ -849,8 +862,11 @@ impl Scene {
     /// (`SceneObjectPart.cs` 2921 at Pin10 `7dbaf74dd6`). The frame's seats
     /// live in [`Scene::characters`], keyed by agent, so this walks them: the
     /// seat map is bounded by the region's viewer count and the ids walked
-    /// against it by [`COLLIDER_LIST_CAP`], charged at the door, so the walk is
-    /// inside two bounds the region already charges and no third one is owed.
+    /// against it by [`COLLIDER_LIST_CAP`] at the door that charges it, so the
+    /// walk is inside two bounds the region already charges and no third one is
+    /// owed there — and not at the door Q932's raise comes through, the other
+    /// door [`Self::actor_states`] names and is left uncharged for the reason
+    /// it gives.
     /// The pin's own read is a dictionary lookup and this is not; a delivery
     /// whose ids resolve no part pays one seat scan per id, and the cap is what
     /// keeps that bounded.
