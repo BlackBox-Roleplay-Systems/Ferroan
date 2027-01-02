@@ -94,7 +94,10 @@
 //   (859–861, 868–869) and which has no handler list behind it here, and the
 //   seat test read off `Body::has_actor` (`motion.rs` 995–997) rather than
 //   `sp?.PhysicsActor`; both are divergences, named in the bodies' own docs
-//   and in `docs/found/Q639.md`.
+//   and in `docs/found/Q639.md`, and each recorded as a decision of its own
+//   under `docs/decisions/` — the first
+//   `D-Q639-the-pins-two-collision-fields-are-one-flag-here`, the second
+//   `D-Q639-the-seat-test-reads-the-body-actor-and-not-the-presence`.
 // SPDX-License-Identifier: MIT
 
 //! Q639's bot collision registration: the prim group a script registers a
