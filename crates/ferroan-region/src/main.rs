@@ -32117,7 +32117,9 @@ mod tests {
         ferroan_region::inventory_ops_drive::EditGates {
             bypass: false,
             script_creators_admins_only: true,
-            staff: Some(StaffGate::from_config(&staff_config("allow_grid_gods=true\n"))),
+            staff: Some(StaffGate::from_config(&staff_config(
+                "allow_grid_gods=true\n",
+            ))),
             library: ferroan_services::library::Library::absent(),
         }
     }
@@ -32295,8 +32297,7 @@ mod tests {
         );
 
         // The control, over the same socket, the same worker and the same gates.
-        let control_folder =
-            give_uuid(&control_case["input"], "folderId", WIRE_NOT_LSL_CONTROL);
+        let control_folder = give_uuid(&control_case["input"], "folderId", WIRE_NOT_LSL_CONTROL);
         stub.seed_create(&control_case, expect.agent_id);
         let before = stub.timeline().len();
         send_recorded_create(&socket, &expect, &control_case, sequence).await;
