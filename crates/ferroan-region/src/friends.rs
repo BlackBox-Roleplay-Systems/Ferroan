@@ -24,11 +24,12 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 53-69; m_Friends 86; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-427; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; LocalFriendshipOffered 960-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1010; GetFriendsFromCache 1079-1088; GetFriend 948-956; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1131; StoreBackwards 1139-1142; StoreFriendships 1144-1148; DeleteFriendship 1150-1155)
+//   Source/OpenSim.Region.CoreModules/Avatar/Friends/FriendsModule.cs (UserFriendData 53-69; m_Friends 86; OnNewClient 352-373; CacheFriends 383-406; OnClientClosed 408-427; LocateClientObject 574-587; OnInstantMessage 667-696; ForwardFriendshipOffer 698-726; GetFriendshipRequesterName 728-732; OnApproveFriendRequest 734-738; AddFriendship 740-773; OnDenyFriendRequest 775-802; RemoveFriendship 804-832; GrantRights 891-946; GetFriend 948-956; LocalFriendshipOffered 960-971; LocalFriendshipApproved 973-994; LocalFriendshipDenied 996-1010; LocalFriendshipTerminated 1012-1026; LocalGrantRights 1028-1054; GetFriendsFromCache 1079-1088; UpdateLocalCache 1096-1109; GetFriendsFromService 1111-1114; RecacheFriends 1116-1125; AreFriendsCached 1127-1131; StoreRights 1133-1137; StoreBackwards 1139-1142; StoreFriendships 1144-1148; DeleteFriendship 1150-1155)
 //   Source/OpenSim.Services.Connectors/Friends/FriendsServicesConnector.cs (Initialise 62-81; GetFriends 86-94; GetFriends 96-104; the shared GetFriends 106-156; StoreFriend 158-196; Delete 198-206; Delete 208-216; Delete 218-250)
 //   Source/OpenSim.Services.Interfaces/IFriendsService.cs (FriendInfo's dictionary constructor 51-66)
 //   Source/OpenSim.Framework/GridInstantMessage.cs (the twelve-argument constructor 74-103 and the eight-argument one 105-112)
-//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (HandlerImprovedInstantMessage 9126-9149; SendAgentAlertMessage 3232-3244; SendInstantMessage 1167-1256; SendAgentOnline 3446-3462; Name 451)
+//   Source/OpenSim.Framework/IClientAPI.cs (FriendshipTermination 307 and OnTerminateFriendship 894; GrantUserFriendRights 469 and OnGrantUserRights 997)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (Name 451; SendAlertMessage 3186-3192; SendAgentAlertMessage 3232-3244; SendAgentOnline 3446-3462; SendAgentOffline 3464-3478; SendTerminateFriend 4167-4174; SendInstantMessage 1167-1256; HandlerTerminateFriendship 9175-9181; HandleGrantUserRights 12427-12433; HandlerImprovedInstantMessage 9126-9149; SendChangeUserRights 13438-13452)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -39,43 +40,45 @@
 //! [`FriendsModule`] (`FriendsModule.cs` at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is one of the pin's shared
 //! region modules and subscribes four scene events at `AddRegion` (202-216)
-//! and six per client at `OnNewClient` (352-373). Three of those six
-//! are the doors this file ports, in the order Q914's brief gives them:
+//! and six per client at `OnNewClient` (352-373). Five of those six
+//! are the doors this file ports, in the order the two briefs give them:
 //!
 //! | door | pin | the packet that reaches it |
 //! | --- | --- | --- |
 //! | the offer | `OnInstantMessage` (667-696) | `ImprovedInstantMessage` (254) whose `MessageBlock.Dialog` is 38 |
 //! | the accept | `OnApproveFriendRequest` (734-738) → `AddFriendship` (740-773) | `AcceptFriendship` (297) |
 //! | the decline | `OnDenyFriendRequest` (775-802) | `DeclineFriendship` (298) |
+//! | the termination | `OnTerminateFriendship` (361) → `RemoveFriendship` (804-832) | `TerminateFriendship` (300) |
+//! | the rights | `OnGrantUserRights` (362) → `GrantRights` (891-946) | `GrantUserRights` (320) |
 //!
-//! The other two — `OnTerminateFriendship` → `RemoveFriendship` (804-832) and
-//! `OnGrantUserRights` → `GrantRights` (891-946) — are **not** here, and the
-//! reason is one thing rather than two: each of them answers the *friend*, who
-//! is a second viewer on a second circuit, with a packet the frame's feed
-//! carries no variant for. `LocalFriendshipTerminated` (1012-1026) sends the
-//! friend a `TerminateFriendship` (300) and `LocalGrantRights` (1028-1054)
-//! sends them `AgentOnline`/`AgentOffline` (322/323) and a `ChangeUserRights`
-//! (321). `UpdateLocalCache` (1096-1109) is the one helper `LocalGrantRights`
-//! calls at 1047 and no ported door reaches, so it arrives with that door and
-//! its own test rather than ahead of it as a method nothing calls. The sixth,
-//! `OnFindAgent` → `FindFriend` (834-889), is not here either;
+//! Q972's two are the pair this header used to name as missing, and the reason
+//! they were missing is one thing rather than two: each of them answers the
+//! *friend*, who is a second viewer on a second circuit, with a packet the
+//! frame's feed carried no variant for. `LocalFriendshipTerminated` (1012-1026)
+//! sends the friend a `TerminateFriendship` (300) and `LocalGrantRights`
+//! (1028-1054) sends them `AgentOnline`/`AgentOffline` (322/323) and a
+//! `ChangeUserRights` (321). [`TerrainFrame::send_viewer_packets`] is that send,
+//! and the record of what is owed that it carries is built here; Q914's brief
+//! names the split it follows — the caller's own packet rides the answer and the
+//! friend's rides the frame. The sixth, `OnFindAgent` → `FindFriend` (834-889),
+//! is still not here;
 //! it answers the *requester* rather than the friend, so the reason above does
 //! not reach it, and it is a search rather than a notification. An instant
-//! message needs no such variant — [`TerrainFrame::send_instant_message`]
+//! message never needed such a variant — [`TerrainFrame::send_instant_message`]
 //! already carries one to a named agent, which is how
 //! [`crate::instant_message_door`] and [`crate::group_chat`] reach a viewer that
-//! is not the caller — so the three doors above are whole and the two below
-//! would need a send the frame does not expose. Q914's brief names that split.
+//! is not the caller — so the three doors Q914 ported were whole on their own.
 //!
 //! # What a door reaches
 //!
-//! Every one of the three runs off the frame thread, on the shape
+//! Every one of the five runs off the frame thread, on the shape
 //! [`crate::presence_bridge`] set for Q862 and [`crate::group_bridge`] before
 //! it: the login-scene closure answers a [`SceneAnswer::wait`], the friends
 //! service is asked from that task, and the packets the pin's client sends go
-//! out either through the answer (a 322 on the caller's own circuit) or through
-//! the frame (an instant message to the friend, an agent alert to the caller).
-//! D39 keeps the frame thread off both an HTTP call and a wait on one.
+//! out either through the answer (a 322 on the caller's own circuit, a 300 at
+//! 812, a 321 at 919) or through the frame (an instant message to the friend, an
+//! agent alert to the caller, and Q972's batches to the friend). D39 keeps the
+//! frame thread off both an HTTP call and a wait on one.
 //!
 //! # The cache
 //!
@@ -97,12 +100,12 @@
 //! # What is not here
 //!
 //! - **The cross-region leg.** `ForwardFriendshipOffer` (710-720),
-//!   `AddFriendship` (762-770), `OnDenyFriendRequest` (789-797) and
-//!   `RemoveFriendship` (822-829) each fall through to
-//!   `PresenceService.GetAgents` and then to `FriendsSimConnector`'s
-//!   `friendship_offered`/`_approved`/`_denied`/`_terminated` forms when the
-//!   friend holds no presence here. [`crate::presence_bridge`] shows the
-//!   presence half is reachable; the forward half needs
+//!   `AddFriendship` (762-770), `OnDenyFriendRequest` (789-797),
+//!   `RemoveFriendship` (822-829) and `GrantRights` (929-941) each fall through
+//!   to `PresenceService.GetAgents` and then to `FriendsSimConnector`'s
+//!   `friendship_offered`/`_approved`/`_denied`/`_terminated`/`grant_rights`
+//!   forms when the friend holds no presence here. [`crate::presence_bridge`]
+//!   shows the presence half is reachable; the forward half needs
 //!   `GridService.GetRegionByUUID` and a connector that posts to the *other
 //!   region's* server URI, and Q914's brief makes "both avatars in one region"
 //!   the first part. A friend who is not here is therefore counted and the
@@ -110,7 +113,11 @@
 //!   the drop is wider than the message: when the friend holds presence on
 //!   another region the pin sends the **acceptor** a (322) of their own at 770,
 //!   and [`Outcome::NotHere`] carries no notices, so the acceptor hears nothing
-//!   on the one path where it would have.
+//!   on the one path where it would have. Q972's two doors drop nothing extra
+//!   and gain nothing: both write the asker's packet at 812 and 919 *before*
+//!   they look for the friend here, so a friend on another region still hears
+//!   from the asker and the region still loses the friend's own leg. [`Outcome`]
+//!   names that leg for the five, as `NotHere`.
 //! - **The inbound half of that leg, which is the region's own route.** The same
 //!   six method names arrive at a region the other way round: `InitModule`
 //!   registers `FriendsSimpleRequestHandler` at `FriendsModule.cs` 182-184 on
@@ -137,15 +144,16 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 use ferroan_client::friends::{
     DIALOG_FRIENDSHIP_ACCEPTED, DIALOG_FRIENDSHIP_DECLINED, DIALOG_FRIENDSHIP_OFFERED, Packet,
 };
-use ferroan_client::{SceneAnswer, ScenePresenceNotifications, SceneReply};
+use ferroan_client::{SceneAnswer, ScenePresenceNotifications, SceneReply, SceneResult};
 use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap};
-use ferroan_scene::TerrainFrame;
 use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
+use ferroan_scene::{OwedNotice, TerrainFrame, ViewerOwed};
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -758,9 +766,61 @@ impl FriendsCache {
             .into_iter()
             .find(|row| row.friend == text)
     }
+
+    /// The row `owner`'s list holds for `other`, in place, under the same
+    /// first-match rule [`Self::get_friend`] answers with.
+    ///
+    /// The two writers below need the row itself and not a copy of it, and
+    /// [`Self::get_friends`] clones; this is the write-side of the same lookup.
+    fn row_mut(&mut self, owner: Uuid, other: Uuid) -> Option<&mut FriendRow> {
+        let text = other.to_string();
+        let data = self.users.get_mut(&owner)?;
+        data.friends.iter_mut().find(|row| row.friend == text)
+    }
+
+    /// `GrantRights` 916, `friend.MyFlags = rights`: the value the requester
+    /// **grants** the friend, on the requester's own row for them.
+    ///
+    /// The pin writes into the `FriendInfo` object the array
+    /// `GetFriendsFromCache` (1079-1088) handed out, which is the object in the
+    /// dictionary, so one write is the whole of it. [`Self::get_friends`] clones,
+    /// so a write into a clone would change nothing anybody reads and this writes
+    /// the dictionary's own row under a fresh hold.
+    ///
+    /// Looking the row up again is **more** durable than the pin's write and not
+    /// less: the array the pin holds is one `RecacheFriends` (1116-1125) can
+    /// replace under it, and a write into a replaced array is a write into a list
+    /// nobody reads. A row the list does not hold is nothing written, and 904-905
+    /// has already found one, so that is only reachable if a refresh ran between
+    /// the two — and there the pin's write is the one that lands nowhere.
+    pub fn set_my_flags(&mut self, owner: Uuid, other: Uuid, rights: i32) {
+        if let Some(row) = self.row_mut(owner, other) {
+            row.my_flags = rights;
+        }
+    }
+
+    /// `UpdateLocalCache` (1096-1109): `finfo.TheirFlags = rights` (1106) on the
+    /// **friend's** row for the requester, which is what the requester granted
+    /// them read from the other side of the same relation.
+    ///
+    /// 1099 holds the dictionary lock and 1101 calls `GetFriendsFromCache` inside
+    /// it, which in C# is a second acquisition of a monitor the thread already
+    /// holds and not a second lock. One hold is this, and the two lookups the pin
+    /// makes — the friend's list and then the row in it — are the one walk below.
+    ///
+    /// 1102's `friends.Length > 0` and 1105's `finfo is not null` are both
+    /// silent and both reachable, and a list the friend holds no entry in is the
+    /// ordinary case rather than a rare one: [`Self::row_mut`] answers `None` for
+    /// an agent the cache does not hold at all. The pin's write is into an object
+    /// that list holds, so it too writes nothing there.
+    pub fn set_their_flags(&mut self, owner: Uuid, other: Uuid, rights: i32) {
+        if let Some(row) = self.row_mut(owner, other) {
+            row.their_flags = rights;
+        }
+    }
 }
 
-/// What one door did. A door's answer is not a packet — the pin's three handlers
+/// What one door did. A door's answer is not a packet — the pin's five handlers
 /// return `void` — so this is the record a test and a readout read, and every
 /// variant is a branch the pin has.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -768,8 +828,9 @@ pub enum Outcome {
     /// `OnInstantMessage` (682-687): the pair is already on the offerer's list,
     /// the alert went to them and the offer was not stored or forwarded.
     AlreadyFriends,
-    /// `LocalFriendshipOffered` (960-971) and its two siblings answered true:
-    /// the friend holds a presence here and the message or packet went to them.
+    /// `LocalFriendshipOffered` (960-971), `LocalFriendshipTerminated`
+    /// (1012-1026) and `LocalGrantRights` (1028-1054) answered true: the friend
+    /// holds a presence here and the message or packet went to them.
     DeliveredLocally,
     /// The friend holds no presence here. The pin asks presence and forwards to
     /// the other region; that leg is not ported, so nothing was sent and the
@@ -778,6 +839,16 @@ pub enum Outcome {
     /// `[FriendsService]` names no service, so the module the pin would have
     /// failed to load is not loaded and no door ran.
     NoService,
+    /// `GrantRights` (899-901): the requester's own list is empty, so the method
+    /// returns at 901 before it reads a row, stores a right or writes the (321)
+    /// at 919. The pin logs nothing on this branch, and neither does this.
+    NoList,
+    /// `GrantRights` (904-905, 943-946): `GetFriend` (948-956) found no row for
+    /// the friend on the requester's list, so `friend` is null and the method
+    /// logs one debug line and returns without storing, without the (321) and
+    /// without the local leg. The pin has no second reading of it: the log line
+    /// at 945 is the whole of the branch.
+    NoFriend,
 }
 
 /// One region's friends module: the connector, the cache and the three doors.
@@ -1240,6 +1311,397 @@ impl Friendships {
         (Outcome::NotHere, none)
     }
 
+    /// **The termination.** `FriendsModule.RemoveFriendship` (804-832), which
+    /// `HandlerTerminateFriendship` (`LLClientView.cs` 9175-9181) raises from
+    /// `ExBlock.OtherID` and which `OnNewClient` subscribes at 361 for every
+    /// client that is not an `INPC`.
+    ///
+    /// The order is the pin's and every step of it is observable:
+    ///
+    /// 1. 806 — `DeleteFriendship(agentID, exfriendID)`, both directions, and
+    ///    806's `!` tests its answer. The alert at 807 is **unreachable**:
+    ///    [`Self::delete_friendship`] ends in `return true` of its own at 1154 and
+    ///    reads neither of its two service calls, so no viewer can be sent it. It
+    ///    would be the wrong packet on a region that could raise it either way —
+    ///    `SendAlertMessage` (`LLClientView.cs` 3186-3192) is a (134) and
+    ///    [`Self::alert`] writes `ViewerAlert::Dialog`, the (135) that
+    ///    `SendAgentAlertMessage` (3232-3244) makes — which is the divergence the
+    ///    entry records rather than ports, for a reader who makes one reachable.
+    /// 2. 810 — `RecacheFriends(client)`, with no list guard of its own:
+    ///    [`Self::recache`] carries 1122's `TryGetValue`.
+    /// 3. 812 — `client.SendTerminateFriend(exfriendID)`, the asker's own (300),
+    ///    which the answer carries and the circuit builds.
+    /// 4. 819 — `LocalFriendshipTerminated(agentID, exfriendID)`, the friend's
+    ///    own (300) through the frame. 820's `return` is the whole of the local
+    ///    branch and it runs **before** 822-829 and not after, so a friend found
+    ///    here ends the method and a friend on another region does not.
+    ///
+    /// There is no list guard between 804 and 812 and none on the cache, unlike
+    /// [`Self::grant_rights`]'s two, so a viewer whose list was never cached still
+    /// removes the relation and still gets its (300). That is what lets the
+    /// circuit's side of this door be unconditional on [`Outcome`]: the answer is
+    /// `None` only when the module never ran.
+    ///
+    /// The payload is the door's own `friend` echoed and not a second reading, for
+    /// the reason [`Self::accept`]'s (322) is `vec![friend]` and not a presence
+    /// walk: the circuit writes the packet on the asker's circuit, where
+    /// `AgentData.AgentID` is the asker's own id (4170) and `ExBlock.OtherID` is
+    /// this one value.
+    ///
+    /// # The two halves (Q972's FIX 2)
+    ///
+    /// This method is the pin's whole door in one call.
+    /// [`Self::terminate_asker`] and [`Self::terminate_friend`] are the same door
+    /// at the seam the pin's own order draws: 812's `client.SendTerminateFriend`
+    /// runs **before** 819 looks for the friend, so a caller that has to put
+    /// 812's packet on the wire before the friend's leg can start needs the seam
+    /// and not the whole. [`friendship_terminate`] is that caller: it runs the
+    /// same two halves and sends 812's reply between them.
+    ///
+    /// **The two entry points are one body and not two spellings of the order.**
+    /// [`Self::terminate_at_seam`] holds 804-832 once and [`Seam`] says whether
+    /// the payload 812 produces is handed back or sent, so a swap of the two
+    /// halves moves both entry points together — and the recording's comparison,
+    /// which drives the wrapper, reads the order this method runs. This is what a
+    /// test calls, and the pair it answers is the two halves in the pin's order,
+    /// so neither it nor [`Outcome`] moves.
+    pub async fn terminate(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+    ) -> (Outcome, Option<Uuid>) {
+        self.terminate_at_seam(frame, agent, friend, Seam::Returned)
+            .await
+    }
+
+    /// 804-832 in **one** body, the pin's whole door with 812's payload going
+    /// wherever [`Seam`] says.
+    ///
+    /// This is the only spelling of the door's order, and the reason is the
+    /// review's check 4: [`Self::terminate`] and [`friendship_terminate`] were
+    /// each a copy of it, the copy the recording's comparison drives being the
+    /// wrapper's, so a swap of the two halves inside the other one moved nothing
+    /// any recorded case read. The two entry points now differ in one place and
+    /// one place only — whether the payload crosses [`Seam::Parts`]'s channel at
+    /// 812's position or comes back as the return value.
+    ///
+    /// Both [`tracing::debug!`] lines run on either arm. Each names a fact about
+    /// the door rather than about the caller, neither is read back, and the
+    /// wrapper's own copy of them is what made the two bodies drift apart in the
+    /// first place.
+    async fn terminate_at_seam(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+        seam: Seam<'_>,
+    ) -> (Outcome, Option<Uuid>) {
+        // 804-812, and `None` is the gate alone: a region that never subscribed
+        // the handler has no friend's leg worth running, so it answers `Missing`
+        // and stops.
+        let Some(friend) = self.terminate_asker(agent, friend).await else {
+            if let Seam::Parts(parts) = seam {
+                let _ = parts.send(Ok(SceneReply::Missing)).await;
+            }
+            tracing::debug!(
+                "ferroan-region: the termination of {friend} by {agent} found no friends module"
+            );
+            return (Outcome::NoService, None);
+        };
+        // 812: the asker's own circuit builds the (300) from this payload, and it
+        // is available here — before 819 looks for the friend.
+        if let Seam::Parts(parts) = seam {
+            let _ = parts.send(Ok(SceneReply::TerminateFriend(friend))).await;
+        }
+        // 819-831: the friend's leg, which the asker's answer no longer waits on.
+        // The payload rides it either way, because 812 has already gone out.
+        let outcome = self.terminate_friend(frame, agent, friend).await;
+        tracing::debug!(
+            "ferroan-region: the termination of {friend} by {agent} ended in {outcome:?}"
+        );
+        (outcome, Some(friend))
+    }
+
+    /// 804-812: the **asker's** half of [`Self::terminate`], the pin's method
+    /// from its first statement to its `SendTerminateFriend`.
+    ///
+    /// The answer is the (300)'s payload — the friend 812 names — and `None`
+    /// exactly when the module never ran, `registered()` being false for want of
+    /// a `[FriendsService]` connector, so 806 wrote nothing and 812 was not
+    /// reached. That is the whole of this half's refusals: `RemoveFriendship` has
+    /// no list guard and no cache guard, `DeleteFriendship` (1154) answers its
+    /// own `true` and `RecacheFriends` (1122) answers nothing, so there is no
+    /// second stop for [`Self::grant_rights`]'s two guards to be beside.
+    ///
+    /// 810's `RecacheFriends(client)` is here and not in [`Self::terminate_friend`]:
+    /// it re-reads the **asker's** list, and the friend's re-read at 1020 is
+    /// inside the friend's half.
+    pub async fn terminate_asker(&self, agent: Uuid, friend: Uuid) -> Option<Uuid> {
+        if !self.client.registered() {
+            return None;
+        }
+        // 806: DeleteFriendship(agentID, exfriendID) — both directions, and an
+        // answer of `true` the pin's own body supplies.
+        self.delete_friendship(agent, friend).await;
+        // 810: RecacheFriends(client), the asker's list re-read.
+        self.recache(agent).await;
+        // 812: client.SendTerminateFriend(exfriendID). The packet is the answer's
+        // and the asker's own circuit builds it; this is the point at which it
+        // becomes available, and it is available before the friend is looked for.
+        Some(friend)
+    }
+
+    /// 819-831: the **friend's** half of [`Self::terminate`], which is
+    /// `LocalFriendshipTerminated` and the grid leg a miss falls through to.
+    ///
+    /// [`Outcome::DeliveredLocally`] is 1015's found them, 1018's packet queued
+    /// on their feed and 1022's `return true`; [`Outcome::NotHere`] is 1015's
+    /// null, which at the pin falls through to 822-831 and here is the leg
+    /// **Q980** ports in both directions. A friend signed into another region
+    /// therefore hears nothing yet: the asker's own (300) at 812 has gone out
+    /// whatever, and the friend's half is the region-to-region call, not a packet
+    /// this region can write.
+    pub async fn terminate_friend(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+    ) -> Outcome {
+        if !self.local_terminated(frame, friend, agent).await {
+            // 822-831 is the grid leg: `GetAgents`, `GetRegionByUUID` off
+            // `m_Scenes[0].RegionInfo.ScopeID` and the connector's
+            // `FriendshipTerminated`. Not ported, and the asker's (300) at 812
+            // has already gone out, so this is the one branch where the door
+            // still answers a payload.
+            return Outcome::NotHere;
+        }
+        Outcome::DeliveredLocally
+    }
+
+    /// **The rights.** `FriendsModule.GrantRights` (891-946), which
+    /// `HandleGrantUserRights` (`LLClientView.cs` 12427-12433) raises from the
+    /// first `Rights` block's `AgentRelated` and `RelatedRights` and which
+    /// `OnNewClient` subscribes at 362.
+    ///
+    /// The order is the pin's:
+    ///
+    /// 1. 895-897 — one `LogDebug` naming the requester, the new rights and the
+    ///    friend, before any read. It is not ported: [`Self::local_grant_rights`]
+    ///    and [`Outcome`] carry the same three values and the entry records the
+    ///    line.
+    /// 2. 899-901 — the requester's own list, and **empty answers here**:
+    ///    `GetFriendsFromCache` hands the array out and 900 returns on
+    ///    `friends.Length == 0` before a single row is read, with no log line and
+    ///    no packet. [`Outcome::NoList`].
+    /// 3. 904-905 — `GetFriend(friends, friendID)`, whose `foreach` takes the
+    ///    first row whose `Friend` is the friend's text (948-956). Null answers
+    ///    943-946: one `LogDebug` at 944 and nothing else. [`Outcome::NoFriend`].
+    /// 4. 908-912 — `StoreRights(requester, friendID, rights)` and, on its
+    ///    `false`, "Unable to grant rights." — unreachable for the reason
+    ///    [`Self::store_rights`] gives.
+    /// 5. 915-916 — `int myFlags = friend.MyFlags;` **then** `friend.MyFlags = rights`.
+    ///    The read is the requester's row's own `MyFlags`, which is what the
+    ///    requester granted them before, and it is what 926 hands the local leg as
+    ///    `oldRights`. The write lands on the same row and [`Self::grant_rights`]
+    ///    takes both under the pin's one lock.
+    /// 6. 919 — `remoteClient.SendChangeUserRights(requester, friendID, rights)`
+    ///    under the pin's own comment at 918 ("Always send this back to the
+    ///    original client"), and **before** 926's local leg, so the answer carries
+    ///    it whether or not the friend is here.
+    /// 7. 926-927 — `LocalGrantRights(requester, friendID, myFlags, rights)` and
+    ///    927's `return` when it answers true. 929-940 is the grid leg with the
+    ///    TODO at 936-937 and the connector's `GrantRights` at 938.
+    ///
+    /// `requester` is `remoteClient.AgentId` (893) and the region is given the
+    /// agent rather than the client, so `agent` is it; the payload echoes
+    /// `friend` and `rights` and not the requester, because the circuit that
+    /// writes the (321) reads `AgentData.AgentID` off its own `expect` (13442) and
+    /// `AgentRelated` needs only the counterparty.
+    ///
+    /// # The two halves (Q972's FIX 2)
+    ///
+    /// As with [`Self::terminate`], this method is the pin's whole door in one
+    /// call and [`Self::grant_asker`] and [`Self::grant_friend`] are the same
+    /// door at the seam its own order draws: 919's `SendChangeUserRights` runs
+    /// **before** 926 looks for the friend, under the pin's own comment at 918.
+    /// [`friendship_grant_rights`] is that caller: it runs the same two halves
+    /// and sends 919's reply between them. **One body and not two spellings of
+    /// the order**, for the reason [`Self::terminate_at_seam`] gives, and with
+    /// one difference the termination does not have: these two halves cannot be
+    /// swapped at all, because 926 takes 915's `myFlags` out of the asker's half.
+    /// Its order is therefore witnessed by where 919's part crosses and not by a
+    /// swap, and [`Self::grant_at_seam`] is the body both entry points run.
+    pub async fn grant_rights(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+        rights: i32,
+    ) -> (Outcome, Option<(Uuid, i32)>) {
+        self.grant_at_seam(frame, agent, friend, rights, Seam::Returned)
+            .await
+    }
+
+    /// 893-940 in **one** body, the pin's whole door with 919's payload going
+    /// wherever [`Seam`] says, and the same arrangement
+    /// [`Self::terminate_at_seam`] gives the termination.
+    ///
+    /// The three stops of the asker's half are the only ones that answer
+    /// [`SceneReply::Missing`], and none of them runs the friend's leg; 919 runs
+    /// unconditionally once 905 has found a row, so the payload is the same pair
+    /// of values however the friend's leg answered.
+    async fn grant_at_seam(
+        &self,
+        frame: &TerrainFrame,
+        agent: Uuid,
+        friend: Uuid,
+        rights: i32,
+        seam: Seam<'_>,
+    ) -> (Outcome, Option<(Uuid, i32)>) {
+        // 893-919. The outcome is read only when the pair is `None`, where it is
+        // the pin's own of three stops and none of them runs the friend's leg.
+        let (outcome, asker) = self.grant_asker(agent, friend, rights).await;
+        let Some((friend, rights, old_rights)) = asker else {
+            // 919 was not reached, so the outcome is the pin's own stop and the
+            // payload is `None` for all three of them.
+            if let Seam::Parts(parts) = seam {
+                let _ = parts.send(Ok(SceneReply::Missing)).await;
+            }
+            tracing::debug!(
+                "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {outcome:?}"
+            );
+            return (outcome, None);
+        };
+        // 919: the requester's own circuit builds the (321) from this pair, and it
+        // is available here — before 926 looks for the friend.
+        if let Seam::Parts(parts) = seam {
+            let _ = parts
+                .send(Ok(SceneReply::ChangeUserRights { friend, rights }))
+                .await;
+        }
+        // 926-940: the friend's leg, which the requester's answer no longer waits
+        // on. 919 rides the answer on either branch, so the payload is the same
+        // pair of values however it answered.
+        let delivered = self
+            .grant_friend(frame, friend, agent, old_rights, rights)
+            .await;
+        tracing::debug!(
+            "ferroan-region: the rights grant of {rights} to {friend} by {agent} ended in {delivered:?}"
+        );
+        (delivered, Some((friend, rights)))
+    }
+
+    /// 893-919: the **requester's** half of [`Self::grant_rights`], the pin's
+    /// method from its first statement to its `SendChangeUserRights`.
+    ///
+    /// The pair is the one the door's answer carries, with 915's `myFlags`
+    /// appended as the third value because 926 needs it and 916 has already
+    /// written over the row. It is `Some` exactly on the path that ran 919, and
+    /// the [`Outcome`] beside it is read by [`Self::grant_rights`] only when it
+    /// is `None`, where it is the pin's own stop: 919 runs unconditionally once
+    /// 905 has found a row, so the three stops — [`Outcome::NoService`] at the
+    /// gate, [`Outcome::NoList`] at 900-901 and [`Outcome::NoFriend`] at
+    /// 904-905 — are the whole of this half, and [`Outcome::NotHere`] and
+    /// [`Outcome::DeliveredLocally`] belong to the friend's half. On the sent
+    /// path it answers [`Outcome::DeliveredLocally`] for 919's own delivery and
+    /// [`Self::grant_rights`] puts the friend's half's outcome in its place.
+    ///
+    /// The three stops are why the outcome rides beside the pair and not alone:
+    /// `NoList` and `NoFriend` both answer [`SceneReply::Missing`] on the
+    /// circuit, and the outcome is the only thing that tells 901's return, which
+    /// read no row, from 905's, which read one and found no match.
+    pub async fn grant_asker(
+        &self,
+        agent: Uuid,
+        friend: Uuid,
+        rights: i32,
+    ) -> (Outcome, Option<(Uuid, i32, i32)>) {
+        if !self.client.registered() {
+            return (Outcome::NoService, None);
+        }
+        // 899: GetFriendsFromCache(requester) and 904: GetFriend on the array it
+        // handed out. One hold here where the pin takes the dictionary lock once
+        // (1081) and reads the array it returned twice, because the array *is*
+        // the guarded thing and a second [`FriendsCache::get_friend`] would clone
+        // it again to answer a question the first clone already answers.
+        let text = friend.to_string();
+        let found = {
+            let friends = self.cache.lock_for_read().get_friends(agent);
+            // 900-901: `if (friends.Length == 0) return;`. `GetFriendsFromCache`
+            // answers `EMPTY_FRIENDS` for an agent the cache does not hold
+            // (1087), so a viewer whose list was never cached is stopped here
+            // rather than at 904, as at the pin.
+            if friends.is_empty() {
+                return (Outcome::NoList, None);
+            }
+            // 904: GetFriend(friends, friendID), the first match and 915's read
+            // of `friend.MyFlags` before 916 overwrites it.
+            friends
+                .iter()
+                .find(|row| row.friend == text)
+                .map(|row| row.my_flags)
+        };
+        let Some(old_rights) = found else {
+            // 904-905 found nothing, so 942-945 logs the miss and returns: no
+            // store, no (321) and no local leg.
+            tracing::debug!(
+                "ferroan-region: a rights grant named {friend} and {}'s list holds no row for them, so the grant was not stored and the (321) at 919 was not written",
+                agent
+            );
+            return (Outcome::NoFriend, None);
+        };
+        // 908-912: StoreRights(requester, friendID, rights), whose `false` the
+        // pin tests and its own body never answers.
+        self.store_rights(agent, friend, rights).await;
+        // 916: friend.MyFlags = rights, on the requester's own row. 915 has
+        // already read the old value into `old_rights`.
+        self.cache
+            .lock_for_write()
+            .set_my_flags(agent, friend, rights);
+        // 919: remoteClient.SendChangeUserRights(requester, friendID, rights).
+        // The packet is the answer's and the requester's own circuit builds it;
+        // this is the point at which it becomes available, and it is available
+        // before the friend is looked for.
+        (
+            Outcome::DeliveredLocally,
+            Some((friend, rights, old_rights)),
+        )
+    }
+
+    /// 926-940: the **friend's** half of [`Self::grant_rights`], which is
+    /// `LocalGrantRights` and the grid leg a miss falls through to.
+    ///
+    /// [`Outcome::DeliveredLocally`] is 1030's found them, the batch queued and
+    /// 1049's `return true`; [`Outcome::NotHere`] is 1030's null, or a batch the
+    /// feed refused whole (Q972's FIX 3), which at the pin falls through to
+    /// 929-940 and here is the leg **Q980** ports. A friend signed into another
+    /// region keeps the `TheirFlags` it had, exactly as it keeps one at the pin,
+    /// because 1047's `UpdateLocalCache` runs only inside 1026's local branch —
+    /// and the requester's own (321) at 919 has gone out whatever.
+    ///
+    /// The parameters are [`Self::local_grant_rights`]'s in the same order, so
+    /// the hand-over between the two halves reorders nothing; the pin's 926 names
+    /// them `userID, friendID, myFlags, rights`.
+    pub async fn grant_friend(
+        &self,
+        frame: &TerrainFrame,
+        friend: Uuid,
+        requester: Uuid,
+        old_rights: i32,
+        new_rights: i32,
+    ) -> Outcome {
+        if self
+            .local_grant_rights(frame, friend, requester, old_rights, new_rights)
+            .await
+        {
+            return Outcome::DeliveredLocally;
+        }
+        // 929-940 is the grid leg, and 938's `GrantRights` is the form the
+        // inbound half of this file's header serves.
+        Outcome::NotHere
+    }
+
     /// `StoreFriendships` (1144-1148): both directions, each with
     /// `FriendRights.CanSeeOnline`. The two calls are sequential at the pin and
     /// their answers are discarded, so a failure of the first does not stop the
@@ -1259,6 +1721,26 @@ impl Friendships {
         self.client.delete_friend(agent, friend).await;
         self.client.delete_friend(friend, agent).await;
         // 1154: `return true`, whatever either call answered.
+        true
+    }
+
+    /// `StoreRights` (1133-1137): **one** direction, the requester's own row for
+    /// the friend, and a `true` the pin's own body supplies at 1136 rather than
+    /// the service's answer — 1135 calls `FriendsService.StoreFriend` and drops
+    /// its return. That is why 910's "Unable to grant rights." is unreachable,
+    /// the same shape as 807's and for the same reason.
+    ///
+    /// One call and not [`Self::store_friendships`]'s two: 908 passes the rights
+    /// the (320) carried in place of `FriendRights.CanSeeOnline` and writes the
+    /// relation one way only, leaving the friend's row for the requester to be
+    /// corrected by [`Self::update_local_cache`] at 1047 when the friend is here.
+    ///
+    /// No new service form. This is the same `POST` [`Self::store_friendships`]
+    /// makes twice at 742 through [`FriendsClient::store_friend`], so
+    /// `fixtures/friends/` gains nothing and the connector gains no method.
+    async fn store_rights(&self, agent: Uuid, friend: Uuid, rights: i32) -> bool {
+        self.client.store_friend(agent, friend, rights).await;
+        // 1136: `return true`, whatever the call answered.
         true
     }
 
@@ -1282,6 +1764,210 @@ impl Friendships {
         }
         let friends = self.client.get_friends(agent).await;
         self.cache.lock_for_write().install(agent, friends);
+    }
+
+    /// `LocalFriendshipTerminated` (1012-1026): the friend's own (300), then a
+    /// re-read of their list.
+    ///
+    /// 1014's `LocateClientObject(exfriendID)` is [`Self::locate`], and 1017's
+    /// comment — "the friend in this sim as root agent" — is the gate's.
+    ///
+    /// 1018 is `friendClient.SendTerminateFriend(userID)`, which is
+    /// [`TerrainFrame::send_viewer_packets`] and not a circuit's own `LLClientView`
+    /// call: the friend is a second viewer on a second circuit and the region
+    /// cannot name it. `AgentData.AgentID` is `m_agentId` (4170) on **the
+    /// friend's** circuit, so the region writes the friend's own id and the asker
+    /// into `ExBlock.OtherID`; each side names itself and holds the other.
+    /// `AgentData.SessionID` is `SessionId` (4171) and the region cannot hold it,
+    /// so it goes nil and the circuit's `avatar_payloads` arm stamps the session
+    /// it took at `UseCircuitCode`.
+    ///
+    /// 1020's `RecacheFriends(friendClient)` runs after the send and only when
+    /// 1015 found them, so the re-read is **beside** the send and not inside an
+    /// answer to it: 1017's `if (friendClient is not null)` is the one gate the
+    /// pin puts on both statements, and `sent` is not a second gate. The pin reads
+    /// no answer from `SendTerminateFriend` — `OutPacket` (4173) returns nothing —
+    /// so at the pin a `LocateClientObject` that found the friend has already
+    /// written the (300) onto an outbox that refuses nothing and reaches 1020 with
+    /// the friend's list still holding the asker.
+    ///
+    /// Gating the re-read on the feed's answer is what a port that has an answer
+    /// is tempted to read it for, and it is wrong here. [`post_viewer_packets`]
+    /// answers `false` for a feed with no room, and by then [`Self::terminate_asker`]
+    /// has run 806's `DeleteFriendship` and 810's `RecacheFriends` for the asker,
+    /// so the service holds neither row while the **friend's** cached list still
+    /// holds the ex-requester. A later `GrantRights` from that ex-friend then
+    /// passes 904-905's `GetFriend` against the stale row and 908's `StoreRights`
+    /// writes the deleted relation back with the rights just granted — the review
+    /// found it that way, filling the friend's feed, ending the friendship,
+    /// draining the feed and granting back, and the row came back at rights 7.
+    /// 810's re-read is why the asker's own list is not the one that lies: the
+    /// friend's is.
+    ///
+    /// So `sent` gates nothing on this side but the figure it answers with. The
+    /// door still answers `NotHere` for a friend who is very much here, which is
+    /// the one place this port can say something the pin cannot, and the (300)
+    /// itself is a slot of the record the feed stands when the bound has no room
+    /// to build it (`AvatarPackets::push_owed`), so the friend's viewer hears it
+    /// when the circuit reads again rather than never.
+    async fn local_terminated(&self, frame: &TerrainFrame, friend: Uuid, asker: Uuid) -> bool {
+        if !self.locate(frame, friend).await {
+            return false;
+        }
+        // 1018: SendTerminateFriend, to the friend's circuit. The feed stamps the
+        // pair from the record — `AgentData.AgentID` is the friend and
+        // `ExBlock.OtherID` is the asker — so what the post carries is the pair.
+        let sent = post_viewer_packets(
+            frame,
+            friend,
+            ViewerOwed {
+                other: asker,
+                notice: None,
+                rights: None,
+                terminated: true,
+            },
+        )
+        .await;
+        // 1020: RecacheFriends(friendClient). Inside 1015's branch and not inside
+        // any answer to 1018's send, which is the branch 1017 opens.
+        self.recache(friend).await;
+        sent
+    }
+
+    /// `LocalGrantRights` (1028-1054): the notice for a CanSeeOnline bit that
+    /// moved and the (321) that carries the new value, as **one** post.
+    ///
+    /// 1030's `LocateClientObject(friendID)` is [`Self::locate`]. 1033's
+    /// `changedRights = newRights ^ oldRights` takes `oldRights` from 926's third
+    /// argument, the `myFlags` **915 read out of the requester's own row** for the
+    /// friend. 915 reads and 916 writes one row, and the order is what makes the
+    /// operand safe: nothing here reads the cache before 1047, which lands on the
+    /// friend's row for the requester and its `TheirFlags`.
+    ///
+    /// 1034's `onlineBitChanged` gates on that XOR and not on `newRights` alone,
+    /// so a grant that sets CanSeeOnline to the value the row already holds sends
+    /// no notice — 1037 then asks the other question, which is whether the *new*
+    /// rights carry the bit, and answers `SendAgentOnline` (3446-3462) or
+    /// `SendAgentOffline` (3464-3478) with an array of the requester's own id.
+    /// Both are reliable and both are `Task` (3460-3461, 3476-3477), which is the
+    /// flags 322 and 323 carry.
+    ///
+    /// 1043's `changedRights != 0` gate makes the whole batch **empty** when
+    /// nothing moved: no notice, no (321), and still 1047's `UpdateLocalCache`
+    /// and still 1049's `return true`. That is reachable — a viewer granting the
+    /// rights the row already holds — and an empty post is the frame taking a
+    /// request and writing nothing, which is the same nothing the three
+    /// `OutPacket` calls it replaces would have left.
+    ///
+    /// 1044's `SendChangeUserRights(userID, friendID, newRights)` stamps the
+    /// **requester** as `AgentData.AgentID` (13442) on the friend's circuit too,
+    /// because `userID` here is the requester; the circuit's own (321) at 919
+    /// carries the same value, so the two packets agree on both circuits.
+    ///
+    /// As with [`Self::local_terminated`], the pin reads no answer from any of the
+    /// three sends, so this reads [`post_viewer_packets`]'s one for all of them
+    /// and `UpdateLocalCache` runs only when the whole post was taken.
+    ///
+    /// That answer is the reason the post is admitted **whole** and not one
+    /// packet at a time, and the reason it matters here and not at the
+    /// termination: the two are one update. 916 wrote the new rights into the
+    /// requester's row before 926 ran and ungated by any answer, so a repeat of
+    /// the same grant reads them back and 1033's XOR is 0 — the lost pair cannot
+    /// come back that way. 1047 is the write that can be left behind, and it puts
+    /// the new rights in the **friend's** row for the requester, so a post that
+    /// took the notice and lost the (321) left the friend's cache current and the
+    /// friend's viewer stale, where a post refused whole leaves both stale.
+    ///
+    /// A refusal is not the end of the pair either, and what the post carries is
+    /// why. It carries a [`ViewerOwed`] and not the packets, because the feed is
+    /// the only place that knows the room, so the frame's `Request::ViewerPackets`
+    /// arm goes through `Scene::send_owed` and the two facts land in the feed's
+    /// record for the requester: a record the bound has no room to build **stands**,
+    /// and the next drain that leaves room for all of it builds the notice and the
+    /// (321) in 1035-1044's order, behind whatever the queues took in the meantime.
+    /// A second grant about the same pair **merges** into the standing record rather
+    /// than replacing it, which is the review's first FIX: the shape it replaced
+    /// kept the refused batch as packets, so the second grant's batch replaced the
+    /// first's and the offline notice the first one owed was erased. The bound does
+    /// not move for a record — a record holds no packet, and
+    /// [ferroan_scene::MAX_AVATAR_PACKETS] counts the queues' own figure — and
+    /// `region.avatar-preserved` holds the readout.
+    ///
+    /// 1047 stays gated on the answer and not on the record. The pin runs it over a
+    /// send that answered nothing and this port has an answer, and a standing
+    /// record is a pair the friend's viewer has not been handed, so the friend's
+    /// row for the requester stays where it was until a grant whose packets **are**
+    /// built writes it. What that leaves is one stale figure and no wrong one:
+    /// 915 reads the requester's own row's `MyFlags` and 904's `GetFriend` reads
+    /// the same list, so nothing ported reads the friend's `TheirFlags` back, and
+    /// the review's own repeat of the revocation then runs 1047 over an empty post
+    /// — which is 1043-1049's behaviour at the pin exactly.
+    ///
+    /// An empty post is not a refusal and is not posted: 1043's gate leaves
+    /// nothing to post when the XOR moved nothing, and it reads as sent so that
+    /// 1047 runs over it exactly as 1047 runs at the pin.
+    async fn local_grant_rights(
+        &self,
+        frame: &TerrainFrame,
+        friend: Uuid,
+        requester: Uuid,
+        old_rights: i32,
+        new_rights: i32,
+    ) -> bool {
+        if !self.locate(frame, friend).await {
+            return false;
+        }
+        let changed = old_rights ^ new_rights;
+        // 1034-1041: the notice, only when the bit that moved is CanSeeOnline —
+        // 1037-1038 `SendAgentOnline` when the new rights carry the bit and
+        // 1039-1040 `SendAgentOffline` when they do not, one id in an array either
+        // way. The id is the requester's and the feed stamps it from the record's
+        // own pair, so what the post carries is which of the two notices.
+        let mut notice = None;
+        if changed & FRIEND_RIGHTS_CAN_SEE_ONLINE != 0 {
+            let carries = new_rights & FRIEND_RIGHTS_CAN_SEE_ONLINE == FRIEND_RIGHTS_CAN_SEE_ONLINE;
+            notice = Some(if carries {
+                OwedNotice::Online
+            } else {
+                OwedNotice::Offline
+            });
+        }
+        // 1043-1044: the (321), only when something moved at all.
+        let rights = (changed != 0).then_some(new_rights);
+        let owed = ViewerOwed {
+            other: requester,
+            notice,
+            rights,
+            terminated: false,
+        };
+        let sent = if owed.is_empty() {
+            true
+        } else {
+            post_viewer_packets(frame, friend, owed).await
+        };
+        if sent {
+            // 1047: UpdateLocalCache(userID, friendID, newRights), on the
+            // friend's row for the requester.
+            self.update_local_cache(requester, friend, new_rights);
+        }
+        sent
+    }
+
+    /// `UpdateLocalCache` (1096-1109): the friend's row for the requester, with
+    /// the rights the requester just granted.
+    ///
+    /// 1099's `lock (m_Friends)` and 1101's `GetFriendsFromCache(friendID)` are
+    /// **one** hold here, because a C# monitor is reentrant for the thread that
+    /// holds it and a `std::sync::Mutex` is not: [`FriendsCache::set_their_flags`]
+    /// takes the row's list and the row in one walk. The pin's two silent guards
+    /// at 1102 and 1105 are that method answering `None`.
+    ///
+    /// 1047 is the only call site any ported door reaches, so a friend on another
+    /// region keeps the `TheirFlags` it had, exactly as it keeps one at the pin.
+    fn update_local_cache(&self, requester: Uuid, friend: Uuid, rights: i32) {
+        self.cache
+            .lock_for_write()
+            .set_their_flags(friend, requester, rights);
     }
 
     /// `GetFriendshipRequesterName` (728-732): the account service's answer for
@@ -1383,24 +2069,26 @@ impl Friendships {
         Stamp::now(self.region_id, parent)
     }
 
-    /// `LocalFriendshipOffered`'s gate (961-963) and the send at 966: the
-    /// friend holds a **root** presence here and the message goes to them.
+    /// `LocateClientObject` (574-587): does `to` hold a **root** presence here,
+    /// with a viewer feed attached?
     ///
-    /// [`TerrainFrame::seated`] is `LocateClientObject`'s presence half, the map
-    /// hit and the `!IsChildAgent` flag at 580-581 read in one answer, and
-    /// [`TerrainFrame::send_instant_message`] is `SendInstantMessage` (1167-1256)
-    /// onto that agent's circuit, the pair [`crate::instant_message_door`]
-    /// already runs for `llInstantMessage`. A seat that cannot be read is the
-    /// pin's exception and answers false, and so does a seat that is a child:
-    /// 581's flag is the whole of the gate for all three doors, because the
-    /// offer's `NotHere`, the accept's missing (322) and the decline's silence
-    /// are all this one answer.
-    async fn deliver_message(
-        &self,
-        frame: &TerrainFrame,
-        to: Uuid,
-        message: &ferroan_protocol::msgs::ImprovedInstantMessage,
-    ) -> bool {
+    /// The pin walks `m_Scenes` and each scene's presence collection and answers
+    /// `null` for an agent it does not find, for a deleted presence and for a view
+    /// child. [`TerrainFrame::seated`] answers the map hit and 580-581's
+    /// `!IsChildAgent` in one, and `IsDeleted` has no counterpart: a presence the
+    /// frame has deleted has left its map, as `TerrainFrame`'s own root walks
+    /// record, so an entry in the map is a live one.
+    ///
+    /// Every one of the five doors runs this before it writes to a second viewer,
+    /// and the pin's own comment on four of the six `Local*` callers says "as root
+    /// agent" (965, 978, 1001, 1017); `LocalGrantRights` (1028-1054) carries no
+    /// such comment and 1030 calls the same method. A view child holds a viewer
+    /// feed of its own here, so without the test the packets go to a presence the
+    /// pin answers `null` for and the door answers `DeliveredLocally` on it.
+    ///
+    /// It was one for Q914's three inside [`Self::deliver_message`] and is written
+    /// once here because Q972's two need the same question without the message.
+    async fn locate(&self, frame: &TerrainFrame, to: Uuid) -> bool {
         let seat = match frame.seated(to) {
             Ok(seat) => seat,
             Err(_) => return false,
@@ -1413,15 +2101,29 @@ impl Friendships {
         let Ok(Some(seat)) = seat.wait().await else {
             return false;
         };
-        // 581: `!presence.IsChildAgent`, and the pin's own comment on each of the
-        // three callers says "as root agent" (965, 979, 1002). A view child holds
-        // a viewer feed of its own here, so without this test the message goes to
-        // a presence the pin's `LocateClientObject` answers `null` for — and the
-        // door answers `DeliveredLocally` on it. `IsDeleted` has no counterpart:
-        // a presence the frame has deleted has left its map, as
-        // `TerrainFrame`'s own root walks record, so an entry in the map is a live
-        // one.
-        if seat.child {
+        // 581: `!presence.IsChildAgent`.
+        !seat.child
+    }
+
+    /// `LocalFriendshipOffered`'s gate (961-963) and the send at 966: the
+    /// friend holds a **root** presence here and the message goes to them.
+    ///
+    /// The gate is [`Self::locate`] and the send is
+    /// [`TerrainFrame::send_instant_message`], `SendInstantMessage` (1167-1256)
+    /// onto that agent's circuit — the pair [`crate::instant_message_door`]
+    /// already runs for `llInstantMessage`. A seat that cannot be read is the
+    /// pin's exception and answers false, and so does a seat that is a child:
+    /// 581's flag is the whole of the gate for all five doors, because the
+    /// offer's `NotHere`, the accept's missing (322), the decline's silence, the
+    /// termination's missing (300) and the rights' missing notice and (321) are
+    /// all this one answer.
+    async fn deliver_message(
+        &self,
+        frame: &TerrainFrame,
+        to: Uuid,
+        message: &ferroan_protocol::msgs::ImprovedInstantMessage,
+    ) -> bool {
+        if !self.locate(frame, to).await {
             return false;
         }
         frame
@@ -1477,6 +2179,32 @@ impl Friendships {
         // `viewer_message` applies the same rule at `LLClientView.cs` 1198: a nil
         // session is the XOR of the two ids, which is what 110 asks for.
         viewer_message(&message)
+    }
+}
+
+/// [`TerrainFrame::send_viewer_packets`]'s post and its answer folded into one
+/// `bool`, the way the three Q914 doors fold theirs.
+///
+/// Both errors are the same nothing: a stopped frame refuses the question, and
+/// a viewer the registry holds no feed for takes none of the record. Either way
+/// the packets did not reach the feed, which is the one thing the caller reads.
+///
+/// The answer is **not** the delivery. The feed is the last stop the region can
+/// see and `true` means the frame thread built the record's packets onto it, in
+/// the order the module wrote the facts; what leaves the feed afterwards is the
+/// circuit's own outbox, which the pin's `OutPacket` calls also write past.
+///
+/// Nor is `false` the loss, since Q972's second FIX: the arm this post reaches
+/// goes through `Scene::send_owed`, which stands a record the bound had no room
+/// to build in the feed and builds it on the next drain that leaves room for all
+/// of it. So `false` says the viewer has not been handed the packets **yet**.
+/// What the two callers do with the figure is one thing and one absence: 1047's
+/// cache write waits for a record the feed took, and 1020's re-read does not wait
+/// for anything, which is the first of Q972's two FIXes.
+async fn post_viewer_packets(frame: &TerrainFrame, to: Uuid, owed: ViewerOwed) -> bool {
+    match frame.send_viewer_packets(to, owed) {
+        Ok(pending) => matches!(pending.wait().await, Ok(true)),
+        Err(_) => false,
     }
 }
 
@@ -1544,6 +2272,164 @@ pub fn friendship_decline(
         );
         Ok(SceneReply::PresenceNotifications(notices))
     })
+}
+
+/// The bound on the parts channel [`friendship_terminate`] and
+/// [`friendship_grant_rights`] build, and it is **one**: each of the two doors
+/// answers the asker exactly once, with the payload 812's or 919's `Send`
+/// produces or with [`SceneReply::Missing`] when the module never ran.
+///
+/// A channel of one never waits for room, so no readout is due for it and none
+/// is added. That is the same reasoning [`ferroan_client::GROUP_ANSWER_PARTS`]
+/// gives at three — "the largest number of parts one create can raise, so the
+/// driver can never wait for room and a readout would never fire" — and the
+/// bound that can be hit is the circuit's queue of requests, which is
+/// `client.generic-requests` and already reported.
+const FRIENDSHIP_ANSWER_PARTS: usize = 1;
+
+/// Where 812's or 919's payload goes, and the **one** difference between the
+/// pin's whole door and the circuit's arm that runs it.
+///
+/// [`Friendships::terminate`] and [`friendship_terminate`] are the same door, and
+/// they were two spellings of its order: the first ran
+/// [`Friendships::terminate_asker`] and then [`Friendships::terminate_friend`],
+/// the second ran the same two with a `parts.send` between them. The order FIX 2
+/// is about was therefore written down twice, and the copy the recording's
+/// comparison drives was the wrapper's — a swap of the two halves inside the
+/// other one left all sixteen recorded cases green. [`Friendships::terminate_at_seam`]
+/// and [`Friendships::grant_at_seam`] are the only spelling of either door, and
+/// this enum is the whole of what the two entry points differ in.
+#[derive(Clone, Copy)]
+enum Seam<'a> {
+    /// [`Friendships::terminate`] and [`Friendships::grant_rights`]: the payload
+    /// is the method's return value and nothing crosses a channel. This is the
+    /// arm a test calls, the cases in `tests/friendships.rs` that call the doors
+    /// directly doing so; the region's own caller is [`friendship_terminate`] and
+    /// [`friendship_grant_rights`], which take the other arm.
+    Returned,
+    /// [`friendship_terminate`] and [`friendship_grant_rights`]: the payload
+    /// crosses the parts channel **at the seam**, which is FIX 2 and the whole
+    /// reason the second entry point exists — 812's and 919's `Send` runs before
+    /// the pin looks for the friend, so the asker's packet must not wait behind
+    /// that leg.
+    Parts(&'a mpsc::Sender<SceneResult>),
+}
+
+/// The login-scene closure's arm for one termination: [`Friendships::terminate`]
+/// at its two halves, whose answer is the (300) the asker's own circuit writes at
+/// 812.
+///
+/// `HandlerTerminateFriendship` is registered async at `LLClientView.cs` 8549
+/// (`new(HandlerTerminateFriendship, true)`), so at the pin this runs on the
+/// client's `m_asyncPacketProcess` engine and not on the packet thread, and the
+/// engine a Ferroan circuit gives its bridges is where it runs here.
+///
+/// # Q972's FIX 2, and why this is a parts answer
+///
+/// [`Friendships::terminate_asker`] runs 804-812 and [`Friendships::terminate_friend`]
+/// runs 819-831, and the part goes out **between** them: 812's
+/// `client.SendTerminateFriend(exfriendID)` is the pin's last statement before 819
+/// looks for the friend's presence, so the requester's (300) is available at that
+/// point and not after the friend's leg has read its presence, posted to the
+/// frame and recached. A `SceneAnswer::wait` here could only answer when the
+/// whole door returned, which held the asker's packet behind the friend's work —
+/// the review held the friend's final cache read at the service and watched the
+/// requester's socket receive nothing during the hold and the echo after the
+/// release.
+///
+/// The body is [`Friendships::terminate_at_seam`] with [`Seam::Parts`], which is
+/// the one thing this arm and [`Friendships::terminate`] differ in: the door's
+/// order is written once, in that method, and the recording's comparison walks it
+/// through here.
+///
+/// [`SceneAnswer::Parts`] is the shape the group create uses for the same reason
+/// at three parts, and this driver sends one. [`SceneAnswer::parts`] and not
+/// [`SceneAnswer::parts_holding_writes`]: neither half of this door writes into
+/// the store, which is what the group driver's hold is for. 806's
+/// [`Friendships::delete_friendship`] and 916's and 1047's flag writes land in
+/// the cache, and a cache row is repaired by the next `RecacheFriends` — 810's
+/// and 1020's are both already on the path — where a group row that lost its
+/// founder is a duplicate name forever.
+///
+/// [`Friendships::terminate_friend`]'s [`Outcome`] is traced when it is known and
+/// rides nothing: 812 has already gone out either way, so the payload is the same
+/// pair of values on both branches and the circuit's extractor drops a
+/// [`SceneReply::Missing`] the same way it drops a notification list with both
+/// counts at zero.
+///
+/// [`SceneReply::Missing`] is the module's own gate and nothing else. A region
+/// with no `[FriendsService]` never loads the module, so `OnNewClient` (352-373)
+/// never subscribes `OnTerminateFriendship` at 361, `TerminateFriendshipHandler`
+/// is null at 9180 and the circuit writes no (300) — which is the same nothing a
+/// null `IFriendsModule` leaves in `HandleGenericMessage`'s catch. There is no
+/// other answer that means "the module ran and sent nothing": 806's guard cannot
+/// fail (`DeleteFriendship` 1154 returns its own `true`) and 812 runs
+/// unconditionally, so [`Outcome::NotHere`] and [`Outcome::DeliveredLocally`]
+/// both carry the friend.
+pub fn friendship_terminate(
+    module: Arc<Friendships>,
+    frame: Arc<TerrainFrame>,
+    agent: Uuid,
+    friend: Uuid,
+) -> SceneAnswer {
+    let (parts, answers) = mpsc::channel::<SceneResult>(FRIENDSHIP_ANSWER_PARTS);
+    SceneAnswer::parts(
+        async move {
+            module
+                .terminate_at_seam(&frame, agent, friend, Seam::Parts(&parts))
+                .await;
+        },
+        answers,
+    )
+}
+
+/// The login-scene closure's arm for one rights grant:
+/// [`Friendships::grant_rights`] at its two halves, whose answer is the (321) the
+/// requester's own circuit writes at 919.
+///
+/// `HandleGrantUserRights` is registered async at `LLClientView.cs` 8730, so as
+/// above this runs on the circuit's bridge engine and not on the packet thread.
+///
+/// # Q972's FIX 2, and why this is a parts answer
+///
+/// As with [`friendship_terminate`], and for the pin's own reason: 919's
+/// `remoteClient.SendChangeUserRights(requester, friendID, rights)` carries the
+/// comment "Always send this back to the original client" and runs **before**
+/// 926's `LocalGrantRights` looks for the friend, so
+/// [`Friendships::grant_asker`] finishes with the (321) available and
+/// [`Friendships::grant_friend`] runs behind it. The three stops of the asker's
+/// half are the only ones that answer [`SceneReply::Missing`], and none of them
+/// runs the friend's leg.
+///
+/// The body is [`Friendships::grant_at_seam`] with [`Seam::Parts`], as above. The
+/// difference from the termination is the count of guards, not of parts: both
+/// doors answer once, and `GrantRights` has three returns before 919 where
+/// `RemoveFriendship` has one.
+///
+/// The payload is the friend and the rights and not the requester, because the
+/// circuit reads `AgentData.AgentID` off its own `expect` (13442) and `AgentRelated`
+/// is the counterparty; the requester is the agent the packet arrived on. As for
+/// the termination, [`SceneReply::Missing`] is the module's gate alone: the three
+/// answers that send nothing here — [`Outcome::NoService`], [`Outcome::NoList`],
+/// [`Outcome::NoFriend`] — are the pin's three returns before 919, and 919 runs
+/// unconditionally once 905 has found a row, so both [`Outcome::NotHere`] and
+/// [`Outcome::DeliveredLocally`] carry the pair.
+pub fn friendship_grant_rights(
+    module: Arc<Friendships>,
+    frame: Arc<TerrainFrame>,
+    agent: Uuid,
+    friend: Uuid,
+    rights: i32,
+) -> SceneAnswer {
+    let (parts, answers) = mpsc::channel::<SceneResult>(FRIENDSHIP_ANSWER_PARTS);
+    SceneAnswer::parts(
+        async move {
+            module
+                .grant_at_seam(&frame, agent, friend, rights, Seam::Parts(&parts))
+                .await;
+        },
+        answers,
+    )
 }
 
 /// The three fields the pin's scene constructor stamps into every message

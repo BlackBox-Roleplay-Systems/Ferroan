@@ -113,13 +113,13 @@ use ferroan_protocol::msgs::{
     AgentIsNowWearing, AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit,
     AgentThrottle, AgentUpdate, AgentWearablesRequest, AvatarInterestsReply, AvatarInterestsUpdate,
     AvatarNotesUpdate, AvatarPickerReply, AvatarPickerRequest, AvatarPropertiesReply,
-    AvatarPropertiesRequest, AvatarPropertiesUpdate, ChatFromViewer, ClassifiedDelete,
-    ClassifiedInfoRequest, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket,
-    CopyInventoryItem, CreateGroupReply, CreateGroupRequest, CreateInventoryFolder,
-    CreateInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship,
+    AvatarPropertiesRequest, AvatarPropertiesUpdate, ChangeUserRights, ChatFromViewer,
+    ClassifiedDelete, ClassifiedInfoRequest, CompleteAgentMovement, CompletePingCheck,
+    ConfirmXferPacket, CopyInventoryItem, CreateGroupReply, CreateGroupRequest,
+    CreateInventoryFolder, CreateInventoryItem, DeRezObject, DeactivateGestures, DeclineFriendship,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, ForceScriptControlRelease,
-    FreezeUser, GenericMessage, GetScriptRunning, GroupAccountDetailsRequest,
+    FreezeUser, GenericMessage, GetScriptRunning, GrantUserRights, GroupAccountDetailsRequest,
     GroupAccountSummaryRequest, GroupAccountTransactionsRequest, GroupActiveProposalsRequest,
     GroupMembersReply, GroupMembersRequest, GroupNoticeRequest, GroupNoticesListReply,
     GroupNoticesListRequest, GroupProfileReply, GroupProfileRequest, GroupRoleDataReply,
@@ -145,13 +145,13 @@ use ferroan_protocol::msgs::{
     ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
     SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLandmarkRequest, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
-    TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest,
-    UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo, UseCircuitCode,
-    UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update, avatar_interests_reply,
-    avatar_properties_reply, force_object_select, group_members_reply, group_notices_list_reply,
-    group_profile_reply, group_role_data_reply, group_role_members_reply, group_titles_reply,
-    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    TerminateFriendship, TransferAbort, TransferRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UpdateGroupInfo, UpdateInventoryFolder, UpdateInventoryItem, UpdateUserInfo,
+    UseCircuitCode, UserInfoReply, UserInfoRequest, ViewerEffect, agent_group_data_update,
+    avatar_interests_reply, avatar_properties_reply, change_user_rights, force_object_select,
+    group_members_reply, group_notices_list_reply, group_profile_reply, group_role_data_reply,
+    group_role_members_reply, group_titles_reply, logout_reply, offline_notification,
+    online_notification, packet_ack, start_ping_check, terminate_friendship, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -1913,6 +1913,39 @@ pub enum SceneCall {
     /// `void`, sends the caller no packet and the message at 1004 goes out
     /// through the frame.
     FriendshipDecline { friend: Uuid },
+    /// `TerminateFriendship` (300) (Q972): `HandlerTerminateFriendship`
+    /// (`LLClientView.cs` 9175-9181), registered async at 8549, reads
+    /// `ExBlock.OtherID` and raises `OnTerminateFriendship`, which
+    /// `FriendsModule` subscribes at 361 and answers with `RemoveFriendship`
+    /// (804-832). One post, and the answer is the (300) the caller's own circuit
+    /// writes at 812 — `client.SendTerminateFriend(exfriendID)`, before the
+    /// friend is tried at 819 — so the friend rides it whatever `LocalFriendshipTerminated`
+    /// answered.
+    ///
+    /// `AgentData` carries both ids and `valid_packet_ids` matched the agent one
+    /// against this circuit as it does for every message `Packet.ValidIDs`
+    /// covers, so `friend` is the packet's `ExBlock.OtherID` and nothing else is
+    /// read. A viewer removing a friend they have none of still posts: the
+    /// method has no list guard, and `DeleteFriendship` (1150-1155) writes two
+    /// rows that are not there and returns its own `true`.
+    TerminateFriendship { friend: Uuid },
+    /// `GrantUserRights` (320) (Q972): `HandleGrantUserRights`
+    /// (`LLClientView.cs` 12427-12433), registered async at 8730, raises
+    /// `OnGrantUserRights` with `Rights[0].AgentRelated` and
+    /// `Rights[0].RelatedRights`, which `FriendsModule` subscribes at 362 and
+    /// answers with `GrantRights` (891-946). One post, and the answer is the
+    /// (321) the caller's own circuit writes at 919 under the pin's comment
+    /// "Always send this back to the original client".
+    ///
+    /// The pin reads `Rights[0]` with **no length check** (12431-12432), so a
+    /// packet whose `Rights` variable block counted zero throws
+    /// `IndexOutOfRangeException` inside the job's action and
+    /// `JobEngine.ProcessRequests` (244-252) catches it, logs "Job … failed,
+    /// continuing" and sends nothing. The decode arm therefore takes the first
+    /// block and posts nothing when there is none, which is the same nothing.
+    /// The count is the wire format's and not a bound: one byte, so at most 255
+    /// blocks fit one packet and only the first is ever read.
+    GrantUserRights { friend: Uuid, rights: i32 },
     /// `EstateOwnerMessage` with the method `setregioninfo`, the nine
     /// arguments converted at the circuit (LLClientView.cs 11030–11038). One
     /// post, no answer. The region gates it, writes the settings, stores the
@@ -3190,6 +3223,30 @@ pub enum SceneReply {
     /// `IPresenceService` reaching `HandleGenericMessage`'s catch and sending
     /// nothing.
     PresenceNotifications(ScenePresenceNotifications),
+    /// `FriendsModule.RemoveFriendship` (804-832) answered (Q972): the friend the
+    /// asker removed. The caller's circuit writes the (300) at 812 with it, the
+    /// same split `FriendshipOffer`/`Accept`/`Decline` use — the packets a door
+    /// writes for a viewer other than the caller ride the frame, and the
+    /// caller's own ride the answer.
+    ///
+    /// A door that ran writes this whatever the friend's own leg answered, because
+    /// 812 runs before 819 and not after it: `DeleteFriendship` (1150-1155)
+    /// writes two rows that are not there when the asker has no list at all, and
+    /// `RemoveFriendship` has no list guard for the pin to trip on, so there is no
+    /// refusal between 804 and 812 that leaves the caller without its (300).
+    /// [`SceneReply::Missing`] is therefore only a region with no friends module,
+    /// the pin's null `IFriendsModule` reaching `HandleGenericMessage`'s catch.
+    TerminateFriend(Uuid),
+    /// `FriendsModule.GrantRights` (891-946) answered (Q972): the counterparty
+    /// and the rights now stored for it, which the caller's circuit writes as the
+    /// one `Rights` block of the (321) at 919 under the pin's comment "Always
+    /// send this back to the original client". [`SceneReply::Missing`] is the
+    /// three refusals that write nothing: no friends module, `GetFriendsFromCache`
+    /// handing out an empty array (900), and `GetFriend` finding no row (904-905).
+    ChangeUserRights {
+        friend: Uuid,
+        rights: i32,
+    },
     /// `UserProfileModule.ClassifiedsRequest` (`UserProfileModule.cs` 500-607)
     /// answered: the avatar the request asked about and its classifieds in the
     /// dictionary's own insertion order, which is the order the (42) blocks go
@@ -4096,10 +4153,21 @@ struct PickerAnswer {
 /// One queued presence lookup (Q862): the call the worker makes and the way its
 /// answer becomes a channel message. The worker owns the job, so a method that
 /// answers nothing drops it here rather than on the circuit's own task.
+///
+/// `Fn` and not `FnOnce` from Q972 onward, and for one reason: the region may
+/// answer one job in more than one part (`SceneAnswer::Parts`), and a part that
+/// arrives while the driver is still running has to go through the same
+/// extractor the last one does. Both of the two that raise the shape today —
+/// `friendship_terminate` and `friendship_grant_rights` — answer `Missing` or
+/// their payload exactly once, so the closure is called at most once in
+/// practice; the bound is what lets the worker forward a part as it arrives
+/// rather than after the driver ends, which is `FriendsModule` 812's and 919's
+/// own order (Q972's FIX 2). Every closure posted here is a pure `match` on the
+/// result and holds nothing, so calling it more than once is the same answer.
 struct GenericJob {
     agent: Uuid,
     call: SceneCall,
-    answer: Box<dyn FnOnce(SceneResult) -> Option<GenericAnswer> + Send>,
+    answer: Box<dyn Fn(SceneResult) -> Option<GenericAnswer> + Send>,
 }
 
 /// One finished `GenericMessage` method's answer, carried inside [`AsyncAnswer`].
@@ -4109,6 +4177,14 @@ struct GenericJob {
 enum GenericAnswer {
     /// `PresenceModule.OnRequestOnlineNotification` (116-146).
     PresenceNotifications(ScenePresenceNotifications),
+    /// `FriendsModule.RemoveFriendship` (804-832) answered (Q972): the friend the
+    /// asker removed, which [`State::send_terminate_friend`] writes as the (300)
+    /// at 812.
+    TerminateFriend(Uuid),
+    /// `FriendsModule.GrantRights` (891-946) answered (Q972): the counterparty and
+    /// the rights now stored for it, which [`State::send_change_user_rights`]
+    /// writes as the one `Rights` block of the (321) at 919.
+    ChangeUserRights { friend: Uuid, rights: i32 },
 }
 
 /// One finished generic-message job's answer, on the one channel the serve loop
@@ -4264,7 +4340,10 @@ fn spawn_async_engine(
                             call,
                             answer,
                         } = *job;
-                        (answer)(scene(agent, call).reply().await).map(AsyncAnswer::Presence)
+                        // Q972's FIX 2: the presence arm answers its own parts as
+                        // they arrive and hands back `None`, so the forward below
+                        // is the profile and picker arms' and this arm's own.
+                        presence_answer(&scene, agent, call, answer, &answers).await
                     }
                     AsyncJob::Profile(job) => {
                         let ProfileJob { call } = *job;
@@ -4285,33 +4364,7 @@ fn spawn_async_engine(
                     }
                 }
             };
-            if let Some(answer) = answer
-                && let Err(error) = answers.try_send(answer)
-            {
-                match error {
-                    mpsc::error::TrySendError::Full(_) => {
-                        // Reachable, and the reason this channel carries an id of
-                        // its own instead of reporting under the rows: the
-                        // worker lowers a count when it **sends** an answer and not
-                        // when the serve loop **drains** it, so a loop that is slow
-                        // or stopped lets finished answers pile up while the counts
-                        // fall back, and a later job's answer then finds the channel
-                        // full. The rows' own full arms are unreachable by
-                        // contrast, an admitted job occupying a slot of the same
-                        // depth until the worker finishes it. The bound named here
-                        // is this channel's and not a row's, since one channel
-                        // carries all three rows and its depth is the three added.
-                        ferroan_diag::drop_bound(
-                            ferroan_diag::CLIENT_ASYNC_ANSWERS,
-                            Kind::Hard,
-                            ASYNC_QUEUE as u64,
-                            ASYNC_QUEUE as u64 + 1,
-                            "answers",
-                        );
-                    }
-                    mpsc::error::TrySendError::Closed(_) => {}
-                }
-            }
+            forward_async_answer(&answers, answer);
             match raised {
                 Row::Presence => {
                     presence.fetch_sub(1, Ordering::AcqRel);
@@ -4326,6 +4379,150 @@ fn spawn_async_engine(
         }
     });
     (engine, answers_rx)
+}
+
+/// One presence job's answers, each forwarded onto `answers` the moment the
+/// region makes it available, and the job answered `None` when the method sent
+/// nothing at all (Q972's FIX 2).
+///
+/// `async` because the parts arm selects over the driver and the channel, and
+/// the other two arms await [`SceneAnswer::reply`]; the whole job is the worker's
+/// to await and the count it raised is lowered after it returns.
+///
+/// The difference from the profile and picker arms is that a presence method
+/// may answer in **more than one part** — [`SceneAnswer::Parts`] — and a part
+/// is sent as it arrives rather than when the region's whole job ends. Two
+/// doors raise the shape, `friendship_terminate` and
+/// `friendship_grant_rights`, and the reason is the pin's own order:
+/// `RemoveFriendship` (`FriendsModule.cs` 804-832 at Pin10) writes the asker's
+/// (300) at **812**, and `GrantRights` (891-946) writes the requester's (321) at
+/// **919**, both *before* 819 and 926 look for the friend. A worker that took
+/// [`SceneAnswer::reply`] — which runs the driver to its end and then drops
+/// every part — held the asker's packet behind the friend's presence lookup and
+/// behind the final cache read that read makes. The review held exactly that
+/// read at the service in a two-viewer termination and saw the result: the
+/// requester's socket received no echo during the hold and received it after
+/// the release.
+///
+/// Both doors send exactly one part, so the loop below forwards one answer and
+/// no more; the shape is the pin's and not the port's, and a third door with two
+/// packets to send finds it ready.
+///
+/// What does **not** move is how long the driver is retained, which is the
+/// figure a reviewer could ask about here: `reply()` on this same shape already
+/// runs `driver.as_mut()` to its end and drains every part before answering the
+/// refusal, so a worker that took that path waited the driver out too. What
+/// moves is when the part leaves.
+///
+/// No `gone` arm, and none is owed. The engine's only job sender rides in
+/// [`State`], which the serve loop owns, so a circuit that goes takes the sender
+/// with it and `answers` closes: a forward then meets `Closed` and is reported
+/// nowhere, which is the same silence a job already running meets today.
+/// [`spawn_group_requests`] needs its own arm because that worker outlives the
+/// circuits it serves and has to release the queue behind a request whose viewer
+/// is gone.
+async fn presence_answer(
+    scene: &LoginScene,
+    agent: Uuid,
+    call: SceneCall,
+    extract: Box<dyn Fn(SceneResult) -> Option<GenericAnswer> + Send>,
+    answers: &mpsc::Sender<AsyncAnswer>,
+) -> Option<AsyncAnswer> {
+    match scene(agent, call) {
+        SceneAnswer::Parts(mut driver, mut parts, _hold) => {
+            loop {
+                tokio::select! {
+                    biased;
+                    part = parts.recv() => match part {
+                        Some(result) => {
+                            forward_async_answer(
+                                answers,
+                                (extract)(result).map(AsyncAnswer::Presence),
+                            );
+                        }
+                        // Every sender has gone, which is the driver's end: it
+                        // owns the half that sends, so ending it closed the
+                        // channel and every part behind it has been read.
+                        None => break,
+                    },
+                    // The driver ran to its end and the channel is still open
+                    // with something buffered in it. What it left is read out
+                    // here rather than left behind, as
+                    // [`spawn_group_requests`] reads its own; the branch is taken
+                    // at most once, so a finished driver, which stays ready, is
+                    // never selected over a part again.
+                    _ = &mut driver => {
+                        while let Some(result) = parts.recv().await {
+                            forward_async_answer(
+                                answers,
+                                (extract)(result).map(AsyncAnswer::Presence),
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+            // The parts were answered above, one per forward, and the job itself
+            // carries no answer of its own: a method that answers nothing has
+            // already dropped here, and one that answers a part has left it on
+            // the channel.
+            None
+        }
+        // The two arms that answer at once. The bound here is the answer and the
+        // extractor is `extract`, and the two names are not interchangeable: an
+        // arm that binds `answer` shadows the extractor with the [`SceneAnswer`]
+        // and the call then reads as a call on it.
+        //
+        // The reply is read before the call and not inside it, for the reason
+        // [`spawn_group_requests`] gives: the extractor is a boxed closure and
+        // `Sync`-free, so `(extract)(answer.reply().await)` holds a borrow of it
+        // across the await and the whole future stops being `Send`. Read into a
+        // local first and the borrow begins and ends after it.
+        answer => {
+            let result = answer.reply().await;
+            (extract)(result).map(AsyncAnswer::Presence)
+        }
+    }
+}
+
+/// One answer onto the circuit's answer channel, and the `client.async-answers`
+/// readout when the serve loop is not draining it.
+///
+/// `Option` because a method that answers nothing produces none, and the readout
+/// is not the same figure as the rows': see the comment it was moved out of.
+fn forward_async_answer(answers: &mpsc::Sender<AsyncAnswer>, answer: Option<AsyncAnswer>) {
+    let Some(answer) = answer else {
+        return;
+    };
+    if let Err(error) = answers.try_send(answer) {
+        match error {
+            mpsc::error::TrySendError::Full(_) => {
+                // Reachable, and the reason this channel carries an id of
+                // its own instead of reporting under the rows: the
+                // worker lowers a count when it **sends** an answer and not
+                // when the serve loop **drains** it, so a loop that is slow
+                // or stopped lets finished answers pile up while the counts
+                // fall back, and a later job's answer then finds the channel
+                // full. The rows' own full arms are unreachable by
+                // contrast, an admitted job occupying a slot of the same
+                // depth until the worker finishes it. The bound named here
+                // is this channel's and not a row's, since one channel
+                // carries all three rows and its depth is the three added.
+                //
+                // Q972's parts arm can report this figure more than once for one
+                // job, one report per part it forwarded into a full channel, and
+                // the count is a bound on the channel and not on the jobs.
+                ferroan_diag::drop_bound(
+                    ferroan_diag::CLIENT_ASYNC_ANSWERS,
+                    Kind::Hard,
+                    ASYNC_QUEUE as u64,
+                    ASYNC_QUEUE as u64 + 1,
+                    "answers",
+                );
+            }
+            mpsc::error::TrySendError::Closed(_) => {}
+        }
+    }
 }
 
 /// Which row of [`AsyncEngine`] a job belongs to, so the worker lowers the count
@@ -7294,6 +7491,53 @@ impl State {
             AvatarPacket::TransferPacket(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
             }
+            // Q972's four, all of them written by `LLClientView` on
+            // `ThrottleOutPacketType.Task` and none of them zero-coded: the
+            // template gives 300, 321, 322 and 323 `ZEROCODED = false`, and the
+            // recording's own flags for all four are 64 — `RELIABLE` without
+            // `ZEROCODED` (`packet.rs` 83-84) — so `encode_payload`'s two rules
+            // answer plain and reliable as the packet classes set them
+            // (`SendTerminateFriend` 4173, `SendChangeUserRights` 13452,
+            // `SendAgentOnline` 3461 and `SendAgentOffline` 3477).
+            //
+            // Three of the four are `TRUSTED` in the template's reading and one is
+            // not: 321, 322 and 323 are server-to-viewer only and 300 arrives from
+            // a viewer with a session in it, which is why 300 is the one with an
+            // `ID_CHECK { agent: 0, session: 16 }` here and the three the region
+            // builds are checked by nothing on the way out.
+            //
+            // The (300) is the one arm that stamps, and it stamps the **friend's**
+            // copy only. `AgentData.SessionID` is `SessionId`
+            // (`LLClientView.cs` 4171), the receiving circuit's own session and not
+            // a field the region can hold, so `local_terminated` in
+            // `crates/ferroan-region/src/friends.rs` writes it nil and this arm
+            // fills it the way the `RegionInfo` arm above does. The asker's own
+            // (300) at 812 never reaches this function:
+            // [`State::send_terminate_friend`] builds it on the circuit that writes
+            // it and [`State::enqueue_task`] encodes a message directly.
+            // `AgentData.AgentID` is **not** stamped on either path: 4170 reads
+            // `m_agentId` and each side names itself, so the region puts the
+            // friend's id in and this circuit puts the asker's in, and a stamp here
+            // would overwrite one viewer with the other.
+            //
+            // The other three carry nothing the circuit owns. `ChangeUserRights`'
+            // `AgentData` holds `AgentID` only and no `SessionID` (13442), and
+            // both of its call sites — 919 on the requester's circuit and 1044 on
+            // the friend's — pass the **requester** as that id, so the same value
+            // goes out on both and the region writes it into the packet it builds.
+            // The two notifications carry an `AgentBlock` array and no `AgentData`
+            // at all, as 3448-3459 and 3467-3475 show.
+            AvatarPacket::TerminateFriendship(packet) => {
+                // The arm binds a shared reference, so this clones the message and
+                // not a borrow of it: the stamp is a write and `encode_payload`
+                // takes `&M`.
+                let mut stamped = packet.clone();
+                stamped.agent_data.session_id = self.viewer_session;
+                encode_payload(&stamped)?
+            }
+            AvatarPacket::ChangeUserRights(packet) => encode_payload(packet)?,
+            AvatarPacket::OnlineNotification(packet) => encode_payload(packet)?,
+            AvatarPacket::OfflineNotification(packet) => encode_payload(packet)?,
             // `SendAssetUploadCompleteMessage` (Q931): the (334) a wearable's
             // upload ends with, built from the three arguments the pin's method
             // takes — `AssetBlock.Type` (6040), `AssetBlock.Success` (6041) and
@@ -9168,6 +9412,50 @@ impl State {
             // nothing.
             if let Ok(request) = packet.decode::<DeclineFriendship>() {
                 self.request_friendship_decline(expect, request.transaction_block.transaction_id)?;
+            }
+        } else if packet.id == TerminateFriendship::ID {
+            // `HandlerTerminateFriendship` (LLClientView.cs 9175-9181),
+            // registered async at 8549: it casts, reads `ExBlock.OtherID` (9178)
+            // and raises `OnTerminateFriendship`, which `FriendsModule`
+            // subscribes at 361 and answers with `RemoveFriendship` (804-832).
+            //
+            // `ExBlock.OtherID` is the **only** field the handler reads.
+            // `AgentData` carries both ids and the template gives 300 an
+            // `ID_CHECK { agent: 0, session: 16 }`, so the check above ran as it
+            // does for every message `Packet.ValidIDs` covers: by the time this
+            // arm runs the packet's own `AgentData.AgentID` **is**
+            // `expect.agent_id`, and a viewer that sent another agent's id in it
+            // was dropped before the handler rather than removing a friend under
+            // someone else's name. What the handler does not read is `AgentData`,
+            // and the asker comes off the circuit and not off the wire.
+            //
+            // Nothing here is capped: the packet carries one fixed `ExBlock` of
+            // one uuid, so the post carries one friend and no count comes off the
+            // wire.
+            if let Ok(request) = packet.decode::<TerminateFriendship>() {
+                self.request_friendship_terminate(expect, request.ex_block.other_id)?;
+            }
+        } else if packet.id == GrantUserRights::ID {
+            // `HandleGrantUserRights` (LLClientView.cs 12427-12433), registered
+            // async at 8730: it raises `OnGrantUserRights` with
+            // `Rights[0].AgentRelated` and `Rights[0].RelatedRights` (12431-12432)
+            // and reads **no other block**, however many the packet carries.
+            // `FriendsModule` subscribes at 362 and answers with `GrantRights`
+            // (891-946).
+            //
+            // The index has no length guard at the pin, so a packet whose `Rights`
+            // variable block counted zero throws `IndexOutOfRangeException` inside
+            // the job's action, `JobEngine.ProcessRequests` (244-252) catches it
+            // and logs "Job … failed, continuing", and **nothing is sent**. The
+            // `let Some` below is that nothing: a packet with no first block posts
+            // no call and the viewer's circuit writes no packet. The count is the
+            // wire format's and not a bound — one byte, so at most 255 blocks fit
+            // one packet — and the blocks past the first are dropped on both sides
+            // of the wire, as the pin drops them.
+            if let Ok(request) = packet.decode::<GrantUserRights>()
+                && let Some(rights) = request.rights.first()
+            {
+                self.request_user_rights(expect, rights.agent_related, rights.related_rights)?;
             }
         } else if packet.id == UpdateInventoryItem::ID {
             // `HandleUpdateInventoryItem` (LLClientView.cs 10479-10509) loops the
@@ -15820,6 +16108,22 @@ async fn serve_socket_reporting(
                     ))) => {
                         state.apply_generic_answer(notices)?;
                     }
+                    // Q972: the two doors that answer the caller's own packet
+                    // rather than a presence list. Both sends go onto this
+                    // circuit's task outbox from the same arm as the (322) above,
+                    // which is the pin's one engine giving one outbox
+                    // (`LLClientView.cs` 3110 against 4173 and 13452), so a (300)
+                    // a termination wrote before a (321) a later grant wrote leaves
+                    // in that order and not the reverse.
+                    Some(AsyncAnswer::Presence(GenericAnswer::TerminateFriend(friend))) => {
+                        state.send_terminate_friend(&expect, friend)?;
+                    }
+                    Some(AsyncAnswer::Presence(GenericAnswer::ChangeUserRights {
+                        friend,
+                        rights,
+                    })) => {
+                        state.send_change_user_rights(&expect, friend, rights)?;
+                    }
                     Some(AsyncAnswer::Profile(ProfileRequest::Classifieds {
                         target,
                         classifieds,
@@ -16872,12 +17176,17 @@ mod tests {
                     let position = *poses.entry(agent).or_insert(pose.position);
                     Ok(SceneReply::Pose(LoginPose { position, ..pose }))
                 }
-                // Q914's three friendship doors. This stub has no friends
-                // connector, so they answer with nothing, the shape a region
-                // whose `[FriendsService]` names no URI answers with.
+                // Q914's three friendship doors and Q972's two. This stub has no
+                // friends connector, so they answer with nothing, the shape a
+                // region whose `[FriendsService]` names no URI answers with: no
+                // `FriendsModule` is loaded, `OnNewClient` (352-373) subscribes no
+                // handler, and the packet's `?.Invoke` at 9180 and 12430 reaches
+                // nobody.
                 SceneCall::FriendshipOffer(_)
                 | SceneCall::FriendshipAccept { .. }
-                | SceneCall::FriendshipDecline { .. } => Ok(SceneReply::Missing),
+                | SceneCall::FriendshipDecline { .. }
+                | SceneCall::TerminateFriendship { .. }
+                | SceneCall::GrantUserRights { .. } => Ok(SceneReply::Missing),
                 SceneCall::Read => match poses.get(&agent).copied() {
                     Some(position) => Ok(SceneReply::Pose(LoginPose {
                         position,

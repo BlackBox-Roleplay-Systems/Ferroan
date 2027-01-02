@@ -81,7 +81,7 @@
 # the shared set-up ships it rather than reconfigure it to hide a fact about the
 # pin (`docs/found/Q922.md`), and Q967 did the same.
 #
-# `edit-shirt-save` is a Ferroan-only gap and the third row, and it is the one the
+# `edit-shirt-save` is a Ferroan-only gap and the second row, and it is the one the
 # review of 31 December 2026 asked for. The step saves an edited wearable the way a
 # viewer does: it uploads the clothing asset with `AssetUploadRequest`, waits for
 # the `AssetUploadComplete` carrying the derived asset id, and then names the
@@ -145,6 +145,15 @@
 # the pin's own wearable and not the asset of the thing being measured. The
 # relog half of Q917's comparison does not reach this step: `log-out-in` is
 # Q970's, and logging out ends the walk.
+#
+# `end-friendship` was a row here and is not any more. Q972 gave
+# TerminateFriendship (300) its arm, and the Ferroan leg of the walk recorded
+# `end-friendship PASS the region answered TerminateFriendship` beside the
+# reference's own PASS, so the compare refused the row for beginning to work while
+# this file still named it as a gap; with the row gone the compare leaves
+# `look-at-profile`, which no line excuses because the reference region does not
+# answer it either. Both legs ran on `FERROAN_LIVE_PORT_BASE=24576`, a multiple of
+# 32 clear of the canonical block another lane's grid held, and the run, both
+# recordings and the determinations are in `docs/found/Q972.md`.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
-end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
 edit-shirt-save	Q931	Ferroan has no arm for AssetUploadRequest, so the step's first packet is dropped, no clothing asset is stored and the update naming its transaction is answered by nothing: the reference region serves the packet at LLClientView.cs 8589 with its handler at 10334-10346, the region's uploader stores the asset and answers a 267 under the transaction the update named (AssetXferUploader.cs 417-444), and the survey of Ferroan's circuit arms records the drop at docs/found/Q852-recv.md line 104

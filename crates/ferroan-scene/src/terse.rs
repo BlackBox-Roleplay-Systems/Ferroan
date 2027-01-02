@@ -81,7 +81,7 @@ use tokio::sync::Notify;
 use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
-use crate::avatars::{AvatarPacket, AvatarPackets, PacketCategory};
+use crate::avatars::{AvatarPacket, AvatarPackets, PacketCategory, ViewerOwed};
 use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
@@ -1161,14 +1161,57 @@ impl ViewerFeed {
     /// carries no kill, and a caller that needs one sends it through the
     /// one-packet door first.
     ///
-    /// It answers nothing, as [`Self::send_avatar_packet`] does: a refusal is
-    /// reported by `region.avatar-packets` with the observed figure, and every
-    /// other refusal in the transfer family is the pin's own bare `return`, so
-    /// there is nothing left for the caller to do with the answer.
-    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) {
+    /// The answer is for a caller that has something to do with a refusal, and
+    /// the transfer family is not that caller — every refusal there is the pin's
+    /// own bare `return` — so `scene_asset_transfer.rs` 983 drops it with
+    /// `let _`. [`Request::ViewerPackets`]'s arm is the caller that does, and it
+    /// goes to [`Self::send_avatar_owed`] and not here: a friendship grant writes
+    /// two packets that are **one** update
+    /// (`FriendsModule.LocalGrantRights` 1028-1054 at Pin10), and 1047's
+    /// `UpdateLocalCache` writes the row the next grant's XOR at 1033 reads, so a
+    /// batch the feed refused has to leave that row where it was **and** the pair
+    /// has to come back when room does — 1043's gate makes a repeat of the same
+    /// grant an empty batch, so nothing else resends it. A refusal is reported by
+    /// `region.avatar-packets` with the observed figure either way.
+    pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) -> bool {
         if self.packets().push_all(packets) {
             self.wake.notify_one();
+            return true;
         }
+        false
+    }
+
+    /// Leave one viewer's feed the facts a friendship door wrote for one other
+    /// agent, as a **record** and not as packets, and answer with whether the feed
+    /// took them (Q972).
+    ///
+    /// The same measurement as [`Self::send_avatar_reply`] under the same one hold
+    /// of the feed, and the same all-or-nothing: [`AvatarPackets::push_owed`]
+    /// measures the room for the record's packets against
+    /// [`crate::MAX_AVATAR_PACKETS`] and either queues all of them or none. What
+    /// differs is the refusal. Here the facts go into the feed's record for that
+    /// other agent and [`AvatarPackets::offer_owed`] builds them at the top of the
+    /// next drain that leaves room for all of them, because the caller is a
+    /// friendship door and the two packets 1035-1044 writes are one update: 916
+    /// wrote the new rights into the requester's row before 926 ran, so a repeat of
+    /// the grant reads them back and 1033's XOR is 0, which makes 1043's gate an
+    /// empty post and leaves the friend's viewer holding the rights the friend
+    /// already had. A record holds no packet, so the figure the bound counts is the
+    /// queues' own however many records stand.
+    ///
+    /// The wake is given only when the facts reached the queues. A standing record
+    /// waits for the circuit's next drain and the drain is what builds it, so
+    /// waking the circuit here would have it take and find the room still short.
+    ///
+    /// `viewer` is the recipient's own agent id, which the record stamps on the
+    /// packets it builds — the (300) as `AgentData.AgentID` at 1018 and the (321)
+    /// as `Rights.AgentRelated` at 1044 — and the frame's arm has it as `to`.
+    pub fn send_avatar_owed(&self, viewer: Uuid, owed: ViewerOwed) -> bool {
+        if self.packets().push_owed(viewer, owed) {
+            self.wake.notify_one();
+            return true;
+        }
+        false
     }
 
     /// `SendObjectPropertiesFamilyData` for the root local id.

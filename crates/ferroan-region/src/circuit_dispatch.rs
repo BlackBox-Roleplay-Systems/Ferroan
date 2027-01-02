@@ -827,6 +827,38 @@ pub(super) async fn dispatch_circuits(
                     friend,
                 );
             }
+            // Q972: the two doors that take a friendship back.
+            // `TerminateFriendship` (300) is registered async at
+            // `LLClientView.cs` 8549 and `GrantUserRights` (320) at 8730, so both
+            // reach this closure from the circuit's one async engine as the three
+            // above do and answer from a spawned task: `RemoveFriendship` (804-832)
+            // and `GrantRights` (891-946) each ask the friends service and D39
+            // keeps the frame thread off it.
+            //
+            // The frame carries more here than the instant message Q914's three
+            // needed. `LocalFriendshipTerminated` (1012-1026) sends the friend a
+            // (300) and `LocalGrantRights` (1028-1054) sends them a (322) or a
+            // (323) and then a (321), and none of the three is an instant message,
+            // so the batch goes through `TerrainFrame::send_viewer_packets` in the
+            // order the pin wrote it. The caller's own (300) at 812 and (321) at
+            // 919 still ride the answer, as the (322) at 757 does.
+            if let SceneCall::TerminateFriendship { friend } = call {
+                return ferroan_region::friends::friendship_terminate(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    agent,
+                    friend,
+                );
+            }
+            if let SceneCall::GrantUserRights { friend, rights } = call {
+                return ferroan_region::friends::friendship_grant_rights(
+                    friendships.clone(),
+                    Arc::clone(&frame),
+                    agent,
+                    friend,
+                    rights,
+                );
+            }
             // Q920: the (26) `AvatarPickerRequest`, a viewer's people search.
             // `UserManagementModule` subscribes `OnAvatarPickerRequest` at
             // `OnNewClient` (`UserManagementModule.cs` 194 at Pin10

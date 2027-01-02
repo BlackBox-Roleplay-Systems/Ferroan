@@ -380,6 +380,20 @@ jobs:
     # the same artifacts path and from the same project file, so its build is
     # incremental and the step adds six loopback calls and no build of the
     # pin's projects; the estimate above is unchanged.
+    # Q972 adds `friends-rights verify` to the step below. Its build is new to
+    # this job rather than one the estimate above already pays for: the oracle
+    # references `OpenSim.Region.ClientStack.LindenUDP`,
+    # `OpenSim.Services.Connectors` and `OpenSim.Tests.Common` beside
+    # `OpenSim.Region.CoreModules`, under an artifacts path of its own, and
+    # `live-setup` caches no oracle's artifacts, so the cold figure is the one
+    # this job pays. Measured on the build host with the artifacts path removed:
+    # 411 s cold and 257 s warm, against the 16.9 min the estimate above gives
+    # this job, which puts it at 23.8 min with the step added and under the
+    # 30-minute floor below it by 6.2 min. Of either figure the build is 2 min
+    # 51 s cold and 23 s warm, and the rest is the recording run, the same on
+    # both. Both are local measurements with a warm NuGet package cache (warm by
+    # the time this runs, as the Q370b block above says) and the pin checkout
+    # already present, and the 64-cores-against-4 caveat above applies to both.
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -417,6 +431,7 @@ jobs:
           cargo xtask friends service-verify
           cargo xtask mutelist service-verify
           cargo xtask friends parse-verify
+          cargo xtask friends-rights verify
           cargo xtask xmlrpc verify
           cargo xtask offlineim parsers-verify
           cargo xtask useraccount service-verify

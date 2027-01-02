@@ -3379,7 +3379,7 @@ mod tests {
     /// text the handler answers. `SendAgentAlertMessage` (`LLClientView.cs`
     /// 3237-3238) prepends a slash to a non-modal message that is none of the four it
     /// exempts, and Ferroan's builder for that call is `entity_feed::agent_alert`
-    /// (`entity_feed.rs` 648-671), downstream of the handler. So the row's text goes
+    /// (`entity_feed.rs` 765-788), downstream of the handler. So the row's text goes
     /// through that builder and the field's bytes are compared against the recording's
     /// `message_hex`, which carries the slash, the terminator and the 254-byte cut: a
     /// handler answering another text, and a builder dropping the slash, both redden

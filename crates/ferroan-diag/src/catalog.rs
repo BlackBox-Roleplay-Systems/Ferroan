@@ -135,7 +135,7 @@ pub const TRANSFER_INFLIGHT: &str = "transfer.inflight";
 /// since `TransferInfo` and its `TransferPacket`s are cut together. The figure
 /// is bytes **outstanding** and not bytes spent — `AvatarPackets` charges a
 /// chunk as it queues it and gives it back as the circuit takes it
-/// (`crates/ferroan-scene/src/avatars.rs` 1065-1190) — so it dies with the seat
+/// (`crates/ferroan-scene/src/avatars.rs` 1429-1731) — so it dies with the seat
 /// rather than with the tally, and a relogin starts from zero with nothing to
 /// clear. A session total would be a different and wrong bound: the circuit
 /// drains the feed, so the total never comes down and the 129th read of an
@@ -2079,6 +2079,27 @@ pub const REGION_END_DELAY: &str = "region.end-delay";
 pub const REGION_LIFECYCLE_PENDING: &str = "region.lifecycle-pending";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
+/// The records one viewer's feed stands beside its queues
+/// (`region.avatar-preserved`, Q972). `ferroan_scene::AvatarPackets` holds at most
+/// `MAX_OWED_AGENTS` of them, 4,096, which is `friends.rows`'s own figure, and
+/// `configured` is that cap. Two actions report on the same id and they are not the
+/// same event. A record the queues have no room to build **stands** and the post is
+/// a delay (`Action::Delay`, `observed` the records standing afterwards), because it
+/// is still owed to that viewer and the next drain of the feed offers it back. A
+/// post about a pair the feed is not already owed, arriving when the cap is full, is
+/// **refused** (`Action::Refuse`, `observed` the record it would have taken),
+/// because there is no record left to merge it into. Neither action moves
+/// [`REGION_AVATAR_PACKETS`], which counts the queues alone: a record holds no
+/// packet until a drain has room to build it. The pin parks nothing, because it
+/// writes each packet straight onto a viewer's outbox
+/// (`LLClientView.SendAgentOffline` 3464-3478, `SendChangeUserRights`
+/// 13438-13452 at Pin10 `7dbaf74dd6`) and that outbox refuses nothing, so the
+/// records exist to keep the packets `FriendsModule.LocalGrantRights` (1028-1054)
+/// writes as one update from being lost at a moment the bound happened to be full,
+/// and, for a pair the feed is behind on twice, from having the second update
+/// replace the first.
+/// [docs/limits/region.avatar-preserved.md](../../../docs/limits/region.avatar-preserved.md).
+pub const REGION_AVATAR_PRESERVED: &str = "region.avatar-preserved";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";

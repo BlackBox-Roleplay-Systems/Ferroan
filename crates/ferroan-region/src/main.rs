@@ -3053,6 +3053,35 @@ impl SceneFeed {
                 ferroan_scene::AvatarPacket::ViewerEffect(packet) => {
                     out.push(ferroan_client::AvatarPacket::ViewerEffect(packet));
                 }
+                // The four the friendship family adds (Q972), and the four that
+                // reach a viewer other than the caller: `RemoveFriendship`'s and
+                // `LocalFriendshipTerminated`'s (300), and `LocalGrantRights`'s
+                // (322), (323) and (321) written as one batch onto the friend's
+                // own feed. All four are built whole by the region's friends
+                // module, so as with the packets above there is nothing to read
+                // here and the bridge is a move.
+                //
+                // The (300) is the one of the four with a session in it, and the
+                // frame holds none: `SendTerminateFriend` (4171) stamps the
+                // **sending** viewer's own `SessionId`, which for this copy is
+                // the friend's circuit, so the circuit stamps it from its own
+                // `viewer_session` as the `RegionInfo` arm does for the (400) and
+                // leaves `AgentData.AgentID` — the friend's id, which the region
+                // does hold — alone. The (321) carries no `SessionID` at all
+                // (13442 stamps the requester and nothing else) and the two
+                // notifications carry no `AgentData`.
+                ferroan_scene::AvatarPacket::TerminateFriendship(packet) => {
+                    out.push(ferroan_client::AvatarPacket::TerminateFriendship(packet));
+                }
+                ferroan_scene::AvatarPacket::ChangeUserRights(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ChangeUserRights(packet));
+                }
+                ferroan_scene::AvatarPacket::OnlineNotification(packet) => {
+                    out.push(ferroan_client::AvatarPacket::OnlineNotification(packet));
+                }
+                ferroan_scene::AvatarPacket::OfflineNotification(packet) => {
+                    out.push(ferroan_client::AvatarPacket::OfflineNotification(packet));
+                }
             }
         }
         out
@@ -6177,7 +6206,7 @@ mod tests {
     /// The pin's harness seeds `m_userCacheByID` directly. This region's name cache
     /// is seeded by an arrival and by nothing a (26) writes —
     /// [`Harness::admit_as`] submits the login whose `first_name` and `last_name`
-    /// `circuit_dispatch.rs` 1269 hands to `Scene.CacheUserName` — so a replay that
+    /// `circuit_dispatch.rs` 2010 hands to `Scene.CacheUserName` — so a replay that
     /// wants the recording's own ids and names in the cache has to seat an arrival
     /// carrying them. The id matters as much as the names: the (28)'s rows carry it
     /// (`LLClientView.cs` 3119), so a replay that seated the fixture's agent under
@@ -16675,7 +16704,7 @@ mod tests {
     /// `agent.lock_lifecycle()`: `notify_root_arrival` (3186) and the settle's
     /// `notify_logout` (3212), and the circuit's `biased` select lists
     /// `report_ready` and `promotions` ahead of `serving`
-    /// (`circuit_dispatch.rs` 1766, 1813-1909, 1985), and the arm awaits the
+    /// (`circuit_dispatch.rs` 1798, 1845-1941, 2017), and the arm awaits the
     /// report even when the serve ends under it (1841-1846), so every exit that
     /// reaches `settle` (2042) has run or drained the report.
     ///
@@ -16719,7 +16748,7 @@ mod tests {
         // The snapshot is taken when the logout is posted, which on this region is
         // always after the report — `settle` runs behind the circuit's loop, and
         // the loop's `report_ready` arm awaits the report even when the serve ends
-        // under it (`circuit_dispatch.rs` 1839-1847).
+        // under it (`circuit_dispatch.rs` 1871-1879).
         //
         // `LogoutRequest` is what ends the circuit. Dropping the socket instead
         // leaves the serve running to its own deadline — the path
@@ -17128,21 +17157,21 @@ mod tests {
             .to_owned()
     }
 
-    /// **The three friendship doors, from the packet through the running region's
+    /// **The five friendship doors, from the packet through the running region's
     /// dispatch to both viewers and to the service** (Q914, the review's sixth
-    /// finding).
+    /// finding; Q972 adds the last two).
     ///
     /// Every case in `tests/friendships.rs` builds its inputs locally and calls a
     /// handler, and so does `circuit_tests.rs`'s, and the review's finding was
     /// that nothing observed the friends service or either viewer **after a
     /// handler ran** and that the seam between the two halves was a `SceneCall`
-    /// neither of them watched. This is that walk. A 254 whose dialog is 38, a 297
-    /// and a 298 go out on the owner's circuit as real datagrams,
-    /// `dispatch_circuits`' login-scene closure routes each to the `SceneCall`
-    /// `circuit.rs` decodes them into, the three doors run against a friends
-    /// service this test stands up as a local listener over the pin's own SQLite
-    /// schema, and what comes back is read off **both** viewers' sockets and out
-    /// of the `Friends` table:
+    /// neither of them watched. This is that walk. A 254 whose dialog is 38, a
+    /// 297, a 320, a 300 and a 298 go out on the owner's circuit as real
+    /// datagrams, `dispatch_circuits`' login-scene closure routes each to the
+    /// `SceneCall` `circuit.rs` decodes them into, the five doors run against a
+    /// friends service this test stands up as a local listener over the pin's own
+    /// SQLite schema, and what comes back is read off **both** viewers' sockets
+    /// and out of the `Friends` table:
     ///
     /// * the offer stores the backwards half with no rights (691, 1139-1142) and
     ///   the friend hears dialog 38 (966), named with `GetFriendshipRequesterName`'s
@@ -17153,24 +17182,51 @@ mod tests {
     ///   and `client.Name` as its name (755, 451), and the acceptor's **own**
     ///   circuit is answered with the (322) `SendAgentOnline` names (757,
     ///   `LLClientView.cs` 3446-3462);
+    /// * the grant (Q972) takes `CanSeeOnline` back off the friend 742 granted it
+    ///   to: 908's `StoreRights` (1133-1137) writes **one** direction and not the
+    ///   two, the asker's circuit is answered with the (321) at 919 and the
+    ///   friend's with the (323) at 1040 — 1037's `newRights & CanSeeOnline` is 0,
+    ///   not 1 — followed by the (321) at 1044. Both (321)s name the **requester**
+    ///   in `AgentData.AgentID` (13442) and the friend in `AgentRelated` (13448),
+    ///   because 1044 passes `LocalGrantRights`' own `userID` and not the friend
+    ///   it located at 1030;
+    /// * the termination (Q972): 806's `DeleteFriendship` removes both halves, 812
+    ///   answers the asker's circuit and 1018 the friend's, and the two (300)s
+    ///   name themselves in `AgentData.AgentID` (4170) and each other in `ExBlock`
+    ///   (4172). The friend's carries a session the region wrote **nil** and the
+    ///   circuit that received it stamped, which is the one field the two paths
+    ///   that write a (300) do not share;
     /// * the decline deletes both halves (779, 1150-1155) and the friend hears
     ///   dialog 40 (1003), named with the decliner's `client.Name` (786).
+    ///
+    /// The order is the grant before the decline because the decline empties the
+    /// table, and the termination before the decline so that 806's delete has two
+    /// rows to remove. The decline then runs on a table the termination already
+    /// emptied: 779's `DeleteFriendship` has nothing to remove and dialog 40 still
+    /// arrives, which is the witness that neither 775-802 nor 804-832 reads the
+    /// list before it acts, and that the friend's leg at 819 is the local one
+    /// because 822-829 never runs.
     ///
     /// The rows are read out of the table by SQL and not back through the
     /// connector, for the reason `tests/friendships.rs` gives: a row the store
     /// holds is the service's effect, and a row read back through the connector is
     /// that connector's opinion of it.
     ///
-    /// Recording the same three exchanges from a clean Pin10 is Q950, which
-    /// starts when this branch merges; `docs/found/Q914.md` says the row stays
-    /// open until it closes.
+    /// Two of the five exchanges are recorded from a clean Pin10 already:
+    /// `fixtures/friends-rights/observations.json` carries the (300) and the
+    /// (320), and the two `*_matches_the_recording_case_for_case` tests in
+    /// `tests/friendships.rs` compare this dispatch against them. Q950 records
+    /// the other three; `docs/found/Q914.md` says the row stays open until
+    /// Q950's replay closes it.
     #[tokio::test]
     async fn a_friendship_packet_walks_the_dispatch_to_both_viewers_and_the_service() {
         use ferroan_client::friends::{
             DIALOG_FRIENDSHIP_ACCEPTED, DIALOG_FRIENDSHIP_DECLINED, DIALOG_FRIENDSHIP_OFFERED,
         };
         use ferroan_protocol::msgs::{
-            AcceptFriendship, DeclineFriendship, ImprovedInstantMessage, OnlineNotification,
+            AcceptFriendship, ChangeUserRights, DeclineFriendship, GrantUserRights,
+            ImprovedInstantMessage, OfflineNotification, OnlineNotification, TerminateFriendship,
+            change_user_rights, grant_user_rights,
         };
 
         // The fixture's own name halves (`fixtures/region-login/
@@ -17317,12 +17373,151 @@ mod tests {
              `PrincipalID`"
         );
 
-        // 9169-9173: a 298, carrying the same friend.
+        // 12427-12433: a 320 on the owner's circuit, taking `CanSeeOnline` back
+        // off the friend 742 granted it to. `Rights[0]` is the only block the
+        // handler reads, and the asker is `remoteClient.AgentId` (893) and not a
+        // field of it.
+        let mut grant = GrantUserRights::default();
+        grant.agent_data.agent_id = owner.agent_id;
+        grant.agent_data.session_id = owner.session_id;
+        grant.rights = vec![grant_user_rights::Rights {
+            agent_related: other.agent_id,
+            related_rights: 0,
+        }];
+        send(&socket, &grant, 5).await;
+
+        // 919, on the asker's own circuit, under the pin's comment "Always send
+        // this back to the original client". `AgentData.AgentID` is the
+        // requester (13442) and `AgentRelated` the friend (13448), so the packet
+        // the asker reads names the friend it changed and not itself.
+        let mine = only_packet::<ChangeUserRights>(&socket, ChangeUserRights::ID).await;
+        assert_eq!(
+            mine.agent_data.agent_id, owner.agent_id,
+            "13442 stamps the `agentID` argument, which 919 passes as `requester`"
+        );
+        assert_eq!(
+            mine.rights,
+            vec![change_user_rights::Rights {
+                agent_related: other.agent_id,
+                related_rights: 0,
+            }],
+            "13444-13451 builds an array of one `RightsBlock`, and its two fields \
+             are the (320)'s `Rights[0]` read at 12431-12432"
+        );
+
+        // 1040 and 1044, on the friend's circuit. The (323) comes first because
+        // 1035's `onlineBitChanged` is set by 1033's XOR and 1037's test then
+        // fails: the rights went from 1 to 0, so the bit changed and the new
+        // value does not have it.
+        let offline =
+            only_packet::<OfflineNotification>(&other_socket, OfflineNotification::ID).await;
+        assert_eq!(
+            offline
+                .agent_block
+                .iter()
+                .map(|block| block.agent_id)
+                .collect::<Vec<Uuid>>(),
+            vec![owner.agent_id],
+            "1040's `SendAgentOffline` (`LLClientView.cs` 3464-3478) names the \
+             requester, on the friend's circuit and not the requester's"
+        );
+        let theirs = only_packet::<ChangeUserRights>(&other_socket, ChangeUserRights::ID).await;
+        assert_eq!(
+            theirs.agent_data.agent_id, owner.agent_id,
+            "1044 sends `LocalGrantRights`' own `userID`, the requester, on the \
+             friend's circuit too — so both (321)s carry the same `AgentData` and \
+             differ only in which circuit received them"
+        );
+        assert_eq!(
+            theirs.rights,
+            vec![change_user_rights::Rights {
+                agent_related: other.agent_id,
+                related_rights: 0,
+            }],
+            "13448's `AgentRelated` is 1044's `friendID`, the friend the method \
+             located at 1030 and not the `userID` it stamped above"
+        );
+
+        assert_eq!(
+            store.rows().await,
+            vec![
+                (
+                    other.agent_id.to_string(),
+                    owner.agent_id.to_string(),
+                    "1".to_owned(),
+                    "0".to_owned()
+                ),
+                (
+                    owner.agent_id.to_string(),
+                    other.agent_id.to_string(),
+                    "0".to_owned(),
+                    "0".to_owned()
+                ),
+            ],
+            "908's `StoreRights` (1133-1137) writes **one** direction and not the \
+             two 742 writes: the requester's half is now 0 and the friend's still \
+             reads 1, which is why 1033's XOR runs 1 ^ 0 and not 0"
+        );
+
+        // 9175-9181: a 300 on the owner's circuit. `ExBlock.OtherID` is the only
+        // field `HandlerTerminateFriendship` reads, and the asker comes off the
+        // circuit as `client.AgentId` (806).
+        let mut terminate = TerminateFriendship::default();
+        terminate.agent_data.agent_id = owner.agent_id;
+        terminate.agent_data.session_id = owner.session_id;
+        terminate.ex_block.other_id = other.agent_id;
+        send(&socket, &terminate, 6).await;
+
+        // 812, on the asker's circuit.
+        let ours = only_packet::<TerminateFriendship>(&socket, TerminateFriendship::ID).await;
+        assert_eq!(
+            ours.agent_data.agent_id, owner.agent_id,
+            "4170 stamps `m_agentId`, and each side names itself"
+        );
+        assert_eq!(
+            ours.agent_data.session_id, owner.session_id,
+            "4171 stamps `SessionId`, which the region cannot hold: this path \
+             builds the packet on the circuit that writes it and stamps \
+             `viewer_session` there"
+        );
+        assert_eq!(
+            ours.ex_block.other_id, other.agent_id,
+            "4172 names the friend the asker removed"
+        );
+
+        // 1018, on the friend's circuit — the leg 819's `LocalFriendshipTerminated`
+        // writes, and the one whose session the region wrote nil and the receiving
+        // circuit filled.
+        let friends =
+            only_packet::<TerminateFriendship>(&other_socket, TerminateFriendship::ID).await;
+        assert_eq!(
+            friends.agent_data.agent_id, other.agent_id,
+            "1018's `SendTerminateFriend(userID)` runs on the **friend's** client, \
+             so 4170 stamps the friend and not the asker"
+        );
+        assert_eq!(
+            friends.agent_data.session_id, other.session_id,
+            "4171 stamps the receiving circuit's own session, which is not the \
+             asker's and is not a value the region can hold"
+        );
+        assert_eq!(
+            friends.ex_block.other_id, owner.agent_id,
+            "4172 names the asker, the `userID` 1018 passed"
+        );
+
+        assert!(
+            store.rows().await.is_empty(),
+            "806's `DeleteFriendship` (1150-1155) removes both directions, and \
+             819 found the friend here so 822-829's connector call never ran"
+        );
+
+        // 9169-9173: a 298, carrying the same friend, on a table the termination
+        // above already emptied.
         let mut decline = DeclineFriendship::default();
         decline.agent_data.agent_id = owner.agent_id;
         decline.agent_data.session_id = owner.session_id;
         decline.transaction_block.transaction_id = other.agent_id;
-        send(&socket, &decline, 5).await;
+        send(&socket, &decline, 7).await;
 
         // 40, which 786's `LocalFriendshipDenied` writes, named by the read.
         let denied = only_dialog(&other_socket, DIALOG_FRIENDSHIP_DECLINED).await;
@@ -17343,7 +17538,10 @@ mod tests {
         );
         assert!(
             store.rows().await.is_empty(),
-            "779's `DeleteFriendship` (1150-1155) removes both directions"
+            "779's `DeleteFriendship` (1150-1155) ran over a table the termination \
+             above already emptied and removed nothing, and the dialog 40 read above \
+             still arrived: 775-802 reads no list before it acts, which is the guard \
+             `RemoveFriendship` 804-832 lacks as well"
         );
 
         harness.finish().await.unwrap();
@@ -26027,7 +26225,7 @@ mod tests {
         /// [`Harness::admit`] and [`Harness::admit_other`] take the fixture's
         /// names; a replay of the recorded search cases needs the recording's own,
         /// because the region's name cache is seeded by an arrival — this body's
-        /// `first_name` and `last_name` are what `circuit_dispatch.rs` 1269 hands
+        /// `first_name` and `last_name` are what `circuit_dispatch.rs` 2010 hands
         /// to `Scene.CacheUserName` — and a (26)'s rows carry the arriving agent's
         /// id. The pin's harness seeds its cache directly and this one cannot.
         ///

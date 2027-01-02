@@ -341,7 +341,7 @@ of an empty loop; the two flush offsets against the recording's own figures;
 `name-array-256-count-wraps` as a cut and not a match; `name-wider-than-the-buffer`
 as a refusal and not a match; and the fourteen `name_arrays` between them, ten
 matched, two cut and two witness-only, the three counts required to add up to the
-fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 6865
+fixture's own. `picker_recording()` in `crates/ferroan-region/src/main.rs` 6907
 does the same on the route side: a real (26) over a real socket through the real
 circuit and dispatch, the (28) required byte for byte on the socket that asked.
 `the_name_array_count_is_the_one_the_pinned_encoder_allocated_for` in

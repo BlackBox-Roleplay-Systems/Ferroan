@@ -745,7 +745,7 @@ impl Scene {
     /// viewer's feed still carries of transfer answers the circuit has not
     /// taken: `AvatarPackets` charges a chunk's data as it queues the chunk and
     /// gives it back as [`ViewerFeed::take_avatar_packets`] hands it over
-    /// (`crates/ferroan-scene/src/avatars.rs` 1065-1190), so a viewer who reads a
+    /// (`crates/ferroan-scene/src/avatars.rs` 1429-1731), so a viewer who reads a
     /// notecard, has it taken and reads another is charged only for the run
     /// still waiting, and an ordinary session can keep opening items. What the
     /// bound stops is one viewer filling its own feed with runs the circuit has
@@ -978,7 +978,9 @@ impl Scene {
                         .into_iter()
                         .map(|packet| AvatarPacket::TransferPacket(Box::new(packet))),
                 );
-                self.send_reply(&claim.agent, reply);
+                // The answer is dropped here; `Request::ViewerPackets`' door is
+                // the caller that reads it.
+                let _ = self.send_reply(&claim.agent, reply);
             }
         }
     }
@@ -1010,10 +1012,44 @@ impl Scene {
     ///
     /// The seat is read the way [`Self::send`] reads it, so a viewer the frame holds
     /// no seat for is told nothing and spends nothing — the same silence
-    /// [`Self::reserve_transfer`] refuses at the door for.
-    fn send_reply(&self, to: &Uuid, packets: Vec<AvatarPacket>) {
-        if let Some(viewer) = self.viewers.get(to) {
-            viewer.link.feed.send_avatar_reply(packets);
+    /// [`Self::reserve_transfer`] refuses at the door for — and answers `false`
+    /// there too, since nothing was queued.
+    ///
+    /// The answer is `false` when the feed refused the **whole** batch, which
+    /// [`ViewerFeed::send_avatar_reply`] and [`AvatarPackets::push_all`] measure
+    /// under one hold. The transfer family below drops it with `let _` at 983;
+    /// [`Self::send_owed`] is the door [`Request::ViewerPackets`]'s arm in
+    /// `frame.rs` reaches, and that arm carries the answer back to the region.
+    pub(crate) fn send_reply(&self, to: &Uuid, packets: Vec<AvatarPacket>) -> bool {
+        match self.viewers.get(to) {
+            Some(viewer) => viewer.link.feed.send_avatar_reply(packets),
+            None => false,
+        }
+    }
+
+    /// Leave one viewer's feed the facts a friendship door wrote for one other
+    /// agent, as a **record** ([`Self::send_reply`]'s counterpart, Q972).
+    ///
+    /// Same seat and the same `false` for a viewer the frame holds no seat for —
+    /// nothing was queued on either door — and the two differ in what the door
+    /// carries and in what a refusal costs. [`Self::send_reply`] carries a reply's
+    /// packets and measures them whole, whose family has no resend and every
+    /// refusal of which is the pin's own bare `return`; this one carries a
+    /// [`ViewerOwed`], three slots and no packet, and
+    /// [`ViewerFeed::send_avatar_owed`] leaves it in the feed's record for that
+    /// agent, where the next drain that leaves room for all of it builds the
+    /// packets.
+    ///
+    /// Two doors and not one with a flag: the flag would put a standing record
+    /// inside the transfer answer's measurement too, and an answer preserved past a
+    /// refusal is an answer the asset family would then have to resend, which is
+    /// the family it does not have. A record that stands is reported on
+    /// `region.avatar-preserved` and the refusal that freed the room stays on
+    /// `region.avatar-packets`.
+    pub(crate) fn send_owed(&self, to: &Uuid, owed: ViewerOwed) -> bool {
+        match self.viewers.get(to) {
+            Some(viewer) => viewer.link.feed.send_avatar_owed(*to, owed),
+            None => false,
         }
     }
 }

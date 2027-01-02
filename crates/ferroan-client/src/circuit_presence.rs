@@ -213,7 +213,7 @@ impl State {
         &mut self,
         expect: &CircuitExpect,
         call: SceneCall,
-        answer: impl FnOnce(SceneResult) -> Option<GenericAnswer> + Send + 'static,
+        answer: impl Fn(SceneResult) -> Option<GenericAnswer> + Send + 'static,
     ) -> Result<(), CircuitError> {
         // The engine and its queue are created together with the login scene, so
         // a circuit without one has no bridges and no count, and this is the

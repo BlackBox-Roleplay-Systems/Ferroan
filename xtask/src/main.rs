@@ -849,6 +849,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask xfer generate|verify          (the Xfer download machine, Q735)
        cargo xtask presence-module generate|verify
        cargo xtask friends-module generate|verify  (the three friendship doors, Q950)
+       cargo xtask friends-rights generate|verify   (Q972 FIX 4: the two friendship doors that end or move a friendship, both viewers real)
        cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -1248,6 +1249,18 @@ fn main() -> ExitCode {
         }
         ["friends-module", "verify"] => {
             access_oracle::run("friends-module", "FriendsModuleOracle", false)
+        }
+        // Q972 FIX 4 (P5.122): `RemoveFriendship` and `GrantRights` at Pin10,
+        // each driven from a real `LLClientView` through `ProcessInPacket`, with
+        // every packet the door wrote recorded in order per client and its bytes
+        // beside its decoded fields. Both viewers are real here and not
+        // `TestClient`s, because `TestClient.SendChangeUserRights` is an empty
+        // body and would have dropped the (321) at FriendsModule.cs 1044.
+        ["friends-rights", "generate"] => {
+            access_oracle::run("friends-rights", "FriendsRightsOracle", true)
+        }
+        ["friends-rights", "verify"] => {
+            access_oracle::run("friends-rights", "FriendsRightsOracle", false)
         }
         ["estate-delta", "generate"] => {
             access_oracle::run("estate-delta", "EstateDeltaOracle", true)
