@@ -20,6 +20,15 @@ ferroan-types = { path = "../ferroan-types" }
 glam = "0.34.1"
 icu_collator = "2.4"
 icu_locale_core = "2.4"
+# The canonical-decomposition half of the people search's prefix rule (Q953): the
+# one-argument `StartsWith` at UserManagementModule.cs 317 walks collation elements
+# and not code points, so both sides are taken apart into their canonical
+# decompositions before they are compared, and `pick_order.rs`'s collator is the
+# wrong tool for a prefix, for the reasons `name_prefix.rs` gives. `icu_normalizer`
+# has been in the lock since Q860 brought `icu_collator` in and its `compiled_data`
+# feature has been on through that crate's defaults, so this names the edge and
+# adds no package and no data to the graph.
+icu_normalizer = "2.4"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["net", "time", "sync"] }
 uuid = { version = "1.27.0", features = ["v4"] }
