@@ -2521,13 +2521,17 @@ mod tests {
             created.item,
         );
         assert_eq!(shown.wrong, None);
-        let named = format!(
-            "{}, and the fetch shows the item",
-            super::super::name_of_id(LogoutReply::ID)
-        );
+        // The name is a literal and not `super::super::name_of_id(LogoutReply::ID)`
+        // written a second time: the fold builds its row with that helper, so a test that
+        // rebuilds the expected text with it reads the answer out of the code under test,
+        // and a `name_of_id` that misnamed the message would move both sides together and
+        // leave this green. The literal is the pin's own name for the reply
+        // `SendLogoutPacket` writes out of `PacketType.LogoutReply`
+        // (`LLClientView.cs` 3414-3437 at Pin10), and the capture at
+        // `fixtures/child-view/trace.json` 119-124 spells it the same.
         assert_eq!(
             shown.answer.as_deref(),
-            Some(named.as_str()),
+            Some("LogoutReply, and the fetch shows the item"),
             "the PASS does not name the message the step's witness is"
         );
         assert!(matches!(resolve(&shown), (first_hour::Verdict::Pass, _)));
