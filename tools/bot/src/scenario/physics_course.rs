@@ -2748,6 +2748,14 @@ mod tests {
     /// it. The control is the first half of that sentence: the same two poses with the
     /// retreat left out do report that hold, so what cancels it is the retreat and not
     /// a band that was never filled.
+    ///
+    /// The last two calls are the cursor's own scope and not the retreat. The
+    /// guard is counted twice over [`drain_band`]'s source and driven by none of
+    /// the calls above: each passes `cursor = 0` or `from = 0`, which leaves the
+    /// guard true at every index, and the one nonzero cursor belongs to the
+    /// [`Reach::Miss`] fixture, whose first entry returns before either arm reads
+    /// it. So a guard dropped out of either arm, or `from` dropped out of it,
+    /// reddens a count and nothing else.
     #[test]
     fn a_pose_short_of_the_band_cancels_the_hold_and_its_quiet_timer() {
         let origin = Vec3::ZERO;
@@ -2896,6 +2904,65 @@ mod tests {
                  runs the clock out and reports a hold"
             ),
         }
+
+        // The cursor's scope, in both directions. The run's first drain is the
+        // state below: `from` starts at the head of the stream and the cursor is
+        // the count the approach's own walk left, so every pose that walk left is
+        // before it. A held one must not reach the band, which would put a
+        // pre-approach hold in it, and a short one must not clear what an earlier
+        // drain left nor restart a timer over a silence that had not begun.
+        let before_cursor = [at(600, 10.05), at(700, 9.85)];
+        let mut scoped = held.clone();
+        let mut quiet_from = Instant::now()
+            .checked_sub(Duration::from_millis(SETTLE_SILENCE_MS * 4))
+            .expect("the monotonic clock is at least four seconds into the boot");
+        assert_eq!(
+            drain_band(&mut scoped, &mut quiet_from, &before_cursor, 0, 2, &judge),
+            None,
+            "two poses of the approach's own walk, both before the cursor, reported \
+             a miss"
+        );
+        assert_eq!(
+            scoped.len(),
+            held.len(),
+            "a drain over poses that all sit before the cursor left {} entries in \
+             the band and not the {} it was handed, so the approach's own walk \
+             still reached in - held or short",
+            scoped.len(),
+            held.len()
+        );
+        assert!(
+            quiet_from.elapsed() >= Duration::from_millis(SETTLE_SILENCE_MS),
+            "a pose before the cursor restarted the quiet timer, which then read {} \
+             ms old and not the {} ms it was aged to",
+            quiet_from.elapsed().as_millis(),
+            SETTLE_SILENCE_MS * 4
+        );
+
+        // And the same short pose at the cursor, where the cancel is owed and
+        // `from` is what makes it owed: drop `from` out of the guard and the
+        // index alone reads 0 against a cursor of 2, nothing is cleared, and a
+        // walk away from the face still counts as silence.
+        let mut scoped = held.clone();
+        let mut quiet_from = Instant::now()
+            .checked_sub(Duration::from_millis(SETTLE_SILENCE_MS * 4))
+            .expect("the monotonic clock is at least four seconds into the boot");
+        assert_eq!(
+            drain_band(&mut scoped, &mut quiet_from, &retreat[2..], 2, 2, &judge),
+            None,
+            "a short pose at the cursor reported a miss"
+        );
+        assert!(
+            scoped.is_empty(),
+            "the band kept {} entries past a short pose at the cursor",
+            scoped.len()
+        );
+        assert!(
+            quiet_from.elapsed() < Duration::from_millis(SETTLE_SILENCE_MS),
+            "a short pose at the cursor did not restart the quiet timer, which \
+             still read {} ms old",
+            quiet_from.elapsed().as_millis()
+        );
     }
 
     /// The gate the tests above drive is the gate [`approach_wall`] runs, and
