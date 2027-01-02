@@ -177,6 +177,15 @@ mod avatar_picker;
 // binary's copy takes a `GroupNoticeDelivery` and not a second root walk.
 mod group_notice_send;
 
+// Q771 (row P5.29): the two arms after Q942's, which are the same handler's other
+// two branches. They are in the binary and not in the library beside
+// `group_notice_delivery` for the reason Q942's own comment gives above and one of
+// their own: the accept and the decline take a place from the create path's
+// `region.group-notice-posts` semaphore and report under its route name, because the
+// pin runs 32, 33 and 34 inside the one `OnInstantMessage` handler and on its one
+// job queue, and both figures live in the module above.
+mod group_notice_attachment;
+
 // Q958: the one gate over `ferroan-diag`'s process-global counter store that
 // this binary's tests hold. It is declared here and not in the library because
 // the four modules that need it — `avatar_picker`, `group_notices`,
@@ -10846,6 +10855,494 @@ mod tests {
             );
         }
 
+        harness.finish().await.unwrap();
+        drop(harness);
+        scratch.assert_removed();
+    }
+
+    /// The fixture's `rig` block, which sits above every case and names the ids the
+    /// oracle chose and then handed the pin. Q771's two folders are here and not in
+    /// a test: both doors have to be driven with the ids the recording names, and a
+    /// transcription would let the two part company without reddening anything.
+    fn rig_values() -> std::collections::BTreeMap<String, String> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some((key, value)) = line
+                .strip_prefix("rig ")
+                .and_then(|rest| rest.split_once('='))
+            {
+                found.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        found
+    }
+
+    /// One case's own lines, `in` and `out` together, beside the `env` block above
+    /// every case. The two blocks' keys do not collide in cases 15b and 15c, and the
+    /// env keys read here — the two dialogs, the two powers and the two permission
+    /// bits — are the ones [`case_4_answers`] reads for case 4.
+    fn case_record(name: &str) -> std::collections::BTreeMap<String, String> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut found = std::collections::BTreeMap::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == name || rest.starts_with(&format!("{name} "));
+                continue;
+            }
+            let body = if inside {
+                line.strip_prefix("in").or_else(|| line.strip_prefix("out"))
+            } else {
+                line.strip_prefix("env")
+            }
+            .map(str::trim_start);
+            let Some(body) = body else { continue };
+            // A word holding an `=` closes the pair before it and opens the next,
+            // and one without it belongs to the pair before it. That is the scan
+            // `group_notice_send/tests.rs`'s `recorded` runs and the reason
+            // `case_4_inputs` has to cut its own marks: `in body=Subject
+            // One|Message bucket=…` is three pairs and not one, and `in` is written
+            // with two spaces after it in every case the rig emits.
+            let mut current: Option<(String, String)> = None;
+            for word in body.split(' ') {
+                match word.split_once('=') {
+                    Some((key, value)) => {
+                        if let Some(done) = current.replace((key.to_owned(), value.to_owned())) {
+                            found.insert(done.0, done.1);
+                        }
+                    }
+                    None => {
+                        let Some((_, value)) = current.as_mut() else {
+                            continue;
+                        };
+                        value.push(' ');
+                        value.push_str(word);
+                    }
+                }
+            }
+            if let Some(done) = current {
+                found.insert(done.0, done.1);
+            }
+        }
+        assert!(!found.is_empty(), "the fixture holds no case {name}");
+        found
+    }
+
+    /// Q771's two doors end to end over the region harness, and the reason this test
+    /// exists is the one [`a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members`]
+    /// gives for its own: a door counts only when it is reached in the running
+    /// region. Every other test of these two arms holds one half. `ferroan-client`
+    /// drives the switch and records the post; `group_notice_send/tests.rs` drives
+    /// `GroupNoticeAttachment::on_instant_message` from behind and the post's bound
+    /// separately; and nothing before this drove **both** dialogs through
+    /// `circuit_dispatch.rs`'s arm into `group_notice_attachment_post`, whose driver
+    /// takes a place from `region.group-notice-posts` and answers the parts shape the
+    /// circuit's worker runs.
+    ///
+    /// What crosses here for dialog 33: a seated viewer's `ImprovedInstantMessage`
+    /// rides UDP into the region's circuit, `circuit.rs`'s switch decodes it into one
+    /// `SceneCall::GroupNoticeAttachment`, `dispatch_circuits`'s login-scene closure
+    /// hands it to the post, the driver runs `GroupsModule.OnInstantMessage`'s accept
+    /// arm (535-587 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) against the
+    /// local groups connector the config opened and the inventory service the config
+    /// named, `GiveInventoryItem` adds the copy to the folder the bucket named, and
+    /// 586's create-update arrives on **that viewer's** circuit. Then dialog 34 rides
+    /// the same road and 639's move is recorded with the item's owner as its
+    /// principal.
+    ///
+    /// Every value is case 15b's and 15c's own, read out of
+    /// [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
+    /// at run time and not transcribed: the two dialogs, the notice, the folder the
+    /// bucket names, the trash folder, the item and its owner. Three figures are not
+    /// reproduced and are named at the assertion that would otherwise read as a pass:
+    /// the copy's id, which `Scene.Inventory.cs` 1254 mints with `UUID.Random()`;
+    /// the five permission masks, which are P5.32's arithmetic over an item row this
+    /// stub builds and not the oracle's; and 647's recipient, which the pin sends to
+    /// `remoteClient` and Ferroan's frame resolves off the row to the item's owner —
+    /// the divergence `docs/found/Q771.md` records, witnessed here rather than only
+    /// asserted about.
+    #[tokio::test]
+    async fn a_notice_attachment_a_viewer_accepts_is_given_in_the_named_folder() {
+        let rig = rig_values();
+        let accepted_case = case_record("15b");
+        let declined_case = case_record("15c");
+        let answers = case_4_answers();
+        let uuid = |text: &str| Uuid::parse_str(text).expect("a recorded identifier");
+        let group = uuid(&rig["group"]);
+        let item = uuid(&rig["item"]);
+        let notice = uuid(&accepted_case["notice_id"]);
+        let named_folder = uuid(&accepted_case["named_folder"]);
+        let trash = uuid(&rig["trash_folder"]);
+        let accepted = accepted_case["dialog"]
+            .parse::<u8>()
+            .expect("case 15b's dialog parses");
+        let declined = declined_case["dialog"]
+            .parse::<u8>()
+            .expect("case 15c's dialog parses");
+        assert_eq!(
+            (accepted, declined),
+            (
+                answers["dialog_group_notice_inventory_accepted"]
+                    .parse::<u8>()
+                    .expect("the env line measures the assembly's enum"),
+                answers["dialog_group_notice_inventory_declined"]
+                    .parse::<u8>()
+                    .expect("the env line measures the assembly's enum"),
+            ),
+            "the two cases and the env block name one pair of dialogs"
+        );
+        // 551-552's sixteen bytes, in the order the fixture's own
+        // `env uuid_bytes_zero_is_the_textual_order` measures the pin reading back.
+        let text = accepted_case["bucket"].as_str();
+        assert_eq!(
+            text.len(),
+            accepted_case["bucket_length"]
+                .parse::<usize>()
+                .expect("a length")
+                * 2,
+            "the recorded bucket is the hex of the length it names"
+        );
+        let bucket: Vec<u8> = (0..text.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                    .expect("the recorded bucket is hex")
+            })
+            .collect();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&bucket);
+        assert_eq!(
+            Uuid::from_bytes(bytes),
+            named_folder,
+            "the bytes and the folder name are one folder"
+        );
+        // 488's two bits as one mask, which is what the stub answers.
+        let rights: u64 = answers["permission_transfer"]
+            .parse::<u64>()
+            .expect("a recorded bit")
+            + answers["permission_copy"]
+                .parse::<u64>()
+                .expect("a recorded bit");
+        let trash_type = answers["folder_type_trash"].clone();
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q771-attachments");
+        let (groups_db, user_db) = seeded_store(&scratch, false).await;
+        // Bound before the harness, because `[InventoryService]`'s URI is what the
+        // config names and the harness opens the store when it is built. Served after
+        // the seats below, because the item the stub answers is owned by one of them.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inventory_uri = format!("http://{}", listener.local_addr().unwrap());
+
+        let mut harness = Harness::with_group_chat_and_inventory(
+            Some(Arc::clone(&frame)),
+            &groups_db,
+            &user_db,
+            inventory_uri,
+        )
+        .await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so 560's and 604's reads would answer \
+             nothing and both arms would take their log-and-return"
+        );
+
+        let (sender_seat, _sender_socket) = seated_viewer(&harness).await;
+        let (member, member_socket) = seated_notice_seat(&harness, NOTICE_MEMBER_A).await;
+        assert_ne!(sender_seat.agent_id, member.agent_id);
+        // 570-572's giver and 624's subject, as this region holds them. The fixture
+        // records the oracle rig's own sender and the rig's item, and the two ids that
+        // are agents are the harness's: the group, the item, the notice, the folder and
+        // the trash are the recording's and are compared literally below, and the owner
+        // is not, because a reply the frame cannot route proves nothing about where it
+        // should have gone.
+        let owner = sender_seat.agent_id;
+
+        // The three seats' rows over the committed seed, plus the notice 560 and 604
+        // read. The notice is seeded and not sent, because the send is Q942's door
+        // and case 4's end-to-end test already crosses it; what this test needs is a
+        // row carrying case 15b's own `in` line.
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&groups_db)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "{}\nINSERT INTO os_groups_notices(GroupID,NoticeID,TMStamp,FromName,Subject,\
+             Message,HasAttachment,AttachmentType,AttachmentName,AttachmentItemID,\
+             AttachmentOwnerID) VALUES ('{group}','{notice}',{stamp},'{from}','{subject}',\
+             '{message}',1,{kind},'{name}','{item}','{owner}');",
+            notice_seat_rows(&answers),
+            stamp = rig["stored_timestamp"],
+            from = rig["from_name"],
+            subject = "Subject One",
+            message = "Message",
+            kind = accepted_case["attachment_type"],
+            name = accepted_case["attachment_name"],
+            item = item,
+            owner = owner,
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+
+        // The inventory service both dialogs reach, answering by `METHOD` the way the
+        // oracle's `InventoryRig` does and recording every body. It answers the rig's
+        // own item and the fixture's own trash folder, so what comes back is the
+        // recording's and not this stub's.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let stub = {
+            let recorded = Arc::clone(&recorded);
+            let item = item.to_string();
+            let name = accepted_case["attachment_name"].clone();
+            let kind = accepted_case["attachment_type"].clone();
+            let trash = trash.to_string();
+            let trash_name = rig["trash_folder_name"].clone();
+            let rights = rights.to_string();
+            let trash_type = trash_type.clone();
+            axum::Router::new().route(
+                "/xinventory",
+                axum::routing::post(move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let method = Harness::form_value(&body, "METHOD");
+                        let nil = "00000000-0000-0000-0000-000000000000";
+                        let reply = match method.as_str() {
+                            "GETITEM" => format!(
+                                concat!(
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>",
+                                    "<item type=\"List\"><AssetID>{nil}</AssetID>",
+                                    "<AssetType>{kind}</AssetType><BasePermissions>0</BasePermissions>",
+                                    "<CreationDate>1700000000</CreationDate><CreatorId></CreatorId>",
+                                    "<CreatorData></CreatorData><CurrentPermissions>{rights}</CurrentPermissions>",
+                                    "<Description></Description><EveryOnePermissions>0</EveryOnePermissions>",
+                                    "<ExperienceID>{nil}</ExperienceID>",
+                                    "<Flags>0</Flags><Folder>{nil}</Folder>",
+                                    "<GroupID>{nil}</GroupID>",
+                                    "<GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions>",
+                                    "<ID>{item}</ID><InvType>0</InvType><Name>{name}</Name>",
+                                    "<NextPermissions>0</NextPermissions><Owner>{owner}</Owner>",
+                                    "<SalePrice>0</SalePrice><SaleType>0</SaleType></item>",
+                                    "</ServerResponse>"
+                                ),
+                                nil = nil,
+                                kind = kind,
+                                rights = rights,
+                                item = item,
+                                name = name,
+                                owner = owner,
+                            ),
+                            "GETFOLDER" => {
+                                "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>".to_owned()
+                            }
+                            "ADDFOLDER" | "ADDITEM" | "MOVEITEMS" => {
+                                "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>".to_owned()
+                            }
+                            "GETFOLDERFORTYPE" => format!(
+                                concat!(
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT>",
+                                    "<folder type=\"List\"><ID>{trash}</ID>",
+                                    "<ParentID>{nil}</ParentID>",
+                                    "<Name>{trash_name}</Name><Owner>{principal}</Owner>",
+                                    "<Type>{trash_type}</Type><Version>1</Version></folder>",
+                                    "</ServerResponse>"
+                                ),
+                                trash = trash,
+                                trash_name = trash_name,
+                                trash_type = trash_type,
+                                nil = nil,
+                                principal = Harness::form_value(&body, "PRINCIPAL"),
+                            ),
+                            _ => "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>".to_owned(),
+                        };
+                        (axum::http::StatusCode::OK, reply)
+                    }
+                }),
+            )
+        };
+        tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+
+        // Dialog 33, then dialog 34, over the same viewer and the same notice.
+        let dialog = |agent: &CircuitExpect, dialog: u8, bucket: Vec<u8>| {
+            let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+            packet.agent_data.agent_id = agent.agent_id;
+            packet.agent_data.session_id = agent.session_id;
+            packet.message_block.to_agent_id = group;
+            packet.message_block.id = notice;
+            packet.message_block.dialog = dialog;
+            packet.message_block.region_id = agent.region_id;
+            packet.message_block.binary_bucket = bucket;
+            packet
+        };
+        send(
+            &member_socket,
+            &dialog(&member, accepted, bucket.clone()),
+            3,
+        )
+        .await;
+
+        // 586's create-update, on the member's own circuit.
+        let update = only_packet::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(
+            &member_socket,
+            ferroan_protocol::msgs::UpdateCreateInventoryItem::ID,
+        )
+        .await;
+        assert_eq!(update.agent_data.agent_id, member.agent_id, "2876's");
+        assert!(update.agent_data.sim_approved, "2876's");
+        assert_eq!(update.agent_data.transaction_id, Uuid::nil(), "2862's");
+        assert_eq!(update.inventory_data.len(), 1, "2879 allocates one block");
+        let row = &update.inventory_data[0];
+        assert_eq!(
+            row.folder_id, named_folder,
+            "2891's `FolderID`: the copy landed in the folder the bucket named, which \
+             is the row's closing condition and the whole of what 548-558 decides"
+        );
+        assert_eq!(row.owner_id, member.agent_id, "1256's `Owner = recipient`");
+        assert_ne!(row.item_id, item, "1259 mints the copy's id");
+        assert_ne!(row.item_id, Uuid::nil());
+        assert_eq!(
+            row.name,
+            format!("{}\0", accepted_case["attachment_name"]).into_bytes(),
+            "2894's"
+        );
+        assert_eq!(
+            row.type_,
+            accepted_case["attachment_type"]
+                .parse::<i8>()
+                .expect("a type")
+        );
+        assert_eq!(row.callback_id, 0, "586's second argument");
+        assert_eq!(row.group_id, Uuid::nil(), "1423's");
+        assert!(!row.group_owned, "1424's");
+
+        // What the service was asked, in the order the arm asks it.
+        let bodies = recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| Harness::form_value(body, "METHOD"))
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["GETITEM".to_owned(), "ADDITEM".to_owned()],
+            "1217's read and 1431's add, and nothing between them"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[0], "PRINCIPAL"),
+            owner.to_string(),
+            "570-572's giver, which is the notice's owner and not `im.toAgentID`"
+        );
+        assert_eq!(Harness::form_value(&bodies[0], "ID"), item.to_string());
+        assert_eq!(
+            Harness::form_value(&bodies[1], "Owner"),
+            member.agent_id.to_string(),
+            "the copy the service was handed"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[1], "Folder"),
+            named_folder.to_string(),
+            "and the folder it was handed under"
+        );
+
+        // Dialog 34 down the same road.
+        send(&member_socket, &dialog(&member, declined, Vec::new()), 4).await;
+        // The arm's end is waited on through the service calls, which is what
+        // `send` does not wait for: the post is driven on the circuit's worker and
+        // nothing here awaits it. The reply below is the second barrier and the
+        // first thing this test reads after the move.
+        for _ in 0..400 {
+            frame.seated(member.agent_id).unwrap().wait().await.unwrap();
+            let n = recorded.lock().unwrap_or_else(|q| q.into_inner()).len();
+            if n >= 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // 647's reply, on the **decliner's** circuit: the accept's was consumed above
+        // and this is the next one the member's socket carries, so reading it here is
+        // itself the witness that the packet went to the client the dialog arrived on
+        // and not to the row's owner.
+        let moved = only_packet::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(
+            &member_socket,
+            ferroan_protocol::msgs::UpdateCreateInventoryItem::ID,
+        )
+        .await;
+        let moved_row = &moved.inventory_data[0];
+        assert_eq!(moved_row.item_id, item, "the attachment's id");
+        assert_eq!(moved_row.folder_id, trash, "2891's, now the trash");
+        assert_eq!(moved_row.owner_id, owner, "2896's, the item's owner");
+        assert_eq!(
+            moved.agent_data.agent_id, member.agent_id,
+            "2876's `AgentData.AgentID`, the decliner 647's `remoteClient` is, which \
+             is not the row's owner and the two are different agents here"
+        );
+        assert_ne!(moved.agent_data.agent_id, owner, "and not the owner's");
+        let bodies = recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let methods: Vec<String> = bodies
+            .iter()
+            .map(|body| Harness::form_value(body, "METHOD"))
+            .collect();
+        assert_eq!(
+            methods,
+            vec![
+                "GETITEM".to_owned(),
+                "ADDITEM".to_owned(),
+                "GETITEM".to_owned(),
+                "GETFOLDERFORTYPE".to_owned(),
+                "MOVEITEMS".to_owned(),
+            ],
+            "15c's three, after 15b's two"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[2], "PRINCIPAL"),
+            member.agent_id.to_string(),
+            "624's principal is the requester and not the owner"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[3], "TYPE"),
+            answers["folder_type_trash"],
+            "628's `FolderType.Trash`, which the env line measures as 14"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[4], "PRINCIPAL"),
+            owner.to_string(),
+            "639's `MoveItems(itemCopy.Owner, …)`, the item's owner"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[4], "IDLIST[]"),
+            item.to_string(),
+            "the attachment's id, which is the row's closing condition"
+        );
+        assert_eq!(
+            Harness::form_value(&bodies[4], "DESTLIST[]"),
+            trash.to_string(),
+            "638's `itemCopy.Folder = trash.ID`"
+        );
+        // 647's reply is above, read off the **decliner's** socket before these
+        // bodies, and the packet still carries the row's owner in its own data: 2876's
+        // `AgentData.AgentID` is the client the packet is addressed to and 2896's
+        // `OwnerID` is the item's owner. The owner here is a seated viewer who is not
+        // the decliner, so the two disagree on this case and the reply is on the
+        // decliner's circuit while the row names the owner's — the split the pin makes
+        // at 647 and 2896, and not one this port resolved away. `create_update` posts
+        // through the frame's named-recipient door
+        // (`TerrainFrame::inventory_create_update_to`); the create, buy, take and ops
+        // callers keep the resolving door, each posting a row it did not just read and
+        // keep.
         harness.finish().await.unwrap();
         drop(harness);
         scratch.assert_removed();
@@ -24866,6 +25363,31 @@ mod tests {
             user_db: &std::path::Path,
             messaging: bool,
         ) -> Self {
+            let settings = Self::group_chat_settings(groups_db, user_db, messaging);
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                settings,
+            )
+            .await
+        }
+
+        /// [`Harness::with_group_chat`]'s ini as text, so that a second harness can
+        /// carry the same two databases and one more section over them. Q771 (P5.29)
+        /// needs that section: `circuit_dispatch.rs` reads
+        /// `[InventoryService] InventoryServerURI` to build the inventory client both
+        /// the create path's 485 read and 501's hold and the two dialogs' give, move
+        /// and trash lookup ride, and a region naming none holds no client at all.
+        fn group_chat_settings(
+            groups_db: &std::path::Path,
+            user_db: &std::path::Path,
+            messaging: bool,
+        ) -> String {
             let connection =
                 |path: &std::path::Path| format!("Data Source={};Version=3", path.display());
             let gate = if messaging {
@@ -24876,6 +25398,32 @@ mod tests {
             } else {
                 String::new()
             };
+            format!(
+                "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+                 ServicesConnectorModule=Groups Local Service Connector\n\
+                 Realm=os_groups\nConnectionString={}\n{gate}\
+                 [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+                 [GridUserService]\nConnectionString={}\n",
+                connection(groups_db),
+                connection(user_db),
+            )
+        }
+
+        /// [`Harness::with_group_chat`] with the region naming an inventory service
+        /// (Q771, P5.29): `[InventoryService]`'s `InventoryServerURI` pointed at a
+        /// stub the test spawns, merged over the same ini Q942's harness reads so the
+        /// two differ by that one section.
+        async fn with_group_chat_and_inventory(
+            scene: Option<Arc<TerrainFrame>>,
+            groups_db: &std::path::Path,
+            user_db: &std::path::Path,
+            inventory_uri: String,
+        ) -> Self {
+            let settings = format!(
+                "{}[InventoryService]\nInventoryServerURI={inventory}\n",
+                Self::group_chat_settings(groups_db, user_db, false),
+                inventory = inventory_uri,
+            );
             Self::with_scene_and_settings(
                 false,
                 false,
@@ -24884,15 +25432,7 @@ mod tests {
                 Duration::from_secs(120),
                 scene,
                 GodAccount::plain(),
-                format!(
-                    "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
-                     ServicesConnectorModule=Groups Local Service Connector\n\
-                     Realm=os_groups\nConnectionString={}\n{gate}\
-                     [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
-                     [GridUserService]\nConnectionString={}\n",
-                    connection(groups_db),
-                    connection(user_db),
-                ),
+                settings,
             )
             .await
         }
