@@ -70,7 +70,9 @@ async fn nothing(region: &UdpSocket) {
 /// milliseconds the send landed on.
 fn due_at(circuit: &Circuit, before: Instant) -> Instant {
     assert_eq!(circuit.window.len(), 1, "the window holds one packet");
-    let wait = circuit.window.time_until_due(before, circuit.resend_timeout());
+    let wait = circuit
+        .window
+        .time_until_due(before, circuit.resend_timeout());
     before + wait
 }
 
