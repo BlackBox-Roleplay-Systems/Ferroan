@@ -1453,7 +1453,7 @@ mod tests {
 
     #[test]
     fn the_committed_sets_load_and_their_scripts_agree_with_them() {
-        let names = ["trivial", "collision-plate", "corners"];
+        let names = ["trivial", "collision-plate", "corners", "local-teleport"];
         for name in names {
             let set = load(name).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(!set.objects.is_empty());

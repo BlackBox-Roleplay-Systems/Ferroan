@@ -1,0 +1,22 @@
+{
+  "objects": [
+    {
+      "id": "89300001-0000-4000-8000-000000000001",
+      "name": "local teleport door",
+      "position": [140.0, 128.0, 26.5],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "local-teleport-door",
+          "source": "teleport.lsl",
+          "item": "89300001-0000-4000-8000-000000000101",
+          "asset": "89300001-0000-4000-8000-000000000201",
+          "witness": "ferroan local-teleport SCRIPT_START"
+        }
+      ]
+    }
+  ]
+}

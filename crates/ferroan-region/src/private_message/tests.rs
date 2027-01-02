@@ -1086,6 +1086,120 @@ fn recipient_of(round: u64) -> u128 {
     RECIPIENT_BASE + round as u128
 }
 
+/// A door a round's threads sleep at while they have nothing to do.
+///
+/// Both kinds of round thread gate on a flag: the holders on `take`, the flood
+/// on `go`. A thread that finds its flag closed and yields has to be handed the
+/// core back to read it again, and on a runner with fewer cores than threads
+/// that leaves every core spent reading a flag nobody has opened yet. Measured
+/// on four cores with the flood at sixteen, a round spent 10 ms waiting for its
+/// eight holders to be admitted, 9 ms waiting for the thirty-odd refusals that
+/// start the burst and 6 ms waiting for those eight to release. For all of it
+/// the recipient was full or empty while the flood carried on: 3,442 lookups
+/// posted to the frame's channel per round, against 27 on a machine that gave
+/// the holders a core. The frame's own door closes behind a queue it works
+/// through one request at a time and its join has no bound, so a run that posts
+/// three million lookups spends ten minutes closing it after the round budget
+/// ended the run.
+///
+/// The flags stay atomics and are still read on every turn. The door carries no
+/// state but "somebody rang", and a thread that wakes reads its own flag again,
+/// so a ring that was not for it costs one re-read. What changes is only that a
+/// thread with nothing to do sleeps instead of yielding.
+///
+/// The wait is bounded, for the reason `ferroan_scripting`'s own test gate gives:
+/// a door that blocked forever would keep a thread out of the pool for the rest
+/// of the test binary's run, and the tests beside these share that pool. Every
+/// state change below rings the door beside it, so the bound is a backstop for a
+/// ring lost to a panic and not part of the handshake.
+struct Door {
+    /// Counted rather than flagged, so a ring that lands while a waiter is being
+    /// woken by another is still a ring it has not seen: the waiter compares
+    /// against the count it arrived at and not against a state of its own.
+    rings: std::sync::Mutex<u64>,
+    woke: std::sync::Condvar,
+}
+
+/// How long a waiter sleeps before it reads `stop` again. Not a handshake: the
+/// ring is, and this only ends a wait that nobody signalled.
+const DOOR_SLICE: Duration = Duration::from_millis(100);
+
+impl Door {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            rings: std::sync::Mutex::new(0),
+            woke: std::sync::Condvar::new(),
+        })
+    }
+
+    /// Sleeps until [`Self::ring`] is called or `stop` is set. Returns nothing:
+    /// the caller reads its own flag once this comes back and acts on that.
+    fn wait(&self, stop: &AtomicBool) {
+        let mut rings = self.rings.lock().unwrap_or_else(PoisonError::into_inner);
+        let arrived = *rings;
+        let until = std::time::Instant::now() + DOOR_SLICE;
+        loop {
+            if *rings != arrived || stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            rings = self
+                .woke
+                .wait_timeout(rings, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Wakes every thread waiting at this door. The caller has already made the
+    /// change the waiters are going to read.
+    fn ring(&self) {
+        let mut rings = self.rings.lock().unwrap_or_else(PoisonError::into_inner);
+        *rings += 1;
+        self.woke.notify_all();
+    }
+}
+
+/// The instant one of a round's waits ends on: its own bound, or the run's
+/// budget, whichever comes first.
+///
+/// The budget is read inside every wait and not only at the top of the round. A
+/// round on a runner with fewer cores than threads can spend seconds inside one
+/// of them, and a budget consulted once per round lets the round that finds it
+/// already spent run on to the end of its own bound as well.
+fn wait_bound(began: std::time::Instant, budget: Duration, own: Duration) -> std::time::Instant {
+    let left = budget.saturating_sub(began.elapsed());
+    std::time::Instant::now() + own.min(left)
+}
+
+/// How many threads flood a full recipient, from the cores the run is given.
+///
+/// The flood is what the leak needs -- a refusal's count has to be up while the
+/// recipient's places go, and only a flood keeps counts going up -- and it is
+/// also what makes a round expensive, so the number follows the machine instead
+/// of being a constant a four-core runner has to carry. Sixteen to a core rather
+/// than one: the race is a handful of instructions wide and what makes it land
+/// is a core changing thread inside it, which needs more runnable threads than
+/// there are cores. Clamped at both ends, and the two ends are not the same
+/// sort of bound. The floor is the flood the test was written with, so no host
+/// is given fewer flooders than the rounds below were measured against; the
+/// ceiling is the frame's channel, which the run feeds at the flood's own rate
+/// and works through one request at a time, so a wide host given hundreds of
+/// threads spends the run's tail closing a door the run opened.
+fn flooders() -> usize {
+    const PER_CORE: usize = 16;
+    const MIN: usize = 16;
+    const MAX: usize = 64;
+    std::thread::available_parallelism()
+        .map(|cores| cores.get())
+        .unwrap_or(1)
+        .saturating_mul(PER_CORE)
+        .clamp(MIN, MAX)
+}
+
 /// One of the eight threads that hold a recipient's places open and let them go
 /// together.
 ///
@@ -1107,6 +1221,7 @@ fn holder(
     stop: Arc<AtomicBool>,
     taken: Arc<AtomicU64>,
     done: Arc<AtomicU64>,
+    door: Arc<Door>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut served = u64::MAX;
@@ -1116,7 +1231,14 @@ fn holder(
             }
             let current = round.load(Ordering::Relaxed);
             if current == served || !take.load(Ordering::Relaxed) {
-                std::thread::yield_now();
+                // No round for this thread. Sleep at the door rather than
+                // yielding round after round, for the reason [`Door`] gives: on
+                // a runner with fewer cores than threads these eight are what
+                // keeps the cores from the round the driver is handing out. The
+                // spin below on `fire` is left alone -- that one is the release
+                // instant, and a thread that slept its way there would arrive
+                // after its neighbours instead of with them.
+                door.wait(&stop);
                 continue;
             }
             served = current;
@@ -1168,6 +1290,19 @@ fn holder(
 ///
 /// The recipient is read from `round` on every turn rather than fixed, for the
 /// reason [`recipient_of`] gives.
+///
+/// The gate closes on `fire` and not on the release being *finished*, which is
+/// the difference between a round that costs a dozen lookups and one that costs
+/// thousands. A flood parked only once the eighth place had gone is a flood
+/// running through the whole release against a recipient that is emptying: it
+/// takes each place as it comes free and hands it back through a release that
+/// removes the slot, and every hand-back posts a lookup to the frame. On a
+/// runner with fewer cores than threads the release is slow enough for that to
+/// be the round rather than an incident in it -- measured on four cores, 3,442
+/// lookups posted per round against 27 on a machine that gave the holders a
+/// core, with the frame's `Stop` queued behind all of them and its join without
+/// a bound. Closing on `fire` leaves the flood threads that were already inside
+/// an admission, and those are the ones the round's `inflight` wait is for.
 #[allow(clippy::too_many_arguments)]
 fn hammer(
     module: PrivateMessage,
@@ -1177,8 +1312,7 @@ fn hammer(
     inflight: Arc<AtomicU64>,
     refusals: Arc<AtomicU64>,
     fire: Arc<AtomicBool>,
-    done: Arc<AtomicU64>,
-    last: u64,
+    door: Arc<Door>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {
@@ -1189,9 +1323,17 @@ fn hammer(
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                std::thread::yield_now();
+                // Held off: sleep at the door instead of yielding at it, for
+                // the reason [`Door`] gives. The flag is still re-read on every
+                // wake, so a ring that was not for this round costs one re-read
+                // and nothing else.
+                door.wait(&stop);
             }
-            if fire.load(Ordering::Relaxed) && done.load(Ordering::Relaxed) >= last {
+            // The release is starting, so this thread parks too, beside the
+            // round's own park from the holder whose place went last -- which
+            // cannot reach a thread that is between one admission and the next
+            // and has not yet been counted as in flight.
+            if fire.load(Ordering::Relaxed) {
                 go.store(false, Ordering::Relaxed);
                 continue;
             }
@@ -1220,7 +1362,22 @@ fn hammer(
             // the round the gate has already closed, and the round waiting for
             // the counter to fall would see zero while that thread was still
             // inside an admission.
+            //
+            // `fire` is read here too, and not only at the gate above, because the
+            // gate is one this thread passed before the release began. A thread
+            // between the two spends its whole admission against a recipient that
+            // is coming apart under it: it takes one of the places as it goes,
+            // hands it back through a release that removes the slot, and that
+            // hand-back is a decrement on the same count the leak is about — one
+            // that can land after the refusal's and take the leak away again. The
+            // check cannot close the window outright, since `fire` can land between
+            // it and the admission; what it closes is the far wider one of a thread
+            // that saw the gate open and never looked again.
             if !go.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                inflight.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            if fire.load(Ordering::Relaxed) {
                 inflight.fetch_sub(1, Ordering::Relaxed);
                 continue;
             }
@@ -1241,6 +1398,34 @@ fn hammer(
 const WAIT: Duration = Duration::from_secs(5);
 /// How long the table is given to go quiet before its reading is taken.
 const QUIET: Duration = Duration::from_millis(50);
+/// How long the whole run is given, on every machine and with every core it is
+/// given. A round is the same interleaving everywhere, but on a runner with
+/// fewer cores than threads it costs a hundred times what it costs on one with
+/// enough: the eight holders, the flood and the frame's own thread all want the
+/// same cores, and what a round waits for inside is other threads being run.
+///
+/// The bound is a run's and not a round's, and it is read inside every wait
+/// below rather than once at the top of the round. A cap read once lets the
+/// round that finds it spent run on to the end of its own waits as well, and on
+/// a slow runner that round is the one that is still spending.
+const BUDGET: Duration = Duration::from_secs(15);
+/// How many rounds the run is given before the budget ends it.
+///
+/// The two bounds are not the same bound and they do not bound the same thing.
+/// The budget bounds the run: a round on four cores costs a hundred times what it
+/// costs where there are enough, and such a run ends on the clock long before it
+/// ends on the count. The clock does not bound what the run leaves behind, though,
+/// because the faster the machine the more rounds fit inside it and the longer the
+/// queue the frame then has to work through. The frame's channel is unbounded and
+/// its door closes behind that queue, the frame answering one request at a time
+/// -- a run measured leaving the frame nine seconds of draining after two of
+/// looping -- and the join has no bound, so a queue left behind is paid for after
+/// the run is over and the tail of the test is the test. A ceiling on the rounds
+/// is a ceiling on the queue. With the flood wide enough to turn over inside a
+/// round the ceiling is slack on a machine with cores to spare and the clock binds
+/// first, which is the shape the run wants: the budget is then spent on refusals
+/// and not on rounds the frame has no chance of answering before its door closes.
+const MAX_ROUNDS: usize = 16_000;
 
 /// A refused admission hands its count back through the same release a delivered
 /// place uses, so a recipient whose last holder was a refusal still leaves the
@@ -1274,7 +1459,16 @@ const QUIET: Duration = Duration::from_millis(50);
 ///
 /// A flood that runs against a recipient with nothing under way takes a place and
 /// hands it back through a release that removes the slot, so the flood is parked
-/// by the thread whose place went last and not by this one watching a counter.
+/// twice: by the thread whose place went last, and by every flood thread that
+/// reaches its own gate once the release has started. The second park is what
+/// makes the run affordable on a runner with fewer cores than threads -- between
+/// the two, a flood still running against a recipient that is emptying takes and
+/// hands back places at the round's own rate, and every hand-back posts a lookup
+/// to the frame's channel. [`hammer`] gives the measurement.
+///
+/// The run is bounded twice over, by [`BUDGET`] and by [`MAX_ROUNDS`], and the
+/// two are for opposite machines. Both are read where a slow round would otherwise
+/// run on past them.
 ///
 /// The slot then sits in a table bounded at [`MAX_VIEWERS_TRACKED`] entries
 /// holding no places at all. The depth test in `take_place` counts entries rather
@@ -1284,25 +1478,34 @@ const QUIET: Duration = Duration::from_millis(50);
 /// parked and nothing is in flight: a slot still reading zero then is one nothing
 /// will take out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[cfg_attr(windows, ignore = "over half an hour on a four-core runner, see Q963")]
 async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
     /// Threads holding the recipient's places and releasing them together.
     const HOLDERS: usize = MAX_UNDER_WAY_PER_RECIPIENT;
-    /// Threads flooding the full recipient with admissions.
-    const FLOODERS: usize = 16;
-    /// Refusals to wait for before the release, so the flood is inside a cycle
-    /// when the places go rather than still starting. It runs for the whole of
-    /// the burst, so this is a start-up wait and not a depth.
-    const WARM: u64 = 32;
-    /// Rounds to run. A round is a fraction of a millisecond of spinning, so
-    /// this is a second or two of run and not a minute, and the cap beside it
-    /// ends the run on a loaded machine with the table as its witness rather than
-    /// with a hang.
-    const ROUNDS: usize = 12000;
-    const CAP: Duration = Duration::from_secs(120);
+    /// Admissions from each thread in the flood to wait for before the release.
+    /// The wait exists so the flood is inside a cycle when the places go rather
+    /// than still starting, and how many refusals that takes is a question about
+    /// the flood's width and not about the machine: a count fixed while the flood
+    /// follows the core count stops meaning the same thing on both. It runs for
+    /// the whole of the burst, so this is a start-up wait and not a depth. The
+    /// wait's bound scales with the count for the same reason the count does,
+    /// and a round whose flood did not turn over inside the bound is counted as
+    /// a short one: the precondition is the round's, and a runner that cannot
+    /// meet it says so through the tolerance instead of passing on rounds that
+    /// witnessed nothing.
+    const WARM_PER_FLOODER: u64 = 8;
 
+    let flooders = flooders();
+    // Eight from every thread in the flood, which is the flood turned over rather
+    // than half of it. Measured: thirty-two refusals against a flood of sixty-four
+    // ends the wait before the other half has started, the release then lands in a
+    // flood that is barely running, and the run ends on the round ceiling with the
+    // budget still unspent -- a few hundred thousand refusals instead of four
+    // million, and the defect it was written for missed in half the runs.
+    let warm = flooders as u64 * WARM_PER_FLOODER;
     let frame = frame();
     let module = module(&frame);
+    let holder_door = Door::new();
+    let flood_door = Door::new();
     // Held for the whole run: every refusal below is a hit on a counter the
     // ninth-message test measures, and a hit landing inside its delta would
     // fail it on a number neither test moved.
@@ -1328,9 +1531,10 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
                 Arc::clone(&stop),
                 Arc::clone(&taken),
                 Arc::clone(&done),
+                Arc::clone(&holder_door),
             )
         })
-        .chain((0..FLOODERS).map(|_| {
+        .chain((0..flooders).map(|_| {
             hammer(
                 module.clone(),
                 Arc::clone(&round),
@@ -1339,23 +1543,22 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
                 Arc::clone(&inflight),
                 Arc::clone(&refusals),
                 Arc::clone(&fire),
-                Arc::clone(&done),
-                HOLDERS as u64,
+                Arc::clone(&flood_door),
             )
         }))
         .collect();
 
     let began = std::time::Instant::now();
-    let mut rounds = ROUNDS;
+    let mut rounds = 0usize;
     let mut short = 0usize;
     let mut leaked: Vec<u128> = Vec::new();
     let mut clean = 0usize;
     let mut busy = 0usize;
-    for n in 0..ROUNDS {
-        if began.elapsed() >= CAP {
-            rounds = n;
+    for n in 0..MAX_ROUNDS {
+        if began.elapsed() >= BUDGET {
             break;
         }
+        rounds = n + 1;
         let recipient = recipient_of(n as u64);
         // Park everything and hand the round out. The flood is held off while the
         // places are taken: a flood that ran then would take places of its own,
@@ -1368,8 +1571,12 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
         done.store(0, Ordering::Relaxed);
         round.store(n as u64, Ordering::Relaxed);
         take.store(true, Ordering::Relaxed);
-        let waited = std::time::Instant::now();
-        while taken.load(Ordering::Relaxed) < HOLDERS as u64 && waited.elapsed() < WAIT {
+        // The holders sleep at the door while the round is not theirs, so it is
+        // rung now that `take` says otherwise. Every wait below is given its own
+        // bound and the run's budget, whichever comes first.
+        holder_door.ring();
+        let until = wait_bound(began, BUDGET, WAIT);
+        while taken.load(Ordering::Relaxed) < HOLDERS as u64 && std::time::Instant::now() < until {
             std::thread::yield_now();
         }
         if taken.load(Ordering::Relaxed) != HOLDERS as u64 {
@@ -1381,11 +1588,38 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
         // window some part of the time.
         let before = refusals.load(Ordering::Relaxed);
         go.store(true, Ordering::Relaxed);
-        let warmed = std::time::Instant::now();
-        while refusals.load(Ordering::Relaxed).saturating_sub(before) < WARM
-            && warmed.elapsed() < Duration::from_millis(20)
+        flood_door.ring();
+        // The bound follows the flood's width for the reason the target does:
+        // twenty milliseconds was the headroom a wait of thirty-two refusals
+        // was chosen with, and a bound left fixed while the target grows with
+        // the core count stops meaning the same thing on both. The measured
+        // runs turn the widest flood over in a few milliseconds, so what the
+        // extra headroom is for is a loaded runner's wake-up and not the
+        // steady rate, and a miss below is counted rather than passed over.
+        let warm_bound = Duration::from_millis(20 * (flooders / 16) as u64);
+        let until = wait_bound(began, BUDGET, warm_bound);
+        while refusals.load(Ordering::Relaxed).saturating_sub(before) < warm
+            && std::time::Instant::now() < until
         {
             std::thread::yield_now();
+        }
+        if refusals.load(Ordering::Relaxed).saturating_sub(before) < warm {
+            // The bound expired before the flood turned over, so the release
+            // would land in a flood that is not inside its cycle -- the exact
+            // condition the wait exists to rule out. The places go anyway and
+            // the round is counted as a short one: a holder left spinning on a
+            // fire that never comes holds its place into the next round, and a
+            // run that cannot meet its own precondition says so through the
+            // tolerance beside the readings instead of passing on rounds that
+            // witnessed nothing.
+            fire.store(true, Ordering::Relaxed);
+            let until = wait_bound(began, BUDGET, WAIT);
+            while done.load(Ordering::Relaxed) < HOLDERS as u64 && std::time::Instant::now() < until
+            {
+                std::thread::yield_now();
+            }
+            short += 1;
+            continue;
         }
         // The eight places go together while the flood is still running, and the
         // reason is the shape of the leak: the refusal that leaves the slot
@@ -1394,8 +1628,8 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
         // every count it held back by the time the eighth place goes, so there is
         // nothing left to be the last decrement.
         fire.store(true, Ordering::Relaxed);
-        let fired = std::time::Instant::now();
-        while done.load(Ordering::Relaxed) < HOLDERS as u64 && fired.elapsed() < WAIT {
+        let until = wait_bound(began, BUDGET, WAIT);
+        while done.load(Ordering::Relaxed) < HOLDERS as u64 && std::time::Instant::now() < until {
             std::thread::yield_now();
         }
         if done.load(Ordering::Relaxed) != HOLDERS as u64 {
@@ -1411,8 +1645,8 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
         // places or be handing it back, and either moment reads as a slot that is
         // there with nothing under it. Nothing is in flight here, so the reading
         // below is of a table at rest.
-        let drained = std::time::Instant::now();
-        while inflight.load(Ordering::Relaxed) != 0 && drained.elapsed() < WAIT {
+        let until = wait_bound(began, BUDGET, WAIT);
+        while inflight.load(Ordering::Relaxed) != 0 && std::time::Instant::now() < until {
             std::thread::yield_now();
         }
         if inflight.load(Ordering::Relaxed) != 0 {
@@ -1423,10 +1657,10 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
         // its count down to zero before it reaches the map to take the slot out,
         // so a reading taken at once is not yet a leak; what is still reading zero
         // once nothing is in flight is a slot nothing will ever take out.
-        let settle = std::time::Instant::now();
         let mut seen = slot(&module, recipient);
         let mut quiet = 0;
-        while settle.elapsed() < QUIET {
+        let until = wait_bound(began, BUDGET, QUIET);
+        while std::time::Instant::now() < until {
             if seen.is_none() || quiet >= 2 {
                 break;
             }
@@ -1446,6 +1680,10 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
     }
 
     stop.store(true, Ordering::Relaxed);
+    // Ringed beside the flag: a thread asleep at either door reads `stop` on the
+    // wake and leaves, so the joins below do not wait out [`DOOR_SLICE`].
+    holder_door.ring();
+    flood_door.ring();
     for thread in threads.drain(..) {
         thread.join().expect("a round thread did not panic");
     }
@@ -1474,9 +1712,10 @@ async fn a_refused_admission_leaves_no_idle_recipient_in_the_table() {
     assert!(
         short <= rounds / 20,
         "{short} of {rounds} round(s) ended before their eight places went or came \
-         back, which is more than a twentieth of the run: a thread that did not run \
-         ends its round as a short one and not as a hang, but a run that is mostly \
-         short rounds witnessed little"
+         back, or before their flood turned over inside its wait, which is more \
+         than a twentieth of the run: a thread that did not run ends its round as \
+         a short one and not as a hang, but a run that is mostly short rounds \
+         witnessed little"
     );
     assert_eq!(
         (busy, idle_slots, busy_slots),
