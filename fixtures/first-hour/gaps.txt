@@ -166,9 +166,13 @@
 # verdict it sat under. A wait that ran its whole budget with no failure and no reply is
 # the only thing that earns a MISSING, and a MISSING is the only verdict a gaps line
 # excuses, so the note was the one thing standing between this door and the item that
-# owns it. Two silences are told apart in the walk's own test regions and both are a
-# MISSING: a (254) routed to the offerer, which is traffic and not a wrong answer, and a
-# region with no arm for the lure at all, which is this row.
+# owns it. A (254) that arrives on the **offerer's** circuit is no longer discarded
+# before it is examined: `MessageTransferModule.SendInstantMessage` selects the
+# recipient's presence by `toAgentID` (160-162 at Pin10) and sends to that client's
+# circuit (168), so this request's own invitation routed to the wrong viewer is a
+# routing failure and a FAIL, while traffic on that circuit nobody sent it stays
+# ignorable. The MISSING this line excuses is the other of the two: a region with no
+# arm for the lure at all sends nothing at all, which is this row.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
 end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
 edit-shirt-save	Q931	Ferroan has no arm for AssetUploadRequest, so the step's first packet is dropped, no clothing asset is stored and the update naming its transaction is answered by nothing: the reference region serves the packet at LLClientView.cs 8589 with its handler at 10334-10346, the region's uploader stores the asset and answers a 267 under the transaction the update named (AssetXferUploader.cs 417-444), and the survey of Ferroan's circuit arms records the drop at docs/found/Q852-recv.md line 104
