@@ -2707,6 +2707,41 @@ pub const BOT_FIRST_HOUR_UNTRIED_BYTES: &str = "bot.first-hour-untried-bytes";
 /// [`BOT_FIRST_HOUR_GAPS_BYTES`], the step list is the row bound and no row id
 /// is needed beside it.
 pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
+/// The bytes of one Q893 scripted-local-teleport recording, read back from a run
+/// directory before a single line of it is parsed. Same shape as
+/// [`BOT_FIRST_HOUR_RECORD_BYTES`] and the same reason: the bot writes one leg's
+/// recording on one server and the comparator reads the pair on the other, so it
+/// is outside input to the process that judges it, and the cap runs inside the
+/// read rather than after the whole file is in memory.
+///
+/// As with the first-hour ids there is no row count beside this one: a recording
+/// holds exactly two legs, one per ask, in the order they were asked, and an
+/// unknown, repeated or reordered leg is refused, so the leg list is the row
+/// bound and a count above it could never be reached.
+pub const BOT_LOCAL_TELEPORT_RECORD_BYTES: &str = "bot.local-teleport-record-bytes";
+/// How far a leg whose door sent no `TeleportLocal` may have its own observed
+/// figure move and still be a leg whose avatar stood still, in millimetres, beside
+/// the `u64` form in `script_local_teleport.rs` so that a refusal can report the
+/// bound and the figure that crossed it as the integers this helper takes, the way
+/// `scenario.rs`'s `HOP_STILL_LIMIT_MS` and its `Duration` do. A rule and not a
+/// capacity: the configured value is the bound and the observed value is the
+/// distance the leg's **farthest** block travelled from the figure the leg started
+/// from, and the maximum is over every block the region read inside the window
+/// rather than over the first of either half of it. The difference is the review's
+/// fourth finding and not a rounding: the post-answer window stays open for
+/// `SETTLE_AFTER_ANSWER` after the object's line, a settling block can arrive at
+/// 17 ms and a moved one at 108 ms inside the same window, and a guard reading the
+/// first block of each half sees eleven millimetres of settling and returns
+/// success over a metre of travel. A maximum is never below either first, so the
+/// guard on it is at least as strong as the pair it replaces.
+///
+/// What makes the leg worth judging is `ScenePresence.LocalTeleport` at Pin10
+/// (`ScenePresence.cs` 1909-2000), which returns at 1940 on a refusal before it
+/// writes the pose and before the send gate at 1955, so a block the region read
+/// inside such a leg's window is the one witness that does not come from the
+/// packet under test. The pin has no counterpart: the block is the region's own
+/// measure of the avatar and the rule is the driver's reading of it.
+pub const BOT_LOCAL_TELEPORT_STILL: &str = "bot.local-teleport-still";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
@@ -2782,6 +2817,12 @@ pub const PHYSICS_COLLIDER_LIST: &str = "physics.collider-list";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
+/// Entries one contact-subscription batch may carry (Q932): the scene's box
+/// slots, the same cap as [`PHYSICS_MATERIAL_BATCH`] and not the same reason:
+/// entries count parts and slots count bodies, so a welded linkset names more
+/// of the first, which `physics.contact-batch`'s own entry records. The
+/// configured value is the cap and the observed value is the batch's length.
+pub const PHYSICS_CONTACT_BATCH: &str = "physics.contact-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 /// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
 /// before the update is refused (Q660).
