@@ -1738,10 +1738,7 @@ mod tests {
         }
         // One slot free and two packets, which is the figure the review's repro
         // refused on. The park holds one task packet and the asset chunk.
-        assert!(!packets.push_batch(vec![
-            AvatarPacket::Health(3.0),
-            chunk.clone(),
-        ]));
+        assert!(!packets.push_batch(vec![AvatarPacket::Health(3.0), chunk.clone(),]));
         assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
         assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
 
@@ -1750,7 +1747,9 @@ mod tests {
         // offer at its top answers this leg the same way, which is why the two
         // legs below are the ones that witness it.
         assert!(
-            packets.take_on(PacketCategory::Asset, usize::MAX).is_empty(),
+            packets
+                .take_on(PacketCategory::Asset, usize::MAX)
+                .is_empty(),
             "a still-short room leaves the batch standing"
         );
         assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
@@ -1758,7 +1757,9 @@ mod tests {
         // The task ask, which is the drain that frees the room: MAX-2 of the
         // MAX-1 waiting, leaving one packet and the two owed beside it.
         assert_eq!(
-            packets.take_on(PacketCategory::Task, MAX_AVATAR_PACKETS - 2).len(),
+            packets
+                .take_on(PacketCategory::Task, MAX_AVATAR_PACKETS - 2)
+                .len(),
             MAX_AVATAR_PACKETS - 2,
             "the ask reaches its own queue and not the chunk or the park"
         );
@@ -1771,7 +1772,7 @@ mod tests {
         // queue being asked.
         assert_eq!(
             packets.take_on(PacketCategory::Asset, usize::MAX),
-            [chunk.clone()],
+            [chunk],
             "the parked chunk is answered by the asset ask"
         );
         assert_eq!(packets.queued(), 2);
