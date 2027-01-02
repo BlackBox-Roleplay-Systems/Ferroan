@@ -10,6 +10,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -1219,6 +1220,94 @@ pub(crate) fn build_binary(name: &str) -> Result<PathBuf, String> {
     build_binary_with_profile(name, "dev")
 }
 
+/// The variables `cargo run` sets in the environment of the program it runs.
+///
+/// `cargo xtask <task>` is `cargo run -p xtask`, so a nested `cargo build` the
+/// task spawns inherits them. Cargo's build-script fingerprint records the value
+/// of each `cargo:rerun-if-env-changed` name from the environment of the cargo
+/// process that ran the script and compares it against the environment of the
+/// cargo process checking it -- not against the environment it hands the script
+/// -- and it stops at the first name that differs. `ring`'s build script declares
+/// `CARGO_MANIFEST_DIR`, so the nested build saw that one name as changed, re-ran
+/// the script, and rebuilt ring with the sixteen crates downstream of it. The
+/// cargo the shell started does not inherit the name and wrote the record back,
+/// so the two invocations of one live step each paid the cascade.
+///
+/// `CARGO_HOME` is not in the list. rustup's shim sets it for every cargo on the
+/// machine, so both invocations see the same value, and `ferroan-physics`'s build
+/// script declares it: dropping it here would put the two records out of step
+/// instead of in step. (Q993)
+const CARGO_RUN_ENVIRONMENT: &[&str] = &[
+    "CARGO",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_PKG_AUTHORS",
+    "CARGO_PKG_DESCRIPTION",
+    "CARGO_PKG_HOMEPAGE",
+    "CARGO_PKG_LICENSE",
+    "CARGO_PKG_LICENSE_FILE",
+    "CARGO_PKG_NAME",
+    "CARGO_PKG_README",
+    "CARGO_PKG_REPOSITORY",
+    "CARGO_PKG_RUST_VERSION",
+    "CARGO_PKG_VERSION",
+    "CARGO_PKG_VERSION_MAJOR",
+    "CARGO_PKG_VERSION_MINOR",
+    "CARGO_PKG_VERSION_PATCH",
+    "CARGO_PKG_VERSION_PRE",
+];
+
+/// Drop the variables `cargo run` injected, so a nested build records the same
+/// fingerprint as the cargo that started this task did.
+pub(crate) fn drop_cargo_run_environment(command: &mut Command) {
+    for name in CARGO_RUN_ENVIRONMENT {
+        command.env_remove(name);
+    }
+}
+
+/// A `cargo` command for a build this task spawns inside another one, with the
+/// 17 variables already removed.
+///
+/// Every nested cargo command this crate starts is built here or in
+/// [`nested_cargo_build_from_cargo`], so a call site cannot forget the drop and
+/// put the two records out of step: the region binary, the pinned Ferrobot client
+/// and the `cargo test -p <crate>` an oracle verify task runs are all children of
+/// the `cargo run -p xtask` that started the task.
+/// `every_cargo_command_in_the_crate_comes_from_the_constructor` in the tests
+/// below reads every source file under `xtask/src` and requires the program to
+/// be named nowhere else in the crate. (Q993)
+pub(crate) fn nested_cargo_build() -> Command {
+    let mut command = Command::new("cargo");
+    drop_cargo_run_environment(&mut command);
+    command
+}
+
+/// The program a nested build runs: the one `CARGO` names when the task has one,
+/// and `cargo` otherwise. The resolution is the one this crate made at those
+/// commands before Q993 and is not what the item is about -- only the drop is
+/// new -- but it sits here so that the one function naming the program is also
+/// the one reading `CARGO`, and so that a caller cannot name the program without
+/// passing through it. (Q993)
+///
+/// Private to this module and not `pub(crate)`: a module that could call it
+/// would hold the program in a binding of its own and hand that to a
+/// `Command::new(`, inheriting all 17 variables with the census green, because
+/// `namings` reads an argument's text and a binding's name need not carry the
+/// word. The census follows a bare identifier to the binding the file writes
+/// and catches that shape, but the door is shut here as well: outside this file
+/// the only way to a nested cargo command is the two constructors. (Q993)
+fn cargo_program() -> OsString {
+    env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
+}
+
+/// [`nested_cargo_build`] for the builds that run the program [`cargo_program`]
+/// names rather than the one `PATH` resolves. (Q993)
+pub(crate) fn nested_cargo_build_from_cargo() -> Command {
+    let mut command = Command::new(cargo_program());
+    drop_cargo_run_environment(&mut command);
+    command
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<PathBuf, String> {
     use std::io::Read;
@@ -1230,7 +1319,8 @@ pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<Pat
         .map_err(|error| format!("could not create Cargo log directory: {error}"))?;
     let stderr =
         File::create(&log).map_err(|error| format!("could not create Cargo log: {error}"))?;
-    let mut child = Command::new("cargo")
+    let mut command = nested_cargo_build();
+    command
         .args([
             "build",
             "--profile",
@@ -1244,7 +1334,8 @@ pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<Pat
         ])
         .current_dir(repo_root())
         .stdout(Stdio::piped())
-        .stderr(stderr)
+        .stderr(stderr);
+    let mut child = command
         .spawn()
         .map_err(|error| format!("could not build {name}: {error}"))?;
     let mut messages = Vec::new();
@@ -5465,6 +5556,428 @@ mod tests {
             assert_eq!(
                 saved_password(bytes).unwrap_err(),
                 "the saved harness password is invalid"
+            );
+        }
+    }
+
+    /// Q993's regression, over a throwaway crate rather than the region: a second
+    /// identical nested build must be up to date.
+    ///
+    /// Cargo records, for every `cargo:rerun-if-env-changed` name a build script
+    /// emits, the value that name had in the environment of the cargo process
+    /// that ran the script, and compares it against the environment of the cargo
+    /// process checking it. A nested build therefore inherits a fingerprint of
+    /// how the task was launched: `cargo xtask` is `cargo run -p xtask`, and cargo
+    /// sets `CARGO_MANIFEST_DIR` for the child. The crate below declares that one
+    /// name, so the first two builds -- one with the variable in its environment
+    /// the way `cargo run` puts it there, one without, both through the drop --
+    /// must leave one run of the script. The last two are the control: the same
+    /// pair without the drop, where the records differ and the script runs twice,
+    /// which is the cascade every live step paid in the nested build and again in
+    /// the next outer one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_nested_build_is_up_to_date_whatever_environment_it_inherits() {
+        use std::process::Stdio;
+
+        /// One nested build of the throwaway crate. The variable is removed
+        /// first, so `leaked` and `dropped` are the only two things the four
+        /// builds below differ in.
+        fn nested_build(package: &Path, target: &Path, leaked: Option<&Path>, dropped: bool) {
+            let mut command = Command::new("cargo");
+            command
+                .arg("build")
+                .arg("--manifest-path")
+                .arg(package.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(target)
+                .current_dir(package)
+                .env_remove("CARGO_MANIFEST_DIR")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(leaked) = leaked {
+                command.env("CARGO_MANIFEST_DIR", leaked);
+            }
+            if dropped {
+                drop_cargo_run_environment(&mut command);
+            }
+            assert!(
+                command.status().unwrap().success(),
+                "the nested build of the throwaway crate failed"
+            );
+        }
+
+        /// How many times the build script ran, counted from the line it appends
+        /// to its own output directory on every run.
+        fn build_script_runs(target: &Path) -> usize {
+            fn walk(dir: &Path, total: &mut usize) {
+                let Ok(entries) = fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(&path, total);
+                    } else if path.file_name().is_some_and(|name| name == "runs") {
+                        *total += fs::read_to_string(&path)
+                            .map(|text| text.lines().count())
+                            .unwrap_or(0);
+                    }
+                }
+            }
+            let mut total = 0;
+            walk(target, &mut total);
+            total
+        }
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-nested-build");
+        let package = dir.path().join("declares-the-manifest-directory");
+        let target = dir.path().join("target");
+        let leaked = dir.path().join("the-directory-cargo-run-sets");
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::create_dir_all(&leaked).unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            "[package]\nname = \"nested-manifest-directory\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(package.join("src/lib.rs"), "pub const RUNS: u8 = 1;\n").unwrap();
+        fs::write(
+            package.join("build.rs"),
+            r#"use std::{env, fs, io::Write, path::Path};
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
+    let out_dir = env::var_os("OUT_DIR").expect("the build script has an output directory");
+    let mut runs = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(&out_dir).join("runs"))
+        .expect("the counter opens");
+    writeln!(runs, "run").expect("the counter writes");
+}
+"#,
+        )
+        .unwrap();
+
+        nested_build(&package, &target, Some(&leaked), true);
+        nested_build(&package, &target, None, true);
+        assert_eq!(
+            build_script_runs(&target),
+            1,
+            "the drop did not make the two environments agree"
+        );
+
+        nested_build(&package, &target, Some(&leaked), false);
+        assert_eq!(
+            build_script_runs(&target),
+            2,
+            "the control did not re-run it"
+        );
+        nested_build(&package, &target, None, false);
+        assert_eq!(
+            build_script_runs(&target),
+            3,
+            "the control did not re-run it on the way back"
+        );
+        dir.assert_removed();
+    }
+
+    /// Q993's coverage, over the whole crate and not over one call site.
+    ///
+    /// The throwaway crate above holds [`drop_cargo_run_environment`]; a call site
+    /// that went back to naming the program itself would put the two records out
+    /// of step and leave every step paying the cascade with the suite green. The
+    /// two live builds are not the only nested cargo commands in the crate: the
+    /// oracle verify tasks run `cargo test -p <crate>` the same way, from the
+    /// files beside this one, and each of those is a child of the same
+    /// `cargo run -p xtask`.
+    ///
+    /// So the census walks every source file under `xtask/src`, directories
+    /// included, and requires the production half of the crate -- everything
+    /// before a file's own test module, which builds its commands on purpose --
+    /// to name the program in three spellings and nowhere else: the argument of
+    /// a `Command::new(`, the `"cargo"` literal and the `"CARGO"` name. Every
+    /// such naming must fall inside one of the four items of this file allowed
+    /// to make one, and both builders must be the ones that drop.
+    ///
+    /// Matching a shape rather than two spellings is what makes that a guard and
+    /// not a tautology: a call site holding the program in a binding
+    /// (`let cargo = "cargo"; Command::new(cargo)`) names it without either of
+    /// the two literals the first version of this test matched, inherited all 17
+    /// variables and left the suite green, and a module in a subdirectory of
+    /// `xtask/src` was never read at all. The residual hole is a name assembled
+    /// from parts neither spelling contains, which no text scan sees. (Q993)
+    ///
+    /// The first-pass review of that census found two more of its own, both
+    /// witnessed on a throwaway module of two call sites outside this one, read
+    /// by the census from disk and deleted again. An argument was read to the
+    /// next `)` and not to the one that closes the call, which is not the same
+    /// parenthesis wherever the argument carries a call of its own: the census
+    /// read its own `Command::new(cargo_program())` as `cargo_program(`, and a
+    /// name after an inner call's closing parenthesis was never seen. And a
+    /// bare identifier was read as its own text, so `let program =
+    /// cargo_program(); Command::new(program)` -- the door an exported
+    /// `cargo_program` opens, the program arriving in a binding whose name
+    /// carries no `cargo` -- read as nothing at all. An argument now runs to the
+    /// parenthesis that balances it, a bare identifier is followed to the
+    /// binding this file writes before the call, and a mention of the spelling
+    /// inside a line comment is not a call site; `cargo_program` is private, so
+    /// the door is shut at its own end as well. (Q993)
+    #[test]
+    fn every_cargo_command_in_the_crate_comes_from_the_constructor() {
+        /// Everything before the file's own test module.
+        fn production_half(text: &str) -> &str {
+            text.split_once("\nmod tests")
+                .map_or(text, |(head, _)| head)
+        }
+
+        /// The items of this file's production half allowed to name the program,
+        /// each with the range of text it covers: the list of names the drop
+        /// removes, and the three functions that hand out or resolve a command.
+        /// All four are top-level items, so the first line holding only the
+        /// item's closing bracket ends it.
+        fn allowed_ranges(text: &str) -> Vec<(&'static str, usize, usize)> {
+            const ITEMS: [(&str, &str); 4] = [
+                ("const CARGO_RUN_ENVIRONMENT", "\n]"),
+                ("fn nested_cargo_build()", "\n}"),
+                ("fn cargo_program()", "\n}"),
+                ("fn nested_cargo_build_from_cargo()", "\n}"),
+            ];
+            ITEMS
+                .map(|(item, close)| {
+                    let start = text
+                        .find(item)
+                        .unwrap_or_else(|| panic!("`{item}` is gone from live.rs"));
+                    let stop = start
+                        + text[start..]
+                            .find(close)
+                            .map_or(text.len() - start, |at| at + close.len());
+                    (item, start, stop)
+                })
+                .to_vec()
+        }
+
+        /// The argument of a `Command::new(`: `rest` is the text after its open
+        /// parenthesis, and the argument runs to the `)` that closes it, so
+        /// every parenthesis the argument opens is counted. The next `)` is not
+        /// that one wherever the argument carries a call of its own --
+        /// `nested_cargo_build_from_cargo` writes `Command::new(cargo_program())`
+        /// and the first `)` there closes the inner call, so a read to the next
+        /// one takes `cargo_program(` and misses every name after it. The count
+        /// is of parentheses and does not step over a string literal's, and no
+        /// argument of the crate's own holds one.
+        fn argument_of(rest: &str) -> &str {
+            let mut depth = 1usize;
+            for (offset, character) in rest.char_indices() {
+                match character {
+                    '(' => depth += 1,
+                    ')' if depth == 1 => return &rest[..offset],
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            // No parenthesis closes it, which is a text scan's problem and not
+            // the compiler's. The line bounds that read rather than the file,
+            // so one unbalanced spelling in a comment cannot take the rest of
+            // the file as a single argument.
+            rest.get(..rest.find('\n').unwrap_or(rest.len()))
+                .unwrap_or(rest)
+        }
+
+        /// The values `ident` holds in `text`: the text after the `=` of every
+        /// `let`, `let mut`, `const` or `static` of that name written before
+        /// `before`, read to the `;` that ends the statement. An identifier the
+        /// file binds nowhere before the call is a parameter's, and its value is
+        /// the caller's, which no read of one file sees.
+        fn bound_values<'a>(text: &'a str, ident: &str, before: usize) -> Vec<&'a str> {
+            let head = &text[..before];
+            let mut values = Vec::new();
+            for (at, _) in head.match_indices(ident) {
+                let whole = !head[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && !head[at + ident.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if !whole {
+                    continue;
+                }
+                let words: Vec<&str> = head[..at]
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let binds = match words.last().copied() {
+                    Some("let") | Some("const") | Some("static") => true,
+                    Some("mut") => words.get(words.len().saturating_sub(2)) == Some(&"let"),
+                    _ => false,
+                };
+                if !binds {
+                    continue;
+                }
+                // The `=` of the binding, with nothing between the identifier
+                // and it but a type annotation.
+                let tail = &head[at + ident.len()..];
+                let assignment = tail.find('=').filter(|at_equals| {
+                    !tail[..*at_equals].contains([';', '{', '}', '(', '&', ',', '<'])
+                });
+                let Some(at_equals) = assignment else {
+                    continue;
+                };
+                let start = at + ident.len() + at_equals + 1;
+                let stop = text[start..]
+                    .find(';')
+                    .map_or(text.len(), |semi| start + semi);
+                values.push(text[start..stop].trim());
+            }
+            values
+        }
+
+        /// What an argument of a `Command::new(` says about the program, when it
+        /// says anything. The argument's own text names cargo outright, as
+        /// `nested_cargo_build`'s does; a bare identifier -- neither a literal
+        /// nor a call -- names it through whatever this file binds it to, which
+        /// is the shape a program handed over from outside the file takes.
+        fn naming_of(text: &str, argument: &str, at: usize) -> Option<String> {
+            if argument.to_ascii_lowercase().contains("cargo") {
+                return Some(format!("Command::new({argument})"));
+            }
+            let bare = !argument.is_empty()
+                && argument
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && argument.chars().all(|c| c.is_alphanumeric() || c == '_');
+            if !bare {
+                return None;
+            }
+            let value = bound_values(text, argument, at)
+                .into_iter()
+                .find(|value| value.to_ascii_lowercase().contains("cargo"))?;
+            Some(format!("Command::new({argument}) bound to {value}"))
+        }
+
+        /// Is the `Command::new(` at `at` the whole of what precedes it on its
+        /// line but comments, whitespace and the backticks that mark inline
+        /// code? A mention inside a line comment names no program, and reading
+        /// one as a call takes the argument to the first `)` of the code below
+        /// it -- `cargo_program`'s own doc comment mentions the spelling and
+        /// read the four items after it. A comment after code on the same line
+        /// is not a mention, and neither is a `//` inside a string, which this
+        /// rule does not try to tell apart.
+        fn in_comment(text: &str, at: usize) -> bool {
+            let line = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+            text[line..at]
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '/' | '*' | '`'))
+        }
+
+        /// Every naming of the program in `text`: the offset it starts at, which
+        /// of the three spellings it is, and what it says. The spellings are the
+        /// argument of a `Command::new(` when that argument names cargo -- in
+        /// its own text, or through a binding of this file's own -- and every
+        /// quoted `"cargo"` and `"CARGO"` token.
+        fn namings(text: &str) -> Vec<(usize, usize, String)> {
+            let mut found = Vec::new();
+            for (at, _) in text.match_indices("Command::new(") {
+                if in_comment(text, at) {
+                    continue;
+                }
+                let rest = &text[at + "Command::new(".len()..];
+                if let Some(naming) = naming_of(text, argument_of(rest).trim(), at) {
+                    found.push((at, 0, naming));
+                }
+            }
+            for (kind, needle) in [(1, "\"cargo\""), (2, "\"CARGO\"")] {
+                for (at, _) in text.match_indices(needle) {
+                    found.push((at, kind, needle.into()));
+                }
+            }
+            found
+        }
+
+        /// Every `.rs` file under `dir`, subdirectories included. The depth bound
+        /// bounds the walk and not the tree: `xtask/src` holds one subdirectory
+        /// and no module here is nested two deep, so the only way to reach it is
+        /// a symlink loop, and a red test is a better failure than one that never
+        /// ends.
+        fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+            assert!(
+                depth < 8,
+                "`{}` is nested deeper than the census walks",
+                dir.display()
+            );
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, depth + 1, files);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+
+        let sources = crate::repo_root().join("xtask").join("src");
+        let live_path = sources.join("live.rs");
+        let live_text = fs::read_to_string(&live_path).unwrap();
+        let live = production_half(&live_text);
+        let allowed = allowed_ranges(live);
+        let mut files = Vec::new();
+        walk(&sources, 0, &mut files);
+        files.sort();
+        assert!(
+            files.len() > 100,
+            "the census read {} files from {}, which is not this crate's src",
+            files.len(),
+            sources.display()
+        );
+        let mut counts = [0usize; 3];
+        let mut stray: Vec<String> = Vec::new();
+        for path in &files {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let whole = fs::read_to_string(path).unwrap();
+            let text = production_half(&whole);
+            for (at, kind, naming) in namings(text) {
+                let inside = path == &live_path
+                    && allowed
+                        .iter()
+                        .any(|(_, start, stop)| *start <= at && at < *stop);
+                if inside {
+                    counts[kind] += 1;
+                } else {
+                    stray.push(format!("{name} byte {at}: {naming}"));
+                }
+            }
+        }
+        assert!(
+            stray.is_empty(),
+            "a file outside the four items names the cargo program, and a nested \
+             build that names it itself inherits what `cargo run` set for the task: \
+             the workspace's build scripts read that name as a change, so the two \
+             invocations of one step disagree and each pays the cascade. Take the \
+             command from `nested_cargo_build` or `nested_cargo_build_from_cargo`. \
+             Found {}",
+            stray.join("; ")
+        );
+        assert_eq!(
+            counts,
+            [2, 2, 2],
+            "the crate's production half names the program {counts:?} times over the \
+             three spellings and must name it twice in each: the argument of each \
+             builder's `Command::new(`, the `\"cargo\"` literal in `nested_cargo_build` \
+             and in `cargo_program`'s fallback, and the `\"CARGO\"` name in \
+             `CARGO_RUN_ENVIRONMENT` and in `cargo_program`'s read of it"
+        );
+        for (name, start, stop) in &allowed {
+            if !name.starts_with("fn nested_cargo_build") {
+                continue;
+            }
+            assert!(
+                live[*start..*stop].contains("drop_cargo_run_environment(&mut command)"),
+                "`{name}` no longer applies the drop, so every nested build in the \
+                 crate inherits the 17 variables again"
             );
         }
     }

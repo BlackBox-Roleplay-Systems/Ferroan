@@ -46,7 +46,7 @@
 //! itself and pass whatever the store did.
 
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use crate::asset_oracle::{MONEY_STORE_CROSS, build_plugin_oracle, reported_counts};
 
@@ -205,7 +205,7 @@ fn store_leg(
     write: bool,
 ) -> ExitCode {
     let label = MONEY_STORE_CROSS.label();
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env(URL_ENV, container.url())
@@ -317,7 +317,7 @@ fn oracle_leg(
 /// had run.
 fn gated_leg(root: &Path, container: &crate::groups_mysql::Container) -> ExitCode {
     let label = MONEY_STORE_CROSS.label();
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env(URL_ENV, container.url())

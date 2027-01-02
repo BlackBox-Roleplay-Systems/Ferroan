@@ -41,7 +41,7 @@ pub(crate) fn build() -> Result<PathBuf, String> {
     let errors = log
         .try_clone()
         .map_err(|_| "could not open Ferrobot build log")?;
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&source)
         .args([
