@@ -3598,12 +3598,17 @@ mod tests {
         // `AWAY` is [`super::people_travel::AWAY`], 16.97 m along the ground from
         // [`HERE`], which is more than [`LANDING_TOLERANCE`] and is the same distance
         // the landmark's leg three walks.
+        //
+        // The figure is spelled out and not rebuilt with
+        // [`super::people_travel::horizontal_gap`], because the note is built with that
+        // function: a test computing its expected text with it reads the answer out of
+        // the code under test, and a `horizontal_gap` that summed the two axes instead
+        // of taking the hypotenuse would move both sides together and leave this green.
+        // `{:.1}` rounds 16.97 to 17.0, and the landmark step's own test spells the
+        // same figure out for the same reason.
         let wrong = wrong_of(read(AWAY, &[9, 8, 7]));
         assert!(
-            wrong.contains(&format!(
-                "logged the walker back in {:.1} m from the place",
-                people_travel::horizontal_gap(AWAY, HERE)
-            )),
+            wrong.contains("logged the walker back in 17.0 m from the place"),
             "the note does not carry the gap the position missed by: {wrong}"
         );
 
@@ -4488,11 +4493,13 @@ mod tests {
             "the landmark step recorded {verdict:?} ({note}) against a region that answered \
              the request at the place the walker already stood"
         );
+        // The figure is a literal and not
+        // [`super::people_travel::horizontal_gap`] called a second time, for the reason
+        // the arrival read's own test gives: the note is built with that function, so a
+        // test rebuilding the expected text with it reads the answer out of the code
+        // under test.
         assert!(
-            note.contains(&format!(
-                "landed the walker {:.1} m from the place this step asked for",
-                super::people_travel::horizontal_gap(HERE, AWAY)
-            )),
+            note.contains("landed the walker 17.0 m from the place this step asked for"),
             "the note does not carry the gap the landing missed by: {note}"
         );
         assert!(
