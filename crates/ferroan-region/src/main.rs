@@ -30639,6 +30639,2148 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The give recording: `fixtures/give/cases.json`, which `tools/give-oracle`
+    /// took from the pinned `IInventoryService` and `IAssetService` proxies at
+    /// Pin10 `7dbaf74dd6`. The two walks below read their cases out of the binary
+    /// rather than rebuilding one by hand, so the call lists and the rows they
+    /// compare are the pin's own and not a second copy of them.
+    fn give_recording() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
+            .expect("the give recording parses")
+    }
+
+    /// One recorded case's name, the one the oracle gave it.
+    fn give_name(case: &serde_json::Value) -> String {
+        case["input"]["name"]
+            .as_str()
+            .expect("a recorded case carries the name the oracle gave it")
+            .to_owned()
+    }
+
+    /// One number a recorded case, row or block carries.
+    fn give_number(json: &serde_json::Value, key: &str, what: &str) -> i64 {
+        json[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is a number"))
+    }
+
+    /// One piece of text a recorded case, row or block carries.
+    fn give_text(json: &serde_json::Value, key: &str, what: &str) -> String {
+        json[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is text"))
+            .to_owned()
+    }
+
+    /// One boolean a recorded case, row or block carries.
+    fn give_flag(json: &serde_json::Value, key: &str, what: &str) -> bool {
+        json[key]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is a flag"))
+    }
+
+    /// One array a recorded case carries, as its elements.
+    fn give_array(json: &serde_json::Value, key: &str, what: &str) -> Vec<serde_json::Value> {
+        json[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is an array"))
+            .clone()
+    }
+
+    /// One uuid a recorded case, row or block carries.
+    fn give_uuid(json: &serde_json::Value, key: &str, what: &str) -> Uuid {
+        Uuid::parse_str(&give_text(json, key, what))
+            .unwrap_or_else(|error| panic!("{what}: the recorded {key} is no uuid: {error}"))
+    }
+
+    /// The recording's cases under one array, in the recording's own order,
+    /// restricted to `walked` — with every name the array carries and is not walked
+    /// named beside the reason it is not. The partition is asserted in both
+    /// directions and not one: a case in neither list reddens, so a case the
+    /// recording gains has to be walked or listed, and a name the listing carries
+    /// and the array no longer does reddens too. The same two-sided partition
+    /// `inventory_ops_drive.rs`'s `recorded_edit_cases` makes for the two replays
+    /// that share an array.
+    fn give_walked(
+        key: &str,
+        walked: &[&str],
+        not_walked: &[(&str, &str)],
+    ) -> Vec<serde_json::Value> {
+        let cases = give_recording()[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording carries a {key} array"))
+            .clone();
+        let mut names: Vec<String> = cases.iter().map(give_name).collect();
+        let mut listed: Vec<String> = walked.iter().map(|case| (*case).to_owned()).collect();
+        listed.extend(not_walked.iter().map(|(case, _)| (*case).to_owned()));
+        for (case, reason) in not_walked {
+            assert!(
+                !walked.contains(case),
+                "{case}: a case is walked and listed at once, so the listing excludes \
+                 nothing and the case is compared twice"
+            );
+            assert!(
+                !reason.is_empty(),
+                "{case}: a recorded case no walk takes is listed beside the reason it is \
+                 not taken, and the reason is empty"
+            );
+        }
+        names.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(
+            names, listed,
+            "the recording's {key} cases are the walked ones and the listed ones together"
+        );
+        cases
+            .into_iter()
+            .filter(|case| walked.contains(&give_name(case).as_str()))
+            .collect()
+    }
+
+    /// The calls one recorded case says the pin made, in the terms [`WireService`]
+    /// records them in. `createUpdate` and `agentAlert` are the two the walks read
+    /// off the circuit and not off the service's timeline, so they drop out; every
+    /// other line carries the method, and the folder read carries the id it read,
+    /// which is the recording's own. A call this map does not know panics by name
+    /// rather than dropping out, because a dropped line is a call the walk never
+    /// compares.
+    fn give_calls(case: &serde_json::Value) -> Vec<String> {
+        let what = give_name(case);
+        give_array(&case["expected"], "calls", &what)
+            .into_iter()
+            .filter_map(|call| {
+                let call = call
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{what}: a recorded call is text"));
+                if let Some(id) = call.strip_prefix("getFolder:") {
+                    return Some(format!("METHOD=GETFOLDER:{id}"));
+                }
+                // 177's read and 629's, which the inventory service answers the
+                // same way and whose type the call string carries.
+                if let Some(id) = call.strip_prefix("folderForType:") {
+                    let _ = id;
+                    return Some("METHOD=GETFOLDERFORTYPE".to_owned());
+                }
+                let verb = match call {
+                    "addItem" => "ADDITEM",
+                    "rootFolder" => "GETROOTFOLDER",
+                    "assetStore" => "STOREASSET",
+                    "addFolder" => "ADDFOLDER",
+                    "updateFolder" => "UPDATEFOLDER",
+                    "moveFolder" => "MOVEFOLDER",
+                    "purgeFolder" => "PURGEFOLDER",
+                    "createUpdate" | "agentAlert" => return None,
+                    other => panic!(
+                        "{what}: the recording carries a call this map does not know: {other}"
+                    ),
+                };
+                Some(format!("METHOD={verb}"))
+            })
+            .collect()
+    }
+
+    /// The folder `GetFolderForType` answers (`tools/give-oracle/Program.cs`
+    /// 3717's `ObjectFolder`) and the one `GetRootFolder` answers (3723's
+    /// `RootFolder`): the two ids the pin's rig answers every case that is not
+    /// `NoFallbackFolder` with, and the only two folder ids the create path can
+    /// land an item in. `EDIT_OBJECT_FOLDER` and `EDIT_ROOT_FOLDER` name the same
+    /// two ids over there and `CREATE_OTHER` the third below.
+    const WIRE_OBJECT_FOLDER: &str = "00000000-0000-4000-8000-000000000010";
+    const WIRE_ROOT_FOLDER: &str = "00000000-0000-4000-8000-000000000012";
+
+    /// The agent `folderOwnedByOther` names — the rig's `Other` (3705's
+    /// `c.FolderOwnedByOther ? Other : principal`): a folder that is somebody
+    /// else's, which `InventoryAccessModule.cs` 182-184's owner test refuses. No
+    /// folder case carries `rowOwnedByOther` as true, so only the create reads it.
+    const WIRE_OTHER_OWNER: &str = "00000000-0000-4000-8000-000000000003";
+
+    /// `Flags = Item.Flags & 0x2000ff` (`LLClientView.cs` 2901), the create-update
+    /// call site of the mask `ferroan-scene`'s `WIRE_FLAGS_MASK` carries. It is
+    /// written out here and not imported because that one is `pub(crate)` in a
+    /// crate whose test module this is not.
+    ///
+    /// The recorded row's `flags` is the **unmasked** `item.Flags`
+    /// (`tools/give-oracle/Program.cs` 4819), so the two meet only through this
+    /// mask. Every create row that carries a nonzero flag carries one inside the
+    /// low byte — 7, 9 and 4 — and so the mask changes nothing for any of them;
+    /// it is applied because the pin applies it and because a row that later
+    /// carried bit 21 or the slam bit would otherwise be compared against a byte
+    /// the wire never sent.
+    const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
+
+    /// The document the pinned connector's reader throws on (`ServerUtils.cs`
+    /// 477) — cut inside its own element, which is the third road to an exception
+    /// beside the 503 and the false `RESULT`, and the one a status never reaches:
+    /// the connector refuses a reply whose status is not a success at 836 before
+    /// it reads a byte at 841. The same bytes `MALFORMED_MOVE_REPLY` gives Q854's
+    /// move and that `seeded_create_mock` posts at the add.
+    const WIRE_MALFORMED_REPLY: &str = "<ServerResponse><RESULT>";
+
+    /// The settings case the environment module stands aside for. Ferroan's mapless
+    /// frame installs no environment module, so 229-231's null module ends the
+    /// create before 232's default-asset read, and the walk owes it the one folder
+    /// read the pin's own three settings cases also end on. It is the case *named*
+    /// `create-a-settings-item`, and not the one named
+    /// `create-a-settings-item-with-no-environment-module`, which carries
+    /// `environmentModule` false and is walked for what it records:
+    /// `CREATE_WITHOUT_AN_ENVIRONMENT_MODULE` names the same one over there.
+    const WIRE_WITHOUT_MODULE: &str = "create-a-settings-item";
+
+    /// The 24 of the 27 recorded creates one worker's gates and one seated presence
+    /// can carry, in the recording's own order — `CREATE_REPLAYED`'s twenty-six less
+    /// the two this walk's own rig does not reach, and `CREATE_NOT_YET`'s one beside
+    /// them, all three named in `CREATE_NOT_WALKED` with the reason each is not
+    /// taken.
+    const CREATE_WALKED: &[&str] = &[
+        "create-an-object",
+        "create-a-notecard",
+        "create-a-material",
+        "create-clothing-keeps-its-subtype",
+        "create-a-bodypart-keeps-its-subtype",
+        "create-a-landmark",
+        "create-a-landmark-whose-store-answers-with-another-uuid",
+        "create-a-landmark-whose-store-answers-with-nothing",
+        "create-a-settings-item",
+        "create-a-settings-item-with-no-environment-module",
+        "create-a-settings-item-whose-default-asset-is-nil",
+        "create-a-script",
+        "create-refused-by-the-create-gate",
+        "create-in-a-folder-owned-by-another-agent",
+        "create-in-a-missing-folder",
+        "create-in-a-missing-folder-of-an-undefined-type",
+        "create-the-add-is-refused-and-no-folder-is-found",
+        "create-the-add-throws",
+        "create-the-add-is-refused-over-the-wire",
+        "create-the-add-answers-503-over-the-wire",
+        "create-the-add-answers-malformed-xml-over-the-wire",
+        "create-an-animation-set",
+        "create-with-a-transaction-id",
+        "create-with-the-decoders-own-creation-date",
+    ];
+
+    /// The three the walk does not take, each beside the reason it is not taken.
+    /// All three are gaps in the walk's own rig and not in the product's: one worker
+    /// is spawned for all twenty-four and its gates are fixed where it is spawned,
+    /// one case needs two adds to the same call that answer differently, and one
+    /// needs a frame that holds no presence for the agent whose circuit it serves.
+    /// The first of the three is the only one another test reaches, and it names
+    /// that test rather than leaving the listing to read as a gap in the product.
+    const CREATE_NOT_WALKED: &[(&str, &str)] = &[
+        (
+            WIRE_ADMINS_ONLY,
+            "its gates are the one case's own: `recorded_link_gates` reads \
+             `scriptCreatorsAreAdminsOnly` off the recording and builds a staff gate \
+             for it, and this walk spawns one worker whose gates are fixed, so the \
+             case would be served by gates built for the other twenty-three. \
+             [`the_administrators_only_script_create_is_refused_over_a_real_circuit`] \
+             walks it instead, over a circuit whose worker carries [`wire_admins_only_gates`], \
+             which is why this walk still spawns one worker and not two",
+        ),
+        (
+            "create-the-first-add-is-refused",
+            "Q941, which `CREATE_NOT_YET` lists beside the create road's own gap \
+             and this walk beside the rig's: `addRefusals` is \
+             a queue and not a knob, its first add is refused and its second is \
+             served, and the service behind this walk answers every write with one \
+             status; it is also the only case carrying the two call verbs \
+             [`give_calls`] does not know, `removeInventoryItems` and \
+             `bulkUpdateArrays`, and the only one whose item lands in 629's fallback \
+             folder rather than in the folder the packet named",
+        ),
+        (
+            "create-with-no-presence",
+            "its presence is the one thing this rig cannot unseat: `serve_agent` \
+             poses an agent through `terrain_login` and only then calls \
+             `serve_login`, which is what binds a session to the circuit code, so \
+             the frame holds a presence for every agent this harness admits before \
+             that agent's 305 can be read off the socket, and a `StartGate` hold \
+             that parks the generation parks the serve with it and leaves the packet \
+             in the fan's unbound list. The walk asserts the presence rather than \
+             arguing it, and `inventory_ops_drive.rs`'s replay walks the case because \
+             a replay seats per case and seats nobody for this one",
+        ),
+    ];
+
+    /// The fourteen recorded folder ops, in the recording's own order — the whole
+    /// `folders` array, which is also `FOLDER_REPLAYED`'s.
+    const FOLDER_WALKED: &[&str] = &[
+        "create-a-folder",
+        "create-a-folder-of-type-zero",
+        "create-a-folder-the-service-refuses",
+        "create-a-folder-that-throws",
+        "update-a-folder",
+        "update-a-folder-that-is-missing",
+        "update-a-folder-stored-with-type-zero",
+        "update-a-folder-the-service-refuses",
+        "move-a-folder",
+        "move-a-folder-that-is-missing",
+        "move-a-folder-the-service-refuses",
+        "purge-a-folder",
+        "purge-a-folder-the-service-refuses",
+        "purge-a-folder-that-throws",
+    ];
+
+    /// What the asset store answers a landmark's document with, as
+    /// `AssetServicesConnector.Store`'s roads at 347-373: the id sent back, which
+    /// 368's `newID != asset.ID` leaves unassigned; another id, which 372 assigns;
+    /// and `UUID.Zero`, which 362's `IsNullOrEmpty` leaves on the id that was
+    /// sent. `AssetAnswer`'s other six variants — the garbage, the outage, the
+    /// namespaced, the UTF-16 and the nil documents — are the reader's own roads
+    /// and `remote_asset.rs`'s tests already walk them over a stub that is not a
+    /// circuit.
+    #[derive(Clone)]
+    enum WireStore {
+        Echo,
+        Replaced(Uuid),
+        Zero,
+    }
+
+    /// One cell's inner value, the poison folded into the read the way every other
+    /// lock in this module folds it: a case that panicked holding one is a case
+    /// whose assertions have already failed.
+    fn wire_lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        cell.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// One of the recording's strings as the wire's NUL-terminated field bytes,
+    /// which is what `Util.StringToBytes256` writes and what the two handlers read
+    /// back through `FieldToString` (`LLClientView.cs` 10411-10427).
+    fn wire_field(text: &str) -> Vec<u8> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    }
+
+    /// The `GETFOLDER` row the pin's connector reads at
+    /// `XInventoryServicesConnector.cs` 630-648: the six fields `build_folder`
+    /// takes, in the document's own order. The same document
+    /// `inventory_ops_drive.rs`'s `folder_row` writes for the replay's own rows.
+    fn wire_folder_row(
+        id: Uuid,
+        owner: Uuid,
+        parent: Uuid,
+        type_code: i32,
+        version: i32,
+        name: &str,
+    ) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List"><ParentID>{parent}</ParentID><Type>{type_code}</Type><Version>{version}</Version><Name>{name}</Name><Owner>{owner}</Owner><ID>{id}</ID></folder></ServerResponse>"#
+        )
+    }
+
+    /// The inventory and asset service the recorded cases are walked through, and
+    /// the answers the case being walked names.
+    ///
+    /// One service serves a whole walk because the worker behind it is one worker:
+    /// the frame hands out its inventory receiver once, `inventory_ops_drive::spawn`
+    /// runs one job at a time, and a walk sends one packet and waits for its calls
+    /// before the next. So each case seeds its own answers over the top of the last
+    /// one's — `answer`'s `false` refusing every later write and `write_status`'s
+    /// queue repeating its last entry — and [`WireService::reset`] is what makes a
+    /// seeding the whole of a case's answers rather than an addition to it. The
+    /// timeline and the bodies are **not** reset, because the walk compares them
+    /// whole at the end and each case reads the window its own calls fall in.
+    ///
+    /// `MockCreate` is the same stub inside `inventory_ops_drive.rs`'s own test
+    /// module and cannot be reached from here, which is why this one exists and
+    /// carries the same nine cells minus the purge hold, the asset list and the
+    /// six reader-only `AssetAnswer` variants.
+    struct WireService {
+        /// The `GETFOLDER` row by folder id. An id the map lacks answers
+        /// `RESULT False`, the null the connector folds a missing folder into.
+        folders: Mutex<std::collections::HashMap<Uuid, String>>,
+        /// The folder `GETFOLDERFORTYPE` answers, or none.
+        typed: Mutex<Option<String>>,
+        /// The folder `GETROOTFOLDER` answers, or none.
+        root: Mutex<Option<String>>,
+        /// What every write answers: the knob that turns a served call into the
+        /// refusal the pin's warnings and `CreateEnd::Refused` read.
+        answer: Mutex<bool>,
+        /// The statuses the served writes answer with, in order, the last of them
+        /// repeating once the list runs out.
+        write_status: Mutex<Vec<u16>>,
+        /// The literal body the served writes answer with, which replaces
+        /// [`service_result`] under the same status.
+        write_body: Mutex<Option<String>>,
+        /// What the asset store answers a landmark's document with.
+        store: Mutex<WireStore>,
+        /// The methods served, in order, each carrying the id it read when it read
+        /// one. Whole across the walk, and reset by nothing.
+        timeline: Mutex<Vec<String>>,
+        /// The request bodies, in order, and reset by nothing.
+        bodies: Mutex<Vec<String>>,
+    }
+
+    impl WireService {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                folders: Mutex::new(std::collections::HashMap::new()),
+                typed: Mutex::new(None),
+                root: Mutex::new(None),
+                answer: Mutex::new(true),
+                write_status: Mutex::new(Vec::new()),
+                write_body: Mutex::new(None),
+                store: Mutex::new(WireStore::Echo),
+                timeline: Mutex::new(Vec::new()),
+                bodies: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// The methods served, in order, whole across the walk.
+        fn timeline(&self) -> Vec<String> {
+            wire_lock(&self.timeline).clone()
+        }
+
+        /// The request bodies, in order, whole across the walk.
+        fn bodies(&self) -> Vec<String> {
+            wire_lock(&self.bodies).clone()
+        }
+
+        /// The answers back to no answers at all, so a case's seeding is the whole
+        /// of what the service will answer and a field one case set and the next
+        /// does not name cannot leak across. The timeline and the bodies are not
+        /// touched, and the record of a walk is read after all of them.
+        fn reset(&self) {
+            wire_lock(&self.folders).clear();
+            *wire_lock(&self.typed) = None;
+            *wire_lock(&self.root) = None;
+            *wire_lock(&self.answer) = true;
+            *wire_lock(&self.write_status) = Vec::new();
+            *wire_lock(&self.write_body) = None;
+            *wire_lock(&self.store) = WireStore::Echo;
+        }
+
+        /// The answers one recorded create's own lines name. The row 173 reads is
+        /// seeded unless the folder is missing, and under the other agent when the
+        /// recording says it is somebody else's, which is 182-184's test and not a
+        /// missing row. The two fallbacks are answered for every case that is not
+        /// `NoFallbackFolder`, which is the road to 646-648's log and then to
+        /// 1781's alert. The add's reply is the recording's own `addReply`, and
+        /// `addThrows` the status road beside it.
+        fn seed_create(&self, case: &serde_json::Value, agent: Uuid) {
+            self.reset();
+            let what = give_name(case);
+            let input = &case["input"];
+            let expected = &case["expected"];
+            let folder_id = give_uuid(input, "folderId", &what);
+            // A missing folder has to leave the id out of the map and not merely
+            // unseeded, and the branch says so rather than relying on [`reset`]
+            // having cleared it: every one of the twenty-seven names the same folder
+            // id, so the case before one of the two that carry `folderMissing` put a
+            // row there.
+            if give_flag(input, "folderMissing", &what) {
+                wire_lock(&self.folders).remove(&folder_id);
+            } else {
+                let owner = if give_flag(input, "folderOwnedByOther", &what) {
+                    Uuid::parse_str(WIRE_OTHER_OWNER).expect("the constant is a uuid")
+                } else {
+                    agent
+                };
+                let row = wire_folder_row(
+                    folder_id,
+                    owner,
+                    Uuid::nil(),
+                    give_number(input, "folderType", &what) as i32,
+                    1,
+                    &give_text(input, "folderName", &what),
+                );
+                wire_lock(&self.folders).insert(folder_id, row);
+            }
+            if !give_flag(input, "noFallbackFolder", &what) {
+                *wire_lock(&self.typed) = Some(wire_folder_row(
+                    Uuid::parse_str(WIRE_OBJECT_FOLDER).expect("the constant is a uuid"),
+                    agent,
+                    Uuid::nil(),
+                    0,
+                    0,
+                    "objects",
+                ));
+                *wire_lock(&self.root) = Some(wire_folder_row(
+                    Uuid::parse_str(WIRE_ROOT_FOLDER).expect("the constant is a uuid"),
+                    agent,
+                    Uuid::nil(),
+                    0,
+                    0,
+                    "root",
+                ));
+            }
+            let reply = give_text(input, "addReply", &what);
+            if give_flag(input, "addThrows", &what) {
+                *wire_lock(&self.write_status) = vec![503];
+            } else if !reply.is_empty() {
+                // The three replies the pinned connector read over the wire, each
+                // seeded as the status and the body the oracle's listener answered
+                // them with, so that 836's check, 838's length gate and 841's
+                // stream parse are met by the same bytes on both sides. `refused`
+                // is the false `CheckReturn` a `RESULT False` carries.
+                // `unavailable` is the status 836 throws on and carries no body,
+                // because nothing reads one: the throw is at 836 and the gate at
+                // 838 is behind it. `malformed` is the document
+                // [`WIRE_MALFORMED_REPLY`] names.
+                match reply.as_str() {
+                    "refused" => *wire_lock(&self.answer) = false,
+                    "unavailable" => {
+                        *wire_lock(&self.write_status) = vec![503];
+                        *wire_lock(&self.write_body) = Some(String::new());
+                    }
+                    "malformed" => {
+                        *wire_lock(&self.write_body) = Some(WIRE_MALFORMED_REPLY.to_owned())
+                    }
+                    other => panic!(
+                        "{what}: the recording carries an add reply this map does not know: \
+                         {other}"
+                    ),
+                }
+            } else if give_number(input, "addRefusals", &what) > 0 {
+                // Every add refused, which is the only road 1779-1785 has. A queue
+                // would be needed for the one case whose first add is refused and
+                // its second served, and that case is listed above.
+                *wire_lock(&self.answer) = false;
+            }
+            let stored = give_array(expected, "storedAssets", &what);
+            if let Some(row) = stored.first() {
+                // `storedId` is a uuid in the one case that replaces it and the
+                // word `«drawn»` in the two that do not, so it is read in that arm
+                // alone rather than through [`give_uuid`], which would panic on a
+                // word.
+                *wire_lock(&self.store) = match give_text(input, "storeAnswer", &what).as_str() {
+                    "keep" => WireStore::Echo,
+                    "replace" => WireStore::Replaced(give_uuid(row, "storedId", &what)),
+                    "empty" => WireStore::Zero,
+                    other => panic!(
+                        "{what}: the recording carries a store answer this map does not \
+                         know: {other}"
+                    ),
+                };
+            }
+        }
+
+        /// The answers one recorded folder op's own lines name: the row the reads
+        /// at 666 and 683 return, and the write's answer or its status.
+        ///
+        /// A missing row has to leave the id out of the map and not merely
+        /// unseeded, and the branch says so rather than relying on [`reset`] having
+        /// cleared it: ten of the fourteen name one of two folder ids, so the case
+        /// before `update-a-folder-that-is-missing` and the one before
+        /// `move-a-folder-that-is-missing` each put a row at the very id the next
+        /// one has to miss. That is the same rule
+        /// `every_recorded_folder_op_leaves_the_creator_unanswered` gives for the
+        /// replay's own seeding, and for the same reason.
+        fn seed_folder(&self, case: &serde_json::Value, agent: Uuid) {
+            self.reset();
+            let what = give_name(case);
+            let input = &case["input"];
+            let folder_id = give_uuid(input, "folderId", &what);
+            if give_flag(input, "rowMissing", &what) {
+                wire_lock(&self.folders).remove(&folder_id);
+            } else {
+                let owner = if give_flag(input, "rowOwnedByOther", &what) {
+                    Uuid::parse_str(WIRE_OTHER_OWNER).expect("the constant is a uuid")
+                } else {
+                    agent
+                };
+                let row = wire_folder_row(
+                    folder_id,
+                    owner,
+                    give_uuid(input, "rowParentId", &what),
+                    give_number(input, "rowType", &what) as i32,
+                    1,
+                    &give_text(input, "rowName", &what),
+                );
+                wire_lock(&self.folders).insert(folder_id, row);
+            }
+            *wire_lock(&self.answer) = !give_flag(input, "writeRefused", &what);
+            *wire_lock(&self.write_status) = if give_flag(input, "writeThrows", &what) {
+                vec![503]
+            } else {
+                Vec::new()
+            };
+        }
+    }
+
+    /// The two mock services and the clients they are reached with, as
+    /// `inventory_ops_drive.rs`'s `create_service` builds them and for the same
+    /// reason: the worker a walk spawns is the one `ferroan_region::startup` spawns
+    /// from the config's inventory URI, and only the service's address is the test's.
+    async fn wire_service() -> (
+        Arc<WireService>,
+        ferroan_region::inventory::InventoryClient,
+        AssetClient,
+    ) {
+        let stub = WireService::new();
+        let assets = {
+            let stub = Arc::clone(&stub);
+            axum::routing::post(move |request: axum::extract::Request| {
+                let stub = Arc::clone(&stub);
+                async move {
+                    let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                        .await
+                        .expect("the stored document is bounded");
+                    let decoded = ferroan_services::decode_asset(&bytes)
+                        .unwrap_or_else(|error| panic!("the stored asset decodes: {error}"));
+                    wire_lock(&stub.timeline).push("METHOD=STOREASSET".to_owned());
+                    let text = match wire_lock(&stub.store).clone() {
+                        WireStore::Echo => decoded.asset.id.to_string(),
+                        WireStore::Replaced(id) => id.to_string(),
+                        WireStore::Zero => Uuid::nil().to_string(),
+                    };
+                    // `ServerUtils.SerializeResult` over `XmlSerializer(typeof(string))`,
+                    // whose recorded bytes are `fixtures/asset/scalar/string-id.xml`.
+                    // `remote_asset::serializer_document` writes the same document
+                    // but is `#[cfg(test)]` beside the client and so is not in this
+                    // binary's non-test build, which is why this one is written out.
+                    (
+                        axum::http::StatusCode::OK,
+                        format!(
+                            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<string>{text}</string>"
+                        )
+                        .into_bytes(),
+                    )
+                }
+            })
+        };
+        let inventory = {
+            let stub = Arc::clone(&stub);
+            axum::routing::post(move |request: axum::extract::Request| {
+                let stub = Arc::clone(&stub);
+                async move {
+                    let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                        .await
+                        .expect("the request body is bounded");
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
+                    wire_lock(&stub.bodies).push(body.clone());
+                    let terms = posted_terms(&body);
+                    let asked = |key: &str| -> Uuid {
+                        posted_term(&terms, key)
+                            .parse()
+                            .unwrap_or_else(|_| Uuid::nil())
+                    };
+                    let (status, reply) = match posted_term(&terms, "METHOD").as_str() {
+                        "GETFOLDER" => {
+                            let id = asked("ID");
+                            wire_lock(&stub.timeline).push(format!("METHOD=GETFOLDER:{id}"));
+                            let row = wire_lock(&stub.folders).get(&id).cloned();
+                            (
+                                axum::http::StatusCode::OK,
+                                row.unwrap_or_else(|| service_result(false)),
+                            )
+                        }
+                        "GETFOLDERFORTYPE" => {
+                            // 629's read is on `post_raw_stream`, so a status that
+                            // is not a success is a transport failure and not the
+                            // null 630's row answers — the throw the pin's 190-199
+                            // lets escape. No walked case parks one here, so the
+                            // row or the false is the whole of it.
+                            wire_lock(&stub.timeline).push("METHOD=GETFOLDERFORTYPE".to_owned());
+                            let row = wire_lock(&stub.typed).clone();
+                            (
+                                axum::http::StatusCode::OK,
+                                row.unwrap_or_else(|| service_result(false)),
+                            )
+                        }
+                        "GETROOTFOLDER" => {
+                            wire_lock(&stub.timeline).push("METHOD=GETROOTFOLDER".to_owned());
+                            let row = wire_lock(&stub.root).clone();
+                            (
+                                axum::http::StatusCode::OK,
+                                row.unwrap_or_else(|| service_result(false)),
+                            )
+                        }
+                        served => {
+                            wire_lock(&stub.timeline).push(format!("METHOD={served}"));
+                            // 503 and every other failure the connector's
+                            // `MakePostDicRequest` rethrows at 847, against the 200
+                            // a `<RESULT>False</RESULT>` rides.
+                            let code = {
+                                let mut queue = wire_lock(&stub.write_status);
+                                if queue.len() > 1 {
+                                    Some(queue.remove(0))
+                                } else {
+                                    queue.first().copied()
+                                }
+                            };
+                            let status = match code {
+                                Some(code) => axum::http::StatusCode::from_u16(code)
+                                    .unwrap_or(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                                None => axum::http::StatusCode::OK,
+                            };
+                            let reply = wire_lock(&stub.write_body)
+                                .clone()
+                                .unwrap_or_else(|| service_result(*wire_lock(&stub.answer)));
+                            (status, reply)
+                        }
+                    };
+                    (status, reply)
+                }
+            })
+        };
+        let app = axum::Router::new()
+            .route("/xinventory", inventory)
+            .route("/assets/", assets);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        (
+            Arc::clone(&stub),
+            ferroan_region::inventory::InventoryClient::new(&base, http.clone())
+                .expect("the stub names an inventory endpoint"),
+            AssetClient::new(&base, http).expect("the stub names an asset endpoint"),
+        )
+    }
+
+    /// One window off the viewer's socket, split into the two answers a create owes
+    /// and everything else the circuit sent in the same window. The third list is
+    /// here because a socket carries what a `ViewerFeed` does not: the circuit's
+    /// **retransmissions** of reliable packets the viewer never acknowledged
+    /// (`ferroan-client/src/circuit.rs` 208-209, 3371-3424), and the arrival's own
+    /// packets ahead of the first case. [`drain_circuit`] acknowledges what it
+    /// reads, which is what stops them, and the list is then the measure of
+    /// whether that held.
+    struct WireWindow {
+        updates: Vec<ferroan_protocol::msgs::UpdateCreateInventoryItem>,
+        alerts: Vec<(String, bool)>,
+        /// The region's own traffic, split out of `other` by
+        /// [`wire_housekeeping`]: the ack of a packet the viewer sent, the
+        /// circuit's ping, the handshake it sends for a circuit code, the stats
+        /// reporter's three-second report and the frame's minimap dots. The region
+        /// sends all five on its own schedule whatever the scene answers, so a case's
+        /// silence cannot be read against them.
+        housekeeping: Vec<MsgId>,
+        /// Every other id the window read — a packet a viewer acts on, and so
+        /// the measure of whether the op answered nothing but its own reply.
+        other: Vec<MsgId>,
+    }
+
+    /// The ids the region sends without being asked, and everything else an
+    /// application reply. Three are the circuit's own, which `circuit.rs`'s
+    /// `classify` names for the money oracle's silence windows: `PacketAck`
+    /// (`flush_acks`), `StartPingCheck` (`send_ping`, every `PING_INTERVAL`) and
+    /// `RegionHandshake` (`handle`'s circuit-code branch). Two are the region's own
+    /// broadcasts and both are unreliable, so neither is ever acknowledged: the
+    /// stats reporter's `SimStats`, every three seconds (`status.rs`), and the
+    /// frame's `CoarseLocationUpdate` every 50th frame, which `coarse.rs` puts at
+    /// about every 4.5 seconds. A walk outlasts both intervals, so each lands in
+    /// whichever window it falls in and no window can be read without them.
+    fn wire_housekeeping(id: MsgId) -> bool {
+        use ferroan_protocol::msgs::{
+            CoarseLocationUpdate, PacketAck, RegionHandshake, SimStats, StartPingCheck,
+        };
+        matches!(
+            id,
+            PacketAck::ID
+                | StartPingCheck::ID
+                | RegionHandshake::ID
+                | SimStats::ID
+                | CoarseLocationUpdate::ID
+        )
+    }
+
+    impl WireWindow {
+        fn describe(&self) -> String {
+            let mut parts: Vec<String> = Vec::new();
+            if !self.other.is_empty() {
+                parts.push(format!("{} as application", wire_names(&self.other)));
+            }
+            if !self.housekeeping.is_empty() {
+                parts.push(format!(
+                    "{} as the region's own",
+                    wire_names(&self.housekeeping)
+                ));
+            }
+            if parts.is_empty() {
+                return "nothing else".to_owned();
+            }
+            parts.join(", and ")
+        }
+    }
+
+    /// The ids as sorted, de-duplicated `Debug` names, for a window's message.
+    fn wire_names(ids: &[MsgId]) -> String {
+        let mut names: Vec<String> = ids.iter().map(|id| format!("{id:?}")).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.join(", ")
+    }
+
+    /// Whether the frame holds a presence for `agent`, as a word for a message.
+    /// `Request::Read` answers exactly what the create path's own facts read —
+    /// `presences.get(&agent).map(|avatar| avatar.pose)` — so this reads the
+    /// frame the way 199's `TryGetScenePresence` does and not a proxy for it.
+    async fn wire_seated(frame: &TerrainFrame, agent: Uuid) -> &'static str {
+        match frame
+            .presence(agent)
+            .expect("the frame answers the presence read")
+            .wait()
+            .await
+            .expect("the frame applies the presence read")
+        {
+            Some(_) => "SOME",
+            None => "NONE",
+        }
+    }
+
+    /// One window off a viewer's socket, ended by a fixed `window` with no datagram
+    /// arriving inside it, and every reliable packet it reads acknowledged as
+    /// [`move_task_wire_answers`] acknowledges them so that the circuit's own
+    /// reordering cannot read one ack as another's resend.
+    ///
+    /// A window and not a wait for a particular packet, because a case's answer is
+    /// the reply *or* the silence and the silence has no packet to wait for. The
+    /// ack's own sequence starts clear of the three this walk's viewer spends —
+    /// the circuit code, the movement and the cases' own packets — and climbs from
+    /// there, as [`move_task_wire_answers`] keeps its 200 clear.
+    async fn drain_circuit(socket: &tokio::net::UdpSocket, window: Duration) -> WireWindow {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, PacketAck, UpdateCreateInventoryItem, packet_ack,
+        };
+        let mut window_out = WireWindow {
+            updates: Vec::new(),
+            alerts: Vec::new(),
+            housekeeping: Vec::new(),
+            other: Vec::new(),
+        };
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = vec![0; 65536];
+        let mut sequence = 900;
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len])
+                        .unwrap_or_else(|error| panic!("the circuit sent a packet {error}"));
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(socket, &ack, sequence).await;
+                    }
+                    if packet.id == UpdateCreateInventoryItem::ID {
+                        window_out
+                            .updates
+                            .push(packet.decode::<UpdateCreateInventoryItem>().unwrap());
+                    } else if packet.id == AgentAlertMessage::ID {
+                        let alert = packet.decode::<AgentAlertMessage>().unwrap();
+                        window_out.alerts.push((
+                            ferroan_protocol::field_str(&alert.alert_data.message),
+                            alert.alert_data.modal,
+                        ));
+                    } else if wire_housekeeping(packet.id) {
+                        window_out.housekeeping.push(packet.id);
+                    } else {
+                        window_out.other.push(packet.id);
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored during the drain: {error}"),
+                Err(_) => break,
+            }
+        }
+        window_out
+    }
+
+    /// A seat's own packets off a viewer's socket: [`drain_circuit`] pass after pass
+    /// until two passes in a row carry nothing at all, and never past eight.
+    ///
+    /// Several passes and not one, because the seat's retransmission arrives after
+    /// the first window ends. `wait_packet_within` reads `AgentMovementComplete` off
+    /// the socket without acknowledging it, the circuit has heard no ack and sends
+    /// the movement again once its retransmit timer runs, and that timer outlasts one
+    /// window. Acknowledging as it goes is what ends the resend, so the loop ends on
+    /// quiet and not on a count: a retransmission that lands inside a pass is
+    /// acknowledged and the quiet count starts again. Bounded twice over, because a
+    /// pass cannot run on a socket that keeps streaming and eight passes end one that
+    /// keeps producing.
+    async fn drain_seat(socket: &tokio::net::UdpSocket) -> WireWindow {
+        let mut seat = WireWindow {
+            updates: Vec::new(),
+            alerts: Vec::new(),
+            housekeeping: Vec::new(),
+            other: Vec::new(),
+        };
+        let mut quiet = 0;
+        for _ in 0..8 {
+            let pass = drain_circuit(socket, Duration::from_millis(500)).await;
+            quiet = if pass.updates.is_empty()
+                && pass.alerts.is_empty()
+                && pass.housekeeping.is_empty()
+                && pass.other.is_empty()
+            {
+                quiet + 1
+            } else {
+                0
+            };
+            seat.updates.extend(pass.updates);
+            seat.alerts.extend(pass.alerts);
+            seat.housekeeping.extend(pass.housekeeping);
+            seat.other.extend(pass.other);
+            if quiet >= 2 {
+                break;
+            }
+        }
+        seat
+    }
+
+    /// Wait until the service has served `count` calls past `before`, the way
+    /// `inventory_ops_drive.rs`'s `wait_for_new_served` waits for one case's worth
+    /// of calls over a walk that shares one service. A bound and not a bare wait,
+    /// so a case the worker drops leaves an assertion behind and not a test the
+    /// run has to be interrupted.
+    async fn wait_for_wire_calls(stub: &WireService, before: usize, count: usize, what: &str) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if stub.timeline().len() >= before + count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{what}: the service never served {count} call(s) past index {before}; its \
+                 timeline is {:?}",
+                stub.timeline()
+            )
+        });
+    }
+
+    /// One recorded create's 305 over the circuit, built from the case's own lines:
+    /// the arguments `LLClientView.HandleCreateInventoryItem` (10411-10427) raises
+    /// `CreateNewInventoryItem` with, and the circuit's own agent and session as the
+    /// packet's envelope. The creation date is not one of them — 10426 stamps
+    /// `Util.UnixTimeSinceEpoch()` at the decode, which is why the walk compares
+    /// the 267's date against the run's window and not against the recording's
+    /// fixed one, and why the case named
+    /// `create-with-the-decoders-own-creation-date` carries none.
+    async fn send_recorded_create(
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        case: &serde_json::Value,
+        sequence: u32,
+    ) {
+        let what = give_name(case);
+        let input = &case["input"];
+        let mut packet = ferroan_protocol::msgs::CreateInventoryItem::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.inventory_block = ferroan_protocol::msgs::create_inventory_item::InventoryBlock {
+            callback_id: give_number(input, "callbackId", &what) as u32,
+            folder_id: give_uuid(input, "folderId", &what),
+            transaction_id: give_uuid(input, "transactionId", &what),
+            next_owner_mask: give_number(input, "nextOwnerMask", &what) as u32,
+            type_: give_number(input, "type", &what) as i8,
+            inv_type: give_number(input, "invType", &what) as i8,
+            wearable_type: give_number(input, "subType", &what) as u8,
+            name: wire_field(&give_text(input, "itemName", &what)),
+            description: wire_field(&give_text(input, "description", &what)),
+        };
+        send(socket, &packet, sequence).await;
+    }
+
+    /// One recorded folder op's packet over the circuit: 273, 274, 275 or 285 by
+    /// the recording's own `op`, each carrying the one block its handler raises. A
+    /// 274 raises once per `FolderData` block (`LLClientView.cs` 10389-10395) and a
+    /// 275 once per `InventoryData` block (10404-10408), and every case here carries
+    /// one, which is what a viewer's own packet carries for one folder. A 275's
+    /// `AgentData.Stamp` is set, as the four-folder test above sets it.
+    async fn send_recorded_folder(
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        case: &serde_json::Value,
+        sequence: u32,
+    ) {
+        let what = give_name(case);
+        let input = &case["input"];
+        let op = give_text(input, "op", &what);
+        let folder_id = give_uuid(input, "folderId", &what);
+        let parent_id = give_uuid(input, "parentId", &what);
+        let label = wire_field(&give_text(input, "label", &what));
+        match op.as_str() {
+            "create" => {
+                let mut packet = ferroan_protocol::msgs::CreateInventoryFolder::default();
+                packet.agent_data.agent_id = expect.agent_id;
+                packet.agent_data.session_id = expect.session_id;
+                packet.folder_data = ferroan_protocol::msgs::create_inventory_folder::FolderData {
+                    folder_id,
+                    parent_id,
+                    type_: give_number(input, "type", &what) as i8,
+                    name: label,
+                };
+                send(socket, &packet, sequence).await;
+            }
+            "update" => {
+                let mut packet = ferroan_protocol::msgs::UpdateInventoryFolder::default();
+                packet.agent_data.agent_id = expect.agent_id;
+                packet.agent_data.session_id = expect.session_id;
+                packet.folder_data = vec![
+                    ferroan_protocol::msgs::update_inventory_folder::FolderData {
+                        folder_id,
+                        parent_id,
+                        type_: give_number(input, "type", &what) as i8,
+                        name: label,
+                    },
+                ];
+                send(socket, &packet, sequence).await;
+            }
+            "move" => {
+                let mut packet = ferroan_protocol::msgs::MoveInventoryFolder::default();
+                packet.agent_data.agent_id = expect.agent_id;
+                packet.agent_data.session_id = expect.session_id;
+                packet.agent_data.stamp = true;
+                packet.inventory_data = vec![
+                    ferroan_protocol::msgs::move_inventory_folder::InventoryData {
+                        folder_id,
+                        parent_id,
+                    },
+                ];
+                send(socket, &packet, sequence).await;
+            }
+            "purge" => {
+                let mut packet = ferroan_protocol::msgs::PurgeInventoryDescendents::default();
+                packet.agent_data.agent_id = expect.agent_id;
+                packet.agent_data.session_id = expect.session_id;
+                packet.inventory_data =
+                    ferroan_protocol::msgs::purge_inventory_descendents::InventoryData {
+                        folder_id,
+                    };
+                send(socket, &packet, sequence).await;
+            }
+            other => panic!("{what}: the recording carries an unknown folder operation {other}"),
+        }
+    }
+
+    /// The terms one recorded folder op's write carries, in the order
+    /// `XInventoryServicesConnector.cs` writes them: the six a create or an update
+    /// writes (344-358 and 360-366), the three a move writes with its principal
+    /// beside them (368-373), and the folder's id alone a purge sends (406-411).
+    ///
+    /// A move's and a purge's recorded name, type and version are the stored row's
+    /// and reach no wire, which is why the comparison says so per verb rather than
+    /// comparing six terms against three. The `Owner` term is the circuit's agent
+    /// and not the row's, because the module builds the folder off the packet's
+    /// `AgentData` and the recording's row carries the oracle's own agent in it.
+    fn wire_write_terms(
+        op: &str,
+        row: &serde_json::Value,
+        agent: Uuid,
+        what: &str,
+    ) -> Vec<(String, String)> {
+        let method = match op {
+            "create" => "ADDFOLDER",
+            "update" => "UPDATEFOLDER",
+            "move" => "MOVEFOLDER",
+            "purge" => "PURGEFOLDER",
+            other => panic!("{what}: the recording carries an unknown folder operation {other}"),
+        };
+        let id = give_uuid(row, "id", what).to_string();
+        let terms = |pairs: Vec<(&str, String)>| -> Vec<(String, String)> {
+            pairs
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect()
+        };
+        match op {
+            "create" | "update" => terms(vec![
+                ("METHOD", method.to_owned()),
+                ("ParentID", give_uuid(row, "parent", what).to_string()),
+                ("Type", give_number(row, "type", what).to_string()),
+                ("Version", give_number(row, "version", what).to_string()),
+                ("Name", give_text(row, "name", what)),
+                ("Owner", agent.to_string()),
+                ("ID", id),
+            ]),
+            "move" => terms(vec![
+                ("METHOD", method.to_owned()),
+                ("ParentID", give_uuid(row, "parent", what).to_string()),
+                ("ID", id),
+                ("PRINCIPAL", agent.to_string()),
+            ]),
+            _ => terms(vec![("METHOD", method.to_owned()), ("ID", id)]),
+        }
+    }
+
+    /// The road one recorded create stopped at, counted over the whole walk so that
+    /// the per-case comparisons cannot pass vacuously. The four are exclusive and
+    /// their sum is the twenty-four, so a worker that delivered nothing at all would
+    /// move `Silent` to twenty-two and empty `Answered` and `Alerted`, and one that
+    /// delivered a 267 to every create the door does not stand aside for would move
+    /// `Answered` to twenty-two and empty `Silent` and `Alerted`. `Aside` is the
+    /// door's and not the worker's — [`create_aside`] reads the case's own
+    /// `allowCreate` and its name — so neither mutation moves it.
+    enum WireRoad {
+        /// A 267 over the circuit.
+        Answered,
+        /// An alert and no 267.
+        Alerted,
+        /// Neither.
+        Silent,
+        /// The chain stopped where the recording's own call list cannot reach, and
+        /// the owed reply is the door's and not the recording's.
+        Aside,
+    }
+
+    /// The road's name, for counting. The match is the enum's own and not a
+    /// `PartialEq`, so a road added to [`WireRoad`] without a name reddens here.
+    fn wire_road(road: &WireRoad) -> &'static str {
+        match road {
+            WireRoad::Answered => "answered",
+            WireRoad::Alerted => "alerted",
+            WireRoad::Silent => "silent",
+            WireRoad::Aside => "aside",
+        }
+    }
+
+    /// The door one recorded create stands aside at, where the recording's call
+    /// list is not the one this chain reaches. Two of the twenty-four, and the same
+    /// two `every_recorded_create_answers_over_the_circuit` names: the case whose
+    /// `allowCreate` the pin's hub handler refused before the scene ever saw it, so
+    /// the recording carries no call and no row at all and Ferroan's gate admits an
+    /// object type in its place, and [`WIRE_WITHOUT_MODULE`], where the frame's own
+    /// facts end the create at 229-231.
+    fn create_aside(case: &serde_json::Value) -> Option<&'static str> {
+        let what = give_name(case);
+        if !give_flag(&case["input"], "allowCreate", &what) {
+            return Some("the create gate");
+        }
+        match what.as_str() {
+            WIRE_WITHOUT_MODULE => Some("the environment module"),
+            _ => None,
+        }
+    }
+
+    /// One recorded create walked over the circuit: seeded into the service, sent
+    /// as its 305, waited for, drained, and compared. The sequence it went out on
+    /// is the caller's, the road it stopped at is what the walk counts, and
+    /// `seat_ids` is every id the seat itself put on this socket, which a case's
+    /// window may carry again as a retransmission and nothing else.
+    async fn walk_recorded_create(
+        stub: &WireService,
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        case: &serde_json::Value,
+        sequence: u32,
+        seat_ids: &[MsgId],
+    ) -> WireRoad {
+        let what = give_name(case);
+        let input = &case["input"];
+        let expected = &case["expected"];
+        let callback = give_number(input, "callbackId", &what) as u32;
+        let folder_id = give_uuid(input, "folderId", &what);
+        let aside = create_aside(case);
+        let owed: Vec<String> = match aside {
+            Some("the create gate") => vec![
+                format!("METHOD=GETFOLDER:{folder_id}"),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            Some("the environment module") => vec![format!("METHOD=GETFOLDER:{folder_id}")],
+            None => give_calls(case),
+            Some(door) => panic!("{what}: `aside` carries a door this match does not know: {door}"),
+        };
+        let owed_callbacks: Vec<u32> = match aside {
+            Some("the create gate") => vec![callback],
+            Some("the environment module") => Vec::new(),
+            _ => give_array(expected, "callbackIds", &what)
+                .into_iter()
+                .map(|id| match id.as_u64() {
+                    Some(id) => id as u32,
+                    None => panic!("{what}: a recorded callback id is a number"),
+                })
+                .collect(),
+        };
+        let owed_alerts: Vec<String> = match aside {
+            Some(_) => Vec::new(),
+            None => give_array(expected, "agentAlerts", &what)
+                .into_iter()
+                .map(|text| {
+                    text.as_str()
+                        .unwrap_or_else(|| panic!("{what}: a recorded alert is text"))
+                        .to_owned()
+                })
+                .collect(),
+        };
+        let rows = give_array(expected, "createUpdates", &what);
+
+        stub.seed_create(case, expect.agent_id);
+        let before = stub.timeline().len();
+        let window_before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i32;
+        send_recorded_create(socket, expect, case, sequence).await;
+        wait_for_wire_calls(stub, before, owed.len(), &what).await;
+        // A settle, because the worker is done when the last call is served and a
+        // reply posted after that is a third beat this walk has to hold open rather
+        // than read the record one poll early.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let window = drain_circuit(socket, Duration::from_millis(300)).await;
+        let window_after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i32;
+
+        // The calls, which bind the case to the road it earned. Without them a
+        // worker that fell out at 170's gate for every case would agree with the
+        // silence below and still pass.
+        let timeline = stub.timeline();
+        assert_eq!(
+            timeline.len(),
+            before + owed.len(),
+            "{what}: the service served the pin's {} call(s) and no call after them, \
+             and the timeline is {timeline:?}",
+            owed.len()
+        );
+        assert_eq!(
+            &timeline[before..],
+            &owed[..],
+            "{what}: the service served the pin's {} call(s) in the pin's order{}; the \
+             window is {:#?} and the circuit also carried {}",
+            owed.len(),
+            match aside {
+                Some(door) => format!(
+                    " ({door} standing in for the recording, which carries {} of its own)",
+                    give_calls(case).len()
+                ),
+                None => String::new(),
+            },
+            &timeline[before..],
+            window.describe()
+        );
+        let strangers: Vec<MsgId> = window
+            .other
+            .iter()
+            .copied()
+            .filter(|id| !seat_ids.contains(id))
+            .collect();
+        assert!(
+            strangers.is_empty(),
+            "{what}: and the circuit carried nothing but the create's own answers — {} of \
+             them and {} alerts. What else it carried was {}, and {} is not among the {} \
+             ids the seat itself put on this socket or the region sends on its own \
+             schedule, so it is a packet the create made that neither read recognises",
+            window.updates.len(),
+            window.alerts.len(),
+            window.describe(),
+            wire_names(&strangers),
+            seat_ids.len()
+        );
+
+        // The reply or the silence, on the socket the packet arrived on. This is
+        // the finding's own ask, and it is the assertion that tells a reply posted
+        // to a circuit of its own from one posted here: a reply anywhere else never
+        // reaches this socket, so `sent` reads empty against one owed and reddens.
+        let sent: Vec<u32> = window
+            .updates
+            .iter()
+            .map(|update| match update.inventory_data.first() {
+                Some(block) => block.callback_id,
+                None => panic!("{what}: a create update carrying no block"),
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            owed_callbacks,
+            "{what}: the circuit carries {} and the creator is owed {}{} — each with the \
+             callback id 1777 forwards off the packet, which is the value a decoder that \
+             stamped the incoming one with zero would lose and a count of replies would not",
+            sent.len(),
+            owed_callbacks.len(),
+            match aside {
+                Some(door) => format!(" (owed by {door} standing in for the recording)"),
+                None => String::new(),
+            }
+        );
+        // The recording's own words, and the wire's carry one more character in
+        // front of them: `LLClientView.SendAgentAlertMessage` (3232-3243) puts a
+        // "/" ahead of a message unless it is modal or already carries one of the
+        // four special formats, and the oracle records `SendAlertToUser`'s second
+        // argument (`tools/give-oracle/Program.cs` 4738), which is the text before
+        // that prefix. A modal alert carries no prefix, so the strip is read off
+        // the packet's own flag and not applied to both roads.
+        let texts: Vec<&str> = window
+            .alerts
+            .iter()
+            .map(|(text, modal)| {
+                if *modal {
+                    text.as_str()
+                } else {
+                    text.strip_prefix('/').unwrap_or(text.as_str())
+                }
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            owed_alerts
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<&str>>(),
+            "{what}: the alert modals on the circuit are the ones the recording says the \
+             creator got, in the recording's own words and not in the port's, each with \
+             the 3237-3238 slash the pin puts in front of it taken off"
+        );
+        for (_, modal) in &window.alerts {
+            assert!(
+                !modal,
+                "{what}: `SendAlertToUser(remoteClient, message)` (`DialogModule.cs` \
+                 84-87) is the two-argument form, so the modal flag is false"
+            );
+        }
+
+        // The block's identity against the recording's own row, so that a reply on
+        // the right circuit carrying the wrong item would not pass on the callback
+        // alone. Three fields are compared against the run and not against the
+        // recording, and each for a reason the pin gives: the date is 10426's own
+        // `Util.UnixTimeSinceEpoch()`, the owner and the creator are the circuit's
+        // agent where the recording's is the oracle's, and the item id is 1756's
+        // `UUID.Random()`.
+        let owed_rows = match aside {
+            Some(_) => owed_callbacks.len(),
+            None => rows.len(),
+        };
+        assert_eq!(
+            window.updates.len(),
+            owed_rows,
+            "{what}: one 267 per row the creator is owed"
+        );
+        match aside {
+            Some("the create gate") => {
+                // The pin's hub handler refused the create, so no item was ever
+                // made and the recording carries no row: the one reply the door
+                // owes is bound by the callback above, by the version below and by
+                // the folder, which are all a drawn id can be bound by.
+                assert!(
+                    rows.is_empty(),
+                    "{what}: the create gate's aside records no row, and the recording \
+                     carries {}",
+                    rows.len()
+                );
+                for update in &window.updates {
+                    assert_eq!(
+                        update.inventory_data[0].item_id.get_version_num(),
+                        4,
+                        "{what}: 1756's UUID.Random() is a version 4"
+                    );
+                }
+            }
+            Some("the environment module") => {
+                // The frame holds no environment module, so 229-231 ends the create
+                // before 232's default-asset read and before the add. The recording
+                // carries one row, made by the pin's rig, which owes nothing here.
+                assert_eq!(
+                    rows.len(),
+                    1,
+                    "{what}: the pin's module made one item and Ferroan's frame made \
+                     none, and the recording carries {} row(s)",
+                    rows.len()
+                );
+            }
+            None => {
+                for (update, row) in window.updates.iter().zip(&rows) {
+                    let what_row = format!("{what}/{}", give_text(row, "name", &what));
+                    assert_eq!(
+                        update.agent_data.agent_id, expect.agent_id,
+                        "{what}: the 267 is addressed to the circuit's own agent and not \
+                         to whoever holds the id when the add lands"
+                    );
+                    assert_eq!(
+                        update.agent_data.transaction_id,
+                        Uuid::nil(),
+                        "{what}: and the transaction id stays zero, as 2861-2864's \
+                         two-argument form leaves it"
+                    );
+                    assert!(
+                        update.agent_data.sim_approved,
+                        "{what}: the two-argument overload's `true` (2877)"
+                    );
+                    assert_eq!(
+                        update.inventory_data.len(),
+                        1,
+                        "{what}: 1777 sends one block for one item"
+                    );
+                    let block = &update.inventory_data[0];
+                    assert_eq!(
+                        block.item_id.get_version_num(),
+                        4,
+                        "{what_row}: 1756's UUID.Random() is a version 4"
+                    );
+                    assert_eq!(
+                        block.folder_id,
+                        give_uuid(row, "folder", &what_row),
+                        "{what_row}: the folder the item ended in. 177's fallback and \
+                         629's are not the same read: 177's result is used for 181's \
+                         owner test and for nothing else, so a missing folder still \
+                         leaves the item in the folder the packet named, and only a \
+                         refused add walks 629's and lands it in the type's folder"
+                    );
+                    assert_eq!(
+                        block.owner_id, expect.agent_id,
+                        "{what_row}: the owner is the circuit's agent, and the \
+                         recording's is the oracle's"
+                    );
+                    assert_eq!(
+                        block.creator_id, expect.agent_id,
+                        "{what_row}: the creator is the circuit's agent, and the \
+                         recording's is the oracle's"
+                    );
+                    assert_eq!(
+                        block.type_,
+                        give_number(row, "assetType", &what_row) as i8,
+                        "{what_row}: 1761's asset type, the packet's own"
+                    );
+                    assert_eq!(
+                        block.inv_type,
+                        give_number(row, "invType", &what_row) as i8,
+                        "{what_row}: 1762's inventory type, the packet's own"
+                    );
+                    // The subtype the packet carried, which reaches the reply only
+                    // through the flags. `HandleCreateInventoryItem` forwards
+                    // `InventoryBlock.WearableType` as the `subType` argument
+                    // (`LLClientView.cs` 10424), three arms of 224's switch turn it
+                    // into the item's flags — 228's Settings, 246's LSLText and
+                    // 283's Clothing-and-Bodypart, each `flags = subType` — and 2901
+                    // outs it as `Flags = Item.Flags & 0x2000ff`.
+                    //
+                    // This is the comparison the review's mutation asked for. Forcing
+                    // the incoming subtype to zero for clothing and body parts at
+                    // `crates/ferroan-client/src/circuit.rs` 9363 left the jacket's
+                    // reply carrying 0 where the recording's row carries 7, and
+                    // neither circuit replay reddened: the walk compared the
+                    // callback, the folder, the two names, the two types and the date
+                    // window, and every one of those is a field the packet carries
+                    // verbatim, so none of them can see a decoder that dropped the
+                    // one byte the flags are built from. The two type assertions
+                    // above are the same blind spot in a smaller dress — 1761 and
+                    // 1762 are `Type` and `InvType`, not the subtype.
+                    //
+                    // Four of the thirteen compared rows bind it and each binds a
+                    // different arm. Two carry a nonzero and are the review's own:
+                    // `create-clothing-keeps-its-subtype` (7) and
+                    // `create-a-bodypart-keeps-its-subtype` (9), both at 283. Two
+                    // carry a subtype the arm spent and record a zero, which is the
+                    // same byte read the other way: `create-a-material` carries 3
+                    // and 269-278's Material arm returns with the flags still zero,
+                    // and `create-a-script` carries 1 and 246-251's LSLText arm has
+                    // `GetDefaultScriptAsset` clear it. A zero there is therefore a
+                    // witness and not an absence, which is why the comparison runs
+                    // for every row and not only for the two the review named. The
+                    // third nonzero row in the recording, `create-a-settings-item`'s
+                    // 4 at 228, belongs to the case this walk stands aside for.
+                    assert_eq!(
+                        block.flags,
+                        give_number(row, "flags", &what_row) as u32 & WIRE_FLAGS_MASK,
+                        "{what_row}: 2901's `Flags = Item.Flags & 0x2000ff` over the \
+                         flags 228, 246 or 283 took from the packet's own subtype, and \
+                         the recording's row carries the unmasked {:#x}",
+                        give_number(row, "flags", &what_row)
+                    );
+                    assert_eq!(
+                        block.name,
+                        wire_field(&give_text(row, "name", &what_row)),
+                        "{what_row}: 1758's name, the packet's own and NUL-terminated"
+                    );
+                    assert_eq!(
+                        block.description,
+                        wire_field(&give_text(row, "description", &what_row)),
+                        "{what_row}: 1759's description, the packet's own"
+                    );
+                    match &row["assetId"] {
+                        serde_json::Value::Null => assert!(
+                            give_flag(row, "assetIdDrawn", &what_row),
+                            "{what_row}: a null asset id is one the run drew, and the row \
+                             says so"
+                        ),
+                        _ => assert_eq!(
+                            block.asset_id,
+                            give_uuid(row, "assetId", &what_row),
+                            "{what_row}: the asset, which the store left on it for a \
+                             landmark and a notecard and a script"
+                        ),
+                    }
+                    assert!(
+                        (window_before..=window_after).contains(&block.creation_date),
+                        "{what_row}: 10426's `Util.UnixTimeSinceEpoch()`, captured at the \
+                         decode: {} is not in {window_before}..={window_after}",
+                        block.creation_date
+                    );
+                }
+            }
+            Some(door) => panic!("{what}: `aside` carries a door this match does not know: {door}"),
+        }
+
+        if aside.is_some() {
+            WireRoad::Aside
+        } else if !window.alerts.is_empty() {
+            WireRoad::Alerted
+        } else if !window.updates.is_empty() {
+            WireRoad::Answered
+        } else {
+            WireRoad::Silent
+        }
+    }
+
+    /// The 24 of the 27 recorded creates one worker's gates and one seated presence
+    /// can carry, each walked over a real circuit from its 305 packet to the 267 or
+    /// the alert the creator got back on the socket the packet arrived on.
+    ///
+    /// This is the wire half of `inventory_ops_drive.rs`'s
+    /// `every_recorded_create_answers_over_the_circuit`, and the reason it exists is
+    /// the review's finding: that replay checks the outgoing callback value, but its
+    /// recorded requests **bypass the viewer packet handlers** — it builds a job at
+    /// the door, attaches the feed and calls the worker — so an incoming decoder
+    /// that replaced the viewer's callback with zero for landmarks only survived all
+    /// twenty-four selected replays. `LLClientView.HandleCreateInventoryItem`
+    /// (10411-10427) reads the `CallbackID` off the packet at 10419, forwards it to
+    /// `CreateNewInventoryItem`, and 1777 sends it back out; this walk holds that
+    /// whole line, because the only way in is the packet.
+    ///
+    /// Three things it witnesses and the replay cannot. The decode leg: the
+    /// circuit's own id gate and `NeedValidateIDs`, the production `scene_call` arm,
+    /// the frame's bound and its one receiver, and the worker `startup.rs` spawns.
+    /// The service's call list, compared line by line against the recording's own
+    /// `calls` and in the pin's order. And the answer on the **originating**
+    /// circuit: both roads out come back to the socket the 305 arrived on, so a
+    /// reply posted to a circuit of its own reads as silence here and the case's
+    /// owed count reddens against it.
+    ///
+    /// What it does not compare is the add's own body. The pin's 23-term
+    /// `UpdateItem` query is witnessed term for term by
+    /// `a_packet_305_over_a_real_circuit_stores_the_item_and_answers_the_267` above
+    /// and by `the_four_folder_packets_over_a_real_circuit_reach_the_service_in_order`,
+    /// and comparing it here would compare the same encoder against itself twenty-four
+    /// times over. What the walk adds to the block is the folder, the two names, the
+    /// two types and the date window, which no other test binds to a packet's own
+    /// fields.
+    ///
+    /// Three of the twenty-seven are listed beside the reason this walk does not take
+    /// them, and all three are the rig's and not the product's. One is a case whose
+    /// gates the one worker cannot carry, one is a case whose two adds answer
+    /// differently, and the third is `create-with-no-presence`, whose 199
+    /// `TryGetScenePresence` has to answer null — and it is the rig's too, because
+    /// `serve_agent` poses an agent and only then calls `serve_login`, which is what
+    /// binds a session to the circuit code, so every agent this harness admits is on
+    /// the frame before its 305 can be read off the socket. That read is asserted
+    /// below rather than argued, and `inventory_ops_drive.rs`'s replay walks the case
+    /// because a replay seats per case and seats nobody for this one.
+    #[tokio::test]
+    async fn every_recorded_create_reaches_the_service_over_a_real_circuit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+        let (stub, inventory, assets) = wire_service().await;
+        // The worker `startup.rs` spawns, on the frame's own receiver and with an
+        // asset client the three landmark cases post to. The gates are the region's
+        // own defaults and every walked case's own, because `recorded_link_gates`
+        // reads `scriptCreatorsAreAdminsOnly` off the recording and the one case not
+        // walked here is the one that carries it true: bypass on, no staff gate
+        // bound and no library.
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            Some(assets),
+            gates,
+        );
+        let probe = Arc::clone(&frame);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        // `open` and not `seated_viewer`, because the movement this walk sends is
+        // read and acknowledged by `drain_seat` and `wait_packet_within` would read
+        // it unacknowledged and leave the circuit to resend it.
+        let socket = open(&harness, expect).await;
+        let mut sequence = 3;
+
+        // The circuit-code handshake off the socket and acknowledged, so the first
+        // case's window starts clean. Its contents are read for nothing here.
+        drain_circuit(&socket, Duration::from_millis(300)).await;
+
+        let cases = give_walked("creates", CREATE_WALKED, CREATE_NOT_WALKED);
+        movement(&socket, expect, sequence).await;
+        sequence += 1;
+
+        // The seat: the movement's arrival and the packets behind it, drained pass
+        // after pass until the socket is quiet and acknowledged, so that what follows
+        // is the cases' own traffic and not the login's.
+        let seat = drain_seat(&socket).await;
+        assert!(
+            seat.updates.is_empty() && seat.alerts.is_empty(),
+            "the seat carries no create's answer: {} and {} of them",
+            seat.updates.len(),
+            seat.alerts.len()
+        );
+        // The reason `CREATE_NOT_WALKED` lists `create-with-no-presence`, read off
+        // the frame rather than argued: the agent this circuit serves is already
+        // posed, because `serve_agent` poses before it opens the circuit.
+        assert_eq!(
+            wire_seated(&probe, expect.agent_id).await,
+            "SOME",
+            "the frame holds no presence for the agent this circuit serves, so a \
+             case whose 199 answers null could have been walked unseated and the \
+             listing is wrong"
+        );
+        let seat_ids: Vec<MsgId> = seat
+            .other
+            .iter()
+            .chain(seat.housekeeping.iter())
+            .copied()
+            .collect();
+
+        let mut roads: Vec<&'static str> = Vec::new();
+        for case in &cases {
+            roads.push(wire_road(
+                &walk_recorded_create(&stub, &socket, &expect, case, sequence, &seat_ids).await,
+            ));
+            sequence += 1;
+        }
+
+        // The four roads counted over the whole walk rather than per case, so that
+        // the comparisons above cannot pass vacuously.
+        let count = |road: &str| roads.iter().filter(|name| *name == &road).count();
+        let (answered, alerted, silent, stood_aside) = (
+            count("answered"),
+            count("alerted"),
+            count("silent"),
+            count("aside"),
+        );
+        assert_eq!(
+            (answered, alerted, silent, stood_aside),
+            (13, 2, 7, 2),
+            "the twenty-four recorded creates divide into thirteen a 267 over the \
+             circuit, two an alert, seven nothing at all and two that stand aside: \
+             {answered} answered, {alerted} alerted, {silent} silent, {stood_aside} \
+             aside, over {} roads walked",
+            roads.len()
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The create `CREATE_NOT_WALKED` lists as the one whose gates are its own,
+    /// and the one [`the_administrators_only_script_create_is_refused_over_a_real_circuit`]
+    /// walks over a circuit of its own.
+    const WIRE_ADMINS_ONLY: &str = "create-a-script-restricted-to-administrators";
+
+    /// The control that same walk sends after the refusal: a create of an
+    /// inventory type 2483's first clause does not test, over the **same** socket,
+    /// the **same** worker and the **same** gates. Without it the refusal's two
+    /// silences — an empty service timeline and an empty window — are also what a
+    /// 305 the region never admitted would leave, and a silence with no positive
+    /// control beside it is the vacuity the walk above warns the folder walk about.
+    const WIRE_NOT_LSL_CONTROL: &str = "create-an-object";
+
+    /// One recorded create taken out of the fixture's `creates` array whole, by the
+    /// name the oracle gave it. [`give_walked`] splits that array into the walk's
+    /// two lists and asserts the two cover it; a walk of one case needs neither,
+    /// and the name is this module's own constant rather than a literal so that the
+    /// listing in `CREATE_NOT_WALKED` and the walk agree by construction.
+    fn wire_one_create(name: &str) -> serde_json::Value {
+        let recording = give_recording();
+        let cases = recording["creates"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording's `creates` is an array"));
+        cases
+            .iter()
+            .find(|case| give_name(case) == name)
+            .unwrap_or_else(|| panic!("the recording carries no create named {name}"))
+            .clone()
+    }
+
+    /// The gates [`recorded_link_gates`] (`inventory_ops_drive.rs` 11003) builds
+    /// for the one recorded create whose own `scriptCreatorsAreAdminsOnly` is
+    /// true: bypass off, the state on, the staff gate bound and no library. They
+    /// are built here and not called from there because that function lives in
+    /// another file's test tree and a binary's `mod tests` cannot reach it.
+    ///
+    /// The gate is [`staff_config`]'s with the grid clause live, which is the same
+    /// gate `grid_god_gate` builds over there: `serverside_object_permissions`
+    /// defaults to true at `config.rs` 3642 and the shipped module list carries
+    /// `DefaultPermissionsModule` at 3620, so both configurations answer `Enforce`
+    /// and both allow grid gods. Under `Enforce` [`StaffGate::is_god`] runs its
+    /// clauses at all (`staff.rs` 1090-1105), so the resident's level is read and
+    /// answered rather than the module's absence answering false for everything —
+    /// which would refuse the create for a reason 170-171 does not give.
+    fn wire_admins_only_gates() -> ferroan_region::inventory_ops_drive::EditGates {
+        ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: Some(StaffGate::from_config(&staff_config(
+                "allow_grid_gods=true\n",
+            ))),
+            library: ferroan_services::library::Library::absent(),
+        }
+    }
+
+    /// The twenty-seventh recorded create, the one the walk above lists beside the
+    /// reason it does not take it, walked over a circuit whose worker carries the
+    /// case's **own** gates.
+    ///
+    /// This is the second half of the review's finding about the viewer entry
+    /// point. [`every_recorded_create_answers_over_the_circuit`]
+    /// (`inventory_ops_drive.rs` 9526) does walk this case, and its gates are the
+    /// recording's own through [`recorded_link_gates`], but it builds the job at
+    /// the door (`create_job_from`, 9537) and calls the worker (9576), so the
+    /// 305's own handlers are not in it: `LLClientView.HandleCreateInventoryItem`
+    /// (10411-10427) could have dropped the subtype, zeroed the callback or
+    /// misread the folder and that replay would not have reddened. The walk above
+    /// holds the packet path but spawns **one** worker for twenty-four cases whose
+    /// gates are fixed where it is spawned, and this case is the one of the
+    /// twenty-seven whose gates are not those. So neither replay had both, and
+    /// this one supplies the pair for the single case that needs it.
+    ///
+    /// What it asserts, and why each is there. **The service served nothing at
+    /// all.** 170-171's `CanCreateUserInventory` false is a bare `return` and it
+    /// sits ahead of 173's `GetFolder`, which is the first call this create makes;
+    /// the case's folder is seeded and would have been found, so an empty timeline
+    /// is the order of the pin's two gates and not a missing row. That ordering is
+    /// the whole of the finding's ask about the service log, and it is also the
+    /// assertion a resident who **could** create would break: 2481's bypass would
+    /// admit, 173 would read the folder, the add would land and `addItem` would
+    /// appear on the timeline.
+    ///
+    /// **The originating socket carries no 267 and no alert.** 171's return is
+    /// silent — no alert, no item, and the job's place in the bound freed with it
+    /// — 1777 is never reached, and the recording carries no callback id, no alert
+    /// and no row. The window is read on the socket the 305 arrived on, which is
+    /// the same question the walk above asks of its twenty-four: a reply posted to
+    /// a circuit of its own never reaches this one.
+    ///
+    /// **The frame holds the agent.** 199's `TryGetScenePresence` is the door
+    /// behind the create, so an unseated agent answers the same silence the gate
+    /// does. The seat is asserted rather than argued for the reason the walk above
+    /// argues it.
+    ///
+    /// **And the control is served.** [`WIRE_NOT_LSL_CONTROL`] goes out on the same
+    /// socket to the same worker under the same gates, and 2483's first clause
+    /// admits it because its inventory type is not LSL. Its two calls, its 267 and
+    /// its callback id are the witness that the circuit delivered both 305s and
+    /// that the worker's gates are the admins-only ones rather than a worker that
+    /// never ran.
+    ///
+    /// What this walk does not witness is 2484's third clause, that the agent is
+    /// not an administrator: the resident here is refused and a grid god would be
+    /// admitted, and the god side is `inventory_ops_drive`'s own Q912 FIX 7 gate
+    /// tests (12857 onward) and the replay that walks this case with
+    /// [`recorded_link_gates`]. Admitting one would need a second harness, because
+    /// the level is a property of the region's account and not of the packet.
+    #[tokio::test]
+    async fn the_administrators_only_script_create_is_refused_over_a_real_circuit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+        let (stub, inventory, assets) = wire_service().await;
+        // The worker `startup.rs` spawns, on the frame's own receiver and with the
+        // case's own gates and not the walk above's.
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            Some(assets),
+            wire_admins_only_gates(),
+        );
+        let probe = Arc::clone(&frame);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        let mut sequence = 3;
+
+        // The circuit-code handshake, acknowledged, so the first case's window
+        // starts clean. Its contents are read for nothing here.
+        drain_circuit(&socket, Duration::from_millis(300)).await;
+
+        let refused_case = wire_one_create(WIRE_ADMINS_ONLY);
+        let control_case = wire_one_create(WIRE_NOT_LSL_CONTROL);
+
+        movement(&socket, expect, sequence).await;
+        sequence += 1;
+        let seat = drain_seat(&socket).await;
+        assert!(
+            seat.updates.is_empty() && seat.alerts.is_empty(),
+            "the seat carries no create's answer: {} and {} of them",
+            seat.updates.len(),
+            seat.alerts.len()
+        );
+        assert_eq!(
+            wire_seated(&probe, expect.agent_id).await,
+            "SOME",
+            "the frame holds no presence for the agent this circuit serves, so the \
+             silence below could have been 199's `TryGetScenePresence` and not 170-171's \
+             gate, and this walk would prove nothing"
+        );
+        let seat_ids: Vec<MsgId> = seat
+            .other
+            .iter()
+            .chain(seat.housekeeping.iter())
+            .copied()
+            .collect();
+
+        // The refused create. Seeded first, so that 173 would have found its
+        // folder and the empty timeline below is the gate's and not the row's.
+        let refused_folder = give_uuid(&refused_case["input"], "folderId", WIRE_ADMINS_ONLY);
+        stub.seed_create(&refused_case, expect.agent_id);
+        let before = stub.timeline().len();
+        send_recorded_create(&socket, &expect, &refused_case, sequence).await;
+        sequence += 1;
+        // A settle and not [`wait_for_wire_calls`]: this is the one road through a
+        // create that asks the service for nothing, so there is no call to wait
+        // for and the window has to be held open instead. The job's whole cost is
+        // 170's one frame read for the level.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let window = drain_circuit(&socket, Duration::from_millis(400)).await;
+
+        let timeline = stub.timeline();
+        let served = &timeline[before.min(timeline.len())..];
+        assert_eq!(
+            timeline.len(),
+            before,
+            "{WIRE_ADMINS_ONLY}: 170-171's refusal is ahead of 173's `GetFolder`, so \
+             the service served {} call(s) past index {before} for a create whose \
+             folder {refused_folder} was seeded and would have been found, and they \
+             are {served:?}",
+            served.len()
+        );
+        assert!(
+            window.updates.is_empty(),
+            "{WIRE_ADMINS_ONLY}: the creator is owed no 267 — 171's return is silent, \
+             1777 is never reached and the recording carries no callback id — and the \
+             socket the 305 arrived on carried {}",
+            window.updates.len()
+        );
+        assert!(
+            window.alerts.is_empty(),
+            "{WIRE_ADMINS_ONLY}: and no alert either. 1781's alert belongs to an add \
+             that answered and then refused, which a create the gate stopped never \
+             reaches, and the socket carried {}",
+            window.alerts.len()
+        );
+        let strangers: Vec<MsgId> = window
+            .other
+            .iter()
+            .copied()
+            .filter(|id| !seat_ids.contains(id))
+            .collect();
+        assert!(
+            strangers.is_empty(),
+            "{WIRE_ADMINS_ONLY}: and nothing else came back on the originating \
+             circuit. The window carried {} 267s and {} alerts and {} ids besides \
+             them, of which {} are not among the {} the seat itself put on this socket: {}",
+            window.updates.len(),
+            window.alerts.len(),
+            window.other.len(),
+            strangers.len(),
+            seat_ids.len(),
+            wire_names(&strangers)
+        );
+
+        // The control, over the same socket, the same worker and the same gates.
+        let control_folder = give_uuid(&control_case["input"], "folderId", WIRE_NOT_LSL_CONTROL);
+        stub.seed_create(&control_case, expect.agent_id);
+        let before = stub.timeline().len();
+        send_recorded_create(&socket, &expect, &control_case, sequence).await;
+        wait_for_wire_calls(&stub, before, 2, WIRE_NOT_LSL_CONTROL).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let window = drain_circuit(&socket, Duration::from_millis(400)).await;
+        let timeline = &stub.timeline()[before..];
+        assert_eq!(
+            timeline,
+            [
+                format!("METHOD=GETFOLDER:{control_folder}"),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{WIRE_NOT_LSL_CONTROL}: the same worker under the same gates serves this \
+             create, because 2483's first clause tests the inventory type and not the \
+             configuration, so the silence above is 171's and not a circuit that \
+             delivered nothing"
+        );
+        assert_eq!(
+            window.updates.len(),
+            1,
+            "{WIRE_NOT_LSL_CONTROL}: one 267 on the same socket the refused create's \
+             305 arrived on"
+        );
+        assert_eq!(
+            window.updates[0].inventory_data[0].callback_id,
+            give_number(&control_case["input"], "callbackId", WIRE_NOT_LSL_CONTROL) as u32,
+            "{WIRE_NOT_LSL_CONTROL}: 1777 forwards the packet's own callback id, which \
+             is the value this walk's packet carries"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The fourteen recorded folder ops, all of them walked over the same circuit,
+    /// each case's own packet — 273, 274, 275 or 285 — and each compared against
+    /// the pin's own call list, the row its write carries and the **silence** the
+    /// pin's four handlers leave on the originating circuit.
+    ///
+    /// The folder half of the same finding. `every_recorded_folder_op_leaves_the_
+    /// creator_unanswered` submits a decoded operation to the frame at
+    /// `inventory_ops_drive.rs` 8450, so neither replay passes a packet handler
+    /// either; here each case goes out as the packet `LLClientView` raises for it —
+    /// 10372-10379 for a 273, 10381-10396 for a 274, 10398-10409 for a 275 and
+    /// 10473-10480 for a 285 — and the two things the finding asks for are what is
+    /// compared: the service calls, in the pin's order, and the reply or silence on
+    /// the socket the packet arrived on. `Scene.PacketHandlers.cs` 639-735 sends
+    /// nothing back for any of the four, so the required answer is silence and
+    /// silence is what is observed rather than assumed.
+    ///
+    /// The silence is the weaker of the two and is stated as such rather than left
+    /// to be read: a walk whose packets never reached the region at all would agree
+    /// with it. The call list beside it is what says they did, and the write's own
+    /// terms are compared against the recording's row below it, term for term and
+    /// not as text, because a label carrying a space arrives as `A+New+Folder`.
+    ///
+    /// One service and one worker serve all fourteen, which is what [`WireService`]'s
+    /// per-case seeding is for. Order is compared per case for the eleven the worker
+    /// awaits and as a multiset for all fourteen, on the same reason
+    /// `every_recorded_folder_op_leaves_the_creator_unanswered` gives: `run` hands a
+    /// purge to a task of its own behind a `FireAndForget`, so a purge's call can
+    /// land in the window of the case admitted after it. The three purges are the
+    /// last three cases and all three carry the same folder id, so their three
+    /// entries and their three bodies are identical among themselves and a
+    /// permutation among them is the same list.
+    ///
+    /// The recording's `purged` flag and the post-purge read-back row are not
+    /// compared: the read-back is the store's own state after the purge and no
+    /// packet handler reaches it, which is the same reason a move's recorded name
+    /// and type reach no wire.
+    #[tokio::test]
+    async fn every_recorded_folder_op_reaches_the_service_over_a_real_circuit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+        let (stub, inventory, assets) = wire_service().await;
+        let gates = ferroan_region::inventory_ops_drive::EditGates {
+            bypass: true,
+            script_creators_admins_only: false,
+            staff: None,
+            library: ferroan_services::library::Library::absent(),
+        };
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            Some(assets),
+            gates,
+        );
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+        let agent = expect.agent_id;
+        // The seat's own packets, drained and acknowledged before the first case
+        // reads a window off the socket. `seated_viewer` returns on
+        // `AgentMovementComplete` through `wait_packet_within`, which reads the
+        // packet off the socket and acknowledges nothing, so the circuit — which has
+        // heard no ack — sends the movement again once its retransmit timer runs,
+        // and the avatar's object update, its animation and its appearance follow
+        // that packet. `drain_seat` acknowledges as it goes and does not end until
+        // the socket is quiet; what the seat carried is recorded here rather than
+        // written out, so a case's window is allowed exactly those ids and no others.
+        let seat = drain_seat(&socket).await;
+        assert!(
+            seat.updates.is_empty() && seat.alerts.is_empty(),
+            "the seat's own packets carry no folder op's answer: {} create updates \
+             and {} alerts",
+            seat.updates.len(),
+            seat.alerts.len()
+        );
+        let seat_ids: Vec<MsgId> = seat
+            .other
+            .iter()
+            .chain(seat.housekeeping.iter())
+            .copied()
+            .collect();
+        let cases = give_walked("folders", FOLDER_WALKED, &[]);
+        assert_eq!(
+            cases.len(),
+            FOLDER_WALKED.len(),
+            "every recorded folder op is walked and none is listed"
+        );
+
+        let mut written = 0usize;
+        let mut unwritten = 0usize;
+        let mut owed: Vec<String> = Vec::new();
+        let mut wanted: Vec<Vec<(String, String)>> = Vec::new();
+        // 3 and one more per case: `seated_viewer` spent 1 on the circuit code and
+        // 2 on the movement, and the circuit drops a repeated reliable sequence
+        // before any arm runs.
+        for (sequence, case) in (3..).zip(cases.iter()) {
+            let what = give_name(case);
+            let input = &case["input"];
+            let expected = &case["expected"];
+            let op = give_text(input, "op", &what);
+            let want = give_calls(case);
+            let rows = give_array(expected, "folders", &what);
+
+            stub.seed_folder(case, agent);
+            let before = stub.timeline().len();
+            send_recorded_folder(&socket, &expect, case, sequence).await;
+            wait_for_wire_calls(&stub, before, want.len(), &what).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let window = drain_circuit(&socket, Duration::from_millis(300)).await;
+
+            assert!(
+                window.updates.is_empty() && window.alerts.is_empty(),
+                "{what}: `Scene.PacketHandlers.cs` 639-735 sends nothing back for a \
+                 folder op, so the creator's silence is the answer — and the circuit \
+                 carried {} and {} anyway",
+                window.updates.len(),
+                window.alerts.len()
+            );
+            let strangers: Vec<MsgId> = window
+                .other
+                .iter()
+                .copied()
+                .filter(|id| !seat_ids.contains(id))
+                .collect();
+            assert!(
+                strangers.is_empty(),
+                "{what}: and the circuit carried nothing else but what the seat itself \
+                 put there — it carried {}, and {} is not among the {} ids the seat \
+                 carried or the region sends on its own schedule",
+                window.describe(),
+                wire_names(&strangers),
+                seat_ids.len()
+            );
+
+            for call in &want {
+                if let Some(id) = call.strip_prefix("METHOD=GETFOLDER:") {
+                    wanted.push(vec![
+                        ("METHOD".to_owned(), "GETFOLDER".to_owned()),
+                        ("ID".to_owned(), id.to_owned()),
+                        ("PRINCIPAL".to_owned(), agent.to_string()),
+                    ]);
+                } else {
+                    let row = rows
+                        .first()
+                        .unwrap_or_else(|| panic!("{what}: a write with no recorded row"));
+                    wanted.push(wire_write_terms(&op, row, agent, &what));
+                }
+            }
+
+            if rows.is_empty() {
+                // 666's and 683's read found no row, so neither scene method reached
+                // the write at all and the pin recorded no row.
+                unwritten += 1;
+                assert_eq!(
+                    want.len(),
+                    1,
+                    "{what}: a case whose read found no folder bought one call and no \
+                     write, and it bought {}",
+                    want.len()
+                );
+                let read = want[0]
+                    .strip_prefix("METHOD=GETFOLDER:")
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{what}: the one call a missing folder bought is not the read \
+                             that missed it: {}",
+                            want[0]
+                        )
+                    });
+                assert_eq!(
+                    Uuid::parse_str(read).expect("the call carries the folder it read"),
+                    give_uuid(input, "folderId", &what),
+                    "{what}: and the folder it read is the folder the packet named. The \
+                     recording spells a packet's own ids in upper case and its call list \
+                     in lower, so this compares two uuids and not two spellings of one \
+                     id, which would pass on a folder the packet never named"
+                );
+            } else {
+                written += 1;
+            }
+            owed.extend(want);
+        }
+
+        // The walk's calls as a multiset against the fourteen cases' recorded
+        // calls, and its bodies term for term against the fourteen rows. A multiset
+        // and not an order for the reason the test gives above; the bodies are
+        // ordered because the three purges' are identical among themselves.
+        let timeline = stub.timeline();
+        let mut served = timeline.clone();
+        served.sort_unstable();
+        let mut owed_sorted = owed.clone();
+        owed_sorted.sort_unstable();
+        assert_eq!(
+            served,
+            owed_sorted,
+            "the fourteen folder ops served exactly the {} calls the pin made; the \
+             timeline is {timeline:?}",
+            owed.len()
+        );
+        let bodies: Vec<Vec<(String, String)>> = stub
+            .bodies()
+            .iter()
+            .map(|body| posted_terms(body))
+            .collect();
+        assert_eq!(
+            bodies, wanted,
+            "and every body the service read carries the terms the pin's connector \
+             writes for it, term for term and not as text: a label with a space in it \
+             arrives as `A+New+Folder`"
+        );
+
+        // Twelve of the fourteen record a row and two do not: the update and the
+        // move whose folder is missing, where 666's and 683's read answers null and
+        // neither scene method reaches the write. Counted over the whole walk so
+        // that a worker which wrote nothing at all could not pass on the silence.
+        assert_eq!(
+            (written, unwritten),
+            (12, 2),
+            "the fourteen recorded folder ops divide into twelve whose write the pin \
+             recorded a row for and two whose read found no folder: {written} written, \
+             {unwritten} unwritten"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
     /// One posted body as the terms the service reads: split on `&`, split each
     /// pair on its first `=`, and [`ferroan_http::url_decode`] both halves. That
     /// is the exact inverse of `build_query_string`, which is what
@@ -37530,7 +39672,7 @@ mod tests {
     ///
     /// The other two are the same outcome folded from a read or an add that fails
     /// instead of answering empty: `GetFolderForType`
-    /// (`XInventoryServicesConnector.cs` 190-199) and `AddItem` (413-445) each
+    /// (`XInventoryServicesConnector.cs` 190-199) and `AddItem` (413-446) each
     /// catch nothing, `MakePostDicRequest` logs and rethrows at 847, and
     /// `Scene.AddInventoryItem`'s 713 has no `try`, so the handler ends with no
     /// 714 reply and no 1931 removal. The recording cannot hold those two — the

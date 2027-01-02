@@ -123,14 +123,17 @@ count of the adds the service refused, each of which must answer with one
 `recorded_edit_cases` holds an array's replayed names and its listed names
 together to the fixture's whole case set, so a case in neither list reddens
 instead of being dropped in silence, a case both replayed and listed reddens,
-and a listed case's reason has to name the item that owes it. One `links` case
-stands in that list and it stands beside **Q941**:
+and a listed case's reason has to name the item that owes it. That list held one
+`links` case and **Q941** emptied it:
 `link-the-first-add-is-refused`, whose pin answers a refused first add with
 `Scene.AddInventoryItem`'s own folder resolution (658–662) and then
 `ChangePlacement`'s four packets — a `getFolder` for the parent (680),
 `removeInventoryItems` (681), a two-array bulk update (682) and the alert naming
-both folders (686) — and none of those has a Ferroan path. The other two of the
-array's three newest cases are replayed. `link-into-a-nil-folder` walks
+both folders (686) — none of which had a Ferroan path until Q941 built them in
+`take_drive::placement_notice`, which this road posts off `AddOutcome::Moved`.
+All seven `links` cases are replayed and the list is empty; it stays with its
+two assertions, because a case both walked and listed reddens and a listed
+reason that names no item reddens. `link-into-a-nil-folder` walks
 `Scene.AddInventoryItem`'s second fallback (638–650) and is FIX 3's witness: its
 destination is zero and its asset type 24 is not a folder type, so 628's
 `Enum.IsDefined` gate keeps the type lookup out and the item lands in the root

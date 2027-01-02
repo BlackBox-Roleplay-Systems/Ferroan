@@ -532,6 +532,7 @@ mod limits_probe;
 mod live;
 mod live_args;
 mod live_proxy;
+mod local_teleport;
 mod login_gate;
 mod memory;
 mod money;
@@ -2366,6 +2367,10 @@ mod tests {
             "       cargo xtask live run first-hour grid\n",
             "       cargo xtask live run first-hour grid --region ferroan\n",
             "       cargo xtask live compare first-hour\n",
+            "       cargo xtask live run script-teleport-narrow grid --region ferroan --scripted local-teleport\n",
+            "       cargo xtask live run script-teleport-narrow grid --scripted local-teleport\n",
+            "       cargo xtask live compare script-teleport-narrow\n",
+            "       cargo xtask live run script-teleport-refuse grid --region ferroan --scripted local-teleport\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
             "       cargo xtask live run ferrobot [grid [--region ferroan]]\n",
