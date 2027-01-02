@@ -333,12 +333,11 @@ fn compile_standin(source: &Path, cc: &Path, ar: &Path) -> Result<(), String> {
 
 /// The workspace members, by name, in sorted order.
 fn member_names(root: &Path) -> Result<BTreeSet<String>, String> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     // Cargo's stderr is captured rather than nulled: it is where a failed
     // `cargo metadata` says why, and formatting the failure out of a nullled
     // pipe reported `cargo metadata failed:` with nothing after it. On success
     // the bytes go unread, so none of them reach the check's own output.
-    let output = Command::new(cargo)
+    let output = crate::live::nested_cargo_build_from_cargo()
         .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
         .current_dir(root)
         .output()
@@ -405,8 +404,7 @@ fn reap_and_fail(child: &mut Child, message: &str) -> String {
 }
 
 fn cross_clippy(root: &Path, dir: &Path, standin: &Standin) -> Result<Outcome, String> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let mut command = Command::new(&cargo);
+    let mut command = crate::live::nested_cargo_build_from_cargo();
     command
         .args(clippy_args())
         .current_dir(root)

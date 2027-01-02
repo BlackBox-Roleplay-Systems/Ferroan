@@ -118,7 +118,10 @@ jobs:
     # with the build. It references the same `OpenSim.Region.CoreModules` as
     # the step's other archive oracles. `iar-save verify` runs before
     # `iar-save crosscheck`, the pair that shares one build directory.
-    timeout-minutes: 50
+    # Q993 raises this to 65: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 65
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -168,7 +171,10 @@ jobs:
     # docs/found/Q591d.md: these 15 terrain, map, land and estate commands
     # are 1882 s of the 5499 s, a 0.342 share, a 34.5 min wall estimate on
     # the same 5587 s step and 155 s setup; the 1.5 headroom makes 55.
-    timeout-minutes: 55
+    # Q993 raises this to 70: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 70
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -233,7 +239,10 @@ jobs:
     # docs/found/Q901.md.
     # `jolt config-verify` runs before `jolt file-verify`, the pair that shares
     # one build directory, and both halves' only such pair is here.
-    timeout-minutes: 45
+    # Q993 raises this to 60: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -302,7 +311,13 @@ jobs:
     # not attribute. The measurement and the arithmetic are in
     # docs/found/Q901.md. No pair of commands in this half shares a build
     # directory, so the split owes it nothing.
-    timeout-minutes: 45
+    # Q993 raises this to 60, and this job is the one that was cancelled at its
+    # 45 on a slow runner with no test failed, 11:18 to 12:04 UTC, against the
+    # 17 to 31 minutes it takes otherwise: `xtask/**` is in every job's
+    # rust-key and `xtask/src/live.rs` in every tranquillity-key, so the first
+    # run after it merges starts cold in all twelve jobs
+    # (docs/found/Q993.md).
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -565,7 +580,25 @@ jobs:
     # this item now sizes every live job by, that none runs within 20% of its
     # limit, moves it to 60 (39.05 x 1.5 = 58.57, rounded up to the
     # 5-minute increment). Its table is in docs/found/Q591c.md.
-    timeout-minutes: 60
+    #
+    # Q993 raises it to 75, and the raise is for the first run after this one
+    # merges rather than for the runs it speeds up. The 2 January run was
+    # cancelled at the 60 above with no test failed, so 60 was reached inside
+    # an unfinished job and is a floor rather than a maximum; that run was a
+    # slow runner on an empty cache, and Q993's own change is one that empties
+    # both of this job's caches, because `xtask/src/live.rs` is inside
+    # `hashFiles('xtask/**')` in rust-key and inside the tranquillity-key's own
+    # list, so the run after it loses the workspace and the published
+    # Tranquillity tree together. 75 is the 5-minute increment above 1.25 of
+    # the floor that was reached. What Q993 removes is the other cost: every
+    # one of the 16 `live run` steps compiled the same 17 crates twice, once in
+    # the nested build the task spawns and once in the `cargo run` that started
+    # the task, 73-93 s each on this box (docs/found/Q993.md). Q591c's x 1.5
+    # rule would ask for more if the 2 January job's true cost were known; as
+    # in Q591c, the first run of the split's successor is the correction input,
+    # and no limit anywhere in this file is lowered here -- the grid job's 90
+    # and the paragraphs above it stand.
+    timeout-minutes: 75
     env:
       FERROAN_LIVE_PORT_BASE: "24832"
     steps:
@@ -675,7 +708,10 @@ jobs:
     # a miss on a runner whose package cache is cold too, and that is what the
     # 1.5 headroom is for; no figure here is a bound, and no earlier step's own
     # duration is re-measured here. This merge's record is docs/found/Q37a1c.md.
-    timeout-minutes: 90
+    # Q993 raises this to 105: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 105
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -824,7 +860,11 @@ jobs:
     needs: scope
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Q993 raises this from 45 to 60, and the raise is for the first run after
+    # it merges rather than for the runs it speeds up: `xtask/**` is in every
+    # job's rust-key and `xtask/src/live.rs` in every tranquillity-key, so that
+    # run starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 60
     env:
       FERROAN_LIVE_PORT_BASE: "24896"
       FERROAN_MYSQL_URL: mysql://ferroan:ferroan@127.0.0.1:3306/ferroan_assets?ssl-mode=disabled

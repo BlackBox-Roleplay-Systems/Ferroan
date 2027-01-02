@@ -10,7 +10,7 @@
 //! variable skips those readings with a note; the verify leg fails when the
 //! artifacts directory is missing.
 
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 /// Verify the recording, then replay it with the pin's own reading.
 pub fn verify() -> ExitCode {
@@ -29,7 +29,7 @@ pub fn verify() -> ExitCode {
         eprintln!("remote-admin: {} does not exist", artifacts.display());
         return ExitCode::FAILURE;
     }
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env("FERROAN_REMOTE_ADMIN_ORACLE", &artifacts);

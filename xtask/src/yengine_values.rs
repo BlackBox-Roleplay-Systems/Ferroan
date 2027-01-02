@@ -92,11 +92,12 @@ pub fn write_check() -> ExitCode {
 /// cases it compares against the fixture for the oracle to receive. The test
 /// also compares those bytes with the fixture's captured bytes.
 fn write_cases(root: &Path, written: &Path) -> bool {
-    let status = std::process::Command::new("cargo")
+    let mut command = crate::live::nested_cargo_build();
+    command
         .current_dir(root)
         .env("FERROAN_WRITE_CASES", written)
-        .args(["test", "-p", "ferroan-scripting", "--test", "migrate_write"])
-        .status();
+        .args(["test", "-p", "ferroan-scripting", "--test", "migrate_write"]);
+    let status = command.status();
     match status {
         Ok(status) if status.success() => true,
         Ok(status) => {

@@ -574,7 +574,7 @@ fn cargo_zone(
     process_tz: &str,
     extra: &[(&str, &str)],
 ) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(crate::repo_root())
         .env_remove("FERROAN_MYSQL_URL")
@@ -616,7 +616,7 @@ fn cargo_zone(
 }
 
 fn cargo_named_role(label: &str, ado: &str, zone: &Measured) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(crate::repo_root())
         .env_remove("FERROAN_MYSQL_URL")
@@ -653,7 +653,7 @@ fn cargo_named_role(label: &str, ado: &str, zone: &Measured) -> bool {
 }
 
 fn cargo_catalog(ado: &str) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(crate::repo_root())
         .env_remove("FERROAN_MYSQL_URL")
@@ -688,7 +688,7 @@ fn cargo_catalog(ado: &str) -> bool {
 }
 
 fn cargo_presence(dll: &std::path::Path, ado: &str) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(crate::repo_root())
         .env_remove("FERROAN_MYSQL_URL")

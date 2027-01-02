@@ -225,7 +225,7 @@ pub fn grid_service(writing: bool) -> ExitCode {
         ("ferroan-services", "grid_service"),
         ("ferroan-robust", "grid_info"),
     ] {
-        let mut command = Command::new("cargo");
+        let mut command = crate::live::nested_cargo_build();
         command
             .current_dir(&root)
             .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
@@ -399,7 +399,7 @@ impl RegionsDb {
 /// environment, so the cross-read finishes and migrates the table before the
 /// tests that read a realm copied from it start.
 fn run_regions(root: &Path, dll: &Path, db: RegionsDb, filters: &[&str]) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env(db.gate(), "1")
@@ -918,7 +918,7 @@ fn groups_oracle(
 
 fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> ExitCode {
     let root = crate::repo_root();
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env("FERROAN_GROUPS_CROSS", "1")
@@ -960,7 +960,7 @@ fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> E
 /// cannot either, as the replay's own wipe documents.
 fn run_groups_mysql_replay(container: &crate::groups_mysql::Container) -> ExitCode {
     let root = crate::repo_root();
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env("FERROAN_MYSQL_URL", container.url());
@@ -1223,7 +1223,7 @@ fn encode_url_component(value: &str) -> String {
 /// it; the URL stays in the child's environment and is never printed.
 fn groups_postgres_replay(url: &str) -> ExitCode {
     let root = crate::repo_root();
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command.current_dir(&root).env("FERROAN_POSTGRES_URL", url);
     command.args([
         "test",
@@ -1315,7 +1315,7 @@ pub fn library_compare() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env("FERROAN_LIBRARY_CROSS", "1")
@@ -1534,7 +1534,7 @@ fn profiles_service_sqlite_verify() -> ExitCode {
     }
     // The replay: every test in the target, with the capture variable
     // pointing at this run's fresh recording.
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env("FERROAN_PROFILES_SERVICE_CAPTURE", &fresh)
@@ -1673,7 +1673,7 @@ fn profiles_service_server_verify_linux(backend: &str) -> Result<(), String> {
         // server-backed tests share this one database and each empties the six
         // tables as it opens its store (`profiles_service.rs` `fresh`), so two
         // of them must not replay at once.
-        let mut command = Command::new("cargo");
+        let mut command = crate::live::nested_cargo_build();
         command
             .current_dir(&root)
             .env("FERROAN_PROFILES_SERVICE_CAPTURE", &fresh)
@@ -1757,7 +1757,7 @@ pub fn profiles_trust_verify() -> ExitCode {
     }
     // The replay: every test in the target, with the recording variable
     // pointing at this run's fresh capture.
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env("FERROAN_PROFILES_TRUST_CAPTURE", &fresh)
@@ -2296,7 +2296,7 @@ fn run_plugin_cross_counted(
         Ok(result) => result,
         Err(code) => return code,
     };
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env(gate, "1")
@@ -2411,7 +2411,7 @@ fn run(writing: bool, fixture_dir: Option<PathBuf>) -> ExitCode {
 }
 
 fn pilot_tests(root: &Path, reference: &Path) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env("FERROAN_ASSET_LIBRARY", "1")

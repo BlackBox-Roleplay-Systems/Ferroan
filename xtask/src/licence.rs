@@ -18,7 +18,6 @@
 //! file-level licences are not refused. `cargo xtask check` runs it; a
 //! documentation-only change cannot change the lockfile.
 
-use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
@@ -116,8 +115,13 @@ fn git(root: &Path) -> Command {
     command
 }
 
-pub(crate) fn dependencies(root: &Path, cargo: &OsStr) -> bool {
-    let output = match Command::new(cargo)
+pub(crate) fn dependencies(root: &Path) -> bool {
+    // Q993: the task is itself `cargo run -p xtask`, so a `cargo` this file
+    // names itself inherits the 17 variables. The command comes from `live`'s
+    // constructor, which drops them. `cargo metadata` builds nothing, so this
+    // leg was never the cascade -- the constructor is the rule, and here is
+    // where the strengthened census first caught a file naming the program.
+    let output = match crate::live::nested_cargo_build_from_cargo()
         .args(["metadata", "--format-version", "1", "--locked"])
         .current_dir(root)
         .output()

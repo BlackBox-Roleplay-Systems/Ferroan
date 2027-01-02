@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use crate::asset_oracle::{
     checkout_is_clean, dotnet, fail_if_dirty, git, pinned_and_checked, pinned_revision,
@@ -192,7 +192,7 @@ fn verify_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
         eprintln!("{LABEL}: {error}");
         return ExitCode::FAILURE;
     }
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command.current_dir(root).args([
         "test",
         "-p",

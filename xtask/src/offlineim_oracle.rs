@@ -7,7 +7,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 const ARTIFACTS: &str = ".scratch/offlineim-oracle/artifacts";
 const PROJECT: &str = "tools/offlineim-oracle/OfflineIMOracle.csproj";
@@ -103,7 +103,7 @@ pub fn cross() -> ExitCode {
         Ok(result) => result,
         Err(code) => return code,
     };
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&root)
         .env(CROSS_GATE, "1")

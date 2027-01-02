@@ -89,7 +89,7 @@ pub fn run_oar_save_verify() -> ExitCode {
         eprintln!("oracle: {} is missing", dll.display());
         return ExitCode::FAILURE;
     }
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let mut command = crate::live::nested_cargo_build_from_cargo();
     command
         .current_dir(root)
         .env("FERROAN_OAR_SAVE_LOAD", "1")
