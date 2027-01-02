@@ -1621,6 +1621,28 @@ impl BotSession {
             .get(&bot)
             .is_some_and(|record| record.collision_event_host.is_some() && !record.collision_bridge)
     }
+
+    /// The collect `NavPollTick`'s last statements make (`BotManager.cs`
+    /// 825–833): every record that holds a host and no bridge, in the
+    /// dictionary's slot order. The walk is 828's own `foreach` over
+    /// `m_bots.Values`, and the storage is 825's list starting `null` and
+    /// filled by 831's `??=` on the first eligible record — so nothing is
+    /// allocated until one is found, and what is allocated holds the eligible
+    /// records and not the region's bot count. A record a delete retained is
+    /// walked and skipped, 830 answering false on a record with no host; the
+    /// retained count is unbounded (the `bots` field's own note) and this one
+    /// is bounded by the records that hold a host and no bridge. The predicate
+    /// is [`Self::needs_collision_bridge`] and not a second copy of 830's two
+    /// fields, so the poll and the door read one rule.
+    pub(crate) fn needing_collision_bridges(&self) -> Vec<Uuid> {
+        let mut needing: Vec<Uuid> = Vec::new();
+        for bot in self.bots.keys() {
+            if self.needs_collision_bridge(*bot) {
+                needing.push(*bot);
+            }
+        }
+        needing
+    }
 }
 
 /// `NPCModule.cs` 451–486's predicate, which the remove door's gate reads
@@ -2151,6 +2173,69 @@ mod tests {
         session.unsubscribe_collision_bridge(gone);
         assert!(!session.needs_collision_bridge(gone));
         assert_eq!(session.record_count(), 1, "nothing was stored");
+    }
+
+    /// The poll's collect answers only what the poll needs (825–833): of eight
+    /// retained records the two that hold a host and no bridge come back, in
+    /// the dictionary's slot order, and a record the subscription already
+    /// attached does not. `ids()` would answer all eight, which is the
+    /// allocation the collect replaced — the retained count a delete leaves
+    /// behind is unbounded (`bots`'s own note) and the eligible count is not.
+    ///
+    /// **This is a witness and not a failing test**, and the honest-status entry
+    /// says so: the form it replaced answered the same ids in the same order,
+    /// and the subscription's 854 already-bridged answer means the extra visits
+    /// wrote nothing. What the defect was is the allocation, and no assertion
+    /// sees it. The last two legs are the retry the poll makes — 864–870 taking
+    /// the bridge off and leaving the host standing, then 855–857's refusal
+    /// leaving the record in the collect for the next tick.
+    #[test]
+    fn the_collision_retry_collect_answers_only_what_the_poll_needs() {
+        let mut session = BotSession::new();
+        let mut held: Vec<Uuid> = Vec::new();
+        for _ in 0..8 {
+            let bot = Uuid::new_v4();
+            session.store(BotRecord::new(bot, Uuid::new_v4(), Uuid::new_v4()));
+            held.push(bot);
+        }
+        let (a, b, attached) = (held[2], held[5], held[7]);
+        // 830's answer on three records: `a` and `b` registered before their
+        // physics actor existed and hold a host with no bridge, `attached`
+        // registered and subscribed, and the other five hold no host at all.
+        session.store_collision_host(a, Uuid::new_v4());
+        session.store_collision_host(b, Uuid::new_v4());
+        session.store_collision_host(attached, Uuid::new_v4());
+        assert!(session.subscribe_collision_bridge(attached, true));
+
+        assert_eq!(
+            session.needing_collision_bridges(),
+            [a, b],
+            "the two eligible records, in slot order"
+        );
+        assert_eq!(session.ids().len(), 8, "what the old collect copied");
+
+        // Both attach, and the collect answers nothing.
+        assert!(session.subscribe_collision_bridge(a, true));
+        assert!(session.subscribe_collision_bridge(b, true));
+        assert!(
+            session.needing_collision_bridges().is_empty(),
+            "no record holds a host with no bridge"
+        );
+
+        // 864–870 takes `a`'s bridge off and leaves its host standing, which is
+        // the state the collect exists for again.
+        session.unsubscribe_collision_bridge(a);
+        assert_eq!(
+            session.needing_collision_bridges(),
+            [a],
+            "the retry comes back"
+        );
+        // 855–857: a subscription with no physics actor answers false and
+        // leaves the record in the collect for the next tick, `b` staying out.
+        assert!(!session.subscribe_collision_bridge(a, false));
+        assert_eq!(session.needing_collision_bridges(), [a]);
+        assert!(session.subscribe_collision_bridge(a, true));
+        assert!(session.needing_collision_bridges().is_empty());
     }
 
     /// The bound is charged before the name is folded or kept, and reports once

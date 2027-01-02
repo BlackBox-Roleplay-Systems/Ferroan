@@ -255,22 +255,25 @@ impl Scene {
     /// `BotManager.NavPollTick`'s last statements (`BotManager.cs` 823–836):
     /// the lazy attach. Every record that holds a host and no bridge is
     /// collected first and subscribed after, which is the pin's own two passes
-    /// — it takes the list under `m_bots`'s lock and subscribes outside it, so
-    /// a subscription that reaches the module cannot re-enter the walk. The
-    /// frame thread holds the session for the whole poll, so the two passes
-    /// are the same two passes here.
+    /// — it takes the list under `m_bots`'s lock (826–833) and subscribes
+    /// outside it (834–836), so a subscription that reaches the module cannot
+    /// re-enter the walk. The frame thread holds the session for the whole
+    /// poll, so the two passes are the same two passes here.
+    ///
+    /// The collect is [`BotSession`](crate::bot::BotSession)'s own
+    /// `needing_collision_bridges` and not its `ids`: 825 starts the list
+    /// `null` and 831's `??=` fills it on the first eligible record, so a poll
+    /// over a region with no hosted bot allocates nothing, where copying every
+    /// retained id allocates the region's whole bot count at each 500 ms tick.
+    /// The retained count is unbounded (`bot.rs`'s `bots` note) and the
+    /// collected one is bounded by the records that hold a host and no bridge.
     ///
     /// A bot the collect finds and the subscription refuses — no physics actor
     /// yet — stays in the same state and is collected again next tick, which
-    /// is what 834's comment is for: the host was registered before the bot
+    /// is what 823–824's comment is for: the host was registered before the bot
     /// was physical, and the poll retries until it is.
     pub(super) fn subscribe_collision_bridges(&mut self) {
-        let needing: Vec<Uuid> = self
-            .bots
-            .ids()
-            .into_iter()
-            .filter(|id| self.bots.needs_collision_bridge(*id))
-            .collect();
+        let needing = self.bots.needing_collision_bridges();
         for bot in needing {
             let physical = self.collision_bridge_physical(bot);
             self.bots.subscribe_collision_bridge(bot, physical);
