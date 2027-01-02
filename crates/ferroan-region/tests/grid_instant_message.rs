@@ -129,6 +129,11 @@ const ARRIVAL: Duration = Duration::from_secs(30);
 /// post happens before the reply is written, so by the time the socket answers
 /// the frame has the message; the window is for the frame's own delivery thread.
 const QUIET: Duration = Duration::from_millis(1_500);
+/// The longest the wait for the send worker to write the region it remembered.
+/// The worker writes the map after `post` returns and `post` returns after the
+/// reply this viewer has already heard, so the map is always behind the feed and
+/// by however long the reply's tail takes under load.
+const REMEMBERED: Duration = Duration::from_secs(5);
 
 /// `InstantMessageResponse` 441-448: one member `success`, and nothing else.
 /// The spelling is `XmlRpcResponseSerializer`'s with `Formatting.None`.
@@ -711,6 +716,25 @@ async fn wait_for_message(
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     None
+}
+
+/// The region `route` last remembered for `agent`, waiting up to `deadline` for
+/// one to appear.
+///
+/// The remembered region is the send worker's and not the delivery's:
+/// `grid_send.rs` 523 writes the map after `post` returns, and `post` returns
+/// after the reply that carried this viewer's message, so the map is written
+/// strictly after the packet [`wait_for_message`] waits for and nothing else
+/// orders the two. A route that never remembers reads back `None` at the deadline
+/// and still fails the assertion beside it.
+async fn wait_remembered(route: &GridSendRoute, agent: Uuid, deadline: Instant) -> Option<Uuid> {
+    loop {
+        let found = route.remembered(agent);
+        if found.is_some() || Instant::now() >= deadline {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// Take and discard everything `feed` holds, so the packets a test's own action
@@ -3777,10 +3801,13 @@ async fn a_message_from_one_region_reaches_the_viewer_of_the_next() {
 
     // The send succeeded, so the route remembered the region it succeeded in and
     // raised nothing: the undeliverable event is Q869's store, and a delivered
-    // message must not reach it.
+    // message must not reach it. The map is waited for and not read once, because
+    // the send worker writes it after the post returns and the post returns after
+    // the reply this viewer has already heard; read once it is empty often enough
+    // to fail the assertion.
     assert_eq!(route.undelivered(), 0, "the message was delivered");
     assert_eq!(
-        route.remembered(RECIPIENT),
+        wait_remembered(&route, RECIPIENT, Instant::now() + REMEMBERED).await,
         Some(NEIGHBOUR),
         "the region the success was for"
     );
