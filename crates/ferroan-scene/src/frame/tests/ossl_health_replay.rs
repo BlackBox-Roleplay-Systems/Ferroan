@@ -617,7 +617,7 @@ fn oh_scene(ossl: &[String], allow_damage: bool, vulnerable: bool) -> Scene {
     let config = Config::parse(&ini).expect("the section's config parses");
     scene.ossl = Arc::new(OsslGate::new(&config).expect("the section's gate reads"));
     scene.allow_damage = allow_damage;
-    let mut avatar = Avatar::new(oh_agent(), pose_at([0.0, 0.0, 22.0]), false);
+    let mut avatar = Avatar::new(oh_agent(), pose_at([0.0, 0.0, 22.0]), false, serials());
     // `ScenePresence.cs` 598: a presence starts invulnerable and the door's
     // guard at 5822 takes the batch. The `scene` section records the default
     // and the ten below it record the false direction, which is what

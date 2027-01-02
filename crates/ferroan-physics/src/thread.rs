@@ -378,9 +378,12 @@ pub struct CharacterMovement {
     /// `_flying` (245), which the backend reads to scale gravity and the push.
     pub flying: bool,
     /// The actor this movement belongs to (Q981). The frame's character seat
-    /// counts the actors one presence has had — every route that takes the actor
-    /// away or builds a fresh one raises it — and stamps the push with the count
-    /// the seat's own latch was written under.
+    /// stamps the push with the number of the actor its own latch was written
+    /// under, and that number is drawn from the region's one actor counter
+    /// (`ferroan-scene`, `motion::ActorSerials`) and not counted up inside one
+    /// presence: a departure leaves the seat behind while physics is paused, and
+    /// a returning presence that counted from zero again arrives level with the
+    /// latch it inherited, or below it.
     ///
     /// The pin needs no such number because it destroys the actor: the latch
     /// lives on the `JoltCharacter` (`JoltCharacter.cs` 56, 372) and
@@ -427,6 +430,19 @@ pub struct CharacterCreate {
     /// `_flying` (`JoltCharacter.cs` 104), which the constructor stores from
     /// `AddAvatar`'s `isFlying` and the backend reads to scale gravity.
     pub flying: bool,
+    /// The actor this create is for: the number the seat it builds is stamped
+    /// with, and the number the character's entry starts at (Q981's fix round).
+    ///
+    /// `add_character` gives a fresh entry zero, so without this the worker's
+    /// record of a character would sit below the seat's until the first batched
+    /// movement raised it — and a movement addressed to a handle the worker had
+    /// reused would be measured against that zero and accepted, carrying the
+    /// actor before it into the character built for the one after. The frame
+    /// reads the number off the presence's body, the same read that stamps the
+    /// seat, so the two agree before either is written. A create built by hand
+    /// in a worker test carries zero, the number a fresh entry holds, because
+    /// there is no region behind it to draw one from.
+    pub generation: u64,
 }
 
 /// One character's position set, on the post that carries it (Q153c, the
@@ -5178,6 +5194,7 @@ mod tests {
                 desired: [0.0, 0.0, 0.0],
                 jump: false,
                 flying: false,
+                generation: 0,
             }
         }
 
@@ -5315,6 +5332,7 @@ mod tests {
                 desired,
                 jump: false,
                 flying: false,
+                generation: 0,
             }
         }
 
@@ -5422,6 +5440,7 @@ mod tests {
                         desired: command,
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: true,
                     ..CharacterWork::default()
@@ -5558,6 +5577,7 @@ mod tests {
                         desired: command,
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: true,
                     ..CharacterWork::default()
@@ -5638,6 +5658,7 @@ mod tests {
             desired: [0.0, 0.0, 0.0],
             jump: false,
             flying: false,
+            generation: 0,
         }
     }
 
@@ -5659,7 +5680,7 @@ mod tests {
     /// avatar on the terrain: measured over this rig, `ground_state` is 3
     /// (`InAir`) at the create and at the beat after it and 0 (`OnGround`) at the
     /// second, and the centre falls 26.057577 → 26.050312 → 26.050013 before it
-    /// holds. `StepCharacter` jumps only from `OnGround` (3142), so a helper that
+    /// holds. `StepCharacter` jumps only from `OnGround` (3152), so a helper that
     /// answered the create's own step hands both tests an actor in the air, and
     /// the first of them reads a step of gravity — −0.43589187 m/s, one 1/45 s
     /// step of it — where it means to read a held rest.
@@ -5769,7 +5790,7 @@ mod tests {
     /// A press that reached the seat rides the post as `CharacterMovement::jump`,
     /// and the seat is stamped with the actor generation its latch was written
     /// under. The stamp travels, and
-    /// [`RegionScene::set_character_movement`] (`native/avatar.rs` 1886–1908)
+    /// [`RegionScene::set_character_movement`] (`native/avatar.rs` 1896–1918)
     /// drops a movement older than the one the entry already holds: the pin needs
     /// no stamp because it destroys the actor and the latch goes with it
     /// (`ScenePresence.cs` 1821–1836, `JoltCharacter.cs` 56), while Ferroan keeps
@@ -5828,8 +5849,8 @@ mod tests {
     /// Q981's fourth holder: the worker's own latch, and the pin's answer to it.
     ///
     /// `CharacterEntry::jump_requested` (`native/avatar.rs` 1312) is written by
-    /// `set_character_movement` (1905) and cleared by nothing else but
-    /// `StepCharacter` (3217), which runs inside a step. A heartbeat the
+    /// `set_character_movement` (1915) and cleared by nothing else but
+    /// `StepCharacter` (3227), which runs inside a step. A heartbeat the
     /// accumulator hands no step to therefore stores the press and leaves it
     /// stored, and the next heartbeat that steps launches on it whether or not
     /// the frame asked it to. The frame pushes every placed seat on every post,
@@ -6498,6 +6519,7 @@ mod tests {
                 desired: [0.0, 0.0, 0.0],
                 jump: false,
                 flying: false,
+                generation: 0,
             }
         }
 
@@ -6677,6 +6699,7 @@ mod tests {
                         desired: [0.0, 0.0, 0.0],
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     ..CharacterWork::default()
                 },

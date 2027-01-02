@@ -488,7 +488,7 @@ fn damaged_scene(delivery: Arc<dyn DamageListener>) -> (Scene, Arc<ScriptThread>
         Vec::new(),
         crate::culling::settings(true, true, 5000.0, 32.0),
     );
-    let mut avatar = Avatar::new(AGENT, pose_at([0.0, 0.0, 22.0]), false);
+    let mut avatar = Avatar::new(AGENT, pose_at([0.0, 0.0, 22.0]), false, serials());
     // 598: a presence starts invulnerable and the guard at 5822 takes the batch.
     avatar.health.set_invulnerable(false);
     scene.presences.insert(AGENT, avatar);

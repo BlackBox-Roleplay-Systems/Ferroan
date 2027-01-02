@@ -128,7 +128,7 @@ fn open_agent(scene: &mut Scene) -> Arc<crate::terse::ViewerFeed> {
 fn seat_the_agent(scene: &mut Scene) {
     scene.presences.insert(
         Uuid::from_u128(AGENT),
-        Avatar::new(Uuid::from_u128(AGENT), pose_at(STANDING), false),
+        Avatar::new(Uuid::from_u128(AGENT), pose_at(STANDING), false, serials()),
     );
 }
 

@@ -68,9 +68,10 @@ fn watchers(muted: bool) -> (Scene, Uuid, Uuid, Arc<ViewerFeed>, Arc<ViewerFeed>
     let loud_feed = open_stored_viewer(&mut scene, loud);
     let quiet_feed = open_stored_viewer(&mut scene, quiet);
     for agent in [loud, quiet] {
-        scene
-            .presences
-            .insert(agent, Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false));
+        scene.presences.insert(
+            agent,
+            Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false, serials()),
+        );
     }
     if muted {
         set_mute(&mut scene, quiet, 0x80, 1);
@@ -117,9 +118,10 @@ fn struck_and_partner() -> (Scene, Arc<ViewerFeed>) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(T0_MS);
     let agent = Uuid::from_u128(0x6210);
     let feed = open_stored_viewer(&mut scene, agent);
-    scene
-        .presences
-        .insert(agent, Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false));
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false, serials()),
+    );
     (scene, feed)
 }
 
@@ -776,12 +778,13 @@ fn avatar_parcel_scene_with_struck_sound(
 
     let agent = Uuid::from_u128(0x6210);
     let feed = open_stored_viewer(&mut scene, agent);
-    scene
-        .presences
-        .insert(agent, Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false));
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false, serials()),
+    );
     scene.characters.insert(
         agent,
-        crate::frame::character::CharacterSeat::asked(AVATAR_LOCAL_ID, [2.0, 3.0, 4.0]),
+        crate::frame::character::CharacterSeat::asked(AVATAR_LOCAL_ID, [2.0, 3.0, 4.0], 0),
     );
     assert!(
         scene.objects.parts_of(AVATAR_LOCAL_ID).is_none(),

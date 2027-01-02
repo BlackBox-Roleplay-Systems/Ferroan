@@ -105,7 +105,8 @@
 //! stays a later row. Move-to-target stays off: neither of these packets
 //! starts it.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use uuid::Uuid;
@@ -408,6 +409,41 @@ pub(crate) struct MoveToTarget {
 /// until a sit reads the physics actor's size (3500–3501).
 const SIT_AVATAR_HEIGHT: f32 = 2.0;
 
+/// The region's one actor counter, and the source of every actor number a
+/// presence carries (Q981's fix round). One per region, held by the scene and
+/// shared with every body in it through an [`Arc`], because the number a seat
+/// and the worker's character are stamped with has to say which actor a press
+/// belongs to **across the replacement of a whole presence**: the pin destroys
+/// its actor (`ScenePresence.cs` 1289, the `Dispose` removal, and
+/// `RemoveFromPhysicalScene` 1821-1836) and `JoltCharacter._jumpLatched` (56)
+/// is destroyed with it, while Ferroan keeps the seat and its handle behind
+/// `frame/run.rs` 735's gate, so an arrival that counted from zero again would
+/// meet the seat level with the actor the press belonged to.
+///
+/// The promise [`Self::next`] keeps is that no number repeats in a region, zero
+/// included. A count is comparable only against itself, and this one is.
+#[derive(Debug, Default)]
+pub(crate) struct ActorSerials(AtomicU64);
+
+impl ActorSerials {
+    /// The next actor number, skipping zero on wrap the way the region's local
+    /// id space does (`frame::LocalIds::allocate`, Pin8 c401bceecd). Zero is the
+    /// number a character no batched movement has reached yet
+    /// (`ferroan-physics`, `CharacterEntry::generation`), and a seat built
+    /// before any actor drew one carries it, so answering zero here would put a
+    /// fresh actor level with a character nothing has pushed. The wrap is
+    /// unreachable at 64 bits and the guard costs one branch; it is here so the
+    /// promise holds without a reach argument.
+    fn next(&self) -> u64 {
+        loop {
+            let serial = self.0.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if serial != 0 {
+                return serial;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Body {
     motion: Motion,
@@ -444,18 +480,34 @@ pub(crate) struct Body {
     /// move a seated record, so that packet and the GridUser report stay the
     /// position written for the login.
     actor: bool,
-    /// How many actors this presence has had (Q981). [`Self::drop_jump_press`]
-    /// is its only writer, and that is the one function that ends a jump press:
-    /// the animator's pending report, the character seat's latch, the post the
-    /// frame has already sent and the worker's own latch are all ended by the
-    /// number going up, because each of the three downstream holders is stamped
-    /// with the actor it belongs to and compared against this. The pin needs no
-    /// counter — `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836)
-    /// destroys the actor and `JoltCharacter._jumpLatched` (56, 372) is destroyed
-    /// with it — and Ferroan keeps the seat and its handle across a sit and a
-    /// stand that land between two posts, so the handle alone cannot say which
-    /// actor a latch was written under.
+    /// The actor number this presence's actors carry (Q981).
+    /// [`Self::drop_jump_press`] is its only writer after [`Self::new`], and
+    /// that is the one function that ends a jump press: the animator's pending
+    /// report, the character seat's latch, the post the frame has already sent
+    /// and the worker's own latch are all ended by the number going up, because
+    /// each of the three downstream holders is stamped with the actor it belongs
+    /// to and compared against this. The pin needs no counter —
+    /// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) destroys the
+    /// actor and `JoltCharacter._jumpLatched` (56, 372) is destroyed with it —
+    /// and Ferroan keeps the seat and its handle across a sit and a stand that
+    /// land between two posts, so the handle alone cannot say which actor a
+    /// latch was written under.
+    ///
+    /// The number is drawn from the region's [`ActorSerials`] and not counted
+    /// here, because it has to stay distinct across the replacement of a whole
+    /// presence too (Q981's fix round): a departure takes this presence and its
+    /// number with it and leaves the seat behind under the pause, and a
+    /// returning presence that counted from zero again arrives level with the
+    /// latch the seat holds, so the reconcile has nowhere to fall behind to, or
+    /// below it, so the worker refuses the push and keeps the latch the refused
+    /// one left. The review measured both launching on the previous session's
+    /// Page Up.
     jump_generation: u64,
+    /// The region's one actor counter, shared with every other body in the
+    /// region and with the scene that stamps a seat (Q981's fix round).
+    /// [`Self::new`] draws this presence's first actor from it and
+    /// [`Self::drop_jump_press`] every one after.
+    actor_serials: Arc<ActorSerials>,
     /// `ScenePresence.CameraAtAxis` as C# keeps it: the packet's axis, not
     /// normalised. `CameraAtAxis.Normalize()` (line 3043) runs on a copy of
     /// the auto-property and changes nothing (TB86).
@@ -472,7 +524,16 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    pub(crate) fn new(pose: &Presence) -> Self {
+    /// A presence's body, with its first actor drawn from the region's counter.
+    ///
+    /// The draw is here and not left to the first [`Self::drop_jump_press`],
+    /// because a presence needs a number before anything takes an actor away
+    /// from it: [`crate::frame::character::create_at_arrival`] seats the arriving
+    /// presence and stamps the seat with this number, and a seat stamped zero
+    /// would be level with a worker character no batched movement has reached
+    /// yet.
+    pub(crate) fn new(pose: &Presence, serials: Arc<ActorSerials>) -> Self {
+        let jump_generation = serials.next();
         Self {
             motion: Motion {
                 body_rotation: pose.rotation,
@@ -551,10 +612,12 @@ impl Body {
             child: false,
             // Direct steps in tests have an actor. A login pose holds it.
             actor: true,
-            // The first actor, counted from zero: a seat built for this presence
-            // starts at the same number, so nothing is stale before anything has
-            // taken an actor away.
-            jump_generation: 0,
+            // The first actor, drawn from the region's counter: a seat built for
+            // this presence starts at the same number, so nothing is stale before
+            // anything has taken an actor away, and a presence that replaces
+            // another arrives above the one the seat's latch was written under.
+            jump_generation,
+            actor_serials: serials,
             camera_at_axis: [0.0, 0.0, 0.0],
             animator: Animator::new(Uuid::nil()),
             fly_slow: false,
@@ -668,15 +731,24 @@ impl Body {
     /// worker drops a movement older than the one its entry already holds. So
     /// one call here ends the press in all four, and the eight writers below are
     /// every route that takes an actor away or makes a new one.
+    ///
+    /// The new actor's number is **drawn** here from the region's counter and
+    /// not counted up from this presence's (Q981's fix round), which makes this
+    /// the place every fresh actor takes its number: the seat's latch, the post
+    /// in flight and the worker's entry are each stamped with a number the
+    /// region has already handed out, so the actor that replaced one holds a
+    /// number above all three however many presences came and went between the
+    /// two. A count raised by one would do the same inside a presence and would
+    /// land back on a number already spent across two.
     pub(crate) fn drop_jump_press(&mut self) {
         self.animator.drop_jump_press();
-        self.jump_generation = self.jump_generation.saturating_add(1);
+        self.jump_generation = self.actor_serials.next();
     }
 
-    /// How many actors this presence has had, the number a character seat's latch
-    /// and a batched movement are stamped with (Q981). [`Self::drop_jump_press`]
-    /// raises it and nothing else writes it;
-    /// [`crate::frame::character::work_for`] reads it.
+    /// The number this presence's current actor carries, the number a character
+    /// seat's latch and a batched movement are stamped with (Q981).
+    /// [`Self::new`] draws it and [`Self::drop_jump_press`] replaces it, and
+    /// nothing else writes it; [`crate::frame::character::work_for`] reads it.
     pub(crate) fn jump_generation(&self) -> u64 {
         self.jump_generation
     }
@@ -796,7 +868,7 @@ impl Body {
 
     /// Not root for `ScenePresence.Update`: away in another region, or the
     /// actor held open after `CompleteMovement` has already run. The `!actor`
-    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 19770) drops
+    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 19783) drops
     /// the actor with the flag cleared, where the pin counts that presence root
     /// — so it reads wrong in that one window and `child_agent` is the flag to
     /// read where the pin's flag is what is being asked.
@@ -1876,6 +1948,15 @@ mod tests {
         }
     }
 
+    /// A counter of its own, for a body built outside a region. Every case below
+    /// steps one body and reads it, so no number is shared with another body and
+    /// all a case needs is the draw itself; the region-wide promise is
+    /// [`ActorSerials::next`]'s and is measured where two presences share one
+    /// counter, in `frame/tests/character.rs`.
+    fn serials() -> Arc<ActorSerials> {
+        Arc::default()
+    }
+
     fn update(now_ms: u64, sequence: u32, controls: u32) -> MotionUpdate {
         MotionUpdate {
             now_ms,
@@ -1904,7 +1985,7 @@ mod tests {
     #[test]
     fn walk_run_fly_stop_and_a_key_release_set_the_command() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let first = body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         assert!(!first.dropped && first.movement && first.camera);
         close(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
@@ -1970,7 +2051,7 @@ mod tests {
     #[test]
     fn a_speed_modifier_scales_the_command() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(body.view().speed_modifier, 1.0, "the default is not 1.0");
         assert_eq!(body.view().target_velocity, [MID_SPEED, 0.0, 0.0]);
@@ -2017,7 +2098,7 @@ mod tests {
     fn a_non_finite_modifier_leaves_the_last_finite_target() {
         use crate::animation::{MOTION_PREJUMPING, Movement};
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         // The stand-in snaps to the ground on its first step.
         frame_at(&mut body, &mut pose, 1_000);
         assert!(body.colliding);
@@ -2101,7 +2182,7 @@ mod tests {
             );
 
             let mut pose = login_pose();
-            let mut body = Body::new(&pose);
+            let mut body = Body::new(&pose, serials());
             body.motion.speed_modifier = modifier;
             body.set_always_run(true);
             body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
@@ -2145,7 +2226,7 @@ mod tests {
     #[test]
     fn sit_stand_and_a_child_or_old_sequence_do_not_walk() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.apply(&update(1_000, 1, CONTROL_SIT_ON_GROUND), 0, &mut pose);
         assert!(body.view().sit_ground);
         assert_eq!(pose.velocity, [0.0, 0.0, 0.0]);
@@ -2181,7 +2262,7 @@ mod tests {
     #[test]
     fn the_20_ms_hold_and_the_500_ms_force_match_the_filter() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         let held = body.apply(&update(1_020, 2, CONTROL_AT_POS), 0, &mut pose);
         assert!(!held.movement);
@@ -2189,7 +2270,7 @@ mod tests {
         assert!(next.movement);
 
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let quiet = update(1_000, 1, 0);
         body.apply(&quiet, 0, &mut pose);
         let mut again = quiet;
@@ -2220,7 +2301,7 @@ mod tests {
     #[test]
     fn a_non_finite_position_returns_to_the_last_finite_one() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         pose.position = [f32::NAN, 1.0, 2.0];
         body.apply(&update(1_000, 1, 0), 0, &mut pose);
         assert_eq!(pose.position, [128.0, 128.0, 25.0]);
@@ -2287,7 +2368,7 @@ mod tests {
                 last_open = Some(record.time_ms);
                 let pose = login_pose();
                 circuits.push(Replay {
-                    body: Body::new(&pose),
+                    body: Body::new(&pose, serials()),
                     pose,
                     seen: std::collections::HashSet::from([packet.sequence]),
                     burst,
@@ -2415,7 +2496,7 @@ mod tests {
     #[test]
     fn a_camera_only_update_keeps_the_far_of_the_last_movement_update() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.apply(&update(1_000, 1, 0), 0, &mut pose);
         assert_eq!(body.view().draw_distance, 128.0);
         // Far moves by less than 32 m and the camera moves: camera only.
@@ -2440,7 +2521,7 @@ mod tests {
     #[test]
     fn the_first_update_on_a_new_clock_is_forced() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let applied = body.apply(&update(0, 1, 0), 0, &mut pose);
         assert!(applied.movement && applied.camera);
         let later = clock_ms(Instant::now() + std::time::Duration::from_millis(5));
@@ -2450,7 +2531,7 @@ mod tests {
     #[test]
     fn a_halt_keeps_the_angular_velocity_and_the_delayed_stop() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let roll = CONTROL_FLY | CONTROL_TURN_LEFT | CONTROL_YAW_POS | CONTROL_AT_POS;
         body.apply(&update(1_000, 1, roll), 0, &mut pose);
         body.apply(&update(1_030, 2, CONTROL_FLY), 0, &mut pose);
@@ -2471,7 +2552,7 @@ mod tests {
     #[test]
     fn a_return_copies_the_agent_data_fields() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let yaw = std::f32::consts::FRAC_1_SQRT_2;
         body.apply_return(
             &ReturnData {
@@ -2512,7 +2593,7 @@ mod tests {
     #[test]
     fn flying_turn_rolls_and_then_decays() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let flags = CONTROL_FLY | CONTROL_TURN_LEFT | CONTROL_YAW_POS;
         body.apply(&update(1_000, 1, flags), 0, &mut pose);
         assert!((body.view().angular_velocity[2] - FLY_ROLL_STEP).abs() < 1.0e-6);
@@ -2532,7 +2613,7 @@ mod tests {
     #[test]
     fn an_object_seated_body_holds_its_state_until_it_stands() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         body.step_physics(
             &mut pose,
@@ -2594,7 +2675,7 @@ mod tests {
     #[test]
     fn the_object_seat_takes_the_body_out_of_the_animation_walk() {
         let pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.new_actor();
         assert!(
             body.animator_inputs(1_000).actor.is_some(),
@@ -2616,7 +2697,7 @@ mod tests {
     fn a_tick_uses_the_physics_velocity_and_the_stop_lands_after_that_move() {
         let mut pose = login_pose();
         pose.velocity = [9.0, 0.0, 0.0];
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.step_physics(
             &mut pose,
             21.0,
@@ -2703,7 +2784,7 @@ mod tests {
     fn a_border_crossing_stops_the_body() {
         let mut pose = login_pose();
         pose.position = [255.6, 128.0, 25.0];
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.physics_velocity = [2.4576, 0.0, 0.0];
         body.motion.target_velocity = [2.4576, 0.0, 0.0];
         body.step_physics(
@@ -2734,7 +2815,7 @@ mod tests {
     #[test]
     fn flying_into_the_ground_zeros_the_command() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         let down = CONTROL_FLY | CONTROL_AT_POS | CONTROL_UP_NEG;
         body.apply(&update(1_000, 1, down), 0, &mut pose);
         assert!(body.view().target_velocity[0] != 0.0);
@@ -2779,7 +2860,7 @@ mod tests {
     fn walk_and_run_start_on_the_packet_once_the_actor_is_on_the_ground() {
         use crate::animation::Movement;
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         // A new actor has not collided: the packet leaves the state alone.
         body.apply(&update(1_000, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
@@ -2790,7 +2871,7 @@ mod tests {
         assert_eq!(movement(&body), Movement::Walk);
 
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.set_always_run(true);
         frame_at(&mut body, &mut pose, 1_000);
         body.apply(&update(1_050, 1, CONTROL_AT_POS), 0, &mut pose);
@@ -2807,7 +2888,7 @@ mod tests {
     fn holding_down_onto_the_ground_lands_and_stops_flying() {
         use crate::animation::{MOTION_LANDING, MOTION_ON_SURFACE, Movement};
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         // Fly with no direction takes the delayed path; the heartbeat hovers.
         body.apply(&update(1_000, 1, CONTROL_FLY), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Stand);
@@ -2842,7 +2923,7 @@ mod tests {
         use crate::animation::Movement;
         let mut pose = login_pose();
         pose.position[2] = 40.0;
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.apply(
             &update(1_000, 1, CONTROL_FLY | CONTROL_AT_POS),
             0,
@@ -2867,7 +2948,7 @@ mod tests {
     fn a_release_off_the_surface_stops_at_once() {
         use crate::animation::{MOTION_PREJUMPING, Movement};
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         frame_at(&mut body, &mut pose, 1_000);
         body.apply(
             &update(1_050, 1, CONTROL_UP_POS | CONTROL_AT_POS),
@@ -2900,7 +2981,7 @@ mod tests {
     fn sitting_on_the_ground_and_standing_set_the_animation() {
         use crate::animation::{Movement, STAND, default_animation};
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         frame_at(&mut body, &mut pose, 1_000);
         body.apply(&update(1_050, 1, CONTROL_SIT_ON_GROUND), 0, &mut pose);
         assert_eq!(movement(&body), Movement::SitGround);
@@ -2926,7 +3007,7 @@ mod tests {
     fn falling_on_the_ground() -> (Body, Presence) {
         use crate::animation::{AnimationTransfer, MOTION_FALLING};
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         frame_at(&mut body, &mut pose, 1_000);
         assert!(body.colliding);
         body.apply_return(
@@ -2975,13 +3056,13 @@ mod tests {
     #[test]
     fn the_downward_clamps_apply_only_on_the_ground() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         // A new actor has not collided yet: down enters the command.
         body.apply(&update(1_000, 1, CONTROL_UP_NEG), 0, &mut pose);
         assert!(body.view().target_velocity[2] < 0.0);
 
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         frame_at(&mut body, &mut pose, 1_000);
         assert!(body.colliding);
         body.apply(
@@ -3000,7 +3081,7 @@ mod tests {
     fn the_delayed_stop_runs_the_animator() {
         use crate::animation::Movement;
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         frame_at(&mut body, &mut pose, 1_000);
         body.apply(&update(1_050, 1, CONTROL_AT_POS), 0, &mut pose);
         assert_eq!(movement(&body), Movement::Walk);
@@ -3024,7 +3105,7 @@ mod tests {
     fn standing_up_from_a_ground_sit_clears_the_sit() {
         use crate::animation::{Movement, STAND};
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         frame_at(&mut body, &mut pose, 1_000);
         body.apply(&update(1_050, 1, CONTROL_SIT_ON_GROUND), 0, &mut pose);
         assert!(body.is_sitting());
@@ -3044,7 +3125,7 @@ mod tests {
         use crate::animation::Movement;
         let mut pose = login_pose();
         pose.position[2] = 40.0;
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.set_fly_slow(true);
         body.apply(
             &update(1_000, 1, CONTROL_FLY | CONTROL_AT_POS),
@@ -3057,7 +3138,7 @@ mod tests {
     #[test]
     fn a_child_is_not_integrated() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.physics_velocity = [2.0, 0.0, 0.0];
         body.set_child(true);
         let stayed = pose.position;
@@ -3082,7 +3163,7 @@ mod tests {
     #[test]
     fn a_seat_is_not_integrated() {
         let mut pose = login_pose();
-        let mut body = Body::new(&pose);
+        let mut body = Body::new(&pose, serials());
         body.physics_velocity = [2.0, 0.0, 0.0];
         body.set_sit(SitSeat {
             part: Uuid::from_u128(629),

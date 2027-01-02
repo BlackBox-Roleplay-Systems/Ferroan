@@ -2187,8 +2187,21 @@ pub(super) fn apply_inbound_with_physics(
 }
 
 impl Avatar {
-    pub(super) fn new(agent: Uuid, pose: Presence, fly_slow: bool) -> Self {
-        let mut body = Body::new(&pose);
+    /// A presence, and its first actor drawn from the region's counter.
+    ///
+    /// `serials` is the region's one [`ActorSerials`] and the same handle the
+    /// scene holds, so the number this presence's actor carries and the number
+    /// a seat built for it is stamped with come from one counter and agree
+    /// before either is written (Q981's fix round). Every route that builds a
+    /// presence goes through here, which is what makes the draw region-wide and
+    /// not per presence.
+    pub(super) fn new(
+        agent: Uuid,
+        pose: Presence,
+        fly_slow: bool,
+        serials: Arc<ActorSerials>,
+    ) -> Self {
+        let mut body = Body::new(&pose, serials);
         body.set_agent(agent);
         body.set_fly_slow(fly_slow);
         let interest = Interest {

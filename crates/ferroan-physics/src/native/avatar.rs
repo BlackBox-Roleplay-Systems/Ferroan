@@ -1496,13 +1496,19 @@ impl RegionScene {
             match self.add_character(&create.desc) {
                 Ok(handle) => {
                     answer.created.push((create.desc.user_data, handle));
+                    // The create's own push carries the actor's number, so the
+                    // entry starts level with the seat the frame stamps for it
+                    // and not below it (Q981's fix round). Nothing here is
+                    // refused: a fresh entry holds zero and the region's counter
+                    // never hands one out, so the comparison below is always
+                    // "level or newer".
                     if self
                         .set_character_movement(
                             handle,
                             create.desired,
                             create.jump,
                             create.flying,
-                            None,
+                            Some(create.generation),
                         )
                         .is_err()
                     {
@@ -1871,8 +1877,12 @@ impl RegionScene {
     ///
     /// `generation` is `None` on the direct door — [`Physics::set_scene_character_movement`],
     /// the pin's own write, which the seat's owner posts and waits on and which
-    /// therefore cannot be older than the entry — and `Some` on the frame's
-    /// batched movement, which carries the actor it belongs to (Q981). A batched
+    /// therefore cannot be older than the entry — and `Some` everywhere the frame
+    /// posts, the batched movement and the create's own push alike, each carrying
+    /// the actor it belongs to (Q981). The create stamps the entry with the
+    /// number the frame stamps the seat with, so the worker's record of a
+    /// character is level with the frame's from the first post and not from the
+    /// one after it. A batched
     /// movement older than the generation the entry already holds belongs to an
     /// actor this entry has been written under once already, and is dropped
     /// whole: the pin has no such case because it destroys the actor and the

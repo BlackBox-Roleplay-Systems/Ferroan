@@ -110,7 +110,7 @@ fn seeded_bans(ids: &[Uuid]) -> Vec<EstateBan> {
 fn seat(scene: &mut Scene, target: Uuid, child: bool) {
     scene.presences.insert(
         target,
-        Avatar::new(target, pose_at([128.0, 128.0, 25.0]), false),
+        Avatar::new(target, pose_at([128.0, 128.0, 25.0]), false, serials()),
     );
     scene
         .presences

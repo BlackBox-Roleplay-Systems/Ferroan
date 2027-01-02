@@ -580,9 +580,10 @@ fn replay_probe(probe: &Probe) {
 
     let agent = Uuid::from_u128(0x6111_0001);
     let feed = open_stored_viewer(&mut scene, agent);
-    scene
-        .presences
-        .insert(agent, Avatar::new(agent, pose_at(WATCHER_POSE), false));
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at(WATCHER_POSE), false, serials()),
+    );
 
     for (si, strike) in probe.strikes.iter().enumerate() {
         let prefix = format!("{name} strike {si}");
@@ -1170,14 +1171,15 @@ fn replay_avatar_probe(probe: &AvatarProbe) {
 
     let agent = Uuid::from_u128(AVATAR_AGENT);
     let feed = open_stored_viewer(&mut scene, agent);
-    scene
-        .presences
-        .insert(agent, Avatar::new(agent, pose_at(WATCHER_POSE), false));
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at(WATCHER_POSE), false, serials()),
+    );
     // The seat the delivery is looked up through: the frame thread's half of
     // `JoltScene._avatars`, keyed by the presence that owns it.
     scene.characters.insert(
         agent,
-        crate::frame::character::CharacterSeat::asked(AVATAR_LOCAL_ID, WATCHER_POSE),
+        crate::frame::character::CharacterSeat::asked(AVATAR_LOCAL_ID, WATCHER_POSE, 0),
     );
     assert!(
         scene

@@ -184,6 +184,16 @@ pub(super) struct Scene {
     pub(super) now_wearing: crate::outfit_window::OutfitWindow,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
+    /// The region's one actor counter (Q981's fix round), beside the local id
+    /// space and for the same reason: an identity that has to stay distinct for
+    /// the life of the region and be reachable from a presence the frame thread
+    /// holds. Every body in the region draws from it — `motion::Body::new` for a
+    /// presence's first actor and `motion::Body::drop_jump_press` for every one
+    /// after — and a seat is stamped with the number of the actor it was built
+    /// for, so a presence that replaces another arrives above the number the
+    /// seat it inherits already holds. The scene reads it only to hand it to
+    /// [`Avatar::new`]; no route here draws from it.
+    pub(super) actor_serials: Arc<ActorSerials>,
     pub(super) watch: Arc<ChildWatch>,
     pub(super) parcels: Option<Arc<crate::parcels::ParcelMap>>,
     pub(super) parcel_out: Option<ParcelSender>,

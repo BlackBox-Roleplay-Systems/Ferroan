@@ -2360,7 +2360,7 @@ fn a_stepping_presence_gets_a_character() {
     let again = work_for(tuning(), &mut scene, None);
     assert!(again.create.is_empty(), "one presence, one create");
     assert!(
-        CharacterSeat::asked(4, [0.0; 3]).handle == 0,
+        CharacterSeat::asked(4, [0.0; 3], 0).handle == 0,
         "the sentinel is zero"
     );
 }

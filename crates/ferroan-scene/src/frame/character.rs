@@ -386,10 +386,10 @@ pub(crate) struct CharacterSeat {
     /// its presence's before it writes or reads one.
     pub(crate) latched: bool,
     /// `Body::jump_generation` as it stood when [`Self::latched`] was last
-    /// written (Q981). [`CharacterSeat::asked`] gives a fresh seat zero and
-    /// [`work_for`] brings it up to the presence's number on the first post that
-    /// sees it, so the seat is never ahead of the presence and the comparison is
-    /// always "behind, or level".
+    /// written (Q981). [`CharacterSeat::asked`] stamps a seat with the number of
+    /// the actor it was asked for, and [`work_for`] brings it up to the presence's
+    /// number on the first post that sees it, so the seat is never ahead of the
+    /// presence and the comparison is always "behind, or level".
     pub(crate) generation: u64,
     /// The position the worker's character is believed to hold, and what
     /// [`work_for`] compares the presence's pose against to decide whether this
@@ -415,17 +415,21 @@ impl CharacterSeat {
     /// carries — which is what the worker's character will hold, so the frame's
     /// record of it is true from the moment the seat exists.
     ///
-    /// Its generation is zero, the number a presence starts its actors at, and
-    /// [`work_for`] brings it up to the presence's own on the first post that
-    /// sees it. An unlatched seat has no latch to be stale, so a seat built here
-    /// and stamped a post later carries nothing wrong in between.
+    /// `generation` is the number of the actor this seat was asked for, and the
+    /// caller reads it off the presence's body rather than counting one here
+    /// (Q981's fix round). The region's one counter ([`crate::motion::ActorSerials`])
+    /// is the only thing that hands actor numbers out, so a seat stamped with a
+    /// number of its own could land level with an actor already in the region, or
+    /// below one that left, and inherit that actor's latch. A seat built by hand
+    /// carries zero until [`work_for`]'s reconcile raises it, which is the safe
+    /// side: an unlatched seat has no latch to be stale.
     #[must_use]
-    pub(crate) fn asked(local_id: u32, position: [f32; 3]) -> Self {
+    pub(crate) fn asked(local_id: u32, position: [f32; 3], generation: u64) -> Self {
         Self {
             handle: UNPLACED,
             local_id,
             latched: false,
-            generation: 0,
+            generation,
             held: position,
         }
     }
@@ -764,7 +768,7 @@ pub(crate) fn create_at_arrival(
     let tuning = physics.avatar_tuning();
     // Everything the create reads comes off the presence, and the borrow ends
     // here: the seat below goes into the same scene.
-    let (position, rotation, desired, jump, flying) = {
+    let (position, rotation, desired, jump, flying, generation) = {
         let Some(avatar) = scene.presences.get(&agent) else {
             return;
         };
@@ -782,6 +786,11 @@ pub(crate) fn create_at_arrival(
             desired,
             jump,
             flying,
+            // The number of the actor this arrival builds, read off the presence
+            // and not counted (Q981's fix round), so the seat below and the
+            // character the direct door tells the worker about start at one
+            // number and neither is behind the other before anything has moved.
+            avatar.body.jump_generation(),
         )
     };
     // A presence the reconcile already seated keeps its seat: this is the create
@@ -822,7 +831,7 @@ pub(crate) fn create_at_arrival(
                     handle,
                     local_id,
                     latched: false,
-                    generation: 0,
+                    generation,
                     held: centre,
                 },
             );
@@ -1094,9 +1103,14 @@ pub(crate) fn work_for(
             desired,
             jump,
             flying,
+            // Read here, where the presence is still in scope, and carried
+            // through the tuple: the create and the seat are both stamped with
+            // the number of the actor this presence has, and not with a number
+            // of its own (Q981's fix round).
+            avatar.body.jump_generation(),
         ));
     }
-    for (agent, position, rotation, desired, jump, flying) in fresh {
+    for (agent, position, rotation, desired, jump, flying, generation) in fresh {
         let local_id = scene.local_ids.allocate();
         // The one arithmetic, and the same call the region's own ask and the
         // arrival packet go through (Q829, Q833): the descriptor cannot carry a
@@ -1128,13 +1142,14 @@ pub(crate) fn work_for(
             desired,
             jump,
             flying,
+            generation,
         });
         // The seat's record of the worker's position starts at the centre the
         // descriptor carries, which is what the worker's character holds when
         // `CreateAvatar` answers.
         scene
             .characters
-            .insert(agent, CharacterSeat::asked(local_id, centre));
+            .insert(agent, CharacterSeat::asked(local_id, centre, generation));
     }
     // The position sets, for the placed seats whose pose is not what the worker
     // holds. This is `ScenePresence.AbsolutePosition`'s setter, which forwards
@@ -1444,13 +1459,13 @@ fn log_spawn(step: u64, local_id: u32, centre: [f32; 3], step_height: f32, wante
 ///
 /// `Body::step_physics` leaves one field of the body this leg does not write:
 /// `last_finite`, whose only reader is the finite guard in `handle_movement`
-/// (`motion.rs` 1069-1077), which restores it when the pose handed to it is not
+/// (`motion.rs` 1401-1407), which restores it when the pose handed to it is not
 /// finite. That guard cannot fire for an avatar this leg owns, because a drained
 /// state whose position or velocity is not finite never reaches the pose;
 /// [`state_is_usable`] refuses it. The inbound path that reaches the guard is
 /// not gated on the pose owner either (`frame/inbound.rs` 910 calls
 /// `Body::apply` for every presence), so it records the drained position into
-/// `last_finite` at `motion.rs` 1076 on every update whose movement half runs.
+/// `last_finite` at `motion.rs` 1407 on every update whose movement half runs.
 /// The field can therefore lag only across the frames an update carries no
 /// significant movement, and nothing reads it there.
 ///
