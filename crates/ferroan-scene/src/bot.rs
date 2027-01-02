@@ -137,10 +137,11 @@
 //! [`BotRecord::collision_event_host`] (103) and
 //! [`BotRecord::collision_bridge`] (125–126), with [`BotSession::store_collision_host`],
 //! [`BotSession::clear_collision_host`], [`BotSession::subscribe_collision_bridge`],
-//! [`BotSession::unsubscribe_collision_bridge`] and
-//! [`BotSession::needs_collision_bridge`] behind the two registration doors
-//! (1801–1815), `UnsubscribeBotCollision` (864–870) and the poll's lazy attach
-//! (823–836). The doors themselves are the frame's scene methods in
+//! [`BotSession::unsubscribe_collision_bridge`],
+//! [`BotRecord::needs_collision_bridge`] and
+//! [`BotSession::subscribe_needing_collision_bridges`] behind the two
+//! registration doors (1801–1815), `UnsubscribeBotCollision` (864–870) and the
+//! poll's lazy attach (823–836). The doors themselves are the frame's scene methods in
 //! `frame/scene_bot_collision.rs`, which cite their pin lines there. The
 //! remembered collider UUIDs the delivery keeps (133–134) and the path event
 //! the record's list exists for are Q842b's and this row's event half, and
@@ -522,6 +523,20 @@ impl<V> SlotMap<V> {
             .map(|(key, _)| key)
     }
 
+    /// The entries from slot `from` onward, each as its index beside its key
+    /// and its value, in index order — the resume form of [`Self::keys`], for a
+    /// walk that changes the map between two of its steps and so cannot hold an
+    /// iterator across them. A hole is skipped as [`Self::keys`] skips it, and a
+    /// `from` at or past the last slot answers nothing, which is what makes the
+    /// cursor of [`BotSession::next_needing_collision_bridge`] stop.
+    pub fn entries_from(&self, from: usize) -> impl Iterator<Item = (usize, &Uuid, &V)> + '_ {
+        (from..self.slots.len()).filter_map(move |index| {
+            self.slots[index]
+                .as_ref()
+                .map(|(key, value)| (index, key, value))
+        })
+    }
+
     /// The values in slot order — `names.Values.ToList()` (1699), which
     /// `GetBotOutfitsByOwner` answers and `LSLSystemAPI.cs` 18841 pages by
     /// position.
@@ -860,6 +875,23 @@ impl BotRecord {
             image_id: Uuid::nil(),
             profile_url: String::new(),
         }
+    }
+
+    /// The pin's lazy-attach predicate: the record holds a host and no bridge,
+    /// which is 828's `foreach` test over `m_bots.Values` (`BotManager.cs` 830,
+    /// inside the `lock (m_bots)` at 826) and the state
+    /// `BotRegisterForCollisionEvents` (1801–1807) leaves when the bot had no
+    /// physics actor at the door. `UnsubscribeBotCollision` (864–870) leaves the
+    /// same state behind when a remove takes the bridge off and the record's host
+    /// stands.
+    ///
+    /// It is written here, on the record, and not as a session lookup by id,
+    /// because the poll's walk ([`BotSession::next_needing_collision_bridge`])
+    /// reads it off the entry it is already holding: a lookup would take the map
+    /// the walk came from and hash the key it came with, once per slot, at every
+    /// 500 ms tick.
+    pub(crate) fn needs_collision_bridge(&self) -> bool {
+        self.collision_event_host.is_some() && !self.collision_bridge
     }
 }
 
@@ -1613,35 +1645,64 @@ impl BotSession {
         }
     }
 
-    /// The pin's lazy-attach predicate (826): the record holds a host and no
-    /// bridge, which is the state `BotRegisterForCollisionEvents` leaves when
-    /// the bot had no physics actor at the door.
-    pub(crate) fn needs_collision_bridge(&self, bot: Uuid) -> bool {
+    /// The next record that holds a host and no bridge, at or after slot `from`,
+    /// answered as its slot index beside its id — the pin's collect
+    /// (`BotManager.cs` 825–833) one record at a time.
+    ///
+    /// The pin builds the whole list under the `lock (m_bots)` (826–833) and
+    /// subscribes it outside (834–836): 825 starts it `null`, 828's `foreach`
+    /// over `m_bots.Values` tests each record at 830 and 831's `??=` allocates
+    /// on the first eligible one. What that list holds is therefore the eligible
+    /// records and not the region's live bots, and the eligible count is the
+    /// **retained** count's: `NPCModule.DeleteNPC` (417–449) removes the NPC and
+    /// its presence and touches `m_bots` not at all, so a bot deleted through
+    /// the NPC door keeps its record with its host standing and its bridge
+    /// taken down by `RemoveBot`'s 564 unsubscribe or never attached, and every
+    /// cycle the region makes adds one more to the list every tick allocates.
+    /// The map grows without bound the same way (`bots`'s own note,
+    /// [found/Q631.md](../../../docs/found/Q631.md) and TB342) and that is a
+    /// storage finding this does not settle; what this settles is that the poll
+    /// no longer copies the eligible records into a list of their own to walk
+    /// them a second time.
+    ///
+    /// So the answer is one record and the caller resumes at the slot after the
+    /// one it was given, which keeps 828's order — the dictionary's slot order,
+    /// holes and all — and visits every eligible record, a record the
+    /// subscription leaves unattached included. The predicate is
+    /// [`BotRecord::needs_collision_bridge`] read off the entry the walk is
+    /// holding and not a second copy of 830's two fields, and not a lookup by id
+    /// either: the walk has the record already.
+    pub(crate) fn next_needing_collision_bridge(&self, from: usize) -> Option<(usize, Uuid)> {
         self.bots
-            .get(&bot)
-            .is_some_and(|record| record.collision_event_host.is_some() && !record.collision_bridge)
+            .entries_from(from)
+            .find(|(_, _, record)| record.needs_collision_bridge())
+            .map(|(index, bot, _)| (index, *bot))
     }
 
-    /// The collect `NavPollTick`'s last statements make (`BotManager.cs`
-    /// 825–833): every record that holds a host and no bridge, in the
-    /// dictionary's slot order. The walk is 828's own `foreach` over
-    /// `m_bots.Values`, and the storage is 825's list starting `null` and
-    /// filled by 831's `??=` on the first eligible record — so nothing is
-    /// allocated until one is found, and what is allocated holds the eligible
-    /// records and not the region's bot count. A record a delete retained is
-    /// walked and skipped, 830 answering false on a record with no host; the
-    /// retained count is unbounded (the `bots` field's own note) and this one
-    /// is bounded by the records that hold a host and no bridge. The predicate
-    /// is [`Self::needs_collision_bridge`] and not a second copy of 830's two
-    /// fields, so the poll and the door read one rule.
-    pub(crate) fn needing_collision_bridges(&self) -> Vec<Uuid> {
-        let mut needing: Vec<Uuid> = Vec::new();
-        for bot in self.bots.keys() {
-            if self.needs_collision_bridge(*bot) {
-                needing.push(*bot);
-            }
+    /// `BotManager.cs` 823–836's lazy attach as one walk over the frame-owned
+    /// records: every record that holds a host and no bridge is visited in slot
+    /// order and subscribed through [`Self::subscribe_collision_bridge`], with
+    /// `physical` answering the pin's `sp?.PhysicsActor != null` (855–857) for
+    /// the record.
+    ///
+    /// The pin's two passes are 826–833's collect under the lock and 834–836's
+    /// subscribe outside it, the lock's purpose being that a subscription which
+    /// reaches the module cannot re-enter the walk. The frame thread holds the
+    /// session for the whole poll, so nothing can re-enter here and one walk
+    /// keeps the pin's order and its per-record result. The resume is at the
+    /// slot **after** the one subscribed, before the subscription runs, so a
+    /// record the subscription refuses — 857's null actor — is visited again by
+    /// the next poll and never twice by this one, and no walk can lose its place
+    /// if a subscription ever did change the map.
+    pub(crate) fn subscribe_needing_collision_bridges(
+        &mut self,
+        mut physical: impl FnMut(Uuid) -> bool,
+    ) {
+        let mut slot = 0;
+        while let Some((index, bot)) = self.next_needing_collision_bridge(slot) {
+            slot = index + 1;
+            self.subscribe_collision_bridge(bot, physical(bot));
         }
-        needing
     }
 }
 
@@ -2120,7 +2181,13 @@ mod tests {
         // 855–857: no actor, no attach, and the host stands.
         assert!(!session.subscribe_collision_bridge(bot, false));
         assert!(!session.record(bot).expect("the record").collision_bridge);
-        assert!(session.needs_collision_bridge(bot), "the poll retries it");
+        assert!(
+            session
+                .record(bot)
+                .expect("the record")
+                .needs_collision_bridge(),
+            "the poll retries it"
+        );
 
         // 853: the second subscription attaches, and a third is the early
         // return — the host the second door replaced is the one stored, and the
@@ -2132,7 +2199,7 @@ mod tests {
         let record = session.record(bot).expect("the record");
         assert_eq!(record.collision_event_host, Some(second));
         assert!(record.collision_bridge);
-        assert!(!session.needs_collision_bridge(bot));
+        assert!(!record.needs_collision_bridge());
     }
 
     /// `BotManager.cs` 1809–1815 clears the host without comparing the group it
@@ -2151,7 +2218,7 @@ mod tests {
         let record = session.record(bot).expect("the record");
         assert_eq!(record.collision_event_host, None);
         assert!(!record.collision_bridge);
-        assert!(!session.needs_collision_bridge(bot));
+        assert!(!record.needs_collision_bridge());
     }
 
     /// A bot the remove took (569–570) leaves every door answering nothing: the
@@ -2171,26 +2238,35 @@ mod tests {
         assert!(!session.clear_collision_host(gone));
         assert!(!session.subscribe_collision_bridge(gone, true));
         session.unsubscribe_collision_bridge(gone);
-        assert!(!session.needs_collision_bridge(gone));
+        // The walk names no slot for `gone` either, and the one record the
+        // session holds registered no host, so nothing is eligible.
+        assert!(
+            session
+                .next_needing_collision_bridge(0)
+                .is_none(),
+            "the poll collects nothing for a bot it does not hold"
+        );
         assert_eq!(session.record_count(), 1, "nothing was stored");
     }
 
-    /// The poll's collect answers only what the poll needs (825–833): of eight
-    /// retained records the two that hold a host and no bridge come back, in
-    /// the dictionary's slot order, and a record the subscription already
-    /// attached does not. `ids()` would answer all eight, which is the
-    /// allocation the collect replaced — the retained count a delete leaves
-    /// behind is unbounded (`bots`'s own note) and the eligible count is not.
+    /// The poll's walk answers one record at a time (825–833): of eight retained
+    /// records the two that hold a host and no bridge come back in the
+    /// dictionary's slot order, the walk visits both and attaches both, and a
+    /// record it already attached is not visited again. `ids()` would answer all
+    /// eight, and the collect that fed the subscriptions answered a list of the
+    /// eligible ones — the retained count a delete leaves behind is unbounded
+    /// (`bots`'s own note), the eligible count grows with it, and the list is
+    /// built at every 500 ms tick.
     ///
     /// **This is a witness and not a failing test**, and the honest-status entry
-    /// says so: the form it replaced answered the same ids in the same order,
-    /// and the subscription's 854 already-bridged answer means the extra visits
+    /// says so: the form it replaced visited the same records in the same order,
+    /// and the subscription's 854 already-bridged answer means an extra visit
     /// wrote nothing. What the defect was is the allocation, and no assertion
     /// sees it. The last two legs are the retry the poll makes — 864–870 taking
     /// the bridge off and leaving the host standing, then 855–857's refusal
-    /// leaving the record in the collect for the next tick.
+    /// leaving the record eligible for the next tick.
     #[test]
-    fn the_collision_retry_collect_answers_only_what_the_poll_needs() {
+    fn the_collision_retry_walk_visits_every_eligible_record() {
         let mut session = BotSession::new();
         let mut held: Vec<Uuid> = Vec::new();
         for _ in 0..8 {
@@ -2207,35 +2283,63 @@ mod tests {
         session.store_collision_host(attached, Uuid::new_v4());
         assert!(session.subscribe_collision_bridge(attached, true));
 
-        assert_eq!(
-            session.needing_collision_bridges(),
-            [a, b],
-            "the two eligible records, in slot order"
+        // The collect one record at a time: `a`, then the next **eligible**
+        // record and not the next slot, then nothing.
+        let first = session
+            .next_needing_collision_bridge(0)
+            .expect("the lower slot comes first");
+        assert_eq!(first.1, a, "the first eligible record in slot order");
+        let second = session
+            .next_needing_collision_bridge(first.0 + 1)
+            .expect("the second eligible record");
+        assert_eq!(second.1, b, "the next eligible record, not the next slot");
+        assert!(second.0 > first.0, "the slots are not adjacent");
+        assert!(
+            session
+                .next_needing_collision_bridge(second.0 + 1)
+                .is_none(),
+            "the attached record and the five with no host are not eligible"
         );
         assert_eq!(session.ids().len(), 8, "what the old collect copied");
 
-        // Both attach, and the collect answers nothing.
-        assert!(session.subscribe_collision_bridge(a, true));
-        assert!(session.subscribe_collision_bridge(b, true));
-        assert!(
-            session.needing_collision_bridges().is_empty(),
-            "no record holds a host with no bridge"
-        );
+        // The walk subscribes both through 852–862 in that order, and a second
+        // pass visits nothing: both are attached now.
+        let mut visited: Vec<Uuid> = Vec::new();
+        session.subscribe_needing_collision_bridges(|bot| {
+            visited.push(bot);
+            true
+        });
+        assert_eq!(visited, [a, b], "every eligible record, in slot order");
+        assert!(session.record(a).expect("the record").collision_bridge);
+        assert!(session.record(b).expect("the record").collision_bridge);
+
+        visited.clear();
+        session.subscribe_needing_collision_bridges(|_| true);
+        assert!(visited.is_empty(), "both are attached, so neither is due");
 
         // 864–870 takes `a`'s bridge off and leaves its host standing, which is
-        // the state the collect exists for again.
+        // the state the walk exists for again.
         session.unsubscribe_collision_bridge(a);
+        // 855–857: `a`'s seat has no actor, so the walk visits it, the
+        // subscription refuses, and the record stays eligible for the next
+        // poll with `b` staying out.
+        visited.clear();
+        session.subscribe_needing_collision_bridges(|bot| {
+            visited.push(bot);
+            bot != a
+        });
+        assert_eq!(visited, [a], "the record the poll retries");
+        assert!(!session.record(a).expect("the record").collision_bridge);
         assert_eq!(
-            session.needing_collision_bridges(),
-            [a],
-            "the retry comes back"
+            session
+                .next_needing_collision_bridge(0)
+                .map(|(_, bot)| bot),
+            Some(a),
+            "and it is still eligible for the next tick"
         );
-        // 855–857: a subscription with no physics actor answers false and
-        // leaves the record in the collect for the next tick, `b` staying out.
-        assert!(!session.subscribe_collision_bridge(a, false));
-        assert_eq!(session.needing_collision_bridges(), [a]);
-        assert!(session.subscribe_collision_bridge(a, true));
-        assert!(session.needing_collision_bridges().is_empty());
+        // 855–857's other side: the same walk with an actor attaches it.
+        session.subscribe_needing_collision_bridges(|_| true);
+        assert!(session.record(a).expect("the record").collision_bridge);
     }
 
     /// The bound is charged before the name is folded or kept, and reports once
