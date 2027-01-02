@@ -61,9 +61,9 @@
 //   posts a `PhloxLoadRequest`, and the scheduler compiles and runs it over later
 //   passes). So the inner script's `state_entry` and `on_rez` — the second
 //   carrying the call's parameter — are delivered before the caller's
-//   `object_rez`. The other seven sections hold no script item and the four that
+//   `object_rez`. The other eight sections hold no script item and the four that
 //   reach a placement record `rez scripts 0`, which is why this one exists: a
-//   port that dropped the list would match all seven of them.
+//   port that dropped the list would match all eight of them.
 // - pair (Q450f): the same call, but the item is stored under a name holding one
 //   code point outside the BMP — `box` and U+1F600 — and the script never writes
 //   that name out. It reads it back with `llGetInventoryName(INVENTORY_OBJECT, 0)`,
@@ -637,7 +637,7 @@ internal static partial class Program
     // the four said lines rather than on an item key it cannot name.
     //
     // Its first line is the pin's engine first-line rule naming Phlox
-    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the seven
+    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the eight
     // sections above. Those reach the engine through `SchedulerHarness.RezScript`
     // and `RezScriptInto`, which invoke `OnRezScript` with `Engine.Name` themselves
     // (`SchedulerHarness.cs` 298-318); this one reaches it through the scene's own
