@@ -3801,15 +3801,15 @@ async fn a_message_from_one_region_reaches_the_viewer_of_the_next() {
 
     // The send succeeded, so the route remembered the region it succeeded in and
     // raised nothing: the undeliverable event is Q869's store, and a delivered
-    // message must not reach it. The map is waited for and not read once, because
-    // the send worker writes it after the post returns and the post returns after
-    // the reply this viewer has already heard; read once it is empty often enough
-    // to fail the assertion.
-    assert_eq!(route.undelivered(), 0, "the message was delivered");
+    // message must not reach it. Both lines are read after the wait and not before
+    // it: the worker writes the map after the post returns and the post returns
+    // after the reply this viewer has already heard, and a counter read early is
+    // 0 of a send that has not finished as much as of one that succeeded.
     assert_eq!(
         wait_remembered(&route, RECIPIENT, Instant::now() + REMEMBERED).await,
         Some(NEIGHBOUR),
         "the region the success was for"
     );
+    assert_eq!(route.undelivered(), 0, "the message was delivered");
     route.close();
 }
