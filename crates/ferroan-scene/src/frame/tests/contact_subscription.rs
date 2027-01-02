@@ -71,7 +71,13 @@ use crate::frame::character::{PoseOwner, region_extent};
 // has to publish between the two calls `hand_to_physics` makes in this order and
 // so cannot run them as one.
 use crate::frame::scene_contact_subscription::refresh_contact_subscriptions;
-use ferroan_scripting::{RanEvent, RegionNote, ScriptThread, SessionId, StartRouting};
+// The schedule the four cases at the foot of this file read on its own, for a
+// pass raises its marks and spends them in the same call and a case cannot read
+// either out of a handoff (`cs_scheduled` below).
+use crate::frame::run::schedule_uncertain_roots;
+use ferroan_scripting::{
+    RanEvent, RegionNote, ScriptThread, SessionId, SharedRuntime, StartRouting,
+};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Instant;
@@ -293,6 +299,30 @@ const CS_DETACHED_FALLER_UUID: u128 = 0x932_B020;
 /// it at 1.5 m"), and the same 1/60 s step that carries 0.090 m into a step against
 /// a 1 m thick struck box.
 const CS_DETACHED_FALL_AT: [f32; 3] = [129.0, 128.0, 3.0];
+
+/// The root the linked-child case links the reviewed pair into, and its place.
+///
+/// A solo of its own and not a third member of the reviewed linkset: `link_objects`
+/// resolves a listed part to **its** root and collects that root's whole group
+/// (`frame.rs` 42506-42513), so the pair crosses whole and the child's owner
+/// changes from the reviewed root to this one, which is the change the schedule
+/// reads and the one a list written at the refusal cannot see.
+///
+/// Four metres along x from [`CS_STUCK_AT`] and not the reviewed pair's one, so
+/// no two boxes' faces touch: the chunking rig's own note is that bodies placed
+/// touching report a contact whether or not the worker was ever told to, and a
+/// merged group of three is the one shape here where two bodies could come to
+/// rest against each other.
+const CS_LINKED_INTO_UUID: u128 = 0x932_B021;
+const CS_LINKED_INTO_AT: [f32; 3] = [132.0, 128.0, 0.5];
+
+/// The counted case's two-part linkset: a root and a child, both scripted, both
+/// carrying the word, so one refused batch leaves **two** locals under **one**
+/// root and the mark the case counts is one and not two. Its own pair of uuids
+/// for the reason [`CS_TURNED_UUID`]'s doc gives, and no faller with it: nothing
+/// falls in this case and the witness is the count.
+const CS_COUNTED_ROOT_UUID: u128 = 0x932_B022;
+const CS_COUNTED_CHILD_UUID: u128 = 0x932_B023;
 
 /// The local the full-queue rig's fill sits on: one the region holds no part for,
 /// so `sit_part` answers `None` and every queued job is a query that reports a
@@ -4178,13 +4208,13 @@ fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
 /// **Why the fill stops one short, which is the review's prescription corrected.**
 /// The review asked for "a full queue parked through `Physics::hold_worker`, as
 /// `cs_refused_handoff` already does", and a queue **at** the bound refuses
-/// `sync_scene_prims` itself: the match takes the `Err` arm at 930, `surviving` is
-/// empty on a first placement, and the door walked is 967 and not 918 -- the one
+/// `sync_scene_prims` itself: the match takes the `Err` arm at 859, `surviving` is
+/// empty on a first placement, and the door walked is 900 and not 848 -- the one
 /// the two refused-replacement cases already hold. The sync has to be **posted and
 /// answered short** for the read to be reached at all, so the fill stops at
 /// `REQUEST_QUEUE - 1` and the hold opens after it, which is the same fill the
 /// refused-read rig uses for the same reason and the same deadlock it documents at
-/// 2672-2681: the sync's post takes the slot the hold was left for.
+/// 2764-2773: the sync's post takes the slot the hold was left for.
 ///
 /// **And the race is the rig's own, not this case's.** The sync's post and the
 /// read's are twenty lines apart inside one call with `Physics::with_scene`
@@ -4198,7 +4228,7 @@ fn a_part_of_the_root_the_chunks_never_carry_leaves_its_root_unmarked() {
 /// **The three readings of the entry, and this is the middle one.** An answered
 /// read keeps one of the batch's two claims (`a_mixed_batch_...`); a read a **live**
 /// worker refused keeps them both, on `worker_is_gone`'s reason -- the worker may
-/// still hold the bodies the sync placed (`reconcile_placed`'s own doc, 1212-1214);
+/// still hold the bodies the sync placed (`reconcile_placed`'s own doc, 1201-1203);
 /// and a read of a worker that is **gone** keeps neither and takes the claims back
 /// (`physics_sit_replay.rs` 582). The entry's length is what tells the three apart,
 /// and it is the reason the assertion below reads it and not only the set.
@@ -4429,28 +4459,139 @@ fn a_short_answer_whose_read_is_refused_leaves_the_batch_unconfirmed() {
     );
 }
 
-// ── The review's detached child ──────────────────────────────────────────────
+// ── The schedule: the review's child, and the three cases around it ──────────
 
-/// The gate the record claims for one part, wherever the entry holding it stands.
+/// The gate the record claims for one part, in the entry the root that owns it
+/// names.
 ///
 /// [`cs_gate`] reads a root's own part out of the root's entry, and a part is not
 /// always in an entry of its own: a member of a linkset stands in its root's, and
 /// a part that became a root stands in one the same handoff wrote for it. The
 /// review's child is the second kind, and the question the case asks of it — does
-/// the record claim the gate the script wants — is the same question either way,
-/// so the search is over every entry and the panic names the part rather than a
-/// root.
+/// the record claim the gate the script wants — is the same question either way.
+///
+/// **The entry is the one the part's own root names, and not whichever entry
+/// happens to hold it.** `Scene::physics_placed` is keyed by root and the sit
+/// route reads it that way (`physics_sit.rs` 300-303 asks for the root part's
+/// local), so the root is the key the record answers to. A search over every
+/// entry is a coin flip once a link has left one behind: the record then holds an
+/// entry under the root the part stopped belonging to **as well as** under the
+/// root it answers to now, the two claim different gates for the same local, and
+/// `HashMap`'s iteration order varies per process. Measured, not reasoned — the
+/// linked-child case below reddened at its record assertion on one run of the
+/// whole module and passed on a run of it alone, the two runs differing in
+/// nothing the case does. `docs/found/Q932.md` carries the residue under "Open: a
+/// link leaves the old root's entry in the record".
 fn cs_recorded_gate(scene: &Scene, part: u32) -> bool {
-    let entry = scene
-        .physics_placed
-        .values()
-        .find(|prims| prims.iter().any(|prim| prim.local == part))
-        .unwrap_or_else(|| panic!("the frame's record names no body for the part {part}"));
+    let root = scene
+        .objects
+        .describe(part)
+        .unwrap_or_else(|| panic!("the store holds no part for {part}"))
+        .root_local_id;
+    let entry = scene.physics_placed.get(&root).unwrap_or_else(|| {
+        panic!(
+            "the record holds no entry for the root {root} that owns the part {part}, so the \
+         handoff that placed the part wrote its bodies under a root the store no longer \
+         answers as its own"
+        )
+    });
     entry
         .iter()
         .find(|prim| prim.local == part)
-        .expect("the entry the search found holds the part")
+        .unwrap_or_else(|| {
+            panic!("the entry the root {root} holds names no body for the part {part} it owns")
+        })
         .wants_contact_events
+}
+
+/// The local one uuid of a rig names, the panic carrying the figure and not a
+/// bare `None`. The four cases below take their locals through it rather than
+/// through a closure over `scene`, so the borrow ends where the local is read and
+/// the case is free to take `scene` mutably afterwards.
+fn cs_local(scene: &Scene, uuid: u128) -> u32 {
+    scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(uuid))
+        .unwrap_or_else(|| panic!("the store holds no part for {uuid:#x}"))
+}
+
+/// The review's rig, staged: the worker over one backend step, the terrain, the
+/// script thread, and a hand-built scene of `groups` with **every** root marked
+/// and placed in one pass.
+///
+/// The four cases at the foot of this file differ in what they do to one part
+/// **after** this stage and in what they then ask of the retry, and all four
+/// start here, so the stage is one helper and not four copies of it. Two things
+/// it does that a case could not leave to itself:
+///
+/// - **Every root is marked.** `StoredScene::admit` writes no physics mark, so a
+///   hand-built scene arrives unmarked and a root is placed by an edit of its own
+///   — which is what the chunking rig above does one stage at a time, and why
+///   its first stage places the faller's pair alone, the four body slots
+///   [`CS_WELD_INI`] gives not fitting a whole region at once. Marking every group
+///   here does fit: the reviewed linkset's two static parts and the faller are
+///   three bodies over the terrain's, the deleted-root case carries two by dropping
+///   the faller, and the linked-child case carries the same three by swapping it
+///   for the root it links into. No heartbeat runs inside the stage, so the faller
+///   has not moved by the time it answers.
+/// - **The script thread comes back with the rig.** `ScriptThread`'s `Drop` stops
+///   the thread (`thread.rs` 12955-12959), so a helper that returned the runtime
+///   alone would retire the thread the cases publish their words to.
+///
+/// What the stage has to prove is not the same in all four — one needs the child
+/// in the worker's scene and the faller over it, one needs nothing placed but the
+/// pair — so the asserts on its result stay in the case and not here.
+fn cs_detached_rig(
+    groups: Vec<crate::ObjectGroup>,
+) -> (Physics, Scene, ScriptThread, Arc<SharedRuntime>) {
+    let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
+    let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
+    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
+    physics
+        .set_scene_terrain(&cells)
+        .expect("the terrain is laid");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    // The roots are read off the uuids before the groups move into the scene: the
+    // local ids are handed out in part order by the allocator above, and a root is
+    // found by the uuid its own group carries rather than by an index into a
+    // record the helper has no other handle on.
+    let seeds: Vec<Uuid> = groups.iter().map(|group| group.parts[0].uuid).collect();
+    let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+    scene.script_runtime = Some(Arc::clone(&runtime));
+    for seed in &seeds {
+        let root = scene
+            .objects
+            .local_id_of_uuid(*seed)
+            .unwrap_or_else(|| panic!("the store holds no part for a group's root {seed:?}"));
+        assert!(
+            scene.objects.set_text(root, Some("Rig".to_owned()), None),
+            "the edit that marks the root {root} for the sync"
+        );
+    }
+    hand_to_physics(&physics, &mut scene);
+    (physics, scene, thread, runtime)
+}
+
+/// The roots one schedule marks, and nothing else.
+///
+/// A pass raises its marks and spends them in the same call: the schedule runs at
+/// the head of [`sync_prim_bodies`] and the `take` is the next thing the function
+/// does, so a case that read the map out of a handoff would read one the sync had
+/// already emptied. The three cases above read the set and not the map for that
+/// reason. This runs the schedule on its own and spends what it raises, and the
+/// marks already in the map go **first**, so what comes back is the schedule's
+/// and not a mark some route the case ran earlier left behind — which is the
+/// whole of the linked-child case's witness, that link committing its own root.
+fn cs_scheduled(scene: &mut Scene) -> Vec<u32> {
+    scene.objects.take_physics_dirty();
+    schedule_uncertain_roots(scene);
+    scene
+        .objects
+        .take_physics_dirty()
+        .into_iter()
+        .map(|(root, _)| root)
+        .collect()
 }
 
 /// A child detached during a refused replacement is found by the root that owns it
@@ -4460,10 +4601,11 @@ fn cs_recorded_gate(scene: &Scene, part: u32) -> bool {
 /// **The two facts that drifted apart.** The frame keeps the set of uncertain
 /// locals and, beside it, a list of roots to visit again; the list is written on
 /// the way out of a refusal and read on the next handoff, and a part that moves
-/// between the two makes it stale. The review measured the stale one: at
-/// `run.rs` 967 every surviving local of the refused batch goes into the set, and
-/// at 968 only the roots that had a **previous placement entry** (394 extends that
-/// on the fall-through alone) are scheduled. A detached child owns its own
+/// between the two makes it stale. The review measured the stale one, and its three
+/// figures are the reviewed commit `55099029ec`'s and not this tip's: at `run.rs` 967
+/// every surviving local of the refused batch goes into the set, and at 968 only the
+/// roots that had a **previous placement entry** (394 extends that on the
+/// fall-through alone) are scheduled. A detached child owns its own
 /// placement entry from the handoff that refuses, its body survives under the same
 /// local id, and the retry visits only its former root — so the gate the script
 /// asked for never reaches the body and the part is silent for the life of the
@@ -4514,44 +4656,25 @@ fn cs_recorded_gate(scene: &Scene, part: u32) -> bool {
 /// the review's second reading, and the failure message carries both.
 #[test]
 fn a_child_detached_during_a_refused_replacement_is_found_by_its_own_root() {
-    let config = Config::parse(CS_WELD_INI).expect("the region ini parses");
-    let physics = Physics::start(&config, CS_CHUNK_STEP as f32).expect("the worker starts");
-    let cells = vec![CS_PHYS_GROUND; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
-    physics
-        .set_scene_terrain(&cells)
-        .expect("the terrain is laid");
-
-    let thread = ScriptThread::start().expect("the script thread starts");
-    let runtime = thread.shared_runtime();
     let root_item = cs_item(CS_DETACHED_ROOT_UUID);
     let child_item = cs_item(CS_DETACHED_CHILD_UUID);
-    let mut scene = object_scene(
-        vec![
-            cs_weld(
-                &[CS_DETACHED_ROOT_UUID, CS_DETACHED_CHILD_UUID],
-                CS_STUCK_AT,
-                false,
-                &[Some(root_item), Some(child_item)],
-            ),
-            cs_weld(
-                &[CS_DETACHED_FALLER_UUID],
-                CS_DETACHED_FALL_AT,
-                true,
-                &[None],
-            ),
-        ],
-        crate::culling::settings(false, false, 5000.0, 32.0),
-    );
-    scene.script_runtime = Some(Arc::clone(&runtime));
-    let local = |uuid: u128| {
-        scene
-            .objects
-            .local_id_of_uuid(Uuid::from_u128(uuid))
-            .unwrap_or_else(|| panic!("the store holds no part for {uuid:#x}"))
-    };
-    let struck = local(CS_DETACHED_ROOT_UUID);
-    let child = local(CS_DETACHED_CHILD_UUID);
-    let faller = local(CS_DETACHED_FALLER_UUID);
+    let (physics, mut scene, _thread, runtime) = cs_detached_rig(vec![
+        cs_weld(
+            &[CS_DETACHED_ROOT_UUID, CS_DETACHED_CHILD_UUID],
+            CS_STUCK_AT,
+            false,
+            &[Some(root_item), Some(child_item)],
+        ),
+        cs_weld(
+            &[CS_DETACHED_FALLER_UUID],
+            CS_DETACHED_FALL_AT,
+            true,
+            &[None],
+        ),
+    ]);
+    let struck = cs_local(&scene, CS_DETACHED_ROOT_UUID);
+    let child = cs_local(&scene, CS_DETACHED_CHILD_UUID);
+    let faller = cs_local(&scene, CS_DETACHED_FALLER_UUID);
     assert_ne!(
         child, struck,
         "the two parts are one local, so the delink names the root and the rig has no child \
@@ -4559,28 +4682,9 @@ fn a_child_detached_during_a_refused_replacement_is_found_by_its_own_root() {
     );
 
     // ── The linkset and the faller are placed, and both stand at their own gates ─
-    // Both roots are marked here and nowhere else: `StoredScene::admit` writes no
-    // physics mark, so a root is placed by an edit of its own and not by the scene
-    // that holds it, which is what the chunking rig above does one stage at a time.
-    // No heartbeat runs before the last stage, so the faller hangs at its 3.0 m
-    // through the word, the delink and the refusal and falls once, as the two rigs
-    // above leave their dropper to do.
-    assert!(
-        scene.physics_placed.is_empty(),
-        "a hand-built scene arrives with its roots already marked for the sync, so this \
-         stage places the whole region and the case measures a body table it never meant \
-         to fill"
-    );
-    assert!(
-        scene
-            .objects
-            .set_text(struck, Some("Detached".to_owned()), None)
-            && scene
-                .objects
-                .set_text(faller, Some("Faller".to_owned()), None),
-        "the edits that mark the linkset and the faller for the sync"
-    );
-    hand_to_physics(&physics, &mut scene);
+    // The stage placed both, and no heartbeat ran inside it, so the faller hangs
+    // at its 3.0 m through the word, the delink and the refusal and falls once,
+    // as the two rigs above leave their dropper to do.
     assert!(
         physics.scene_prim_state(child).expect("the read").is_some(),
         "the child is not in the worker's scene, so the refusal below has no body to leave \
@@ -4781,5 +4885,431 @@ fn a_child_detached_during_a_refused_replacement_is_found_by_its_own_root() {
             .iter()
             .copied()
             .collect::<Vec<_>>(),
+    );
+}
+
+/// A child linked into another root before the retry is found by **that** root
+/// (Q932, the manager's second case for the schedule).
+///
+/// **What changes and what does not.** The reviewed pair stands where the case
+/// above left it and the word is the child's, so the refused batch is a *gate*
+/// batch and not a placement: nothing moved a descriptor, `remove` stays empty and
+/// `surviving` is never computed, and the child alone enters the set. Then the
+/// viewer links. `object_link` is `HandleObjectLink` → `Scene.Inventory.LinkObjects`
+/// (`frame.rs` 42468) and `link_objects` resolves the listed part to **its** root
+/// and collects that root's whole group (42506-42513), so the pair crosses whole
+/// and the child's owner changes from `struck` to the new root. `merge_one`
+/// (`link.rs` 526-533) writes the absorbed root's offset from the difference of
+/// the two group positions conjugated by the parent's rotation and gives it the
+/// parent's own group position, so the child's **world** pose is the one it had
+/// and no body below has to move.
+///
+/// **Why the witness is the schedule's mark and not a delivery.** `commit_link`
+/// ends on `mark_physics_dirty(&mut runtime.physics_dirty, root, PhysicsDirty::Flags)`
+/// (`stored_scene.rs` 7422), so the link marks its own new root and the next pass
+/// visits that root whether or not anything schedules it — the code the review read
+/// would have come home through that mark too, and a case that counted deliveries
+/// would not have told the two apart. [`cs_scheduled`] spends the map before it
+/// runs the schedule, so the mark below is the schedule's alone; on the reviewed
+/// code nothing schedules the new root at all and the map this reads is empty.
+///
+/// **The last stage is the retry paying it.** One ordinary handoff after the link:
+/// the schedule marks the new root, the pass re-derives the merged group under
+/// that root, the child travels in the gate batch with the set's own locals
+/// appended to it, and the worker answers. The set emptying is that answer, and it
+/// is the only one readable from here — no gate field is readable off the worker,
+/// and a rig with nothing falling on it owes no delivery.
+#[test]
+fn a_child_linked_into_another_root_before_the_retry_is_found_by_that_root() {
+    let root_item = cs_item(CS_DETACHED_ROOT_UUID);
+    let child_item = cs_item(CS_DETACHED_CHILD_UUID);
+    let (physics, mut scene, _thread, runtime) = cs_detached_rig(vec![
+        cs_weld(
+            &[CS_DETACHED_ROOT_UUID, CS_DETACHED_CHILD_UUID],
+            CS_STUCK_AT,
+            false,
+            &[Some(root_item), Some(child_item)],
+        ),
+        cs_weld(&[CS_LINKED_INTO_UUID], CS_LINKED_INTO_AT, false, &[None]),
+    ]);
+    let struck = cs_local(&scene, CS_DETACHED_ROOT_UUID);
+    let child = cs_local(&scene, CS_DETACHED_CHILD_UUID);
+    let into = cs_local(&scene, CS_LINKED_INTO_UUID);
+    assert_ne!(
+        into, struck,
+        "the two roots are one local, so `link_objects` takes the child whose root is the \
+         parent's for a no-op (`link.rs` 434) and the case links nothing"
+    );
+    assert!(
+        physics.scene_prim_state(child).expect("the read").is_some(),
+        "the child is not in the worker's scene, so the refused batch below has no body to \
+         leave standing at the gate the word was to move it to"
+    );
+    assert!(
+        physics.scene_prim_state(into).expect("the read").is_some(),
+        "the root the child is linked into is not in the worker's scene, so the merged group \
+         the retry re-derives under it places a body the refusal never had to leave standing"
+    );
+    assert!(
+        !cs_recorded_gate(&scene, child),
+        "the child's gate is not the store's `hassound` half alone, so the word below moves \
+         no gate and the retry re-sends a gate the worker already held"
+    );
+
+    // ── The word, and no handoff between it and the refusal ────────────────────
+    runtime.mark(SessionId::Item(child_item), 0);
+    runtime.publish_subscription(
+        SessionId::Item(child_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    assert_ne!(
+        runtime.subscription_mask(&[child_item]),
+        0,
+        "the publication stored nothing, so no mark stood under the item and the word moved \
+         no gate"
+    );
+
+    // ── The queue is filled for that handoff ───────────────────────────────────
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert_eq!(
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![child],
+        "the refused gate batch left {:?} uncertain and not the child alone, so either a \
+         descriptor moved and `remove` is not empty or the batch carried a gate nothing asked \
+         for, and this case is about one child under one root",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+
+    // ── The viewer links the pair into another root ────────────────────────────
+    scene.link_objects(Uuid::from_u128(CS_OWNER), into, &[child]);
+    assert_eq!(
+        scene
+            .objects
+            .describe(child)
+            .map(|facts| facts.root_local_id),
+        Some(into),
+        "the child still answers a root that is not the one it was linked into, so \
+         `link_objects` returned at one of its six gates (frame.rs 42477-42524) -- the parent \
+         unseen, the agent unallowed, the two owners not one, the group unresolvable or the \
+         capacity refused -- and the case measures a root that never changed"
+    );
+
+    // ── The schedule's mark, the link's own spent before it ────────────────────
+    assert_eq!(
+        cs_scheduled(&mut scene),
+        vec![into],
+        "the schedule did not mark the root that owns the child now, so the retry is owed by \
+         the root the child belonged to at the refusal and not by the one it belongs to: a \
+         list written on the way out of a refusal cannot see a root change",
+    );
+
+    // ── The retry pays it ──────────────────────────────────────────────────────
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the retry ran under the new root and {} local(s) still stand uncertain: {:?}, so the \
+         gate the word asked for never reached the body the link left standing under the root \
+         that owns it now",
+        scene.physics_gate_uncertain.len(),
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        cs_recorded_gate(&scene, child),
+        "the record does not claim the gate the script wants for the child after the retry, \
+         so the set emptied over a claim the worker never answered"
+    );
+
+    // ── The residue the link leaves beside it ─────────────────────────────────
+    //
+    // `physics_placed` is keyed by root, `commit_link` marks only the root the
+    // child was linked **into** (`stored_scene.rs` 7422), and `struck` is a
+    // member by then, so nothing visits the old root again and its entry stands
+    // for the life of the region naming a part it no longer owns at the gate it
+    // was placed with — which the record's other entry now contradicts. It is not
+    // this case's to fix and not this round's: the sit route reads the record by
+    // the root part's local (`physics_sit.rs` 300-303) and so never sees it, and
+    // the diff compares a root's entry against that root's own descriptors. It is
+    // pinned here because it is what makes [`cs_recorded_gate`] read the root and
+    // not search, and because a case that witnessed it by accident is worth less
+    // than one that says so. `docs/found/Q932.md` carries the figure, the two
+    // routes by which it bites, and what would retire it.
+    assert!(
+        scene.physics_placed.get(&struck).is_some_and(|prims| prims
+            .iter()
+            .any(|prim| prim.local == child && !prim.wants_contact_events)),
+        "the record holds no entry under the root the child stopped belonging to naming it at \
+         the gate it was placed with, so either the link retired the old root's bodies from it \
+         or that entry was rewritten at the word's gate — and [`cs_recorded_gate`]'s every-entry \
+         search had two entries to find and only one of them answered, `HashMap`'s per-process \
+         order deciding which: the case reddened at the record assertion on one run of the whole \
+         module and passed on a run of it alone, the two differing in nothing the case does",
+    );
+}
+
+/// A root deleted before the retry takes its local out of the set and names no
+/// root for it, and the local that survives is still found (Q932, the manager's
+/// third case).
+///
+/// **The rule's third exit.** `describe` answers `None` for a part the scene no
+/// longer holds, and [`schedule_uncertain_roots`] reads that as a local whose part
+/// has left the scene: it leaves the set through `gate_became_confirmed`, beside
+/// the worker's answer and the gone worker, and names no root for it. Without the
+/// exit the set would hold a local nothing can ever answer for and the root that
+/// owned it would be marked on every handoff for the life of the region — the
+/// unbounded retry the set's own bound paragraph in `scene_state.rs` names.
+///
+/// **The rig is the reviewed one, and the deletion lands between the refusal and
+/// the retry.** `remove_group` is the one door a group leaves the scene by
+/// (`stored_scene.rs` 12682-12690: a delete, a take, a return, a group that
+/// crosses, an attachment detached and an avatar that leaves with its attachments
+/// all retire the group here), and it marks the root it retires — which is why
+/// [`cs_scheduled`] spends the map before it runs the schedule and what comes back
+/// is the schedule's and not the deletion's.
+///
+/// **Two witnesses, and the second is the one that costs.** The deleted root's
+/// local leaves and names no root; the child, which the delink left owning itself,
+/// is still there and still marked. A schedule that dropped the whole set on one
+/// `None`, or that answered `None` by confirming the local and skipping the rest of
+/// the pass, reddens on the second. The last stage is the retry paying it: one
+/// ordinary handoff, the child's gate re-sent under its own root, and the set
+/// emptying on the worker's answer rather than on the deletion.
+#[test]
+fn a_root_deleted_before_the_retry_leaves_its_local_and_names_no_root() {
+    let root_item = cs_item(CS_DETACHED_ROOT_UUID);
+    let child_item = cs_item(CS_DETACHED_CHILD_UUID);
+    let (physics, mut scene, _thread, runtime) = cs_detached_rig(vec![cs_weld(
+        &[CS_DETACHED_ROOT_UUID, CS_DETACHED_CHILD_UUID],
+        CS_STUCK_AT,
+        false,
+        &[Some(root_item), Some(child_item)],
+    )]);
+    let struck = cs_local(&scene, CS_DETACHED_ROOT_UUID);
+    let child = cs_local(&scene, CS_DETACHED_CHILD_UUID);
+    assert!(
+        physics.scene_prim_state(child).expect("the read").is_some(),
+        "the child is not in the worker's scene, so the refusal below has no body to leave \
+         standing at the gate the word was to move it to"
+    );
+
+    // ── The word, the delink, and the queue filled for that handoff ────────────
+    runtime.mark(SessionId::Item(child_item), 0);
+    runtime.publish_subscription(
+        SessionId::Item(child_item),
+        cs_bit(ObjectEvent::CollisionStart),
+    );
+    assert_ne!(
+        runtime.subscription_mask(&[child_item]),
+        0,
+        "the publication stored nothing, so no mark stood under the item and the word moved \
+         no gate"
+    );
+    assert_eq!(
+        scene.scene_call(
+            &cs_break_link_call(struck, root_item, 2),
+            None,
+            Some(&physics)
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the delink did not answer the core's void, so the root below is a linkset root with \
+         a child still in it and the deletion would take both parts at once"
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert_eq!(
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![struck, child],
+        "the refused replacement left {:?} uncertain and not both parts of the pair, so the \
+         deletion below has one local to take and the case measures a root that was never \
+         scheduled",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+
+    // ── The root is deleted, between the refusal and the retry ─────────────────
+    assert!(
+        scene.objects.remove_group(struck),
+        "the store held no group under the root the delink broke, so the deletion ran nothing \
+         and the case measures a local leaving a set nothing touched"
+    );
+    assert!(
+        scene.objects.describe(struck).is_none(),
+        "the deleted root still answers facts, so the schedule would name it as the owner of \
+         a local the scene no longer holds and the third exit never fires"
+    );
+    assert_eq!(
+        scene
+            .objects
+            .describe(child)
+            .map(|facts| facts.root_local_id),
+        Some(child),
+        "the deletion took the child with the root it was delinked from, so the set has no \
+         local left to keep and the case measures a deletion of the whole region"
+    );
+
+    // ── The schedule names the survivor and no root for the deleted local ──────
+    assert_eq!(
+        cs_scheduled(&mut scene),
+        vec![child],
+        "the schedule did not mark the child alone: a local whose part is gone names no root, \
+         and a local the deletion did not take names the root that owns it now",
+    );
+    assert_eq!(
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![child],
+        "the deleted local is still in the set after the schedule ran over it, so the third \
+         exit never fired and the frame visits a root the scene no longer holds",
+    );
+
+    // ── The retry pays it, and the set empties on the worker's answer ──────────
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the retry ran under the child's own root and {} local(s) still stand uncertain: {:?}, \
+         so the gate the word asked for never reached the body the refusal left standing",
+        scene.physics_gate_uncertain.len(),
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+}
+
+/// A schedule marks each owning root **once**, and a root that owns no uncertain
+/// local is not marked at all (Q932, the manager's "no busy work", which the
+/// ruling asks a test to count).
+///
+/// **The bound is the set's own and not a new one.** The schedule raises at most
+/// one mark per distinct root owning an uncertain local, so the count is bounded by
+/// the set, which `physics.scene-bodies` bounds on **bodies**; nothing is dropped to
+/// fit, and a root that does not fit stays in the set for the next handoff. The old
+/// list had no such shape: it could name a root twice, and it could name a root
+/// every part of which the worker had already answered — the burn the conjunct at
+/// the equality skip existed for, which the set now excludes by construction, a root
+/// being scheduled only while it owns a local.
+///
+/// **The count, and the rig that makes it one.** Two parts of one linkset, both
+/// scripted and both carrying the word: one refused batch leaves **two** locals
+/// under **one** root, and the mark is one. The dedup is the `scheduled` set in the
+/// schedule and not the map's own key, so a schedule that pushed once per local
+/// would mark the same root twice and the count below would read two.
+///
+/// **The second half is the same rig with nothing uncertain.** The stage before the
+/// words and the stage after the retry are the same scene and the same roots, and
+/// both answer no mark: the first because the set is empty and the schedule returns
+/// at its head, the second because the worker answered and the set emptied. An
+/// object with nothing uncertain is not scheduled, and the count says so twice over
+/// one rig rather than once over two.
+#[test]
+fn a_scheduled_retry_marks_each_owning_root_once_and_nothing_else() {
+    let root_item = cs_item(CS_COUNTED_ROOT_UUID);
+    let child_item = cs_item(CS_COUNTED_CHILD_UUID);
+    let (physics, mut scene, _thread, runtime) = cs_detached_rig(vec![cs_weld(
+        &[CS_COUNTED_ROOT_UUID, CS_COUNTED_CHILD_UUID],
+        CS_STUCK_AT,
+        false,
+        &[Some(root_item), Some(child_item)],
+    )]);
+    let struck = cs_local(&scene, CS_COUNTED_ROOT_UUID);
+    let child = cs_local(&scene, CS_COUNTED_CHILD_UUID);
+    assert_ne!(
+        child, struck,
+        "the two parts are one local, so the refused batch carries one entry and the count \
+         below is one mark over one local rather than one mark over two",
+    );
+
+    // ── Nothing uncertain anywhere, so nothing marked ──────────────────────────
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the stage placed the pair and left {:?} uncertain, so a rig that arrived with a set \
+         is a rig whose first schedule is not the empty one the count starts from",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        cs_scheduled(&mut scene).is_empty(),
+        "the schedule marked a root over an empty set, so the count below counts marks the \
+         set never owed and the no-busy-work half of this case is vacuous",
+    );
+
+    // ── Two words, one refused batch, two locals under one root ────────────────
+    for item in [root_item, child_item] {
+        runtime.mark(SessionId::Item(item), 0);
+        runtime.publish_subscription(SessionId::Item(item), cs_bit(ObjectEvent::CollisionStart));
+    }
+    assert_eq!(
+        runtime.subscription_mask(&[root_item, child_item]),
+        cs_bit(ObjectEvent::CollisionStart),
+        "the two publications did not store the one bit each, so one of the two gates below \
+         never moves and the batch carries one entry rather than two",
+    );
+    cs_refused_handoff(&physics, &mut scene, CS_WAIT);
+    assert_eq!(
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![struck, child],
+        "the refused batch left {:?} uncertain and not both parts of the linkset, so the \
+         count below is one mark over one local and not one mark over two",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    let marked = cs_scheduled(&mut scene);
+    assert_eq!(
+        marked,
+        vec![struck],
+        "the schedule marked {marked:?} and not the one root that owns both of its locals: \
+         the count is per root and not per local, and a root pushed once per local is pushed \
+         twice",
+    );
+
+    // ── The retry pays it, and the same rig marks nothing again ────────────────
+    hand_to_physics(&physics, &mut scene);
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the retry ran and {} local(s) of the batch still stand uncertain: {:?}, so the mark \
+         this case counted is a mark the frame raises every handoff for as long as the claim \
+         stands",
+        scene.physics_gate_uncertain.len(),
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        cs_scheduled(&mut scene).is_empty(),
+        "the schedule marked a root after the worker answered every local of the batch, so a \
+         root is scheduled while it owns a local and not because it ever did",
     );
 }
