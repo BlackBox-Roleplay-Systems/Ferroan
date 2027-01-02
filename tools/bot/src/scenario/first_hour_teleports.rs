@@ -120,13 +120,16 @@
 //!   [`crate::session::Session::logout`] and not a packet, and the step's other half is
 //!   a fetch: the region that logged the viewer out has to still hold the item the
 //!   landmark step planted, so the walk logs in again with [`super::enter`] and fetches
-//!   [`Built::folder`] for it. This is why the step is **last** of the five and last of
-//!   the knocked list: what was changed before it has to be there after it.
+//!   [`Built::folder`] for it. This is why the step is **last** of the five and the last
+//!   knocked step whose predecessors it depends on: what was changed before it has to be
+//!   there after it.
 //!
 //! The order the walk does them in is the order of [`crate::first_hour::STEPS`], and
-//! `log-out-in` at position 38 follows every other knocked step already -- the highest
-//! of them was `select-land` at 35 -- so no reordering of the list was needed and the
-//! test at the bottom of this file holds that instead.
+//! `log-out-in` at position 38 is not the last knocked step of the list and does not
+//! have to be: Q937's `edit-shirt-save` at 39 is, it is the last step the list carries,
+//! and it runs in the session the relogin opened and not in one the relogin ends. The
+//! list already ran that way, so nothing was reordered and the test at the bottom of
+//! this file holds the order from the other side in place of one.
 //!
 //! Nothing here bounds a size of its own. Every packet is decoded by
 //! `ferroan-protocol`, whose reader bounds every block against the body it was handed;
@@ -305,10 +308,10 @@ const NO_LANDMARK: &str = "the landmark step left no item to fetch after the rel
 ///
 /// `log-out-in` is last of the five because it ends the session the other four run on.
 /// It is not the last knocked step in [`crate::first_hour::STEPS`] order and does not
-/// have to be: Q937's `edit-shirt-save` is, at 39, and it runs in the session the
-/// relogin opened and not in one the relogin ends. The highest knocked position before
-/// this item was `select-land` at 35, so no reordering was needed, and the test at the
-/// bottom of this file holds the order from the other side in place of one.
+/// have to be: Q937's `edit-shirt-save` is, at 39, it is the last step the list carries,
+/// and it runs in the session the relogin opened and not in one the relogin ends. The
+/// list already ran that way, so nothing was reordered, and the test at the bottom of
+/// this file holds the order from the other side in place of one.
 pub(super) const HANDLED: &[&str] = &[
     "teleport-landmark",
     "teleport-home",

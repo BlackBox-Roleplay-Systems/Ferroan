@@ -152,10 +152,9 @@ impl Step {
 /// list. That is the brief's rule and not an accident of position -- the relogin
 /// ends the session the other four run on, so what was changed before it has to be
 /// there after it, and the shirt step is the one the rule does not reach because
-/// nothing is walked after it to preserve. The highest position Q936 left was
-/// `select-land` at 35, so `log-out-in` needed no reordering, and the test in
-/// `first_hour_teleports.rs` holds the order from the other side rather than the
-/// list being rearranged to suit it.
+/// nothing is walked after it to preserve. The list already ran that way, so
+/// `log-out-in` needed no reordering, and the test in `first_hour_teleports.rs` holds
+/// the order from the other side rather than the list being rearranged to suit it.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
