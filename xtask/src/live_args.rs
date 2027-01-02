@@ -763,6 +763,9 @@ fn run_spec(spec: RunSpec) -> ExitCode {
 }
 
 fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCode {
+    if crate::local_teleport::CASES.contains(&service) {
+        return crate::local_teleport::compare(service);
+    }
     if service == "first-hour" {
         return crate::first_hour::compare();
     }
@@ -844,7 +847,11 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "inventory-tree" => crate::inventory_tree::compare_inventory_tree(),
         "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves region, first-hour, assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
+            // The two Q893 cases are named off `CASES` and not written out here,
+            // so this list cannot fall behind the arm above it the way a literal
+            // would.
+            "live compare serves region, first-hour, {}, assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet",
+            crate::local_teleport::CASES.join(", ")
         ))),
     }
 }
@@ -2886,6 +2893,10 @@ mod tests {
             "temp-objects",
             "not-a-scenario",
             "first-hour",
+            // Q893's two rows, added here with the rows so the sweep reaches
+            // them and the tie-out below catches the next one that does not.
+            "script-teleport-narrow",
+            "script-teleport-refuse",
         ];
         for scenario in KNOWN {
             for grid in [false, true] {

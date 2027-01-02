@@ -131,7 +131,13 @@ const STEP: Duration = Duration::from_millis(100);
 
 /// The pin's `[Chat] say_distance`, in metres: `WorldCommModule.cs` 103 at
 /// Pin10 for the ask and `ChatModule.cs` 47 for delivery of the reply.
-const SAY_RANGE: f32 = 20.0;
+///
+/// Public because Q893's `script-teleport-narrow` and `script-teleport-refuse`
+/// gate their own object placement on the same figure rather than carrying a
+/// second copy of it: their script's trigger and answer both travel as chat, so
+/// an object standing further than this from the avatar is an object neither
+/// side of the door can hear.
+pub const SAY_RANGE: f32 = 20.0;
 
 /// A const rather than a test, for the reason the [`LAND_TOLERANCE`] assertion
 /// below gives: the gate is a gate on the pin's range only while this figure is
