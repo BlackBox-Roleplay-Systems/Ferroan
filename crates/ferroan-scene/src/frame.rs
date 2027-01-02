@@ -94808,6 +94808,122 @@ mod tests {
         );
     }
 
+    /// Q771 FIX 2's third exit on the offer path, read off the feeds. The
+    /// worker's store **threw** rather than answered, so 1431's throw left
+    /// `GiveInventoryItem` ahead of 1433-1440's removal and the job answers
+    /// `AddThrew`; 227's call inside `OnOffered` carries no `try` of its own, so
+    /// 232-236's alert, 238-239's bulk update and 245-257's message are all
+    /// skipped and the job spends itself without posting to anyone. Before the
+    /// round the add folded a transport error into a false, the job still
+    /// answered `Given` and all three went out for a copy the service never
+    /// stored.
+    ///
+    /// A refusal is offered behind the throw so the wait has something to wait
+    /// for: the frame runs the requests in the order they were posted, so the
+    /// giver's alert says the throw's job had already run, and both feeds then
+    /// carry nothing but what the refusal posted. `InventoryTransferModule.cs`
+    /// 227, 232-239 and 245-257.
+    #[test]
+    fn an_admitted_offer_whose_store_threw_posts_nothing_to_either_viewer() {
+        use crate::inventory_transfer::{GiveOutcome, OfferPacket};
+
+        let sender = Uuid::from_u128(0x627_0001);
+        let recipient = Uuid::from_u128(0x627_0002);
+        let threw_item = Uuid::from_u128(0x627_0040);
+        let refused_item = Uuid::from_u128(0x627_0041);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(sender)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_sender_id, sender_feed, _) = attach(&frame, sender);
+        let (_recipient_id, recipient_feed, _) = attach(&frame, recipient);
+        login(&frame, sender, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, recipient, pose_at([130.0, 128.0, 25.0]));
+        // A login queues its own packets; both feeds start empty.
+        sender_feed.take_avatar_packets(64);
+        recipient_feed.take_avatar_packets(64);
+
+        let bucket = |item: Uuid| {
+            // The 17-byte bucket: the asset type byte and the item id.
+            let mut bytes = vec![0u8; 17];
+            bytes[0] = 6; // AssetType.Object
+            bytes[1..].copy_from_slice(item.as_bytes());
+            bytes
+        };
+        let offer = |item: Uuid| OfferPacket {
+            recipient,
+            from_name: "Giver Resident".into(),
+            message: "here you go".into(),
+            position: [120.0, 130.0, 25.0],
+            from_group: false,
+            bucket: bucket(item),
+        };
+
+        let mut inbox = frame.give_inbox().unwrap();
+        frame
+            .offer_item(sender, offer(threw_item))
+            .expect("the first offer is admitted");
+        let threw = inbox
+            .try_recv()
+            .expect("the first admitted offer is queued");
+        frame
+            .offer_item(sender, offer(refused_item))
+            .expect("the second offer is admitted");
+        let refused = inbox
+            .try_recv()
+            .expect("the second admitted offer is queued");
+        assert_eq!(
+            threw.target,
+            crate::inventory_transfer::GiveTarget::Item(threw_item),
+            "the first job carries the first bucket's item"
+        );
+        assert_eq!(
+            refused.target,
+            crate::inventory_transfer::GiveTarget::Item(refused_item),
+            "the second carries the second's, so the two jobs are not one another"
+        );
+
+        frame
+            .give_done(threw, GiveOutcome::AddThrew)
+            .expect("the frame takes the throw's answer");
+        frame
+            .give_done(
+                refused,
+                GiveOutcome::Refused(
+                    "Item not found: deadbeef-dead-beef-dead-beefdeadbeef.".into(),
+                ),
+            )
+            .expect("the frame takes the refusal's answer");
+
+        let alerts = wait_for_give("the refusal that follows the throw", || {
+            let mut seen: Vec<String> = Vec::new();
+            for packet in sender_feed.take_avatar_packets(64) {
+                if let AvatarPacket::AgentAlert(text) = packet {
+                    seen.push(text);
+                }
+            }
+            (!seen.is_empty()).then_some(seen)
+        });
+        assert_eq!(
+            alerts,
+            ["Item not found: deadbeef-dead-beef-dead-beefdeadbeef."],
+            "234's alert is the one on the giver's feed, and the throw's job posted no alert of its own"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            recipient_feed.take_avatar_packets(64).is_empty(),
+            "238-239's bulk update and 245-257's message are the throw's job's to skip, and a refusal posts to the giver alone"
+        );
+    }
+
     /// Q666: how a door answers, which is the whole of what the frame can observe
     /// about the region's side. The pin's send returns `void` —
     /// `SendInstantMessage(GridInstantMessage im, MessageResultNotification
