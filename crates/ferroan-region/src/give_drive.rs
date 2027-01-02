@@ -71,7 +71,10 @@
 //! the sender, and no packet or message is posted, which is what
 //! [`FolderResult::Halted`] reproduces;
 //! `AddFolder` does not catch (344-358), so its transport failure throws the
-//! same way and stops the job.
+//! same way and stops the job; and the item give's own `AddInventoryItem`
+//! throw stops it too, since neither 1577's nor 1510's call carries a `try`
+//! and one level down the throw escapes the recursion at 1519 with it
+//! (Q771's review round).
 //!
 //! `Scene.AddInventoryItem`'s `ChangePlacement` branch — the alert and the
 //! remove-and-re-add a viewer gets when the first `AddItem` was refused and the
@@ -141,11 +144,11 @@ async fn run(
 
 /// One admitted offer: the service sequence, then the answer posted back. A
 /// folder job that stopped midway — the pin's null-collection throw, an
-/// `AddFolder` transport failure, or one of the job's ceilings — posts the
-/// alerts it had already raised: the copies stored before the stop stay with
-/// the recipient, the per-item refusal alerts the pin had sent when its throw
-/// came (1512, 1578) still reach the sender, and no packet or message is
-/// posted — the state the pin's own throw leaves.
+/// `AddFolder` transport failure, an item give whose store threw, or one of
+/// the job's ceilings — posts the alerts it had already raised: the copies
+/// stored before the stop stay with the recipient, the per-item refusal alerts
+/// the pin had sent when its throw came (1512, 1578) still reach the sender,
+/// and no packet or message is posted — the state the pin's own throw leaves.
 async fn give_job(
     job: GiveJob,
     frame: &TerrainFrame,
@@ -364,11 +367,13 @@ pub async fn give_service(
 }
 
 /// The folder branch's service result (Q626). [`FolderResult::Halted`] is the
-/// pin's own throw state, reached three ways: a `GetFolderContent` the service
+/// pin's own throw state, reached four ways: a `GetFolderContent` the service
 /// refused (`CheckReturn` false, `XInventoryServicesConnector.cs` 215-216)
 /// answers null and the pin's `foreach` over it throws (1508, 1565); an
 /// `AddFolder` transport failure throws the same way (the connector does not
-/// catch there, 344-358); and one of the job's ceilings stops it
+/// catch there, 344-358); an item give whose `AddInventoryItem` threw escapes
+/// 1577's or 1510's call and, one level down, the recursion at 1519 with it
+/// (Q771's review round); and one of the job's ceilings stops it
 /// ([`MAX_GIVE_FOLDERS`], [`MAX_GIVE_ITEMS`], the walk's two). The copies
 /// stored before the stop stay with the recipient and no packet or message is
 /// posted, but the halted job carries the per-item refusal alerts it raised on
@@ -591,9 +596,11 @@ async fn give_folder_service(
         // 1573-1580 (top) / 1508-1514 (children): the items. The top's are
         // filtered by the bucket's id set (1567, 1575 — `ids.Remove` admits
         // only the ids the viewer named); the recursion's are all given. Each
-        // goes through the item give (P5.32) into the new folder, and a
-        // refusal is the per-item alert (1578, 1512) — the folder is still
-        // created, still walked and still messaged.
+        // goes through the item give (P5.32) into the new folder, a refusal is
+        // the per-item alert (1578, 1512) — the folder is still created, still
+        // walked and still messaged — and a store that **threw** stops the
+        // whole give, because 1577's and 1510's calls carry no `try` and the
+        // pin's throw escapes the recursion (Q771's review round).
         for item in &items {
             if let Level::Top = level
                 && !ids.remove(&item.id)
@@ -611,7 +618,7 @@ async fn give_folder_service(
                 return FolderResult::Halted { alerts };
             }
             items_given += 1;
-            if let GiveOutcome::Refused(text) = give_service(
+            match give_service(
                 frame,
                 item.id,
                 sender,
@@ -623,7 +630,44 @@ async fn give_folder_service(
             )
             .await
             {
-                alerts.push(text);
+                // The item give answered null and `message` holds its refusal,
+                // which the pin alerts to the sender inside the walk (1578,
+                // 1512); the folder is still created, still walked and still
+                // messaged.
+                GiveOutcome::Refused(text) => alerts.push(text),
+                GiveOutcome::Given(_) => {}
+                // Unreachable: `give_service` answers a folder outcome only for
+                // a folder target, and this call passes the new folder's id,
+                // which 1398's `IsZero()` test fills before 1431 runs. The log
+                // keeps a future variant from passing silently, the way the
+                // notice attachment's own folder-outcome arm does.
+                GiveOutcome::FolderGiven(_) | GiveOutcome::FolderHalted { .. } => {
+                    tracing::error!(
+                        "ferroan-region: the give of item {} in {sender}'s folder {folder_id} answered a folder outcome, which the item branch does not produce; the walk goes on",
+                        item.id
+                    );
+                }
+                // 1577 (top) / 1510 (children): `AddInventoryItem` **threw**
+                // inside the item give, and neither 1577's nor 1510's call
+                // carries a `try`. On the top level the throw leaves the
+                // `foreach` at 1573 and 1589's return with it; one level down
+                // it leaves the recursive `GiveInventoryFolder` at 1519 and
+                // with it the parent's own loop at 1584-1587, so a child's
+                // failed store stops the whole give and not only that branch.
+                // Either way the module's call at
+                // `InventoryTransferModule.cs` 200 throws, and 213's bulk
+                // update and 257's message never run: the copies stored before
+                // the stop stay with the recipient and the partial folder is
+                // not announced. The alerts the walk already raised travel out
+                // with the halt.
+                GiveOutcome::AddThrew => {
+                    tracing::warn!(
+                        "ferroan-region: the give of item {} in {sender}'s folder {folder_id} threw; the folder give stops as the pin's uncaught throw stops it, carrying {} alert(s) out with it",
+                        item.id,
+                        alerts.len()
+                    );
+                    return FolderResult::Halted { alerts };
+                }
             }
         }
         // 1584-1587 (top) / 1517-1520 (children): the subfolders, pushed
