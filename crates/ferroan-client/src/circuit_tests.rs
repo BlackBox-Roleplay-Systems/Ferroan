@@ -33533,20 +33533,148 @@ fn on_the_wire(sent: &[Vec<u8>], id: ferroan_protocol::MsgId) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Q972's two doors on this side of the wire: a real 300 and a real 320, each
-/// through `State::handle` with the real engine, and the (300) and (321) their
-/// answers become.
+/// The friends-and-rights recording, whose `terminate-here` and `grant-here`
+/// cases carry the (300) and the (320) the pin wrote into each door.
+const FRIENDSHIP_RECORDING: &str =
+    include_str!("../../../fixtures/friends-rights/observations.json");
+
+/// One recorded case, and the four things this test reads off it.
+struct RecordedCase {
+    /// The case itself, for the `sends` block a written packet is read back
+    /// against.
+    case: serde_json::Value,
+    /// The datagram the pin wrote into the door, out of the case's hex and
+    /// checked against the length the fixture recorded beside it.
+    datagram: Vec<u8>,
+    agent_id: Uuid,
+    session_id: Uuid,
+    /// The friend: `ExBlock.OtherID` on the (300) and `Rights[0].AgentRelated`
+    /// on the (320). The recording's two doors name the same one, and the test
+    /// says so rather than assuming it.
+    subject: Uuid,
+    /// `Rights[0].RelatedRights`, and `None` on the (300), which carries no
+    /// rights block at all.
+    rights: Option<i32>,
+}
+
+/// A case of the friends-and-rights recording, by name.
+fn recorded_case(name: &str) -> RecordedCase {
+    let root: serde_json::Value =
+        serde_json::from_str(FRIENDSHIP_RECORDING).expect("the friends-rights fixture parses");
+    let case = root["cases"]
+        .as_array()
+        .expect("the fixture carries its cases")
+        .iter()
+        .find(|case| case["case"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the fixture carries no case called {name}"))
+        .clone();
+    let uuid = |value: &serde_json::Value, what: &str| {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} carries no {what}"))
+            .parse()
+            .expect("the recording's UUIDs parse")
+    };
+    // The subject sits under `other-id` on the (300) and inside the first rights
+    // block on the (320), which is the same field of a different message.
+    let subject = case["in"]["other-id"]
+        .as_str()
+        .map(|_| uuid(&case["in"]["other-id"], "`in.other-id`"))
+        .unwrap_or_else(|| uuid(&case["in"]["rights"][0]["agent-related"], "`Rights[0]`"));
+    let rights = case["in"]["rights"].as_array().map(|blocks| {
+        assert_eq!(
+            blocks.len(),
+            1,
+            "{name}'s block counted one, as the pin indexes it"
+        );
+        i32::try_from(
+            blocks[0]["related-rights"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name} carries no rights figure")),
+        )
+        .expect("the pin's rights figure is an i32")
+    });
+    RecordedCase {
+        datagram: recorded_hex(&case["in"]["bytes"], &case["in"]["length"], name),
+        subject,
+        rights,
+        agent_id: uuid(&case["in"]["agent-id"], "`in.agent-id`"),
+        session_id: uuid(&case["in"]["session-id"], "`in.session-id`"),
+        case,
+    }
+}
+
+/// The asker's leg of what the pin sent back for one message name. `sends`
+/// carries both legs and the friend's is a different packet, so the client names
+/// which one is read.
+fn recorded_send(case: &serde_json::Value, name: &str) -> Vec<u8> {
+    let send = case["sends"]
+        .as_array()
+        .expect("the case carries what the pin sent")
+        .iter()
+        .find(|send| {
+            send["client"].as_str() == Some("asker") && send["name"].as_str() == Some(name)
+        })
+        .unwrap_or_else(|| panic!("the pin sent no {name} to the asker"))
+        .clone();
+    recorded_hex(&send["bytes"], &send["length"], name)
+}
+
+/// A recording's hex into bytes, with the length the fixture recorded beside it
+/// as the check on the string. The two figures are read from different places and
+/// a truncation would otherwise arrive as a short datagram and fail as a decode
+/// error rather than as the mismatch it is.
+fn recorded_hex(bytes: &serde_json::Value, length: &serde_json::Value, what: &str) -> Vec<u8> {
+    let text = bytes
+        .as_str()
+        .unwrap_or_else(|| panic!("{what} carries no hex"));
+    let length = length
+        .as_u64()
+        .unwrap_or_else(|| panic!("{what} carries no length"));
+    assert_eq!(
+        text.len(),
+        2 * usize::try_from(length).expect("the recorded length fits a usize"),
+        "{what}'s hex and its recorded length agree"
+    );
+    hex_bytes(text)
+}
+
+/// A datagram past its 6-byte header, which carries the flags, the sequence the
+/// sender stamped and the extra-header length and nothing of the message. A
+/// capture's sequence is the oracle's own and Ferroan's outbox counts from its
+/// own one, so the header is the part of a written packet no recording pins;
+/// everything after it is.
+fn past_the_header(datagram: &[u8]) -> &[u8] {
+    &datagram[ferroan_protocol::packet::HEADER_SIZE..]
+}
+
+/// Q972's two doors on this side of the wire, **driven by the datagrams the pin
+/// wrote**. The (300) and the (320) are the bytes `tools/friends-rights-oracle`
+/// captured from the compiled C# sender, hex in
+/// `fixtures/friends-rights/observations.json`; each goes to `State::handle`
+/// unchanged, and the (300) and (321) their answers become are read back against
+/// the recording's own `sends` for the asker's leg, past the header.
 ///
-/// The third case is the 320 whose `Rights` block counted zero. The pin indexes
-/// `Rights[0]` with no length check (`LLClientView.cs` 12431-12432), so the
-/// action throws inside the job, `JobEngine.ProcessRequests` (244-252) catches
-/// it and logs "Job … failed, continuing", and nothing is sent; the circuit's
-/// `let Some(rights)` is that catch. The scene is still ready to answer one,
-/// which is the point: the gate is on the wire and not in the region.
+/// Each door reads one field, `ExBlock.OtherID` and `Rights[0]`, and a packet
+/// built here with Ferroan's `build_packet` out of the constants the assertions
+/// then compare would witness those two fields against nothing -- the encoder and
+/// the test agreeing by construction. So the asker, the session, the friend and
+/// the rights figure come out of the recording's `in` block and the answer comes
+/// back as the pin's bytes, and the one packet this test still builds is the one
+/// the recording does not hold.
+///
+/// That is the 320 whose variable block counted zero. The pin indexes `Rights[0]`
+/// with no length check (`LLClientView.cs` 12431-12432), so the action throws
+/// inside the job, `JobEngine.ProcessRequests` (244-252) catches it and logs
+/// "Job … failed, continuing", and nothing is sent; the circuit's
+/// `let Some(rights)` is that catch. Every one of the ten recorded grants carries
+/// one block, so no captured datagram reaches it and the packet has to be built.
+/// The scene is still ready to answer one, which is the point: the gate is on the
+/// wire and not in the region.
 ///
 /// Both answers are the caller's own packet and not a presence list, so neither
 /// door can be witnessed by `drive_one` above, and neither packet goes through
-/// `avatar_payloads`, which is the frame's side of the feed — `enqueue_task`
+/// `avatar_payloads`, which is the frame's side of the feed -- `enqueue_task`
 /// encodes a message directly. That is why `send_terminate_friend` and the
 /// region's `local_terminated` each stamp the session for their own (300)
 /// instead of sharing one arm: the asker's is built here and the friend's is
@@ -33555,55 +33683,44 @@ fn on_the_wire(sent: &[Vec<u8>], id: ferroan_protocol::MsgId) -> Vec<Vec<u8>> {
 async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
     use ferroan_protocol::msgs::{
         ChangeUserRights, GrantUserRights, TerminateFriendship, change_user_rights,
-        grant_user_rights, terminate_friendship,
+        grant_user_rights,
     };
 
+    let removed = recorded_case("terminate-here");
+    let granted = recorded_case("grant-here");
+    assert_eq!(
+        (
+            removed.case["in"]["name"].as_str(),
+            granted.case["in"]["name"].as_str()
+        ),
+        (Some("TerminateFriendship"), Some("GrantUserRights")),
+        "the two cases are the two doors"
+    );
+    assert_eq!(
+        (removed.agent_id, removed.session_id),
+        (granted.agent_id, granted.session_id),
+        "the recording's two doors carry one asker and one session"
+    );
+    assert_eq!(
+        removed.subject, granted.subject,
+        "the (300)'s `ExBlock.OtherID` and the (320)'s `Rights[0].AgentRelated` name the same friend"
+    );
+
     let expect = CircuitExpect {
-        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
-        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        agent_id: removed.agent_id,
+        session_id: removed.session_id,
         generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
-    let friend = Uuid::parse_str("00000000-0000-4000-8000-000000000914").unwrap();
-    let rights = 3;
+    let friend = removed.subject;
+    let rights = granted
+        .rights
+        .expect("the (320) the recording captured carries a rights block");
 
-    // --- the three packets, each built the way a viewer builds it ---
-    let terminate = TerminateFriendship {
-        agent_data: terminate_friendship::AgentData {
-            agent_id: expect.agent_id,
-            session_id: expect.session_id,
-        },
-        ex_block: terminate_friendship::ExBlock { other_id: friend },
-    };
-    let grant = GrantUserRights {
-        agent_data: grant_user_rights::AgentData {
-            agent_id: expect.agent_id,
-            session_id: expect.session_id,
-        },
-        rights: vec![grant_user_rights::Rights {
-            agent_related: friend,
-            related_rights: rights,
-        }],
-        omitted_trailing_blocks: 0,
-    };
-    // The same packet with the variable block counted zero, which is what a
-    // viewer cannot reach by filling the block in: the count is one byte the
-    // writer takes off the vector's length, so clearing the vector is how the
-    // wire carries it.
-    let mut empty = grant.clone();
-    empty.rights.clear();
-
-    let mut terminate_datagram = Vec::new();
-    build_packet(&terminate, 2, true, false, &[], &mut terminate_datagram).unwrap();
-    let mut grant_datagram = Vec::new();
-    build_packet(&grant, 3, true, false, &[], &mut grant_datagram).unwrap();
-    let mut empty_datagram = Vec::new();
-    build_packet(&empty, 4, true, false, &[], &mut empty_datagram).unwrap();
-
-    // --- the (300) ---
+    // --- the pin's (300), and the (300) the arm writes back ---
     let (posted, sent, answered) = drive_one_reply(
-        terminate_datagram,
+        removed.datagram.clone(),
         &expect,
         SceneReply::TerminateFriend(friend),
     )
@@ -33620,6 +33737,11 @@ async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
         1,
         "one (300) on the wire, from the answer alone: {} datagrams",
         sent.len()
+    );
+    assert_eq!(
+        past_the_header(&written[0]),
+        past_the_header(&recorded_send(&removed.case, "TerminateFriendship")),
+        "the (300) the arm writes is the asker's leg of the pin's, past the header"
     );
     let decoded = parse_packet(&written[0])
         .unwrap()
@@ -33638,9 +33760,9 @@ async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
         "4172 names the friend the asker removed"
     );
 
-    // --- the (321) ---
+    // --- the pin's (320), and the (321) its answer becomes ---
     let (posted, sent, answered) = drive_one_reply(
-        grant_datagram,
+        granted.datagram.clone(),
         &expect,
         SceneReply::ChangeUserRights { friend, rights },
     )
@@ -33657,6 +33779,11 @@ async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
         1,
         "one (321) on the wire, from the answer alone: {} datagrams",
         sent.len()
+    );
+    assert_eq!(
+        past_the_header(&written[0]),
+        past_the_header(&recorded_send(&granted.case, "ChangeUserRights")),
+        "the (321) the arm writes is the asker's leg of the pin's, past the header"
     );
     let decoded = parse_packet(&written[0])
         .unwrap()
@@ -33675,7 +33802,18 @@ async fn the_two_termination_and_rights_packets_post_what_the_arms_declare() {
         "13444-13451 builds an array of one and never two, however many blocks the 320 carried"
     );
 
-    // --- the 320 with no first block ---
+    // --- the 320 with no first block, built here and not read from the fixture
+    let empty = GrantUserRights {
+        agent_data: grant_user_rights::AgentData {
+            agent_id: expect.agent_id,
+            session_id: expect.session_id,
+        },
+        rights: vec![],
+        omitted_trailing_blocks: 0,
+    };
+    let mut empty_datagram = Vec::new();
+    build_packet(&empty, 4, true, false, &[], &mut empty_datagram).unwrap();
+
     let (posted, sent, answered) = drive_one_reply(
         empty_datagram,
         &expect,
