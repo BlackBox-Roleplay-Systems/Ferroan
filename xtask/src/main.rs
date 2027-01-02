@@ -1869,11 +1869,13 @@ fn check(docs_only: bool) -> ExitCode {
         ],
     ];
     // Q993: this task is itself `cargo run -p xtask`, so the four cargo commands
-    // below inherit the 17 variables `cargo run` sets for the program it runs,
-    // and a nested build re-runs the build scripts whose `rerun-if-env-changed`
-    // names one of them. Both constructors come from `live`, the one file that
-    // names a cargo program, and the census test in `live::tests` requires it.
-    if !licence::dependencies(&root, &crate::live::cargo_program()) {
+    // below -- `licence::dependencies`'s `cargo metadata` and the three steps --
+    // inherit the 17 variables `cargo run` sets for the program it runs, and a
+    // nested build re-runs the build scripts whose `rerun-if-env-changed` names
+    // one of them. Each takes its command from a `live` constructor, the only
+    // places in the crate that name a cargo program, and the census test in
+    // `live::tests` requires it.
+    if !licence::dependencies(&root) {
         return ExitCode::FAILURE;
     }
     for step in steps {
