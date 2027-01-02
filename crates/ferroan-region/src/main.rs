@@ -6158,6 +6158,37 @@ mod tests {
         (expect, socket)
     }
 
+    /// [`seated_viewer`] for a viewer whose **id and two names the caller names**,
+    /// which is the only way a recorded cache seed reaches this region (Q953).
+    ///
+    /// The pin's harness seeds `m_userCacheByID` directly. This region's name cache
+    /// is seeded by an arrival and by nothing a (26) writes —
+    /// [`Harness::admit_as`] submits the login whose `first_name` and `last_name`
+    /// `circuit_dispatch.rs` 1269 hands to `Scene.CacheUserName` — so a replay that
+    /// wants the recording's own ids and names in the cache has to seat an arrival
+    /// carrying them. The id matters as much as the names: the (28)'s rows carry it
+    /// (`LLClientView.cs` 3119), so a replay that seated the fixture's agent under
+    /// the recording's names would answer the right names under an id the recording
+    /// never held.
+    ///
+    /// `session_id`, `secure_session_id` and `circuit_code` come from [`seat`],
+    /// which is what [`picker_reply`] needs distinct: it picks a (28) out of a
+    /// socket by the query id, and two viewers seated on one region each hold a
+    /// socket of their own.
+    async fn seated_viewer_as(
+        harness: &Harness,
+        agent_id: Uuid,
+        first: &str,
+        last: &str,
+        seat: u16,
+    ) -> (CircuitExpect, tokio::net::UdpSocket) {
+        let expect = harness.admit_as(agent_id, first, last, seat).await;
+        let socket = open(harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        (expect, socket)
+    }
+
     /// [`seated_viewer`] for a **visitor**: the same arrival with
     /// `ProfileServerURI` added to the circuit's `serviceurls`, the one key of the
     /// four the writes read and the one `LLLoginService.cs` 1107-1133 copies off
@@ -6864,6 +6895,126 @@ mod tests {
             .clone()
     }
 
+    /// One named case of the `search` block Q953's run of the same oracle added
+    /// beside Q920's sixteen datagram cases, with the pin asserted first.
+    ///
+    /// The two blocks are siblings in one file and are not the same shape: `cases`
+    /// holds a user list and the (28) the pinned sender wrote for it, while
+    /// `search.cases` holds one run of the pinned handler itself —
+    /// `UserManagementModule.GetUserData(query, 500, 1)` given account results and
+    /// a name cache, with the lookup it made, the rows it answered or the silence,
+    /// and the cache before and after. [`picker_case`] reads the first block and
+    /// this reads the second, and both assert `recording["pin"]` for the same
+    /// reason: a case read out of a fixture recorded at another revision replays a
+    /// handler that is not the one this file cites.
+    fn search_case(recording: &Value, name: &str) -> Value {
+        assert_eq!(
+            recording["pin"]
+                .as_str()
+                .expect("the recording names its pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is from the pin this row's header names"
+        );
+        recording["search"]["cases"]
+            .as_array()
+            .expect("the search cases")
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording holds a search case named {name}"))
+            .clone()
+    }
+
+    /// One seed the oracle put in the pin's `m_userCacheByID` before it called the
+    /// handler: the id, the two names exactly as the cache holds them and the
+    /// code-point strings the fixture records beside them.
+    ///
+    /// The names come back as the fixture spells them and not as the recording's
+    /// `*_codepoints` field does, because that field is the *evidence* that the two
+    /// Unicode spellings of one accented letter are two spellings and not one
+    /// string that happens to look alike: in the first accented case the seed
+    /// carries `U+004A U+006F U+0073 U+00E9` while the query carries
+    /// `U+006A U+006F U+0073 U+0065 U+0301`. A test that compared code-point
+    /// strings instead of the names would be comparing the fixture against itself.
+    fn recorded_seed(case: &Value, index: usize) -> (Uuid, String, String) {
+        let seed = &case["seeds"][index];
+        (
+            Uuid::parse_str(seed["id"].as_str().expect("the seed's id")).expect("a recorded id"),
+            seed["first"]
+                .as_str()
+                .expect("the seed's first name")
+                .to_owned(),
+            seed["last"]
+                .as_str()
+                .expect("the seed's last name")
+                .to_owned(),
+        )
+    }
+
+    /// One row the recording says the handler answered, as the id and the two names
+    /// the (28) must carry. [`recorded_user`] reads the same three fields out of
+    /// Q920's `users` block and the two blocks are not interchangeable: a search
+    /// case's answer is the `UserData` list `GetUserData` built, and the datagram
+    /// cases' `users` is what the oracle's own sender was handed.
+    ///
+    /// The answer's `local`, `unknown` and `tried` are read beside this and
+    /// asserted in the test that uses them, because the (28) carries an id and two
+    /// names and nothing else (`LLClientView.cs` 3096-3160) and the three are a
+    /// precondition of the replay rather than something the wire holds. The four
+    /// stamp figures under `search.stamps` are masked by the oracle and are
+    /// asserted on nowhere in this file; the two booleans in `expired_stamps` are
+    /// read beside the ids and are what FIX 3's stamp write is driven from.
+    fn recorded_answer(case: &Value, index: usize) -> (Uuid, String, String) {
+        let row = &case["answer"][index];
+        (
+            Uuid::parse_str(row["id"].as_str().expect("the answer's id"))
+                .expect("a recorded answer id"),
+            row["first"]
+                .as_str()
+                .expect("the answer's first name")
+                .to_owned(),
+            row["last"]
+                .as_str()
+                .expect("the answer's last name")
+                .to_owned(),
+        )
+    }
+
+    /// The rows the recording gives the account service, as the triples
+    /// [`account_search_stub`] answers.
+    ///
+    /// Twenty-nine of the thirty cases give it none, which is what the pin's 288
+    /// skips and what makes the cache pass the whole of their answer. One gives it
+    /// a row — `an-entry-the-account-pass-returned-is-not-duplicated`, whose
+    /// `accounts` holds the account the first pass returned at 285-307 and added to
+    /// `found` at 304 — and that is the case Q953's finding 3 named as the one the
+    /// replay could not reach while the stub was handed an empty log.
+    ///
+    /// `local_to_grid` is read beside this and asserted on nowhere: the (28) carries
+    /// an id and two names and nothing else (`LLClientView.cs` 3096-3160), so the
+    /// flag reaches no wire byte, and [`account_search`] keeps every row it is given
+    /// whatever the flag said.
+    fn recorded_accounts(case: &Value) -> Vec<(Uuid, String, String)> {
+        case["accounts"]
+            .as_array()
+            .expect("the case's accounts")
+            .iter()
+            .map(|row| {
+                (
+                    Uuid::parse_str(row["id"].as_str().expect("the account's id"))
+                        .expect("a recorded account id"),
+                    row["first"]
+                        .as_str()
+                        .expect("the account's first name")
+                        .to_owned(),
+                    row["last"]
+                        .as_str()
+                        .expect("the account's last name")
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
     /// One user of a case, as the row the stub answers and the row the (28) must
     /// carry. The fixture's own names and ids are invented by `PickerCases.cs` and
     /// name nobody (`fixtures/avatar-picker/README.md`).
@@ -7177,10 +7328,20 @@ mod tests {
     /// `getaccount` posts land in the same log and are not searches, so the log is
     /// filtered and not counted whole.
     fn searches(bodies: &Mutex<Vec<String>>) -> Vec<String> {
-        bodies
-            .lock()
-            .expect("the stub's log")
-            .iter()
+        searches_in(&bodies.lock().expect("the stub's log"))
+    }
+
+    /// [`searches`] over a log already in hand.
+    ///
+    /// The split is Q953's finding 4. A message that formats the stub's log cannot
+    /// call [`searches`] while it holds the mutex, because the second lock is the
+    /// first one's: the review ran the dispatch replay with an empty log and the
+    /// panic deadlocked on its own argument instead of reporting, and the test
+    /// stayed blocked until the probe deadline rather than failing after the
+    /// ten-second wait. [`searches_in`] takes the log as a slice so a message can
+    /// hold one snapshot and format that, and nothing here can lock twice.
+    fn searches_in(log: &[String]) -> Vec<String> {
+        log.iter()
             .filter(|body| posted_field(body, "METHOD") == "getaccounts")
             .cloned()
             .collect()
@@ -7302,7 +7463,7 @@ mod tests {
             posted_field(body, "ScopeID"),
             "00000000-0000-0000-0000-000000000000",
             "the region's own scope, which the fixture region names no `ScopeID` for \
-             and so reads as nil (config.rs 1200)"
+             and so reads as nil (config.rs 1450)"
         );
 
         // The (28), byte for byte against the recording.
@@ -7663,6 +7824,531 @@ mod tests {
              the module never reached `m_Enabled = true` at 100",
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Q953's item 1, second half: the recorded search cases replayed through this
+    /// region's own dispatch — a real (26) over a real UDP socket into a real
+    /// region — and not through [`super::avatar_picker::avatar_picker`] called
+    /// directly, which is what `avatar_picker.rs`'s own test module does with a
+    /// synthetic [`ferroan_client::RegionNames`].
+    ///
+    /// Nineteen of the thirty recorded cases replay. Each gets a region of its own,
+    /// because the name cache is per region and the nineteen seeds would otherwise
+    /// answer one another: the accented four are four spellings of one name and a
+    /// second case asked of the first region would read an entry the recording's own
+    /// harness never put in its cache. Each case's seeds are seated as **arrivals**
+    /// carrying the recording's own ids and names ([`seated_viewer_as`]), which is
+    /// the only way this region's cache takes a seed at all, and the account service
+    /// answers the rows the case gives it — none for eighteen of the nineteen.
+    ///
+    /// Two of the nineteen are item 1's rule asked of a region rather than of a
+    /// function, and they are the two the recording added for it:
+    /// `the-dotted-capital-I-is-found-by-a-plain-query` seats `İpek` and asks `ipek`,
+    /// and `a-join-control-in-a-cached-name-is-no-difference-to-a-query-without-it`
+    /// seats a name written with its U+200C and asks the same name without one. Both
+    /// answer one row, and both are rows the reviewed matcher answered with none: the
+    /// first because Rust's case map gives U+0130 an `i` and a combining dot above,
+    /// the second because an ordinal prefix weighs the join control as a character.
+    /// Neither is a second witness of `name_prefix.rs`'s seventeen pairs — those are
+    /// the rule and these are the wire — and between them they say the rule reaches
+    /// the (28) and not only the cache pass.
+    ///
+    /// Two more are Q953's finding 2, and they are the multiplicity rather than the
+    /// match: `the-domain-form-lists-every-resident-of-the-grid-twice` seats two
+    /// residents of one domain under `@grid.example` and is answered with four rows,
+    /// because 317's second disjunct has already added both and 84's bare-domain pass
+    /// adds them again without consulting `found`; and
+    /// `the-domain-form-finds-a-resident-whose-domain-spells-the-accent-the-other-way`
+    /// seats one resident whose cached last name carries the precomposed U+00E9 and
+    /// asks the same domain with `e` plus U+0301, and is answered with two rows of
+    /// that one resident. The first row count is the multiplicity and the second is
+    /// the spelling: an ordinal second pass still answers the first with four, because
+    /// `@grid.example` is ASCII and every comparison agrees on it, and answers the
+    /// second with **one**, because 99's ordinal equality holds the precomposed U+00E9
+    /// and the decomposed one to be different names. That is the whole of finding 2
+    /// and it is why the bare-domain pass is keyed and not compared.
+    ///
+    /// A third comes from the same override and the review did not name it:
+    /// `an-address-that-is-not-two-parts-adds-nobody` asks `Ada.Resident@grid.example@extra`,
+    /// which splits into three parts at the `@`, so 68-73 logs and returns before either
+    /// form runs. The base pass at 317 has been given the same query and finds nothing
+    /// either, because no cached name begins with a string that long, so the answer is
+    /// empty and the (28) still goes out. An empty answer is not the silence
+    /// `a-disabled-module-subscribes-nothing-and-is-never-asked` records, and the loop
+    /// tells the two apart on `case["silence"]` and not on the row count.
+    ///
+    /// `the-query-is-given-to-the-account-service-as-it-came` is the only case whose
+    /// answer is **empty while the (28) still goes out**, and it is empty for a reason
+    /// the posted term beside it does not show: 287 hands `  ReSidEnT  ` to the
+    /// service untouched and 310 lower-cases a copy for the cache, so `q` carries the
+    /// two leading spaces and the capitals' fold and no name in the cache starts with
+    /// it. The case is the wire's answer to that, and it is the reason the loop
+    /// asserts the posted `query` term equals the case's own string rather than a
+    /// trimmed or folded one.
+    ///
+    /// `an-entry-stamped-never-to-expire-is-searched-and-never-swept` and
+    /// `an-entry-with-a-future-stamp-is-searched-like-any-other` are the other two of
+    /// the three stamp cases, and the paragraph below the finding-3 bullets covers all
+    /// three: each is answered, and each case's own stamp is a figure the arrival path
+    /// cannot write.
+    /// The last four are Q953's finding 3, and each needs something the seven did
+    /// not. Every one of them reads what it needs off the case rather than carrying
+    /// it here, so a twentieth case joins this list by naming it and nothing else:
+    ///
+    /// * `an-entry-the-account-pass-returned-is-not-duplicated` gives the account
+    ///   service a row, which is what makes the answer the service's names and not
+    ///   the cache's. [`account_search_stub`] takes them off the case's own `accounts` array through
+    ///   [`recorded_accounts`] and answers them whatever the query is, which is the
+    ///   store's half and not this test's.
+    /// * `a-disabled-module-subscribes-nothing-and-is-never-asked` records
+    ///   **silence** and no reply: `enabled` is false, so the ini names `Disabled`
+    ///   the way `a_26_draws_no_reply_when_the_module_key_names_no_module` names it,
+    ///   and the (26) draws neither a post nor a (28).
+    ///   [`assert_no_picker_witness`] is the whole of that claim and it wants both
+    ///   halves shown at once, because a region that ran the search and dropped the
+    ///   reply would post one search and be silent on the wire.
+    /// * `the-hypergrid-module-finds-a-cached-person-of-another-grid` names
+    ///   `HGUserManagementModule`, so `[Modules] UserManagementModule` selects the
+    ///   override at `HGUserManagementModule.cs` 64-156, and its one row is the
+    ///   exact scan's at 95-106 and not the base scan's, which finds nobody however
+    ///   the query is spelled because no `FirstName` starts with a string longer
+    ///   than itself and then `@domain`.
+    /// * `an-expired-entry-is-still-searched-until-a-sweep-takes-it` replays its
+    ///   interval as well as its outcome, and the paragraphs below say how the stamp
+    ///   is written and why the other two stamp cases stop at their outcome.
+    ///
+    /// **The expired case replays its interval; the other two stamp cases replay
+    /// their outcome.** The recording writes all three deadlines into the cache's
+    /// control table rather than through `Add`, and its own `why` says why it had to:
+    /// the clamp at `ExpiringCacheOS.cs` 184 raises any positive expiry to the
+    /// cache's own 120,000 ms interval, so no argument to `Add` can produce a stamp
+    /// already behind the run. This side's two insert paths are
+    /// [`RegionNames::add_arrival`], which stamps `ARRIVAL_FOR` — 3,600,000 ms,
+    /// `crates/ferroan-client/src/names.rs` 86 and 472 — and [`RegionNames::add_creator`],
+    /// which inserts with `None`, NOEXPIRE (`names.rs` 489 and 500); the map and its
+    /// schedule are private to that crate (`names.rs` 170-185), and so was every
+    /// stamp until Q953's FIX 3 added [`RegionNames::expire`] and
+    /// `CircuitServer::names` to reach it.
+    ///
+    /// The expired one is the case that matters, and FIX 3 is what it got. A seat is
+    /// an arrival, so its deadline was that hour and the case was searching a fresh
+    /// resident: nothing in the replay could tell an expired resident from one who
+    /// had just arrived, and a [`RegionNames::cached_users`] that tested expiry would
+    /// have passed all nineteen. The replay now reads the two booleans in the case's
+    /// `expired_stamps` — `stamp_is_positive` and `stamp_is_behind_now`, which are
+    /// `Purge`'s own test at 117-118 taken apart — and writes a deadline one
+    /// millisecond behind the clock through [`RegionNames::expire`], the
+    /// control-table write the pin's probe makes. It asserts the figure it replaced
+    /// is `ARRIVAL_FOR` out, so the case cannot pass by writing nothing, and the row
+    /// it answers with is the one the (28) carries. `search.stamps` says the Rust side
+    /// reads those two booleans and not the four masked figures; this is that read.
+    ///
+    /// The never and the future stamps stay outcomes. `Add`'s product there is the
+    /// case's `expiry_ms` and this side's is `ARRIVAL_FOR`, two figures no read
+    /// inside a run of a few seconds can tell apart: [`RegionNames::cached_users`]
+    /// tests no expiry, so both are answered, and `serve_purge`'s first fire is
+    /// 120,000 ms after the first add (`names.rs` 96 and 664), nowhere near the
+    /// request. Writing them would make the replay's stamp match the recording's and
+    /// change no answer.
+    ///
+    /// So the three assert the recorded **outcome** — the row is answered, under the
+    /// recorded query, by one search posted under the region's own scope — and the
+    /// interval each is about is asserted where the clock can be controlled:
+    /// `a_cached_name_outlives_its_stamp_until_the_next_purge`
+    /// (`crates/ferroan-client/src/names_tests.rs` 430) and
+    /// `the_idle_interval_keeps_a_resident_expired_between_two_purges` (`:506`), both
+    /// on `start_paused = true`, both reading every figure off the pin, and both
+    /// walking the same [`RegionNames::cached_users`] the cache pass at 311 walks; and
+    /// `an_entry_stamped_behind_the_clock_is_listed_until_the_next_fire` (`:618`)
+    /// beside them, which writes the deadline `Add` cannot reach and walks it to the
+    /// fire that takes it. What the replay adds to those three is that the answer
+    /// travels a real (26) to a real socket and not a function call.
+    ///
+    /// The rows are compared as a **set** and not in order. The pin walks
+    /// `m_userCacheByID.Values`, a dictionary's value order, and this region walks a
+    /// `HashMap`; `avatar_picker.rs` records that as one of the divergences it keeps,
+    /// and it is reachable here because more than one case answers more than one
+    /// row. Which rows answer is the claim; which order they answer in is not.
+    ///
+    /// The eleven cases that do not replay, and why, are named in
+    /// [docs/found/Q953.md](../../../docs/found/Q953.md) rather than left to be
+    /// guessed at from the nineteen below.
+    #[tokio::test]
+    async fn a_26_replays_the_recorded_search_cases_through_the_regions_own_dispatch() {
+        use ferroan_protocol::msgs::AvatarPickerReply;
+
+        let recording = picker_recording();
+        const REPLAYED: [&str; 19] = [
+            // 285-306's counterpart in the cache: a prefix of either name.
+            "the-cache-pass-matches-a-prefix-of-either-name",
+            // The last name alone, which is the second half of 317-318.
+            "the-cache-pass-matches-the-last-name-alone",
+            // The qualified form under the base module, whose `AddAdditionalUsers`
+            // (262-264) is empty and so adds nobody however the query is spelled.
+            "the-qualified-form-under-the-basic-module-finds-nobody",
+            // The accented four, which are item 2's rule and the reason this row
+            // exists beside Q920's: one code point under two, and the two mirror
+            // images that must answer nothing.
+            "an-accented-name-in-one-spelling-under-a-query-in-the-other",
+            "an-accented-name-in-the-other-spelling-under-a-query-in-this-one",
+            "a-name-without-the-accent-under-an-accented-query",
+            "an-accented-name-under-a-query-without-the-accent",
+            // Item 1's rule asked of a region and not of a function: the two the
+            // recording added for it, each one seed, one answer and no account row.
+            "the-dotted-capital-I-is-found-by-a-plain-query",
+            "a-join-control-in-a-cached-name-is-no-difference-to-a-query-without-it",
+            // 68-73: three parts at the `@`, so the override returns before either
+            // form runs. The base pass at 317 has been given the same query and finds
+            // nothing either, so the answer is empty and the (28) still goes out.
+            "an-address-that-is-not-two-parts-adds-nobody",
+            // Q953's finding 2: the bare-domain pass at HGUserManagementModule.cs
+            // 84, which is the same one-argument culture-sensitive prefix 317 uses,
+            // and the multiplicity the review asked to be checked with the two
+            // spellings of one accent.
+            "the-domain-form-lists-every-resident-of-the-grid-twice",
+            "the-domain-form-finds-a-resident-whose-domain-spells-the-accent-the-other-way",
+            // 287 hands the query to the service untouched and 310 lower-cases a
+            // copy for the cache, so this one is answered with nothing at all: the
+            // spaces and the capitals survive into `q` and no name starts with them.
+            "the-query-is-given-to-the-account-service-as-it-came",
+            // The two stamps beside the expired one the finding-3 group below holds,
+            // and under the same paragraph: the row is answered and the stamp that
+            // makes the case is not written, because `Add`'s product and the arrival
+            // path's are two figures no read this short can tell apart.
+            "an-entry-stamped-never-to-expire-is-searched-and-never-swept",
+            "an-entry-with-a-future-stamp-is-searched-like-any-other",
+            // Q953's finding 3: the four outcomes the seven left out, and the four
+            // this loop now reads a module, a row and a silence off the case for.
+            "an-expired-entry-is-still-searched-until-a-sweep-takes-it",
+            "an-entry-the-account-pass-returned-is-not-duplicated",
+            "a-disabled-module-subscribes-nothing-and-is-never-asked",
+            "the-hypergrid-module-finds-a-cached-person-of-another-grid",
+        ];
+
+        for name in REPLAYED {
+            let case = search_case(&recording, name);
+            let label = case["name"].as_str().expect("the case is named");
+            let seeds = case["seeds"].as_array().expect("the case's seeds");
+            let answers = case["answer"].as_array().expect("the case's answer");
+            // `null` is the recording's way of saying a case answers, so silence is
+            // the value that is *not* null: every one of the thirty carries the key
+            // and twenty-seven of them carry `null` in it.
+            let silent = !case["silence"].is_null();
+            // The module the ini names, read off the case. `enabled` false is the
+            // pin's `m_Enabled` never reaching true at 100, and `Disabled` is a
+            // value 98 leaves the base module off with (`config.rs` 3650-3655);
+            // every other case names its own module, and the base module's own name
+            // is what an absent key reads as, so writing it changes nothing for the
+            // fourteen and is what makes the four hypergrid cases' third pass their
+            // own. One of the nineteen is `Disabled` and four name the override.
+            let module = if case["enabled"].as_bool().expect("the case's enabled flag") {
+                case["module"].as_str().expect("the case's module")
+            } else {
+                "Disabled"
+            };
+            // The scope recorded with the handler's lookup. Every lookup the case
+            // holds carries the module's own scope and it is the case's `scope_id`,
+            // so a recording that disagreed with itself would be replayed as two
+            // different regions and the check is worth the line.
+            let scope = case["scope_id"].as_str().expect("the case's scope");
+            for lookup in case["lookups"].as_array().expect("the case's lookups") {
+                assert_eq!(
+                    lookup["scope_id"].as_str().expect("the lookup's scope"),
+                    scope,
+                    "{label}: the handler's lookup at index {} carries a different \
+                     scope from the case's",
+                    lookup["index"]
+                );
+            }
+
+            // The preconditions the replay reads rather than reproduces. A case that
+            // failed one would be replaying something else, and they are per case
+            // now: finding 3's four differ from the seven in exactly the fields this
+            // block reads, and one of them answers with nothing at all.
+            assert!(
+                case["handle_threw"].is_null(),
+                "{label}: the case records a throw out of the handler, so there is \
+                 neither a reply to compare nor a silence to assert"
+            );
+            if silent {
+                assert!(
+                    case["silence"].is_string(),
+                    "{label}: this branch is for the cases that record silence and \
+                     this one answers with a (28)"
+                );
+                assert!(
+                    !case["client_subscribed"]
+                        .as_bool()
+                        .expect("the subscription flag"),
+                    "{label}: the view has a subscriber for the (26), so something was \
+                     asked of it"
+                );
+                assert_eq!(
+                    case["lookups"].as_array().expect("the lookups").len(),
+                    0,
+                    "{label}: the case records a lookup and silence means nothing was \
+                     asked"
+                );
+                assert_eq!(
+                    case["datagram_count"].as_u64(),
+                    Some(0),
+                    "{label}: the case records {} datagram(s) and silence means none",
+                    case["datagram_count"]
+                );
+                assert_eq!(
+                    case["answer_count"].as_u64().expect("the answer count"),
+                    0,
+                    "{label}: the case counts an answer it does not give"
+                );
+                assert!(
+                    answers.is_empty(),
+                    "{label}: the answer array is not empty: {answers:?}"
+                );
+                assert!(
+                    case["accounts"]
+                        .as_array()
+                        .expect("the accounts")
+                        .is_empty(),
+                    "{label}: the case gives the account service rows it never asked"
+                );
+            } else {
+                assert_eq!(
+                    case["datagram_count"].as_u64(),
+                    Some(1),
+                    "{label}: the case answers with {} datagram(s) and only a \
+                     one-datagram answer is the shape [`picker_rows`] reads",
+                    case["datagram_count"]
+                );
+                assert_eq!(
+                    answers.len(),
+                    case["answer_count"].as_u64().expect("the answer count") as usize,
+                    "{label}: the answer array and the count beside it disagree"
+                );
+                for (index, answer) in answers.iter().enumerate() {
+                    assert!(
+                        answer["local"].as_bool().expect("the local flag")
+                            && !answer["unknown"].as_bool().expect("the unknown flag")
+                            && answer["tried"].as_bool().expect("the tried flag"),
+                        "{label}: answer {index} is not a known, tried, local user, so the \
+                         cache pass's skip at 315-316 would drop it and the recording's \
+                         own answer would not be reachable from a seeded cache"
+                    );
+                }
+            }
+
+            let (account, bodies, _stub) =
+                account_search_stub(Arc::new(Mutex::new(recorded_accounts(&case)))).await;
+            let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+            let mut harness = Harness::with_scene_and_settings_and_region(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                Some(frame),
+                GodAccount::plain(),
+                format!(
+                    "[UserAccountService]\nUserAccountServerURI={account}\n{PICKER_MODULES}\
+                     UserManagementModule={module}\n"
+                ),
+                // Q953's FIX 2: the region's own scope, written into `[Fixture
+                // Region]` and so read at `config.rs` 1450. The recording's handler
+                // reads its scope at `UserManagementModule.cs` 160 and hands it to the
+                // account service at 287, and every lookup below carries it, so a
+                // region configured with none posts nil and the assertion further down
+                // passes whatever the dispatch hands it.
+                format!("ScopeID={scope}\n"),
+            )
+            .await;
+
+            // Every seed seated as an arrival, in the recording's order, and the
+            // first of them is the one that asks. The recording's asker is the
+            // oracle's own viewer and is not one of its seeds; here the asker is
+            // seed 0, which puts the asker's id in the cache the same way an
+            // arrival does and answers nothing differently, because the query the
+            // nineteen carry matches no seed's name except the seeds the case means to
+            // answer.
+            let mut asker: Option<(CircuitExpect, tokio::net::UdpSocket)> = None;
+            for seat in 0..seeds.len() {
+                let (id, first, last) = recorded_seed(&case, seat);
+                let seated = seated_viewer_as(&harness, id, &first, &last, seat as u16).await;
+                if seat == 0 {
+                    asker = Some(seated);
+                }
+                // Q953's FIX 3: the deadline behind the clock, written where `Add`
+                // would have written it. Every seed here is seated as an arrival and
+                // so carries `ARRIVAL_FOR`, an hour out, and the pin's own `Add`
+                // clamps any positive expiry up to the cache's interval
+                // (`ExpiringCacheOS.cs` 184) — so a stamp already past the run is a
+                // state neither path reaches and the probe writes `m_expireControl`
+                // directly. Only the case that records one is written: the two booleans
+                // below are `Purge`'s own test at 117-118 taken apart, and
+                // `search.stamps` says the Rust side reads those and not the four
+                // masked figures.
+                let behind = case["expired_stamps"]
+                    .as_array()
+                    .expect("the case's expired stamps")
+                    .iter()
+                    .any(|row| {
+                        row["id"]
+                            .as_str()
+                            .and_then(|text| Uuid::parse_str(text).ok())
+                            == Some(id)
+                            && row["stamp_is_positive"]
+                                .as_bool()
+                                .expect("the positive flag")
+                            && row["stamp_is_behind_now"]
+                                .as_bool()
+                                .expect("the behind flag")
+                    });
+                if behind {
+                    let now = tokio::time::Instant::now();
+                    let names = harness
+                        .circuit
+                        .names()
+                        .expect("the region installed its name cache when it started");
+                    let deadline = names
+                        .expire(id, Some(now - Duration::from_millis(1)))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{label}: the cache held no entry for seed {seat}, so the stamp \
+                                 was written nowhere"
+                            )
+                        });
+                    // The figure this replaces, which is the review's: the resident
+                    // was still an hour from expiring when the search read him. The
+                    // upper bound is exact — the arrival stamped the deadline before
+                    // this `now` was read and a monotonic clock cannot put it further
+                    // out — and the lower one is the hour less ten seconds, the slack
+                    // being the seating itself: a POST, a circuit open and an arrival
+                    // wait. The whole nineteen-case replay runs in about three seconds,
+                    // so ten is three times that and a hundred and twenty times less
+                    // than the figure it is set against.
+                    let seated_for = deadline
+                        .map(|at| at.saturating_duration_since(now))
+                        .unwrap_or(Duration::ZERO);
+                    assert!(
+                        seated_for <= Duration::from_millis(3_600_000)
+                            && seated_for > Duration::from_millis(3_590_000),
+                        "{label}: the seed was seated as an arrival and its deadline was \
+                         {seated_for:?} out, `ARRIVAL_FOR` 3,600,000 ms at \
+                         `crates/ferroan-client/src/names.rs` 86 and 472 less the seating. \
+                         Q953's FIX 3 is that this hour, and not a deadline behind the \
+                         clock, is what the replay used to search under"
+                    );
+                }
+            }
+            let (asker, socket) = asker.expect("every replayed case holds a seed");
+
+            let query = case["query"].as_str().expect("the case's query");
+            let query_id = Uuid::parse_str(case["query_id"].as_str().expect("the case's query id"))
+                .expect("a recorded query id");
+            picker_request(&socket, &asker, query, query_id, 3).await;
+
+            if silent {
+                let heard = picker_reply_heard(&socket, Duration::from_secs(3)).await;
+                assert_no_picker_witness(
+                    &bodies,
+                    heard,
+                    "{label}: the ini names a module this region does not load, so \
+                     nothing subscribed `OnAvatarPickerRequest` (194) and the handler \
+                     was never invoked",
+                );
+                harness.finish().await.unwrap();
+                continue;
+            }
+
+            let reply = picker_reply(&socket, query_id, Duration::from_secs(10))
+                .await
+                .unwrap_or_else(|| {
+                    // Q953's finding 4. One snapshot, taken before the message is
+                    // formatted, and [`searches_in`] over it rather than
+                    // [`searches`]: the first formatting argument used to hold the
+                    // request-log mutex while the second locked the same mutex
+                    // again, so a lost reply deadlocked the test's own panic and the
+                    // review saw it stay blocked until the probe deadline instead of
+                    // failing after the ten-second wait.
+                    let log: Vec<String> = bodies.lock().expect("the stub's log").clone();
+                    panic!(
+                        "{label}: the region did not answer the (26). The stub took {} \
+                         post(s), {} of them `getaccounts`: {log:?}",
+                        log.len(),
+                        searches_in(&log).len()
+                    )
+                });
+            let packet = parse_packet(&reply).expect("the (28) that arrived parses");
+            assert_eq!(
+                packet.id,
+                AvatarPickerReply::ID,
+                "{label}: the answer is a (28)"
+            );
+
+            // The lookup the case records, read after the (28) and not before it:
+            // the handler posts the search at 287 and answers at the end of the
+            // third pass, so a (28) on the socket proves the post happened and
+            // reading the log before it would be a race the region's own ordering
+            // does not lose. This is the half of item 1 the recording calls
+            // `lookups`, and the post is this region's answer to it.
+            let found = searches(&bodies);
+            assert_eq!(
+                found.len(),
+                1,
+                "{label}: one (26) posted one search: {found:?}"
+            );
+            assert_eq!(
+                posted_field(&found[0], "query"),
+                query,
+                "{label}: the query went over raw, neither trimmed nor lower-cased, \
+                 as `GetUserData` hands its argument to `GetUserAccounts` (287)"
+            );
+            // The scope the post carried, and the term this assertion used to omit.
+            // It is the region's own scope and not the packet's: `AvatarPickerRequest`
+            // holds `AgentData{AgentID, SessionID, QueryID}` and `Data{Name}` and no
+            // scope at all (`crates/ferroan-protocol/message_template.msg` 530-541),
+            // so the only scope that can reach the wire is the configured one —
+            // `circuit_dispatch.rs` 189's `picker_scope`, read from `config.scope_id`
+            // and written by `grid.rs` 994, which `config.rs` 1450 reads off the
+            // regions ini.
+            //
+            // **The fixture region now names it, and this compares the post to the
+            // recording rather than to a default.** It used to name none, so the
+            // region read nil and the assertion compared the post against nil — and
+            // the review turned `circuit_dispatch.rs` 189 into unconditional nil and
+            // all nineteen cases still passed, because a region posting the same nil
+            // either way cannot be told apart from one whose configuration was dropped.
+            // The harness appends this case's `scope_id` inside `[Fixture Region]`
+            // (`with_scene_and_settings_and_region` above), so the configured scope and
+            // the recorded scope are the same figure and the mutation has somewhere to
+            // fail. `a_26_from_a_seated_viewer_answers_the_recorded_28_to_that_circuit_alone`
+            // (:7452) is left on a harness that names no scope and so remains the one
+            // case asserting the nil default.
+            assert_eq!(
+                posted_field(&found[0], "ScopeID"),
+                scope,
+                "{label}: the search was posted under the region's own configured scope, \
+                 which this case names at `scope_id` and the harness writes into \
+                 `[Fixture Region]`; a nil here means the dispatch lost it"
+            );
+
+            let mut answered = picker_rows(&packet.body);
+            answered.sort();
+            let mut want: Vec<(Vec<u8>, String, String)> = answers
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    let (id, first, last) = recorded_answer(&case, index);
+                    (wire_uuid(id).to_vec(), first, last)
+                })
+                .collect();
+            want.sort();
+            assert_eq!(
+                answered, want,
+                "{label}: the recording answers {want:?} and this region answered \
+                 {answered:?}"
+            );
+
+            harness.finish().await.unwrap();
+        }
     }
 
     /// Q885's registration gate, on the pin's second `Enabled = false` return:
@@ -24186,7 +24872,9 @@ mod tests {
         base: String,
         udp: SocketAddr,
         // The served circuit, for the startup test that reads the armed
-        // groups-module flag back (Q746).
+        // groups-module flag back (Q746) and for the people search's replay,
+        // which reads the name cache back through it to put one of its seated
+        // residents behind the clock (Q953's FIX 3).
         circuit: CircuitServer,
         requests: Arc<Mutex<Vec<FieldMap>>>,
         presence_missing: Arc<std::sync::atomic::AtomicBool>,
@@ -24912,6 +25600,10 @@ mod tests {
         /// god settings, for a test whose wiring reads keys the fixed ini does
         /// not carry. A key may also join a section the fixed ini does carry,
         /// which appending text could not do; see the merge below.
+        ///
+        /// The region's own section carries none of the test's keys: this is
+        /// [`Harness::with_scene_and_settings_and_region`] with `region_settings`
+        /// empty, which is every caller but the people search's replay.
         #[allow(clippy::too_many_arguments)]
         async fn with_scene_and_settings(
             short_timeout: bool,
@@ -24922,6 +25614,46 @@ mod tests {
             scene: Option<Arc<TerrainFrame>>,
             god: GodAccount,
             extra_settings: String,
+        ) -> Self {
+            Self::with_scene_and_settings_and_region(
+                short_timeout,
+                fail_grid_user,
+                fail_arrival,
+                report_gate,
+                login_wait,
+                scene,
+                god,
+                extra_settings,
+                String::new(),
+            )
+            .await
+        }
+
+        /// The same, with keys appended **inside** the fixture region's own
+        /// section, for a test whose region reads a key `[Fixture Region]` does
+        /// not carry. `ScopeID` is one: `config.rs` 1450 reads it off the regions
+        /// ini and not off the server ini, so `extra_settings` cannot reach it
+        /// however it is spelled, and a region that names none reads nil there
+        /// (`Some(Uuid::nil())` at the same call).
+        ///
+        /// `region_settings` is appended as text inside the one section and not
+        /// merged, and carries no header of its own. A merge would need a
+        /// `[Fixture Region]` header for it to join, and a header written here
+        /// would open a second `[Fixture Region]` that replaces the first and takes
+        /// its `RegionUUID`, its `Location` and its address with it — the same
+        /// repeated-section rule the merge above is written against, reached from
+        /// the other side.
+        #[allow(clippy::too_many_arguments)]
+        async fn with_scene_and_settings_and_region(
+            short_timeout: bool,
+            fail_grid_user: bool,
+            fail_arrival: bool,
+            report_gate: Option<Arc<tokio::sync::Semaphore>>,
+            login_wait: Duration,
+            scene: Option<Arc<TerrainFrame>>,
+            god: GodAccount,
+            extra_settings: String,
+            region_settings: String,
         ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
@@ -25017,7 +25749,10 @@ mod tests {
             config
                 .merge(&Config::parse(&extra_settings).unwrap())
                 .unwrap();
-            let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
+            let regions = Config::parse(&format!(
+                "[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n{region_settings}"
+            ))
+            .unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
             config.login_connect_wait = login_wait;
             config.resolve_control_plane().await.unwrap();
@@ -25269,6 +26004,93 @@ mod tests {
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
                 generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
+                region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+            }
+        }
+
+        /// A viewer whose **id, first and last names and seat the caller names**
+        /// (Q953), the login fixture's body with those four fields replaced.
+        ///
+        /// [`Harness::admit`] and [`Harness::admit_other`] take the fixture's
+        /// names; a replay of the recorded search cases needs the recording's own,
+        /// because the region's name cache is seeded by an arrival — this body's
+        /// `first_name` and `last_name` are what `circuit_dispatch.rs` 1269 hands
+        /// to `Scene.CacheUserName` — and a (26)'s rows carry the arriving agent's
+        /// id. The pin's harness seeds its cache directly and this one cannot.
+        ///
+        /// `seat` is what tells two seated viewers apart, and it moves four
+        /// fields: the circuit code, the session id, the secure session id and the
+        /// capability path. The circuit code alone would not do — the circuit's own
+        /// identity is the triple `(code, id, session_id)`
+        /// (`ferroan_client::circuit`'s `same_agent`) — and the session ids must
+        /// not be the fixture's, because this harness keeps one `users` map from
+        /// session to agent and a shared session would leave the first viewer's
+        /// entry overwritten by the second's. The capability path is the one that
+        /// refuses a second seat outright: `simulation.rs` 1261-1264 registers
+        /// `/CAPS/{caps_path}0000/` for the agent and answers
+        /// `Could not create seed capability` when the registration fails, and the
+        /// fixture's path is one path, so two viewers on the fixture's would
+        /// collide there before either circuit opened. [`Harness::admit_other`]
+        /// takes the same route with a path of its own. Seat 0 is the circuit code
+        /// 1, the sessions `60` and `61` and the path `70`, which no other
+        /// admission in this file uses.
+        async fn admit_as(
+            &self,
+            agent_id: Uuid,
+            first: &str,
+            last: &str,
+            seat: u16,
+        ) -> CircuitExpect {
+            let mut body: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/region-login/create-agent.request.json"
+            ))
+            .unwrap();
+            body["agent_id"] = json!(agent_id.to_string());
+            body["first_name"] = json!(first);
+            body["last_name"] = json!(last);
+            body["circuit_code"] = json!((1 + u32::from(seat)).to_string());
+            let session = Uuid::from_u128(60 + u128::from(seat) * 2);
+            let secure = Uuid::from_u128(61 + u128::from(seat) * 2);
+            body["session_id"] = json!(session.to_string());
+            body["secure_session_id"] = json!(secure.to_string());
+            body["caps_path"] = json!(Uuid::from_u128(70 + u128::from(seat)).to_string());
+            self.sessions.lock().unwrap().insert(session.to_string());
+            self.users
+                .lock()
+                .unwrap()
+                .insert(session.to_string(), agent_id.to_string());
+            self.online
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let started = self.started.count.load(Ordering::Acquire);
+            let response = reqwest::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap()
+                .post(format!("{}/agent/{}/", self.base, agent_id))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                response.status().is_success(),
+                "the mock grid service refused the admission: {}",
+                response.status()
+            );
+            let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(value["success"], true, "{value}");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while self.started.count.load(Ordering::Acquire) == started {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            CircuitExpect {
+                agent_id,
+                session_id: session,
+                generation: Uuid::nil(),
+                circuit_code: 1 + u32::from(seat),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
         }

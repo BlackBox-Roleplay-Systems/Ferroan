@@ -731,9 +731,11 @@ byte-identical to each other.
 
 
 ```sh
-# What the pinned LLClientView writes for a viewer's (26) (Q920). Build first with
-# the command under "Commands" above; the run needs no database, server, stdin or
-# clock, so two consecutive runs are a whole-file compare.
+# What the pinned LLClientView writes for a viewer's (26) (Q920), and what the
+# pinned search produces for that viewer's query (Q953). Build first with the
+# command under "Commands" above; the run needs no database, server or stdin, and
+# reads a clock inside two bounded waits, so two consecutive runs are a
+# whole-file compare apart from the four stamp figures the recording names.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll picker \
   > fixtures/avatar-picker/picker.json
 ```
@@ -804,11 +806,100 @@ every public static signature the package declares under either name, sorted,
 because it also carries a bounded two-argument `StringToBytes` the picker does not
 call and a citation has to say which one it means.
 
-As with `botprofile`, `verify` is not a mode: the recording carries no wall-clock
-stamp, no database and no server, so a fresh run is compared against the committed
-file as a whole, and two consecutive runs of the command above produced the same
-160742 bytes (SHA-256
-`12e7de794d0eae5344a2dd4648fa961aded7add2d8486d239b58e86d7e6b2ddd`). The `pin`
+Q953 added one top-level key to the same run, `search`, which records the other
+half of the door: the handler itself rather than the reply it sends. Its fifteen keys
+are `handler`, `lookup`, `hypergrid_override`, `gate`, `subscription`, `cache`,
+`expiry_constants`, `stamps`, `request_bodies`, `passes`, `probe`, `culture`,
+`gate_rows`, `cases` and `purge`. Thirty cases
+give `UserManagementModule.HandleAvatarPickerRequest` (240-247) an account
+service and a name cache and record the lookup `GetUserData(query, 500, 1)`
+(276-323) makes and the reply or the silence it produces — the account pass, the
+cache pass and `HGUserManagementModule.AddAdditionalUsers` (64-155) in that order,
+behind the five shapes the `[Modules]` section can take, including the TB427 row
+where `Initialise` throws before it can decide anything. Each case carries the
+`scope_id` its lookups were posted under, nil on the two that never reach a handler,
+and an `expired_stamps` list which is `[]`
+on twenty-nine of the thirty and holds one row on the case whose entry is a
+millisecond behind the clock when the search reads it. The cache pass's
+`ToLower` and one-argument `StartsWith` are recorded under `culture`, whose nine keys
+are `installed_by`, `culture`, `default_thread_current`, `lcid`,
+`expression_at_310_and_317`, `pairs`, `ignorable`, `mark` and `boundary`:
+**twenty-five** pairs measured with the pin's own two culture setters installed
+against six comparisons, and three measurements of the runtime's own collation data
+beside them — the 962 code points in 88 ranges `ignorable` holds, the **678 code
+points in 163 ranges** `mark` holds and the **956-row** `boundary` corpus. That is
+what settles the rule a Rust port has to reproduce, and what leaves one row — U+0130
+under a plain `i` — as a divergence in the lower-casing rather than in the
+comparison. `purge` witnesses the sweep on two caches built at the 500 ms floor:
+one without waiting, so the reflective `Purge` is the only sweep in it, and one
+waiting for `Values` to drop rather than for a schedule, because `Add`'s clamp at
+184 makes the smallest positive deadline the cache's whole interval and `CheckTimer`
+(65-68) arms a one-shot timer at that same interval, so a fixed sleep lands on the
+deadline itself and goes either way. Four cases reach another grid through an
+`HttpListener` stub on one of three fixed ports, `38081` to `38083`, answering with
+a UUID, with a fault, or not at all; the ports are fixed rather than chosen because
+the fixture is compared whole and cannot carry a moving address, and a host that
+holds one of them fails the run naming the constant to change.
+
+As with `botprofile`, `verify` is not a mode: the recording carries no database and
+no server, so a fresh run is compared against the committed file as a whole. Thirty
+runs of the command above all produced 362651 bytes, all thirty exited 0 and wrote
+nothing to stderr, and all thirty are the file they were compared against once the
+four stamp names are masked — 6029 compared fields, 91 masked, none differing in any
+of them. Those thirty measured the file as it stood before `mark` and `boundary`
+joined `search.culture` and before its pairs grew from seventeen to twenty-five; the
+file the repository carries now is **477755 bytes** over 14,104 lines and its
+SHA-256 is `64ec2fea64f1aa4a038239c519e062da436e3bbfc45f10addf1345845cf1d853`. The
+compare masks four field names and nothing else — `stamp_ms`, `stamp_after_add`,
+`stamp_written` and `now_ms` — because each is a deadline on a cache's own clock.
+How many of them actually move was measured rather than assumed: over those thirty
+runs at this pin **one path in the whole file moved**, `cases[21]/cache_after/1/stamp_ms`,
+it moved in all thirty, and it moved inside a band of 28 ms — 3600034 to 3600062,
+the file's own figure inside it then at 3600038 and now at **3600036** — so
+the mask is wider than the one path needs and holds on a slower host. The file those
+thirty were compared against is therefore not byte-identical to any of them, and
+that one figure was the only thing that differs. `search`'s own `stamps` and
+`request_bodies` prose says which and why, and the Rust side reads ids and
+the two booleans in `expired_stamps` and not those figures.
+
+The file the repository carries now has a measure of its own, and it is the stronger
+of the two: **six runs** of the command above at Pin10 with the reference clone clean
+-- `git status --porcelain` empty and `rev-parse HEAD`
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a` -- the build exit 0 with no warning and
+no error, all six exit 0 with an empty stderr, and all six **477755 bytes and
+byte-identical to the committed file and to each other**, each compared whole against
+it at **9425 compared fields, 91 masked, none only in one side and none differing in
+any of them**. Two of the six were under `LANG=en_US.utf8` and four with no locale
+variable, so the locale property above now holds on a file that carries three
+host-derived fields and not only the top-level `runtime`. And where the earlier thirty
+differed from their file by one figure, these six differ from theirs by nothing: the
+one path that moved over the thirty did not move over these six, so this file is one
+of its own runs and that file was not. The mask had nothing to mask.
+
+**Eleven of those thirty runs were made under `LANG=en_US.utf8` and nineteen with no
+locale variable set at all, and the file came out the same either way.** A fixture
+compared whole cannot carry a field the host decides, so `CultureRow` writes the
+pin's own values where there are any: `culture`, `default_thread_current` and
+`lcid`, which `Culture.SetCurrentCulture()` and `SetDefaultCurrentCulture()`
+install, and the literals beside them. `ignorable`, `mark` and `boundary` are the
+three exceptions and the code says so of each: `IgnorableRow`, `MarkRow` (3095) and
+`BoundaryRow` (3205) each ask this runtime's own collation data a question, the
+first two of every code point in U+0000..U+10FFFF and the third of a corpus built
+out of twelve atoms, so a host with a different ICU build writes different ranges,
+different counts and different answers and fails the compare, and what that means is
+a re-measurement of `IGNORABLE` and `MARK` in
+`crates/ferroan-client/src/name_prefix.rs` and not a defect in the
+recording. `pairs` is the same data over twenty-five fixed pairs and `boundary` over
+956 fixed rows, and both move the same way, but only if one of those answers flips.
+Three fields it used to write are gone — `culture_before`
+and `default_thread_current_before`, which read the two setters' *predecessor* and
+so carry the host's locale, measured here as `""` in one environment and `en-US`
+in another, five bytes of a file the mask does not cover; and `installed_cultures`,
+which is `CultureInfo.GetCultures(CultureTypes.AllCultures).Length`, a count over
+the runtime's own ICU data that nothing in the pin produces. The one field left in
+the file that names the machine is the top-level `runtime`, and
+[docs/testing/oracles/avatar-picker-packets.md](../../docs/testing/oracles/avatar-picker-packets.md)
+states what is and is not host-derived. The `pin`
 field is measured rather than written down: the project binds the reference root
 it compiled against into the assembly as `FerroanRef` metadata, and
 `PickerCases.MeasuredPin` reads it back, runs `git rev-parse HEAD` on that
@@ -819,8 +910,8 @@ a build against the wrong revision fails the run rather than record a revision i
 did not run against. The root is deliberately not compared against `FERROAN_REF`:
 the build command above points `FerroanRef` at the task clone while the variable
 names the shared checkout the clone was made from. What the recording does not
-witness — the sequence number, the zero coding, the socket, the search that
-produces the user list — is in
+witness — the sequence number, the zero coding, the socket, and the other world's
+own answer, which is the stub's and not an agent service's — is in
 [docs/testing/oracles/avatar-picker-packets.md](../../docs/testing/oracles/avatar-picker-packets.md).
 
 ```sh

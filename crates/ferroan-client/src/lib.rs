@@ -30,6 +30,7 @@ pub use task_batch::{TaskBatch, TaskPackets, object_animation_payload, object_pr
 mod event_queue;
 mod handshake;
 mod json_rpc_root;
+mod name_prefix;
 mod names;
 mod private_message;
 mod return_hop;
@@ -94,6 +95,7 @@ pub use group_notice_attachment::{
 pub use group_notice_send::{DIALOG_GROUP_NOTICE, Packet as GroupNoticeSendPacket};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use map_items::{MapItem, item_replies, item_type};
+pub use name_prefix::{QueryKey, culture_lower};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
     UserName,

@@ -360,6 +360,33 @@ impl Shared {
         drop(cache);
     }
 
+    /// [`RegionNames::expire`]: one entry's deadline, written where `Add` would
+    /// have written it, and the deadline the entry held before.
+    ///
+    /// `ExpiringCacheOS` keeps the stamp in a dictionary beside the value
+    /// (`m_expireControl`, `ExpiringCacheOS.cs` 40-41) and `Add` writes both
+    /// together (`:151-160`, `:178-190`), clamping any positive expiry up to the
+    /// cache's own interval (`:184`) and writing `NOEXPIRE` — `int.MinValue`,
+    /// `:187` — for an expiry of zero. So no argument to `Add` can produce a stamp
+    /// already behind the run, and the pin's own probe reaches that state by writing
+    /// `m_expireControl[key]` directly. This is the same write.
+    ///
+    /// Only the stamp moves. The entry's names, its three flags and the schedule
+    /// [`Retained::arm`] set are left as they were, as a control-table write leaves
+    /// `m_purgeTimer` where `CheckTimer` (`:65-68`) put it; the pin writes no timer
+    /// there either. An entry that is not held answers the outer `None` and nothing
+    /// is written, and the inner `None` of an answer is that entry's own `NOEXPIRE`.
+    fn expire(&self, id: Uuid, at: Option<Instant>) -> Option<Option<Instant>> {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        cache
+            .entries
+            .get_mut(&id)
+            .map(|entry| std::mem::replace(&mut entry.expires, at))
+    }
+
     /// `GetUser`: the names to answer, or `None` for an unknown id.
     async fn get_user(&self, id: Uuid) -> Option<UserName> {
         let mut entry = match self.get(id) {
@@ -471,6 +498,30 @@ impl RegionNames {
             expires: None,
         };
         self.shared.put(id, entry, None);
+    }
+
+    /// [`Shared::expire`] on the public side: write one entry's deadline and
+    /// answer the one it held.
+    ///
+    /// **No production path calls this.** [`RegionNames::add_arrival`] stamps
+    /// `ARRIVAL_FOR` and [`RegionNames::add_creator`] stamps `NOEXPIRE`, and those
+    /// two are the whole of what the pin's `Add` can produce: the clamp at
+    /// `ExpiringCacheOS.cs` 184 raises any positive expiry to the cache's own
+    /// interval, so a stamp behind the clock is a state the pin's probe writes into
+    /// `m_expireControl` and not a state `Add` reaches. It is public because a test
+    /// in another crate needs it and the map is private to this crate
+    /// (`names.rs` 170-185): the people search's replay seats its residents as
+    /// arrivals and then has to put one behind the clock, because the interval the
+    /// case is about is an hour of real clock otherwise.
+    ///
+    /// What it changes is only when the next [`serve_purge`] fire takes the entry.
+    /// [`RegionNames::cached_users`] tests no expiry, because `Values` has none
+    /// (`ExpiringCacheOS.cs` 356-372), so an entry whose deadline has passed is
+    /// still listed until that fire runs — which is the claim the recording's
+    /// `an-expired-entry-is-still-searched-until-a-sweep-takes-it` carries.
+    /// [`Shared::get`] is the stricter of the two reads and does drop it.
+    pub fn expire(&self, id: Uuid, at: Option<Instant>) -> Option<Option<Instant>> {
+        self.shared.expire(id, at)
     }
 
     /// `m_userCacheByID.Values` as `GetUserData`'s cache pass walks it
