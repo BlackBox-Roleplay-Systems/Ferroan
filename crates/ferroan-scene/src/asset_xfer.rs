@@ -719,7 +719,8 @@ pub fn validate_assets(
 /// false exemption grants a texture the resident may not hold and the upload
 /// lands, a false question costs a save only where the service answers that they
 /// do not. Both ceilings sit far above any rig an editor saves — 256 pairs
-/// against `AvatarWearable.MAX_WEARABLES`' 16 — so the path is the rare one.
+/// against `AvatarWearable.MAX_WEARABLES`' 17 (`AvatarWearable.cs` 75, and not
+/// the 16 `MAX_WEARABLES_PV7` is at 72) — so the path is the rare one.
 ///
 /// `None` old data is established and empty, which is 663-665's empty dictionary
 /// and not a cut: there is no old asset to have a mapping of.
