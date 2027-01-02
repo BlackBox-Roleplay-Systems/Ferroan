@@ -384,10 +384,15 @@ public static class Program
         // The decline writes too, and `DeleteFriendship` (1150-1155) discards
         // both of its answers, so a service that refuses changes the recorded
         // calls and nothing else: 779 still returns and 786 still notifies the
-        // friend. A service that throws is the other outcome and the only one a
-        // grid can leave the module in -- the throw leaves `OnDenyFriendRequest`
-        // at 779, before the second delete and before the notification, which the
-        // job engine catches (JobEngine.cs 238-247).
+        // friend. A service that throws is the other outcome, and it is the throw
+        // that reaches the module's decision -- 779 leaves `OnDenyFriendRequest`
+        // before the second delete and before the notification, which the job
+        // engine catches (JobEngine.cs 244-252). The *refusal* is the outcome a
+        // grid can leave the module in, and not the throw: the connector's private
+        // `Delete` overload (218-249) catches a request exception at 226 and
+        // answers `false` at 229, exactly as `StoreFriend` does at 171-175 and
+        // 194, so nothing on that path lets the interface throw and `fails` is
+        // recorded and not ported.
         new("decline-service-refuses", Shape.Here, Door.Decline, ServiceMode.Refuses),
         new("decline-service-fails", Shape.Here, Door.Decline, ServiceMode.Fails),
         // A decline on a pair the service already holds, reached by raising the
@@ -757,10 +762,16 @@ public static class Program
             }
         }
 
-        /// The requests, packets and cache the arrival left behind.
+        /// The requests, the rows the store held, the packets and the cache the
+        /// arrival left behind. `service-rows` is here for the same reason the
+        /// cache is: the brief asks for the state after each step, and the
+        /// arrival is a step -- in `offer-already-friends` it is the only place
+        /// the seeded row is ever visible, because the door it raises makes no
+        /// call at all.
         JsonObject SnapshotArrival() => new()
         {
             ["service"] = Service.Calls(),
+            ["service-rows"] = Service.Rows(),
             ["presence-service"] = Presence.Calls(),
             ["cache"] = Module.CacheRows(),
             ["online-cache"] = Module.OnlineRows(),
@@ -915,12 +926,20 @@ public static class Program
         /// prelude's snapshot and a door's are the same thing and cannot drift
         /// apart. Taken twice for `decline-after-accept-here`: once before the
         /// second door clears the world, once after.
+        ///
+        /// `service` and `service-rows` are two observations and not one written
+        /// twice: the first is what the module **asked** since the last clear and
+        /// the second is what the store **held** afterwards. A decline whose
+        /// deletes answered `true` and removed nothing would leave the call log
+        /// byte-identical and the two differ only here, which is the one case in
+        /// the seventeen that makes no read after its last write.
         public JsonObject Observations()
         {
             (JsonArray online, JsonArray offline) = NoticeIds();
             return new JsonObject
             {
                 ["service"] = Service.Calls(),
+                ["service-rows"] = Service.Rows(),
                 ["presence-service"] = Presence.Calls(),
                 ["connector"] = Connector.Calls(),
                 ["cache"] = Module.CacheRows(),
@@ -1177,8 +1196,12 @@ public static class Program
         }
     }
 
-    /// One call the module made on the friends service, with the answer it got
-    /// and the exception it threw, if either, and **the rows the store held**.
+    /// The pin's friends service, recorded twice over: **the calls the module
+    /// made on it**, each with the answer it got and the exception it threw, if
+    /// either, and **the rows its store held**, read directly and not through a
+    /// call. They are two observations and the fixture carries both, because a
+    /// call log cannot witness a delete that answered `true` and removed nothing;
+    /// [`Rows`] is the half that can.
     ///
     /// `IFriendsService` has five members (IFriendsService.cs 52-58) and the
     /// module reaches four of them: both `GetFriends` spellings are possible,
@@ -1264,6 +1287,45 @@ public static class Program
             foreach (JsonObject call in CallsList)
                 calls.Add(call.DeepClone());
             return calls;
+        }
+
+        /// **The rows the store holds, read directly and not through a call.**
+        /// `Calls()` witnesses what the module asked and this witnesses what the
+        /// store kept, and the two part company on exactly one path: a
+        /// `DeleteFriendship` on the decline (1150-1155) discards both of its
+        /// answers and returns `true` of its own, so a service whose delete
+        /// answered `true` and removed nothing leaves every recorded call, every
+        /// later answer and the whole of the module's own behaviour untouched.
+        /// `decline-after-accept-here`'s second step is the one case in the
+        /// seventeen that makes no read after its last write, so for it the call
+        /// log is the only thing the deletes leave behind and a delete that
+        /// deleted nothing would pass byte for byte. The pin removes each
+        /// matching row at `SQLiteFriendsData.cs` 65 and executes the deletion at
+        /// 69, so a row still here after a `true` is a row the pin's own store
+        /// would not have held.
+        ///
+        /// Every row is written and not only the two residents': the store holds
+        /// nothing else in any case here -- the seed writes one row and the two
+        /// doors write at most two each -- so a filter over the two ids would be
+        /// a second way to hide a row rather than a description of one. Sorted by
+        /// principal and then by friend, as `CacheRows` and `OnlineRows` sort, so
+        /// the recording does not depend on the order the two halves were stored
+        /// in; the call log already carries that order.
+        public JsonArray Rows()
+        {
+            var document = new JsonArray();
+            foreach (Row row in store
+                         .OrderBy(row => row.Principal, StringComparer.Ordinal)
+                         .ThenBy(row => row.Friend, StringComparer.Ordinal))
+            {
+                document.Add(new JsonObject
+                {
+                    ["principal"] = row.Principal,
+                    ["friend"] = row.Friend,
+                    ["flags"] = row.Flags,
+                });
+            }
+            return document;
         }
 
         public FriendInfo[] GetFriends(UUID principalID) =>

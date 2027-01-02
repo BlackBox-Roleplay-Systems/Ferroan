@@ -127,6 +127,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -150,6 +151,13 @@
           "friend": "00000000-0000-4000-8000-000000000862",
           "flags": 0,
           "answer": true
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
         }
       ],
       "presence-service": [],
@@ -242,6 +250,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -265,6 +274,13 @@
           "friend": "00000000-0000-4000-8000-000000000862",
           "flags": 0,
           "answer": true
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
         }
       ],
       "presence-service": [
@@ -322,6 +338,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -340,6 +357,13 @@
           "friend": "00000000-0000-4000-8000-000000000862",
           "flags": 0,
           "answer": true
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 0
         }
       ],
       "presence-service": [
@@ -411,6 +435,13 @@
             "answer": []
           }
         ],
+        "service-rows": [
+          {
+            "principal": "00000000-0000-4000-8000-000000000862",
+            "friend": "00000000-0000-4000-8000-000000000863",
+            "flags": 0
+          }
+        ],
         "presence-service": [],
         "cache": [
           {
@@ -435,6 +466,13 @@
       },
       "in": "C00000000000FFFF0001FE000640000180000508620006400001800005086500074000018000050863921000084000018000050872000D260006400001800005087187D61200011451393530737472616E6765722056696577657200011E0001776F756C6420796F75206C696B6520746F20626520667269656E64733F0003",
       "service": [],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 0
+        }
+      ],
       "presence-service": [],
       "connector": [],
       "cache": [
@@ -521,6 +559,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -546,6 +585,7 @@
           "answer": false
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [
@@ -631,6 +671,7 @@
             "threw": "InvalidOperationException"
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [],
         "online-cache": []
@@ -645,6 +686,7 @@
           "threw": "InvalidOperationException"
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [],
@@ -697,6 +739,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -751,6 +794,18 @@
               "their-flags": 1
             }
           ]
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
         }
       ],
       "presence-service": [],
@@ -874,6 +929,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -916,6 +972,18 @@
               "their-flags": 1
             }
           ]
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
         }
       ],
       "presence-service": [
@@ -980,6 +1048,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1017,6 +1086,18 @@
               "their-flags": 1
             }
           ]
+        }
+      ],
+      "service-rows": [
+        {
+          "principal": "00000000-0000-4000-8000-000000000862",
+          "friend": "00000000-0000-4000-8000-000000000863",
+          "flags": 1
+        },
+        {
+          "principal": "00000000-0000-4000-8000-000000000863",
+          "friend": "00000000-0000-4000-8000-000000000862",
+          "flags": 1
         }
       ],
       "presence-service": [
@@ -1088,6 +1169,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1130,6 +1212,7 @@
           "answer": []
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [
@@ -1232,6 +1315,7 @@
             "threw": "InvalidOperationException"
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [],
         "online-cache": []
@@ -1246,6 +1330,7 @@
           "threw": "InvalidOperationException"
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [],
@@ -1298,6 +1383,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1328,6 +1414,7 @@
           "answer": true
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [
@@ -1418,6 +1505,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1448,6 +1536,7 @@
           "answer": true
         }
       ],
+      "service-rows": [],
       "presence-service": [
         [
           "00000000-0000-4000-8000-000000000863"
@@ -1503,6 +1592,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1528,6 +1618,7 @@
           "answer": true
         }
       ],
+      "service-rows": [],
       "presence-service": [
         [
           "00000000-0000-4000-8000-000000000863"
@@ -1590,6 +1681,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1620,6 +1712,7 @@
           "answer": false
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [
@@ -1705,6 +1798,7 @@
             "threw": "InvalidOperationException"
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [],
         "online-cache": []
@@ -1718,6 +1812,7 @@
           "threw": "InvalidOperationException"
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [],
@@ -1770,6 +1865,7 @@
             "answer": []
           }
         ],
+        "service-rows": [],
         "presence-service": [],
         "cache": [
           {
@@ -1827,6 +1923,18 @@
                   "their-flags": 1
                 }
               ]
+            }
+          ],
+          "service-rows": [
+            {
+              "principal": "00000000-0000-4000-8000-000000000862",
+              "friend": "00000000-0000-4000-8000-000000000863",
+              "flags": 1
+            },
+            {
+              "principal": "00000000-0000-4000-8000-000000000863",
+              "friend": "00000000-0000-4000-8000-000000000862",
+              "flags": 1
             }
           ],
           "presence-service": [],
@@ -1932,6 +2040,7 @@
           "answer": true
         }
       ],
+      "service-rows": [],
       "presence-service": [],
       "connector": [],
       "cache": [
