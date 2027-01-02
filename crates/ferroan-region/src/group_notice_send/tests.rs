@@ -900,8 +900,12 @@ fn form_value(body: &str, key: &str) -> String {
 /// own — `rig item_name`, `rig asset_type_value`, `rig item`, `rig sender` — and the
 /// two the case decides are its permissions and its asset type, the type being a
 /// parameter so that 505's cast can be read on a value the rig's own 7 is not. The
-/// other fields [`InventoryClient::get_item`] builds carry values no assertion here
-/// depends on, and `attachment_save.rs`'s `item_row` is the shape this follows.
+/// other fields [`InventoryClient::get_item`] builds are this rig's own figures and
+/// not the recording's: the pin's rig item answers zero or empty for nine of the
+/// twelve 697-709 copies, so the fixture witnesses those nine by relation and not by
+/// figure, and case 15a holds the copy to the rest by reading them back out of this
+/// row with [`answered_field`]. `attachment_save.rs`'s `item_row` is the shape this
+/// follows.
 fn item_row(permissions: u32, asset_type: i32) -> String {
     format!(
         r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{kind}</AssetType><BasePermissions>1</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{creator}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{permissions}</CurrentPermissions><Description>the rig's item</Description><EveryOnePermissions>4</EveryOnePermissions><ExperienceID>{experience}</ExperienceID><Flags>0</Flags><Folder>{folder}</Folder><GroupID>{nil}</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>8</GroupPermissions><ID>{item}</ID><InvType>6</InvType><Name>{name}</Name><NextPermissions>16</NextPermissions><Owner>{owner}</Owner><SalePrice>137</SalePrice><SaleType>2</SaleType></item></ServerResponse>"#,
@@ -916,6 +920,33 @@ fn item_row(permissions: u32, asset_type: i32) -> String {
         owner = rig_sender(),
         permissions = permissions,
     )
+}
+
+/// One field of the row [`item_row`] answers, read back out of the answer and not
+/// written into the test that compares against it a second time.
+///
+/// The sender's item, as far as Ferroan's own path is concerned, *is* that row: 485
+/// answers it, `get_item` parses it and 697-709 copies twelve of its fields onto the
+/// notice's attachment. The fixture witnesses that the pin's copy takes each of the
+/// twelve off the sender's item, and it witnesses nine of them by relation alone
+/// because the pin's own rig answers zero or empty there, so the figures Ferroan's
+/// copy is held to are the ones 485 answered and nothing else. A field the copy
+/// dropped answers the zero or the empty string `InvItem`'s field initialisers give
+/// in its place, which non-emptiness passes and this does not; `Flags` and
+/// `CreatorData` are the two whose answered figures are that zero and that empty
+/// anyway, and for those two the relation is all there is.
+fn answered_field(row: &str, field: &str) -> String {
+    let open = format!("<{field}>");
+    let close = format!("</{field}>");
+    let start = row
+        .find(&open)
+        .unwrap_or_else(|| panic!("the answered item carries no {field}"))
+        + open.len();
+    let end = start
+        + row[start..]
+            .find(&close)
+            .unwrap_or_else(|| panic!("the answered item's {field} does not close"));
+    row[start..end].to_owned()
 }
 
 /// One region: the seeded store, the frame, the create path built over both, and
@@ -4211,15 +4242,27 @@ async fn stored_attachment_notice(region: &Region) -> Uuid {
 /// Every literal here is one the fixture records and the two rigs agree on: the
 /// folder's six fields, the group as the copy's owner and folder, and the stored
 /// row's type and name. The twelve fields 697-709 copies off the sender's item are
-/// held as the relations the fixture records, because this rig's item row and the
-/// oracle's carry different values for fields neither the pin nor the row reads —
-/// `CreatorId` above all, the oracle's empty and this one the sender's text — and
-/// 15a's own lines are relations for exactly those.
+/// held on both sides and not by one, because the two item rows disagree: the
+/// fixture records the relation for each of the twelve — the pin's copy carries the
+/// sender's item's field — and a figure for two only, the oracle's rig answering
+/// zero or empty for nine of them and no figure at all for `AssetID`, since this rig
+/// and the oracle carry different values for fields neither the pin nor the row
+/// reads (`CreatorId` above all, the oracle's empty and this one the sender's text).
+/// The relation is therefore the pin's witness and 15a's own lines are relations for
+/// exactly those, and what Ferroan's copy is held to is the figure 485 answered,
+/// read back out of that row by [`answered_field`]. A relation alone would leave a
+/// copy that dropped a field passing on the zero or the empty string `InvItem`'s own
+/// field initialisers put there.
 #[tokio::test]
 async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     let case = recorded("15a");
     let sender = rig_sender();
     let group = rig_group();
+    // The two figures the listener answers 485's read with, hoisted so that the row
+    // the copy is held to below is built from the same two and not from copies of
+    // the same two expressions.
+    let permissions = case.number("item_current_permissions");
+    let asset_type = rig_asset_type();
     let region = Region::open(
         &format!(
             "{}{}",
@@ -4228,8 +4271,8 @@ async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         ),
         None,
         Some(Answer::Held {
-            permissions: case.number("item_current_permissions"),
-            asset_type: rig_asset_type(),
+            permissions,
+            asset_type,
         }),
     )
     .await;
@@ -4335,6 +4378,9 @@ async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
         case.value("item_current_permissions"),
         "706's `CurrentPermissions`, the sender's own"
     );
+    // The twelve against the figure 485 answered and not against non-emptiness,
+    // which a zeroed or a dropped field passes.
+    let answered = item_row(permissions, asset_type);
     for (key, column) in [
         ("AssetID", "asset_id_is_the_sender_item_asset"),
         ("InvType", "inv_type_is_the_sender_item_inv_type"),
@@ -4371,9 +4417,10 @@ async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
             case.flag(&format!("held_{column}")),
             "the fixture records `held_{column}=1`"
         );
-        assert!(
-            !form_value(held, key).is_empty() || key == "CreatorData" || key == "Description",
-            "712's `{key}` was sent empty"
+        assert_eq!(
+            form_value(held, key),
+            answered_field(&answered, key),
+            "712's `{key}` is the sender item's own, the figure 485 answered"
         );
     }
     assert_eq!(
