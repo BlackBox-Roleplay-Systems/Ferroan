@@ -190,6 +190,20 @@ public static class Program
     static readonly UUID ChosenInvite = UUID.Parse("76000002-0000-4000-8000-000000000001");
     static readonly UUID OtherInvite = UUID.Parse("76000002-0000-4000-8000-000000000002");
 
+    // The Q768 row (P5.28b) takes three more agents, and none of the three is in
+    // the rig's client list or has a presence registered, because that is the
+    // whole of what puts them in GroupNoticeSender's queue: 524's
+    // GetActiveRootClient (1466-1477) walks the scenes for a ScenePresence that
+    // is not a child and not deleted, and an agent the scene graph holds none
+    // under answers null. AwayOne and AwayTwo pass the filter at 518 and take
+    // 528's `away.Add`; SkippedAbsent fails 518's AcceptNotices test first, so
+    // it is the witness that the filter runs before the root test and not after
+    // it -- a fan-out that tested the root first would queue it and the queue's
+    // own contents would name it.
+    static readonly UUID AwayOne = UUID.Parse("7670000E-0000-4000-8000-000000000001");
+    static readonly UUID AwayTwo = UUID.Parse("7670000E-0000-4000-8000-000000000002");
+    static readonly UUID SkippedAbsent = UUID.Parse("7670000E-0000-4000-8000-000000000003");
+
     // The Q760 rows (P5.26) take their three agents from the ones the rig
     // already registers, because which presence shape an invitee has is the
     // whole of what distinguishes the cases. Sender invites: it is a root, and
@@ -429,6 +443,12 @@ public static class Program
         AddAcceptNoticesCases(body, rig);
         AddInviteCases(body, rig);
         AddDialogCases(body, rig);
+        // Q768's case (row P5.28b), and last on purpose. It is the only case whose
+        // away list is not empty, and it runs after the cases whose figures it
+        // would otherwise move: `header_sequence_at_1` counts the packets each
+        // client has already sent, and `Rig.Reset` clears what a client recorded
+        // but cannot take a packet back out of the pin.
+        AddAwayCase(body, rig);
 
         int cases = body.Count(line => line.StartsWith("case ", StringComparison.Ordinal));
         var head = new List<string>();
@@ -559,6 +579,19 @@ public static class Program
         lines.Add($"rig inviter_name={InviterName}");
         lines.Add($"rig chosen_invite={ChosenInvite}");
         lines.Add($"rig other_invite={OtherInvite}");
+        // The Q768 row's three: two members 524 finds no root for and one 518
+        // turns down before it gets to ask. None of the three has a client, so
+        // none of the three contributes a wire_ block, and the absence of one is
+        // part of what the case records.
+        lines.Add($"rig away_one={AwayOne}");
+        lines.Add($"rig away_two={AwayTwo}");
+        lines.Add($"rig skipped_absent={SkippedAbsent}");
+        // GroupNoticeSender's own two defaults, read off the class rather than
+        // typed, and the count its queue holds after the case's wave has gone
+        // through. GroupsModule.cs 90 builds the sender with the first argument
+        // only, so InFlight is DefaultInFlight and the wait is DefaultWait.
+        lines.Add($"env notice_sender_default_in_flight={GroupNoticeSender.DefaultInFlight}");
+        lines.Add($"env notice_sender_default_wait_seconds={(int)GroupNoticeSender.DefaultWait.TotalSeconds}");
     }
 
     static bool NoticesEnabledDefault()
@@ -1752,6 +1785,143 @@ public static class Program
         WriteWire(lines, rig);
     }
 
+    // ------------------------------------------- case 15, the away queue (Q768)
+
+    /// <summary>
+    /// GroupsModule.cs 527-531 and GroupNoticeSender.cs: the notice instant
+    /// messages the fan-out at 515-529 builds for members whose 524
+    /// GetActiveRootClient (1466-1477) answers null, and the queue 530-531 takes
+    /// them to. Case 5 holds the same fan-out with every filter-passing member a
+    /// root, so its away list is empty and its `transfer_module_calls=-` is the
+    /// only figure the row left there; this case fills the list.
+    ///
+    /// Six members, and each of the four outcomes the fan-out reaches is witnessed
+    /// once. MemberA and Sender are roots that pass 518, so 526 sends them locally
+    /// and each reaches its own socket. AwayOne and AwayTwo pass 518 and have no
+    /// presence at all, so 528 queues them. SkippedAbsent has no presence either
+    /// but fails 518's AcceptNotices test, which is the order the two tests are
+    /// in: a fan-out that asked for the root first would queue it, and the queue's
+    /// own contents would name it. MemberC passes AcceptNotices and carries
+    /// MemberVisible without ReceiveNotices, so 518's second test turns it down
+    /// while it is a root -- the pair case 5 holds, kept here so that one case
+    /// carries both halves of the row.
+    ///
+    /// The away messages are recorded in destination order and not in the order
+    /// the transfer module took them, because four workers (GroupNoticeSender.cs
+    /// 48 and 69) read the one queue concurrently and which takes which message is
+    /// theirs and not the channel's. `expectedTransfers` is what makes the wait
+    /// behind them complete rather than a race: four workers take the queue, so
+    /// the first recorded call is not the last.
+    ///
+    /// The away message's imSessionID is the notice id 453 minted with
+    /// UUID.Random(), so it is recorded as the relation it has to the delivered
+    /// messages' and not as a number -- the convention this fixture already sets
+    /// for that id. Every other field of both away messages is literal, and both
+    /// carry the same message, the same bucket and the same notice id the two
+    /// local ones carry: 522-523 build one message per member and 526 and 528
+    /// only decide where it goes.
+    ///
+    /// What this case does not witness is the wave's width. GroupNoticeSender's
+    /// four workers take the queue concurrently, and with two messages that is
+    /// indistinguishable from one worker taking both; the fixture records
+    /// `notice_sender_in_flight` as the pin's own figure and nothing else. The
+    /// width is held by Ferroan's own test, which parks a route so that a fifth
+    /// hand-over cannot go.
+    /// </summary>
+    static void AddAwayCase(List<string> lines, Rig rig)
+    {
+        rig.Reset();
+        rig.Connector.Membership = Membership(Group, (ulong)GroupPowers.SendNotices);
+        rig.Connector.Members.AddRange(new[]
+        {
+            Member(MemberA, true, AllPowers()),
+            Member(AwayOne, true, (ulong)(GroupPowers.SendNotices | GroupPowers.ReceiveNotices)),
+            Member(AwayTwo, true, (ulong)(GroupPowers.SendNotices | GroupPowers.ReceiveNotices | GroupPowers.MemberVisible)),
+            Member(SkippedAbsent, false, AllPowers()),
+            Member(MemberC, true, (ulong)(GroupPowers.SendNotices | GroupPowers.MemberVisible)),
+            Member(Sender, true, (ulong)(GroupPowers.SendNotices | GroupPowers.ReceiveNotices)),
+        });
+
+        GroupNoticeSender sender = rig.NoticeSender;
+        Require(sender != null, "case 15: GroupsModule holds no GroupNoticeSender after RegionLoaded");
+        Require(sender.InFlight == GroupNoticeSender.DefaultInFlight,
+            $"case 15: the sender was built with InFlight {sender.InFlight}, not the default at GroupNoticeSender.cs 48");
+
+        lines.Add("case 15 away-queue-members-outside-this-region");
+        lines.Add($"in  dialog={(int)InstantMessageDialog.GroupNotice} to_group={Group} from_agent={Sender} body={Body} bucket=-");
+        lines.Add($"in  membership=present send_notices=yes members={rig.Connector.Members.Count}");
+        lines.Add($"in  roots={rig.Connector.Members.Count(member => rig.Describe(member.AgentID) == "root")}");
+        lines.Add($"in  absent={rig.Connector.Members.Count(member => rig.Describe(member.AgentID) == "absent")}");
+
+        GridInstantMessage[] delivered = rig.RunNotice(Body, expectedTransfers: 2);
+        RecordNotice(lines, rig, delivered);
+
+        int index = 0;
+        foreach (GroupMembersData member in rig.Connector.Members)
+        {
+            string presence = rig.Describe(member.AgentID);
+            bool got = delivered.Any(im => im.toAgentID.Equals(member.AgentID.Guid));
+            bool queued = rig.Transfer.Messages.Any(entry => entry.Message.toAgentID.Equals(member.AgentID.Guid));
+            string verdict = !member.AcceptNotices
+                ? "skipped_accept_notices_false"
+                : (member.AgentPowers & (ulong)GroupPowers.ReceiveNotices) == 0
+                    ? "skipped_agent_powers_lack_receive_notices"
+                    : got ? "delivered" : queued ? "away_queued" : "not_delivered";
+            lines.Add($"out member_{index}_agent_id={member.AgentID}");
+            lines.Add($"out member_{index}_accept_notices={B(member.AcceptNotices)}");
+            lines.Add($"out member_{index}_agent_powers={U64(member.AgentPowers)}");
+            lines.Add($"out member_{index}_has_receive_notices={B((member.AgentPowers & (ulong)GroupPowers.ReceiveNotices) != 0)}");
+            lines.Add($"out member_{index}_presence={presence}");
+            lines.Add($"out member_{index}_delivered={B(got)}");
+            lines.Add($"out member_{index}_away_queued={B(queued)}");
+            lines.Add($"out member_{index}_verdict={verdict}");
+            ++index;
+        }
+
+        // Destination order, for the reason the method's doc gives. Set() is
+        // ordinal for the same reason it is everywhere else in this file: the two
+        // sides of a comparison are a Guid's string and a UUID's, and neither can
+        // be handed a comparer.
+        List<(GridInstantMessage Message, bool ToRootOnly, bool ResultPassed)> away = rig.Transfer.Messages
+            .OrderBy(entry => entry.Message.toAgentID.ToString(), StringComparer.Ordinal)
+            .ToList();
+        string[] localAgents = delivered.Select(im => im.toAgentID.ToString()).ToArray();
+        string[] awayAgents = away.Select(entry => entry.Message.toAgentID.ToString()).ToArray();
+        string[] passing = rig.Connector.Members.Where(Receives).Select(member => member.AgentID.ToString()).ToArray();
+        string[] absentPassing = rig.Connector.Members
+            .Where(member => Receives(member) && rig.Describe(member.AgentID) == "absent")
+            .Select(member => member.AgentID.ToString())
+            .ToArray();
+        string[] rootPassing = rig.Connector.Members
+            .Where(member => Receives(member) && rig.Describe(member.AgentID) == "root")
+            .Select(member => member.AgentID.ToString())
+            .ToArray();
+
+        Require(away.Count == 2, $"case 15: the transfer module took {away.Count} messages, and the away list holds two");
+        Require(delivered.Length == 2, $"case 15: the fan-out delivered {delivered.Length} messages locally, and two members are roots that pass");
+        Require(sender.Waiting == 0, $"case 15: the sender's queue still held {sender.Waiting} after the wait");
+
+        lines.Add($"out away_count={away.Count}");
+        lines.Add($"out away_agents={string.Join(",", awayAgents)}");
+        lines.Add($"out away_agents_are_the_filter_passing_absent_members={B(Set(awayAgents).SequenceEqual(Set(absentPassing)))}");
+        lines.Add($"out delivered_agents_are_the_filter_passing_root_members={B(Set(localAgents).SequenceEqual(Set(rootPassing)))}");
+        lines.Add($"out delivered_and_away_are_disjoint={B(!localAgents.Intersect(awayAgents, StringComparer.Ordinal).Any())}");
+        lines.Add($"out delivered_and_away_cover_the_filter_passing_members={B(Set(localAgents.Concat(awayAgents)).SequenceEqual(Set(passing)))}");
+        lines.Add($"out away_queue_drained={B(sender.Waiting == 0)}");
+        lines.Add($"out notice_sender_in_flight={sender.InFlight}");
+
+        int number = 0;
+        foreach ((GridInstantMessage Message, bool ToRootOnly, bool ResultPassed) entry in away)
+        {
+            WriteMessageFields(lines, $"away_{number}", entry.Message, pinTimestamp: true);
+            lines.Add($"out away_{number}_im_session_id_is_a_delivered_notice_id={B(delivered.Any(local => local.imSessionID.Equals(entry.Message.imSessionID)))}");
+            lines.Add($"out away_{number}_to_root_only={B(entry.ToRootOnly)}");
+            lines.Add($"out away_{number}_result_notification_passed={B(entry.ResultPassed)}");
+            ++number;
+        }
+        Require(number == away.Count, "case 15: the away blocks and the recorded messages disagree");
+    }
+
     // ------------------------------------------------------------------- rig
 
     /// <summary>
@@ -1877,7 +2047,31 @@ public static class Program
                 : (bool)GetBackingField(body, "IsDeleted") ? "deleted" : "root";
         }
 
-        public GridInstantMessage[] RunNotice(string body, byte[] bucket = null)
+        /// <summary>
+        /// The sender GroupsModule.cs 90 built in Initialise, which every other
+        /// reader of the field reaches reflectively. Its three public figures are
+        /// what case 15 records beside the messages: InFlight is the wave's width
+        /// (GroupNoticeSender.cs 59, from 67's Math.Max over 48's default),
+        /// Waiting is 62's queue depth once the wave has gone through, and the
+        /// two defaults are the class's own constants.
+        /// </summary>
+        public GroupNoticeSender NoticeSender => SenderField.GetValue(Module) as GroupNoticeSender;
+
+        /// <summary>
+        /// A viewer's (32) group notice through the pin's real private
+        /// OnInstantMessage, over the rig's own client for the sender, and
+        /// everything it produced: the call the module asked of the connector,
+        /// what it stored, the messages 526 delivered to roots in this process and
+        /// the messages 531 queued for the members it found none of.
+        ///
+        /// `expectedTransfers` is how many the away list holds. Zero is every case
+        /// but Q768's, whose list is empty, and the wait that answers is
+        /// <see cref="WaitForTransferModule"/>. A nonzero count waits for that many
+        /// messages on the recorder instead: four workers take the queue, so the
+        /// first call is not the last and a case that read after it would be
+        /// reading a queue still draining.
+        /// </summary>
+        public GridInstantMessage[] RunNotice(string body, byte[] bucket = null, int expectedTransfers = 0)
         {
             var im = new GridInstantMessage
             {
@@ -1893,7 +2087,7 @@ public static class Program
                 binaryBucket = bucket ?? Array.Empty<byte>(),
             };
             OnInstantMessage.Invoke(Module, new object[] { Client(Sender).Proxy, im });
-            WaitForTransferModule();
+            WaitForTransferModule(expectedTransfers);
             DrainAll();
             return OrderedClients.SelectMany(client => client.InstantMessages).ToArray();
         }
@@ -1964,19 +2158,37 @@ public static class Program
         }
 
         /// <summary>
-        /// The away list is GroupNoticeSender's, and its workers are background
-        /// tasks (GroupNoticeSender.cs 69), so a message queued at 531 would
-        /// reach the transfer module after the case returned. Polling for the
-        /// recorder's first call bounds that: none within the window means the
+        /// Two waits, because they answer two different questions.
+        ///
+        /// `expected == 0` is the shape every case before Q768 has: the away list
+        /// is GroupNoticeSender's, its workers are background tasks
+        /// (GroupNoticeSender.cs 69), and a message queued at 531 would reach the
+        /// transfer module after the case returned, so poll for the recorder's
+        /// first call and give up after 500 ms -- none within the window means the
         /// list was empty and Send was never called.
+        ///
+        /// `expected` nonzero is case 15's, and the list is not empty. Polling for
+        /// the first call there would be a race the case has to lose or win: four
+        /// workers take the queue, and returning on the first one leaves the other
+        /// messages in flight. The case knows how many messages the fan-out built
+        /// for members with no root, so it says, and this waits for that many and
+        /// no fewer. Both readings are under the recorder's lock, because
+        /// `TransferRig` appends its call and its message as two statements and a
+        /// reader between them sees a call and an empty list.
         /// </summary>
-        void WaitForTransferModule()
+        void WaitForTransferModule(int expected)
         {
-            for (int attempt = 0; attempt < 50; ++attempt)
+            int attempts = expected == 0 ? 50 : 500;
+            for (int attempt = 0; attempt < attempts; ++attempt)
             {
-                if (Transfer.Calls.Count != 0)
+                lock (Transfer.Sync)
                 {
-                    return;
+                    if (expected == 0
+                        ? Transfer.Calls.Count != 0
+                        : Transfer.Messages.Count >= expected)
+                    {
+                        return;
+                    }
                 }
                 Thread.Sleep(10);
             }
@@ -2309,37 +2521,58 @@ public static class Program
     /// recipient is not an active root client on any scene the module serves. It
     /// records the call and the whole message, so a case whose away list was
     /// empty proves it: a message queued there shows up here and nowhere else.
+    /// Case 15 is the first case that fills it from the away list, and the two
+    /// lists are reached from four worker tasks at once, so both are appended
+    /// under <see cref="Sync"/> and the rig's wait reads under the same lock.
     /// The result notification at 1671 is passed and not invoked, because the
     /// pin's own delegate only logs under m_debugEnabled and the real module
     /// invokes it when the transfer finishes, which is after the case has
-    /// returned.
+    /// returned; GroupNoticeSender.cs 90 passes one of its own, and
+    /// <see cref="Messages"/> records that it was passed.
     /// </summary>
     sealed class TransferRig
     {
         public readonly List<string> Calls = new();
         public readonly List<(GridInstantMessage Message, bool ToRootOnly, bool ResultPassed)> Messages = new();
 
+        /// <summary>
+        /// Held by both lists. The recorder is reached from GroupNoticeSender's
+        /// worker tasks, and the call and the message are two statements, so a
+        /// poller without the lock can see a call and read an empty list -- which
+        /// is exactly what the rig's `WaitForTransferModule` must not be able to
+        /// do on the count it waits for.
+        /// </summary>
+        public readonly object Sync = new();
+
         public IMessageTransferModule Proxy() => InputProxy.For<IMessageTransferModule>((method, args) =>
         {
-            Calls.Add(method);
-            if (method == "SendInstantMessage")
+            lock (Sync)
             {
-                // IMessageTransferModule.cs 49: (GridInstantMessage im,
-                // MessageResultNotification result, bool ToRootOnly = false).
-                // GroupsModule.cs 1672 passes ToRootOnly: msg.dialog == 210.
-                Messages.Add((
-                    (GridInstantMessage)args[0],
-                    args.Length > 2 && args[2] is bool rootOnly && rootOnly,
-                    args.Length > 1 && args[1] is not null));
-                return null;
+                Calls.Add(method);
+                if (method == "SendInstantMessage")
+                {
+                    // IMessageTransferModule.cs 49: (GridInstantMessage im,
+                    // MessageResultNotification result, bool ToRootOnly = false).
+                    // GroupsModule.cs 1672 passes ToRootOnly: msg.dialog == 210.
+                    // GroupNoticeSender.cs 90 passes the dialog-32 notice, so
+                    // ToRootOnly is false there and the notification is its own.
+                    Messages.Add((
+                        (GridInstantMessage)args[0],
+                        args.Length > 2 && args[2] is bool rootOnly && rootOnly,
+                        args.Length > 1 && args[1] is not null));
+                    return null;
+                }
             }
             throw new InvalidOperationException($"unexpected IMessageTransferModule.{method}");
         });
 
         public void Reset()
         {
-            Calls.Clear();
-            Messages.Clear();
+            lock (Sync)
+            {
+                Calls.Clear();
+                Messages.Clear();
+            }
         }
     }
 

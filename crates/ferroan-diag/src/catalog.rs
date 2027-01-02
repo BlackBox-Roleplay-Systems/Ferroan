@@ -1799,6 +1799,31 @@ pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
 /// element meets first and the only hard one, then the soft `event.queue` at
 /// 256 elements and `event.queue-bytes` at 4 MiB per agent.
 pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
+/// Messages the region's group notice away queue holds (Q768, row P5.28b).
+/// Ferroan's bound; the pin's is an unbounded channel.
+/// `GroupNoticeSender` builds its queue as
+/// `Channel.CreateUnbounded<GridInstantMessage>` with `SingleReader = false` and
+/// `SingleWriter = false` (`GroupNoticeSender.cs` 53-54 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and `Send` (73-77) writes every
+/// message with `TryWrite` into it, so nothing in the pin bounds the depth and a
+/// large group's away list sits whole until the four workers drain it. The list it
+/// drains is 514's, filled at 528 by the members who pass 518 and hold no active
+/// root in this process and handed over at 530-531 when it holds anything, which
+/// bounds the input already: `region.group-notice-fanout` cuts 515's member list
+/// at 1,024 before the walk. This bound is that same figure, for one reason — one
+/// notice's away list is at most the cut, so a single notice always fits and the
+/// bound is reached only by a second notice whose messages are still waiting when
+/// the next arrives. A message that finds the queue full is refused with this
+/// readout and a warning naming the recipient, the fan-out goes on to the next
+/// member and the notice is not retried: the pin gives a message `TryWrite`
+/// refused no answer either, because `TryWrite` on an unbounded channel cannot
+/// fail, and the refusal is Ferroan's own condition and not the grid's verdict on
+/// the recipient. The wave — at most four hand-overs out of the queue at once — is
+/// the pin's `DefaultInFlight` (48) and carries no id here, as
+/// `im.grid-send-queue`'s three workers carry none for the route, and the wait in
+/// front of the hand-over is the route's own bounded queue and not a figure of
+/// this one.
+pub const REGION_GROUP_NOTICE_AWAY_QUEUE: &str = "region.group-notice-away-queue";
 /// Members one group notice fan-out walks (Q942). The create path
 /// (`GroupsModule.OnInstantMessage`'s `GroupNotice` arm, Pin10
 /// `7dbaf74dd6`, `Addons/OpenSim.Addons.Groups/GroupsModule.cs` 427-533) asks the

@@ -221,6 +221,13 @@ impl Presence {
     fn is_root(self) -> bool {
         matches!(self, Self::Root)
     }
+
+    /// The same walk with its second test loosened, which is what
+    /// [`ActiveRoots::is_local`] asks: a presence the region holds at all, so a
+    /// child is a recipient here and only a deleted one is not.
+    fn is_local(self) -> bool {
+        !matches!(self, Self::Deleted)
+    }
 }
 
 /// `GetActiveRootClient`'s walk over one agent's presence, recording every agent it
@@ -253,6 +260,18 @@ impl ActiveRoots for FakeRoots {
             .expect("the test holds no other lock")
             .push(agent);
         Box::pin(std::future::ready(self.presence.is_root()))
+    }
+
+    /// Recorded in the same `asked` list, because it is the same walk over the same
+    /// presence with one test of 1471 loosened, and a test that reads the list is
+    /// reading the agents the arm asked about and not which of its two questions it
+    /// asked them.
+    fn is_local(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.asked
+            .lock()
+            .expect("the test holds no other lock")
+            .push(agent);
+        Box::pin(std::future::ready(self.presence.is_local()))
     }
 }
 
@@ -781,6 +800,62 @@ fn a_nil_session_id_is_the_arm_s_and_the_xor_is_the_encoder_s() {
             xor(arrived.from_agent_id, arrived.to_agent_id),
             "case {name}: and that figure is the recorded sender XORed with the \
              recorded recipient"
+        );
+    }
+}
+
+/// The **other** question of 1466-1477, asked of the fixture's own three
+/// `target_presence` values: [`GroupNoticeDelivery::is_local`], the same walk with
+/// 1471's second test out. **Not recorded** — 745 asks the root question only, and
+/// the one caller that asks the loosened one is `crate::group_notice_away`'s
+/// hand-over, which has no case in this fixture.
+///
+/// Cases 11a-11e witness the root question once per presence through
+/// `on_grid_instant_message`, and `asked` witnesses that the walk was reached at
+/// all. What no case witnesses is what the loosened question answers for the same
+/// three presences, so the two answers are held side by side here and the expected
+/// pair is written as a literal per presence and **not** read back from
+/// [`Presence`]'s own helpers: [`FakeRoots`] answers through those helpers, so a
+/// comparison against them would be the fake compared with itself and would keep
+/// passing if 1471's second test were dropped out of one and not the other.
+///
+/// A child is the row where the two part, and it is the row Q768's review found:
+/// 524 asked for a root, so a member seated as a child was collected onto the away
+/// list at 527-528 by a walk that had no reason to look here, and the hand-over asks
+/// the loosened question — 174-180's child send, which `ToRootOnly = false` at
+/// `IMessageTransferModule.cs` 49 admits — and finds them. A deleted presence is
+/// `false` to both, and the reason is the frame's: `TerrainFrame::seated` answers
+/// `Ok(None)`.
+#[tokio::test]
+async fn the_loosened_walk_answers_a_child_which_the_root_walk_refuses() {
+    for name in ["11a", "11b", "11c", "11d", "11e"] {
+        let case = recorded(name);
+        let presence = Presence::from_record(case.value("target_presence"));
+        let rig = Rig::new(presence, FakeDelivery::new());
+        let agent = case.id("to_agent");
+        // 1471's three tests, and then the same walk with `!sp.IsChildAgent` out.
+        let want = match presence {
+            Presence::Root => (true, true),
+            Presence::ChildAgent => (false, true),
+            Presence::Deleted => (false, false),
+        };
+
+        let root = rig.arm.is_root(agent).await;
+        let local = rig.arm.is_local(agent).await;
+
+        assert_eq!(
+            root, want.0,
+            "case {name} ({presence:?}): 745 asks for an active root"
+        );
+        assert_eq!(
+            local, want.1,
+            "case {name} ({presence:?}): the hand-over asks for a presence the region \
+             holds at all"
+        );
+        assert_eq!(
+            rig.roots.asked(),
+            vec![agent, agent],
+            "case {name}: one walk over one presence, asked twice and recorded twice"
         );
     }
 }

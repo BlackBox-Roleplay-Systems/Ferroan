@@ -449,6 +449,12 @@ pub(super) async fn serve(
         estate_handler,
         estate_connector,
         group_delivery,
+        // Q768: the route between regions, cloned out of the seat `stage_environment`
+        // filled above for Q944. The seat keeps the original for `stage_shutdown`
+        // to close and this clone is the away queue's onward leg, so the queue's
+        // worker and the route outlive each other by exactly the length of the
+        // dispatch closure that holds the queue.
+        grid_send.clone(),
         estate_fanout_jobs,
         restart,
         end,
@@ -4231,6 +4237,13 @@ async fn stage_circuits(
     // a clone shares the `Arc`, and
     // `docs/limits/region.group-chat-deliveries.md` registers one aggregate.
     group_delivery: Option<Arc<dyn ferroan_region::group_chat::Delivery>>,
+    // The route between regions (Q944), cloned out of `serve`'s seat the way
+    // `estate_connector` is: the original stays there for `stage_shutdown` to
+    // close, and this clone is what `dispatch_circuits` hands to
+    // `GroupNoticeAway` for Q768's 530-531 away queue. A route is closed by
+    // taking its sending end, so the clone neither holds it open nor keeps it
+    // alive: the seat's own end is what `close` takes.
+    grid_send: Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
     estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
     restart: tokio::sync::watch::Receiver<bool>,
     end: tokio::sync::watch::Receiver<bool>,
@@ -4259,6 +4272,7 @@ async fn stage_circuits(
         estate_handler,
         estate_connector,
         group_delivery,
+        grid_send,
         estate_fanout,
         simulation.clone(),
     ));

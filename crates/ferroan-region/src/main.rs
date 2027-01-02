@@ -3281,6 +3281,11 @@ mod tests {
     // shutdown tests reach the one-message `send_backup` the same way.
     use ferroan_region::region_stop::{send_backup, send_shutdown_backup};
 
+    // Q768's away leg is witnessed through the route's undeliverable hook, whose
+    // argument is the message the fan-out collected and not the one the route
+    // builds for its own post (`grid_send.rs` 211-216).
+    use ferroan_scene::instant_message::OutboundMessage;
+
     use super::group_bridge::{
         arrival_active_group, group_activate, group_members, group_names, group_profile,
         group_role_data, group_role_members, group_titles,
@@ -8162,6 +8167,10 @@ mod tests {
                 // region configured with none posts nil and the assertion further down
                 // passes whatever the dispatch hands it.
                 format!("ScopeID={scope}\n"),
+                // Q768's tenth: this region holds no route between regions, so a
+                // notice a member had no root for would sit in the away queue and
+                // be dropped. Nothing in a people search sends one.
+                None,
             )
             .await;
 
@@ -10930,21 +10939,69 @@ mod tests {
         (expect, socket)
     }
 
+    /// [`seated_notice_seat`] over ids this test names and not numbers this file
+    /// chose, which is what [`admit_notice_seat_as`] is for: Q768's seated member
+    /// is case 15's own `member_0_agent_id` and it comes out of the fixture at run
+    /// time. The same three calls, for the same reason [`seated_notice_seat`] gives
+    /// them — 524's `GetActiveRootClient` answers only an agent the frame holds as
+    /// a root with an actor, and a seat that stopped at admission would be one of
+    /// the two the away queue takes.
+    async fn seated_notice_seat_as(
+        harness: &Harness,
+        agent: &str,
+        session: &str,
+        secure: &str,
+        code: &str,
+        caps: &str,
+    ) -> (CircuitExpect, tokio::net::UdpSocket) {
+        let expect = admit_notice_seat_as(harness, agent, session, secure, code, caps).await;
+        let socket = open(harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        (expect, socket)
+    }
+
     /// One more agent through the region's own login, as [`Harness::admit_other`]
     /// admits its one fixed agent: the login fixture's body with four numbers
     /// changed and nothing else, kept out of that method because a shared helper
     /// naming these two agents would reach every test in the file, which is the
     /// rule [`SECOND_SEAT`]'s own note gives for rows one test needs.
     async fn admit_notice_seat(harness: &Harness, unit: u128) -> CircuitExpect {
+        admit_notice_seat_as(
+            harness,
+            &Uuid::from_u128(unit).to_string(),
+            &Uuid::from_u128(unit + 1).to_string(),
+            &Uuid::from_u128(unit + 2).to_string(),
+            &(48 + unit).to_string(),
+            &Uuid::from_u128(unit + 6).to_string(),
+        )
+        .await
+    }
+
+    /// [`admit_notice_seat`] with the five ids named instead of derived from one
+    /// number, for a seat whose agent is a fixture's own and not one this file
+    /// chose. Q768's seated member is case 15's `member_0_agent_id`, and the
+    /// derivation above would hand it a 39-digit circuit code where
+    /// `create-agent.request.json`'s is `1` and `CircuitExpect::circuit_code` is
+    /// a `u32`.
+    #[allow(clippy::too_many_arguments)]
+    async fn admit_notice_seat_as(
+        harness: &Harness,
+        agent: &str,
+        session: &str,
+        secure: &str,
+        code: &str,
+        caps: &str,
+    ) -> CircuitExpect {
         let mut body: Value = serde_json::from_str(include_str!(
             "../../../fixtures/region-login/create-agent.request.json"
         ))
         .unwrap();
-        body["agent_id"] = json!(Uuid::from_u128(unit).to_string());
-        body["session_id"] = json!(Uuid::from_u128(unit + 1).to_string());
-        body["secure_session_id"] = json!(Uuid::from_u128(unit + 2).to_string());
-        body["circuit_code"] = json!((48 + unit).to_string());
-        body["caps_path"] = json!(Uuid::from_u128(unit + 6).to_string());
+        body["agent_id"] = json!(agent);
+        body["session_id"] = json!(session);
+        body["secure_session_id"] = json!(secure);
+        body["circuit_code"] = json!(code);
+        body["caps_path"] = json!(caps);
         body["first_name"] = json!("Notice");
         body["last_name"] = json!("Member");
         let session_id = body["session_id"].as_str().unwrap().to_owned();
@@ -11199,6 +11256,983 @@ mod tests {
             }
         }
         found
+    }
+
+    /// Q768's away leg end to end over the region harness, and the join
+    /// [`a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members`] leaves:
+    /// a viewer's `ImprovedInstantMessage` carrying dialog `GroupNotice` rides UDP
+    /// into the region's circuit, `circuit.rs`'s dialog switch decodes it,
+    /// `dispatch_circuits`'s login-scene closure hands it to the create path's
+    /// post, the walk runs `GroupsModule.OnInstantMessage`'s `GroupNotice` arm
+    /// (515-531 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) against the
+    /// local connector over case 15's six members, the notice lands in
+    /// `os_groups_notices`, the two members 524 finds a root for are reached on
+    /// their own circuits through 526 — and the two it does not are collected at
+    /// 527-528. One of those two leaves through 530-531's away queue and the route
+    /// `circuit_dispatch.rs` built the queue over; the other is seated here and
+    /// downgraded to a child before the notice goes, so 524 collects it like its
+    /// neighbour and `MessageTransferModule.cs` 174-180's local send then reaches
+    /// it at hand-off instead of the route. Both outcomes are this test's, and the
+    /// second is Q768's review's own second point: the away worker called the grid
+    /// route where the pin's 90 calls the transfer module, and the transfer module
+    /// looks the recipient up before it reaches the grid.
+    ///
+    /// That last leg is the whole of this test's reason, and it is a leg no other
+    /// test in the repository reaches. [`Harness::with_group_chat`] and every
+    /// caller of [`Harness::with_scene_and_settings`] hand `dispatch_circuits` no
+    /// route, so a harness region has the pin's null transfer module at
+    /// `GroupNoticeSender.cs` 84-85 and its away queue collects, queues and drops;
+    /// and `crates/ferroan-region/src/group_notice_send/tests.rs` case 15 builds
+    /// its own `GroupNoticeSend` over its own route, so it witnesses the fan-out
+    /// and the queue but not the wiring between them. A `GroupNoticeAway::new(None)`
+    /// where `new(grid_send)` belongs would leave every one of those green.
+    ///
+    /// The route is built over a loopback port nothing listens on, which is the
+    /// shape `Region::open_routed` takes: `deliver` asks `locate` first, `locate`
+    /// posts to the presence service, an unreachable one answers nothing, and
+    /// 544-549's undeliverable event is the whole answer. So what the hook carries
+    /// is the [`OutboundMessage`] the fan-out collected and the queue handed over —
+    /// one step before `GridInstantMessage::from` and the XMLRPC post at 565,
+    /// which is Q944's conversion and Q944's own tests.
+    ///
+    /// Every value is case 15's own, read out of
+    /// [fixtures/group-notices/group-notices.txt](../../../fixtures/group-notices/group-notices.txt)
+    /// at run time and not transcribed: the dialog, the group, the body, the six
+    /// member ids with their accept flags and their powers, the four verdicts, the
+    /// two away agents and each away message's thirteen fields. Three figures the
+    /// fixture records are **not** reproduced and each is named at the assertion
+    /// that would otherwise read as a pass: the sender's own agent, which the
+    /// harness's first viewer stands in for exactly as [`notice_seat_rows`] stands
+    /// the login fixture's agent in for case 4's, so `wire_0_im_to_agent_id` is
+    /// the fixture's sender and the message here carries the harness's; the stored
+    /// stamp, which `_AddNotice` writes from the wall clock at `GroupsService.cs`
+    /// 1156 and the rig freezes at `stored_timestamp`; and the wave's width,
+    /// `notice_sender_in_flight=4`, two messages being indistinguishable from one
+    /// worker taking both — which the away module's own parked-route test holds.
+    #[tokio::test]
+    async fn a_group_notice_to_a_member_with_no_root_leaves_through_the_route() {
+        let inputs = away_case_inputs();
+        let answers = away_case_answers();
+        let group = Uuid::parse_str(&inputs["to_group"]).expect("case 15's group parses");
+        assert_eq!(
+            answers["group"], inputs["to_group"],
+            "the rig's group and the packet's `toAgentID` name one group"
+        );
+        assert_eq!(
+            (
+                inputs["membership"].as_str(),
+                inputs["send_notices"].as_str()
+            ),
+            ("present", "yes"),
+            "case 15's own preconditions: a membership carrying the send power"
+        );
+        assert_eq!(
+            inputs["bucket"], "-",
+            "case 15 sent no bucket, so 458's test fails"
+        );
+        let dialog = inputs["dialog"]
+            .parse::<u8>()
+            .expect("case 15's dialog parses");
+        assert_eq!(
+            dialog,
+            answers["dialog_group_notice"]
+                .parse::<u8>()
+                .expect("the env line measures the assembly's enum"),
+            "the `in` line and the `env` line name one dialog"
+        );
+
+        // The three masks the six members hold are the three unions of the `env`
+        // power lines, which is what makes [`notice_away_rows`]'s roles the powers
+        // the pin recorded and not a transcription of them.
+        let count: usize = inputs["members"]
+            .parse()
+            .expect("case 15's `in members` line");
+        let send_power: u64 = answers["power_send_notices"]
+            .parse()
+            .expect("the env line measures the assembly's enum");
+        let receive: u64 = answers["power_receive_notices"]
+            .parse()
+            .expect("the env line measures the assembly's enum");
+        let visible: u64 = answers["power_member_visible"]
+            .parse()
+            .expect("the env line measures the assembly's enum");
+        let masks: std::collections::BTreeSet<u64> = (0..count)
+            .map(|index| {
+                answers[&format!("member_{index}_agent_powers")]
+                    .parse()
+                    .expect("a recorded power mask")
+            })
+            .collect();
+        assert_eq!(
+            masks.len(),
+            3,
+            "case 15's {} members hold three distinct power masks",
+            count
+        );
+        for mask in [
+            send_power | receive,
+            send_power | receive | visible,
+            send_power | visible,
+        ] {
+            assert!(
+                masks.contains(&mask),
+                "{mask} is one of the three masks the six members hold and none of \
+                 the `env` power lines unions to it"
+            );
+        }
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q768-away-wire");
+        let (groups_db, user_db) = seeded_store(&scratch, false).await;
+        // The six rows over the committed seed and before the region opens the
+        // store, for the reason
+        // `a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members` gives.
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&groups_db)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(&notice_away_rows(&inputs, &answers))
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().expect("the address is known").port();
+        drop(listener);
+        let base = format!("http://127.0.0.1:{port}");
+        let route = Arc::new(ferroan_region::grid_send::GridSendRoute::build(
+            ferroan_region::grid_send::GridSendSettings {
+                grid_server_uri: base.clone(),
+                presence_server_uri: base,
+                user_account_server_uri: String::new(),
+                scope_id: Uuid::nil(),
+                message_key: AWAY_ROUTE_KEY.to_owned(),
+                hypergrid: false,
+            },
+        ));
+        let seen: Arc<Mutex<Vec<OutboundMessage>>> = Arc::new(Mutex::new(Vec::new()));
+        let book = Arc::clone(&seen);
+        route.subscribe(Arc::new(move |message: &OutboundMessage| {
+            book.lock().unwrap().push(message.clone());
+        }));
+
+        let mut harness = Harness::with_group_notice_route(
+            Some(Arc::clone(&frame)),
+            &groups_db,
+            &user_db,
+            false,
+            Some(Arc::clone(&route)),
+        )
+        .await;
+        assert!(
+            harness.groups.registered(),
+            "the local connector did not open, so 515's member read would answer \
+             nothing and the arm would take its unregistered-connector exit"
+        );
+
+        let (sender, sender_socket) = seated_viewer(&harness).await;
+        let seated = Uuid::parse_str(&answers["member_0_agent_id"]).expect("case 15's member 0");
+        let (member, member_socket) = seated_notice_seat_as(
+            &harness,
+            &answers["member_0_agent_id"],
+            AWAY_SEAT_SESSION,
+            AWAY_SEAT_SECURE,
+            AWAY_SEAT_CODE,
+            AWAY_SEAT_CAPS,
+        )
+        .await;
+        assert_eq!(member.agent_id, seated, "the seat is case 15's member 0");
+        let recorded_sender = Uuid::parse_str(&inputs["from_agent"]).expect("case 15's sender");
+        assert_eq!(
+            recorded_sender,
+            Uuid::parse_str(&answers["sender"]).expect("the rig's sender"),
+            "case 15's sender is the rig's own, and the harness's first viewer \
+             stands in for it as [`notice_seat_rows`] stands the login fixture's \
+             agent in for case 4"
+        );
+
+        // The review's second outcome, seated **before** the notice goes so that
+        // the fan-out sees the state it has to see: a member case 15 collects at
+        // 527-528 because 524 found no root for, and which this region holds
+        // anyway. [`seated_notice_seat_as`] arrives it as a root and 1791's
+        // `MakeChildAgent` takes it back down, which is the pin's own downgrade
+        // and the one `Scene::send` still answers: `Request::MakeChild` marks the
+        // viewer child and leaves the entry in `viewers` (frame.rs 17312-17328),
+        // so the packet 174-180's send writes reaches the circuit. A seat opened
+        // and never arrived stands in the same place and its circuit would carry
+        // an arrival nobody drained, so the downgrade is the seat this test can
+        // witness and the one it reads back below.
+        let away_count: usize = answers["away_count"].parse().expect("case 15's away count");
+        let collected = away_agents(&answers);
+        assert_eq!(
+            collected.len(),
+            away_count,
+            "`away_agents` carries one id each"
+        );
+        let (&child_agent, others) = collected.split_first().expect(
+            "case 15 collects two away members, and this test needs one for the \
+             route and one for the local send",
+        );
+        let (child, child_socket) = seated_notice_seat_as(
+            &harness,
+            &child_agent.to_string(),
+            AWAY_CHILD_SEAT_SESSION,
+            AWAY_CHILD_SEAT_SECURE,
+            AWAY_CHILD_SEAT_CODE,
+            AWAY_CHILD_SEAT_CAPS,
+        )
+        .await;
+        assert_eq!(
+            child.agent_id, child_agent,
+            "the seat is case 15's own away member and not the root above"
+        );
+        frame
+            .make_child(child_agent)
+            .expect("a running frame takes the downgrade")
+            .wait()
+            .await
+            .expect("the frame answered");
+        let seat = frame
+            .seated(child_agent)
+            .expect("a running frame answers the seat read")
+            .wait()
+            .await
+            .expect("the frame answered the seat read")
+            .expect("the frame still holds the member it was asked to downgrade");
+        assert!(
+            seat.child,
+            "the member 524 finds no root for is held here as a child, which is \
+             the state the review connected and 1471's `!sp.IsChildAgent` refuses"
+        );
+        assert!(
+            !seat.actor,
+            "1791's `RemoveFromPhysicalScene` went with the downgrade, so the seat \
+             is a view child and not a root that lost its flag"
+        );
+        // The route's half of the two collected: one takes the local send at
+        // hand-off and the other reaches 183's post.
+        let queued: Vec<Uuid> = others.to_vec();
+
+        // The packet a viewer packs, as `HandlerImprovedInstantMessage`
+        // (`LLClientView.cs` 9126-9149) reads it, and the same five fields
+        // [`a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members`] packs:
+        // the sender is the circuit's own agent and not a field of the block, the
+        // group is 432's `toAgentID`, the name is 9132's, the body 9133's, the
+        // block's own `ID` is left nil because 9142's is not read and 453 mints
+        // the notice id, and the bucket is empty because case 15's is.
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = sender.agent_id;
+        packet.agent_data.session_id = sender.session_id;
+        packet.message_block.to_agent_id = group;
+        packet.message_block.dialog = dialog;
+        packet.message_block.region_id = sender.region_id;
+        packet.message_block.from_agent_name = format!("{}\0", answers["from_name"]).into_bytes();
+        packet.message_block.message = format!("{}\0", inputs["body"]).into_bytes();
+        send(&sender_socket, &packet, 3).await;
+
+        // 526 on the two circuits, and 528's two on the hook. The barrier
+        // `settle_notice_row` rides is the frame's own, so both deliveries have
+        // been posted by the time the row is there, and the hook is waited on
+        // directly because the hook **is** the observation.
+        let stored = settle_notice_row(&groups_db, &frame, sender.agent_id).await;
+        // One of 528's two takes 174-180's local send at hand-off and never
+        // reaches the route, so the book carries one and not the recorded count.
+        // The recorded count is 528's, and it is witnessed above by `collected`
+        // and below by the verdict loop, which derives it from the member's own
+        // recorded figures and not from this figure.
+        let away = settle_away_messages(&seen, away_count - 1).await;
+        assert_eq!(
+            away.len(),
+            away_count - 1,
+            "one message per collected member this region holds no recipient for, \
+             and no more: `away_queue_drained=1`, a member 518 turned down is not \
+             collected at 527 and so never reaches the queue, and the child took \
+             the local send"
+        );
+
+        // 453's minted id, carried by both delivered messages, by both away ones
+        // and by the row: `im_session_id_is_the_minted_notice_id=1` on the
+        // delivered blocks and `im_session_id_is_a_delivered_notice_id=1` on the
+        // away ones.
+        let notice = stored.notice_id;
+        assert_ne!(notice, Uuid::nil(), "453 mints a notice id");
+        assert_eq!(stored.group_id, group, "503's first argument");
+        assert_eq!(
+            stored.from_name, answers["from_name"],
+            "9132's `Util.FieldToString` of the packet's name field"
+        );
+        let (subject, message) = inputs["body"]
+            .split_once('|')
+            .expect("case 15's body carries the pipe 446 splits on");
+        assert_eq!(
+            (stored.subject.as_str(), stored.message.as_str()),
+            (subject, message),
+            "446-451 splits at the first `|`, which is case 4's own body and the \
+             same one case 15 carries"
+        );
+        assert_eq!(
+            answers["wire_0_im_message_text"],
+            format!("{subject}|{message}"),
+            "1175 joins the two stored halves with a `|` again"
+        );
+        assert!(
+            !stored.has_attachment,
+            "case 15 sent no bucket, so 456 leaves the flag false and 495 is never reached"
+        );
+        assert_eq!(stored.asset_type, 0, "the no-attachment form");
+        assert_eq!(stored.attachment_name, "", "506's null");
+
+        // 526's two, each on the circuit of the member 523 named. The fixture
+        // reads them in its rig's ordinal order and this walks the store's, which
+        // for case 15 is the same order, so the block is matched by destination
+        // and not by index.
+        for (agent, socket, recorded) in [
+            (member.agent_id, &member_socket, seated),
+            (sender.agent_id, &sender_socket, recorded_sender),
+        ] {
+            let got =
+                only_packet::<ImprovedInstantMessage>(socket, ImprovedInstantMessage::ID).await;
+            let prefix = delivered_prefix(&answers, recorded);
+            assert_eq!(
+                got.message_block.to_agent_id, agent,
+                "523 overwrites the destination, and `{prefix}im_to_agent_id` \
+                 reads the fixture's own id where this is the harness's"
+            );
+            assert_eq!(got.message_block.id, notice, "522's one id");
+            assert_eq!(
+                got.message_block.dialog, dialog,
+                "522's `(byte)InstantMessageDialog.GroupNotice`, and `{prefix}im_dialog`"
+            );
+            assert_eq!(
+                got.agent_data.agent_id, group,
+                "1172: the message comes from the group, and `{prefix}im_agent_id`"
+            );
+            assert_eq!(
+                got.agent_data.session_id,
+                Uuid::nil(),
+                "1183 zeroes the agent block's session"
+            );
+            assert!(
+                got.message_block.from_group,
+                "1163, and `{prefix}im_from_group=1`"
+            );
+            assert_eq!(
+                got.message_block.offline,
+                answers[&format!("{prefix}im_offline")]
+                    .parse::<u8>()
+                    .expect("a recorded offline flag"),
+                "1164, and `{prefix}im_offline`"
+            );
+            assert_eq!(
+                got.message_block.parent_estate_id,
+                answers[&format!("{prefix}im_parent_estate_id")]
+                    .parse::<u32>()
+                    .expect("a recorded estate id"),
+                "1165, and `{prefix}im_parent_estate_id`"
+            );
+            assert_eq!(
+                got.message_block.region_id,
+                Uuid::parse_str(&answers[&format!("{prefix}im_region_id")])
+                    .expect("a recorded region id"),
+                "1167, and `{prefix}im_region_id`"
+            );
+            assert_eq!(
+                got.message_block.position.to_array(),
+                recorded_position(&answers[&format!("{prefix}im_position")]),
+                "1166's Position, and `{prefix}im_position`"
+            );
+            assert_eq!(
+                got.message_block.from_agent_name,
+                format!("{}\0", answers[&format!("{prefix}im_from_agent_name_text")]).into_bytes(),
+                "1174, and `{prefix}im_from_agent_name_text`"
+            );
+            assert_eq!(
+                got.message_block.message,
+                format!("{}\0", answers[&format!("{prefix}im_message_text")]).into_bytes(),
+                "1175, and `{prefix}im_message_text`"
+            );
+            assert_eq!(
+                got.message_block.binary_bucket,
+                recorded_hex(&answers[&format!("{prefix}im_binary_bucket")]),
+                "1187-1193's no-attachment form and 1193's group at offset 2, and `{prefix}im_binary_bucket`"
+            );
+            assert_eq!(
+                got.message_block.binary_bucket.len(),
+                answers["bucket_plain_length"]
+                    .parse::<usize>()
+                    .expect("the env line measures the layout"),
+                "`bucket_plain_length`"
+            );
+            // 1173: the stored stamp and not the second the rig ran on, which is
+            // the divergence this test's own away blocks carry with it.
+            assert_eq!(
+                got.message_block.timestamp, stored.tmstamp,
+                "1173, the row's own `TMStamp`"
+            );
+        }
+
+        // The child's circuit, which is the review's second outcome observed: the
+        // send `MessageTransferModule.cs` 174-180 makes for a recipient that is
+        // not a root, reached at hand-off and not at 526. The packet is the same
+        // `viewer_message` the two above are (group_chat.rs 634) and the thirteen
+        // figures are the ones the route's message reads off the same `away_N_`
+        // block below, because it is the same message the fan-out built at
+        // 522-523 and 1160-1193 is one reading of it; what differs is only which
+        // client carries it. Read before the route's own book, so that a hand-off
+        // which never made the local send fails here on the bound and not further
+        // down on a count.
+        let child_prefix = away_prefix(&answers, child_agent);
+        let got =
+            only_packet::<ImprovedInstantMessage>(&child_socket, ImprovedInstantMessage::ID).await;
+        assert_eq!(
+            got.message_block.to_agent_id, child_agent,
+            "523, and `{child_prefix}to_agent_id`"
+        );
+        assert_eq!(got.message_block.id, notice, "1160's `imSessionID`");
+        assert_eq!(
+            got.message_block.dialog, dialog,
+            "1162's dialog, and `{child_prefix}dialog`"
+        );
+        assert!(
+            got.message_block.from_group,
+            "1163's fromGroup, and `{child_prefix}from_group=1`"
+        );
+        assert_eq!(
+            got.message_block.offline,
+            answers[&format!("{child_prefix}offline")]
+                .parse::<u8>()
+                .expect("a recorded offline flag"),
+            "1164, and `{child_prefix}offline`"
+        );
+        assert_eq!(
+            got.message_block.parent_estate_id,
+            answers[&format!("{child_prefix}parent_estate_id")]
+                .parse::<u32>()
+                .expect("a recorded estate id"),
+            "1165, and `{child_prefix}parent_estate_id`"
+        );
+        assert_eq!(
+            got.message_block.position.to_array(),
+            recorded_position(&answers[&format!("{child_prefix}position")]),
+            "1166's Position, and `{child_prefix}position`"
+        );
+        assert_eq!(
+            got.message_block.region_id,
+            Uuid::parse_str(&answers[&format!("{child_prefix}region_id")])
+                .expect("a recorded region id"),
+            "1167, and `{child_prefix}region_id`"
+        );
+        assert_eq!(
+            got.agent_data.agent_id, group,
+            "1172: the message comes from the group, and not from the child"
+        );
+        assert_eq!(
+            got.agent_data.session_id,
+            Uuid::nil(),
+            "1183 zeroes the agent block's session"
+        );
+        assert_eq!(
+            got.message_block.from_agent_name,
+            format!("{}\0", answers[&format!("{child_prefix}from_agent_name")]).into_bytes(),
+            "1174, and `{child_prefix}from_agent_name`"
+        );
+        assert_eq!(
+            got.message_block.message,
+            format!("{}\0", answers[&format!("{child_prefix}message")]).into_bytes(),
+            "1175, and `{child_prefix}message`"
+        );
+        assert_eq!(
+            got.message_block.binary_bucket,
+            recorded_hex(&answers[&format!("{child_prefix}binary_bucket")]),
+            "1187-1193's no-attachment form, and `{child_prefix}binary_bucket`"
+        );
+        assert_eq!(
+            got.message_block.binary_bucket.len(),
+            answers[&format!("{child_prefix}binary_bucket_length")]
+                .parse::<usize>()
+                .expect("a recorded bucket length"),
+            "`{child_prefix}binary_bucket_length`"
+        );
+        assert_eq!(
+            got.message_block.timestamp, stored.tmstamp,
+            "1173's stamp is the stored one, as it is on the other three circuits"
+        );
+        assert!(
+            away.iter()
+                .all(|message| message.to_agent_id != child_agent),
+            "and the route's book carries no message addressed to the child either: \
+             174-180's send and 183's post are one or the other and not both, which \
+             is the whole of Q768's review's second point"
+        );
+
+        // 528's one route message, matched to its own `away_N_` block by
+        // destination. The blocks are the pin's four concurrent workers' order and
+        // this queue's is its own, so the destination is the only reading that
+        // holds. The other collected member is the child above, and its block is
+        // read off its own circuit instead of the route's.
+        assert_eq!(
+            queued.len(),
+            away_count - 1,
+            "528's list is the recorded count and the child takes one of its two \
+             messages off the route"
+        );
+        for agent in &queued {
+            let prefix = away_prefix(&answers, *agent);
+            let im = away
+                .iter()
+                .find(|candidate| candidate.to_agent_id == *agent)
+                .unwrap_or_else(|| panic!("the route took no message addressed to {agent}"));
+            assert_eq!(im.to_agent_id, *agent, "523, and `{prefix}to_agent_id`");
+            assert_eq!(im.dialog, dialog, "1162's dialog, and `{prefix}dialog`");
+            assert!(
+                im.from_group,
+                "1163's fromGroup, and `{prefix}from_group=1`"
+            );
+            assert_eq!(
+                im.offline,
+                answers[&format!("{prefix}offline")]
+                    .parse::<u8>()
+                    .expect("a recorded offline flag"),
+                "1164, and `{prefix}offline`"
+            );
+            assert_eq!(
+                im.parent_estate_id,
+                answers[&format!("{prefix}parent_estate_id")]
+                    .parse::<u32>()
+                    .expect("a recorded estate id"),
+                "1165, and `{prefix}parent_estate_id`"
+            );
+            assert_eq!(
+                im.position,
+                recorded_position(&answers[&format!("{prefix}position")]),
+                "1166's Position, and `{prefix}position`"
+            );
+            assert_eq!(
+                im.region_id,
+                Uuid::parse_str(&answers[&format!("{prefix}region_id")])
+                    .expect("a recorded region id"),
+                "1167, and `{prefix}region_id`"
+            );
+            assert_eq!(
+                im.from_agent_id, group,
+                "1172's GroupID, which is the group and not the sender, and \
+                 `{prefix}from_agent_id`"
+            );
+            assert_eq!(
+                im.from_agent_name,
+                answers[&format!("{prefix}from_agent_name")],
+                "1174's FromName, and `{prefix}from_agent_name`"
+            );
+            assert_eq!(
+                im.message,
+                answers[&format!("{prefix}message")],
+                "1175's Subject|Message pair, and `{prefix}message`"
+            );
+            assert_eq!(
+                im.binary_bucket,
+                recorded_hex(&answers[&format!("{prefix}binary_bucket")]),
+                "1187-1193's no-attachment form, and `{prefix}binary_bucket`"
+            );
+            assert_eq!(
+                im.binary_bucket.len(),
+                answers[&format!("{prefix}binary_bucket_length")]
+                    .parse::<usize>()
+                    .expect("a recorded bucket length"),
+                "`{prefix}binary_bucket_length`"
+            );
+            assert_eq!(
+                im.im_session_id, notice,
+                "1160's `imSessionID`, the same minted notice id the delivered blocks carry, and \
+                 `{prefix}im_session_id_is_a_delivered_notice_id=1`"
+            );
+            assert_eq!(
+                im.timestamp, stored.tmstamp,
+                "1173's stamp is the stored one, which is the divergence the rig's \
+                 `stored_timestamp` and `_AddNotice`'s wall clock at `GroupsService.cs` \
+                 1156 part company on"
+            );
+        }
+
+        // The six verdicts, each observed and none of them read back. 518's two
+        // tests are witnessed by which members reached a circuit, by which left
+        // through the queue and by which did neither, and each of the three is
+        // derived here from the member's own recorded figures rather than matched
+        // against the recorded verdict alone — which is the difference between a
+        // test that reads the fixture and one that reaches the same answer the
+        // fixture's rig did.
+        let reached = [member.agent_id, sender.agent_id];
+        for index in 0..count {
+            let prefix = format!("member_{index}_");
+            let recorded = Uuid::parse_str(&answers[&format!("{prefix}agent_id")])
+                .expect("a recorded member id");
+            let powers: u64 = answers[&format!("{prefix}agent_powers")]
+                .parse()
+                .expect("a recorded power mask");
+            assert_eq!(
+                powers & receive != 0,
+                answers[&format!("{prefix}has_receive_notices")] == "1",
+                "`{prefix}has_receive_notices` is the receive bit of the recorded mask"
+            );
+            // The rig's sender is the harness's first viewer, so the member whose
+            // id the recording names as the sender is the one this harness seated
+            // under the login fixture's agent.
+            let here = if recorded == recorded_sender {
+                sender.agent_id
+            } else {
+                recorded
+            };
+            let want = answers[&format!("{prefix}verdict")].as_str();
+            let got = if reached.contains(&here) {
+                assert!(
+                    powers & receive != 0,
+                    "member {index} reached a circuit, so 518 passed it and it holds \
+                     the receive power it was passed for"
+                );
+                "delivered"
+            } else if collected.contains(&recorded) {
+                assert!(
+                    powers & receive != 0,
+                    "member {index} left through the queue, so 518 passed it"
+                );
+                "away_queued"
+            } else {
+                // Neither a circuit nor the queue, so 518 turned it down before
+                // 524 was ever asked, and which of its two tests did follows from
+                // the member's own recorded figures: the accept flag first and the
+                // mask second.
+                if answers[&format!("{prefix}accept_notices")] == "1" {
+                    "skipped_agent_powers_lack_receive_notices"
+                } else {
+                    "skipped_accept_notices_false"
+                }
+            };
+            assert_eq!(got, want, "member {index} ({recorded})");
+            assert_eq!(
+                answers[&format!("{prefix}delivered")] == "1",
+                got == "delivered",
+                "`{prefix}delivered` counts 526's sends and not the verdict"
+            );
+            assert_eq!(
+                answers[&format!("{prefix}away_queued")] == "1",
+                got == "away_queued",
+                "`{prefix}away_queued` counts 528's collection and not the verdict"
+            );
+            // 524's answer, which is the leg each of the two takes. This is the
+            // row's own claim: the queue is taken by a member 524 found no root
+            // for, and not by one 518 turned down.
+            match got {
+                "delivered" => assert_eq!(
+                    answers[&format!("{prefix}presence")],
+                    "root",
+                    "524 (1466-1477) found a root client for the one this harness \
+                     seated, and `member_{index}_presence` reads the same"
+                ),
+                "away_queued" => assert_eq!(
+                    answers[&format!("{prefix}presence")],
+                    "absent",
+                    "524 found no root for it, which is true of both halves of 528's \
+                     list: the one this harness holds no circuit for at all, and the \
+                     one it holds as a **child**, which 1471's `!sp.IsChildAgent` \
+                     does not answer and `is_local`'s `sp != null` does. \
+                     `member_{index}_presence` reads the same for both"
+                ),
+                _ => {}
+            }
+        }
+        for agent in &collected {
+            assert!(
+                !reached.contains(agent),
+                "{agent} is delivered here **or** away and never both, which is \
+                 524's answer and not 518's"
+            );
+        }
+
+        route.close();
+        harness.finish().await.unwrap();
+        drop(harness);
+        scratch.assert_removed();
+    }
+
+    /// The seat's four ids beside case 15's `member_0_agent_id`, as
+    /// [`admit_notice_seat_as`] takes them. The agent comes from the fixture at
+    /// run time and these four are the test's own, none of them derived from a
+    /// 36-digit number the way [`admit_notice_seat`] derives its five.
+    const AWAY_SEAT_SESSION: &str = "76700011-0000-4000-8000-000000000001";
+    const AWAY_SEAT_SECURE: &str = "76700012-0000-4000-8000-000000000001";
+    const AWAY_SEAT_CODE: &str = "60";
+    const AWAY_SEAT_CAPS: &str = "76700013-0000-4000-8000-000000000001";
+
+    /// The child seat's four, beside the root's four and for the same reason each
+    /// is a constant and not a number derived from one: a second seat in the same
+    /// region needs its own circuit code, because the registry that maps a code to
+    /// an agent would answer the other member, and its own session, because
+    /// `harness.users` maps a session to one agent and would overwrite the root's.
+    const AWAY_CHILD_SEAT_SESSION: &str = "76700021-0000-4000-8000-000000000001";
+    const AWAY_CHILD_SEAT_SECURE: &str = "76700022-0000-4000-8000-000000000001";
+    const AWAY_CHILD_SEAT_CODE: &str = "61";
+    const AWAY_CHILD_SEAT_CAPS: &str = "76700023-0000-4000-8000-000000000001";
+
+    /// The route's message key. Nothing here reads it: `request_body` is reached
+    /// by 565's post and the post is never reached, because `locate` answers
+    /// nothing from the presence service that is not there. It is named because
+    /// `GridSendSettings` asks for one.
+    const AWAY_ROUTE_KEY: &str = "not-a-real-key";
+
+    /// Case 15's own `in` lines, read the way [`case_4_inputs`] reads case 4's:
+    /// the keys are named here and each value runs to the next, which is what a
+    /// space inside a value forbids. Case 15 carries no `from_agent_name` of its
+    /// own — its sender is the rig's, and the name is `rig from_name` — so the
+    /// ten keys below are the ten it records, and `roots` and `absent` are on
+    /// lines of their own.
+    fn away_case_inputs() -> std::collections::BTreeMap<String, String> {
+        const KEYS: &[&str] = &[
+            "dialog",
+            "to_group",
+            "from_agent",
+            "body",
+            "bucket",
+            "membership",
+            "send_notices",
+            "members",
+            "roots",
+            "absent",
+        ];
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("15 ");
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("in").map(str::trim_start) else {
+                continue;
+            };
+            let mut marks: Vec<(usize, &'static str, usize)> = Vec::new();
+            for key in KEYS {
+                let needle = format!("{key}=");
+                if let Some(at) = rest.find(&needle) {
+                    marks.push((at, key, needle.len()));
+                }
+            }
+            marks.sort();
+            for (index, &(at, key, width)) in marks.iter().enumerate() {
+                let end = marks.get(index + 1).map_or(rest.len(), |next| next.0);
+                found.insert(key.to_string(), rest[at + width..end].trim_end().to_owned());
+            }
+        }
+        assert_eq!(
+            found.len(),
+            KEYS.len(),
+            "case 15 records the notice it queues with all ten of its inputs"
+        );
+        found
+    }
+
+    /// Case 15's recorded answers, the file's own `env` measurements and the rig's
+    /// own ids, read the way [`case_4_answers`] reads case 4's. The `env` and
+    /// `rig` lines sit above the first case, so the case scan passes them by and
+    /// they are read here; the three blocks' keys are distinct, which the
+    /// assertions below rely on as much as this does.
+    fn away_case_answers() -> std::collections::BTreeMap<String, String> {
+        let text = include_str!("../../../fixtures/group-notices/group-notices.txt");
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest.starts_with("15 ");
+                continue;
+            }
+            let recorded = if inside {
+                line.strip_prefix("out ")
+            } else {
+                line.strip_prefix("env ")
+                    .or_else(|| line.strip_prefix("rig "))
+            };
+            if let Some((key, value)) = recorded.and_then(|rest| rest.split_once('=')) {
+                found.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        found
+    }
+
+    /// Case 15's six members as the store's own tables, in the shape
+    /// [`notice_seat_rows`] writes case 4's three.
+    ///
+    /// The group and its id are the fixture's, its name and its founder the rig's,
+    /// and its founder is `rig sender` — the agent the harness's first viewer
+    /// stands in for, which is the same substitution [`notice_seat_rows`] makes
+    /// for case 4's `from_agent`. One role row per distinct mask the six members
+    /// hold, the masks read off the `member_N_agent_powers` lines and checked
+    /// against the three `env` power lines in the test rather than transcribed
+    /// here, and one membership row per member carrying its recorded
+    /// `AcceptNotices`. The three role ids are the test's own: the fixture records
+    /// a member's powers and not the role it holds them by. `OwnerRoleID` is the
+    /// zero id, so `powers_of` answers the stored masks and not `ALL_POWERS`, for
+    /// the reason [`notice_seat_rows`] gives, and `InsigniaID` and `FounderID`
+    /// are written although nothing reads them for the reason it gives.
+    fn notice_away_rows(
+        inputs: &std::collections::BTreeMap<String, String>,
+        answers: &std::collections::BTreeMap<String, String>,
+    ) -> String {
+        const FOUNDER: &str = "76700001-0000-4000-8000-000000000001";
+        const SEND_RECEIVE: &str = "76700010-0000-4000-8000-000000000003";
+        const ALL: &str = "76700010-0000-4000-8000-000000000004";
+        const SEND_VISIBLE: &str = "76700010-0000-4000-8000-000000000005";
+        let group = answers["group"].as_str();
+        let sender = "00000000-0000-4000-8000-000000000001";
+        let send_power: u64 = answers["power_send_notices"]
+            .parse()
+            .expect("the env line measures the assembly's enum");
+        let receive: u64 = answers["power_receive_notices"]
+            .parse()
+            .expect("the env line measures the assembly's enum");
+        let visible: u64 = answers["power_member_visible"]
+            .parse()
+            .expect("the env line measures the assembly's enum");
+        let count: usize = inputs["members"]
+            .parse()
+            .expect("case 15's `in members` line");
+        let mut membership = String::new();
+        let mut holds = String::new();
+        for index in 0..count {
+            let prefix = format!("member_{index}_");
+            let recorded = answers[&format!("{prefix}agent_id")].as_str();
+            let principal = if recorded == answers["sender"].as_str() {
+                sender
+            } else {
+                recorded
+            };
+            let role = match answers[&format!("{prefix}agent_powers")]
+                .parse::<u64>()
+                .expect("a recorded power mask")
+            {
+                mask if mask == send_power | receive => SEND_RECEIVE,
+                mask if mask == send_power | receive | visible => ALL,
+                mask if mask == send_power | visible => SEND_VISIBLE,
+                mask => panic!(
+                    "member {index} holds {mask}, which is none of the three unions \
+                     of the `env` power lines"
+                ),
+            };
+            let accept = answers[&format!("{prefix}accept_notices")].as_str();
+            membership.push_str(&format!(",\n('{group}','{principal}','{role}',{accept})"));
+            holds.push_str(&format!(",\n('{group}','{role}','{principal}')"));
+        }
+        // Every row carries the comma that separates it from the one before it, so
+        // the first's is the one `VALUES` does not take.
+        let membership = membership.strip_prefix(',').unwrap_or(membership.as_str());
+        let holds = holds.strip_prefix(',').unwrap_or(holds.as_str());
+        assert_eq!(
+            inputs["to_group"], answers["group"],
+            "the packet's group and the rig's are one group"
+        );
+        format!(
+            "INSERT INTO os_groups_groups(GroupID,Name,InsigniaID,FounderID,OwnerRoleID)\n\
+             VALUES ('{group}','Notice Group One',\
+             '00000000-0000-4000-8000-000000000000','{FOUNDER}',\
+             '00000000-0000-4000-8000-000000000000');\n\
+             INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers) VALUES\n\
+             ('{group}','{SEND_RECEIVE}','Send Receive','Send Receive',{send_receive}),\n\
+             ('{group}','{ALL}','All','All',{all}),\n\
+             ('{group}','{SEND_VISIBLE}','Send Visible','Send Visible',{send_visible});\n\
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID,AcceptNotices)\n\
+             VALUES{membership};\n\
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) VALUES{holds};",
+            send_receive = send_power | receive,
+            all = send_power | receive | visible,
+            send_visible = send_power | visible,
+        )
+    }
+
+    /// The `away_N_` prefix of the recorded away message addressed to `agent`,
+    /// which is the destination and not the index: the pin's four workers read the
+    /// queue concurrently, so the blocks are in the rig's ordinal order and a
+    /// Ferroan wave is in its own.
+    fn away_prefix(answers: &std::collections::BTreeMap<String, String>, agent: Uuid) -> String {
+        let count: usize = answers["away_count"].parse().expect("case 15's away count");
+        for index in 0..count {
+            let prefix = format!("away_{index}_");
+            if answers[&format!("{prefix}to_agent_id")] == agent.to_string() {
+                return prefix;
+            }
+        }
+        panic!("no recorded away message of case 15 is addressed to {agent}");
+    }
+
+    /// The `wire_N_` prefix of the recorded delivered message addressed to
+    /// `recorded`, which is the fixture's own id and not the harness's where the
+    /// sender is concerned.
+    fn delivered_prefix(
+        answers: &std::collections::BTreeMap<String, String>,
+        recorded: Uuid,
+    ) -> String {
+        let count: usize = answers["delivered"]
+            .parse()
+            .expect("case 15's delivered count");
+        for index in 0..count {
+            let prefix = format!("wire_{index}_");
+            if answers[&format!("{prefix}im_to_agent_id")] == recorded.to_string() {
+                return prefix;
+            }
+        }
+        panic!("no recorded delivered message of case 15 is addressed to {recorded}");
+    }
+
+    /// Case 15's `away_agents`, as the ids they record.
+    fn away_agents(answers: &std::collections::BTreeMap<String, String>) -> Vec<Uuid> {
+        answers["away_agents"]
+            .split(',')
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| {
+                Uuid::parse_str(text.trim())
+                    .unwrap_or_else(|error| panic!("a recorded away agent: {error}"))
+            })
+            .collect()
+    }
+
+    /// A recorded position, as the three floats the fixture's `x,y,z` text names.
+    /// The delivered block carries a `glam::Vec3` and the away message an
+    /// `[f32; 3]`, so both read through this and neither carries its own parse.
+    fn recorded_position(text: &str) -> [f32; 3] {
+        let parts: Vec<&str> = text.split(',').collect();
+        assert_eq!(parts.len(), 3, "`{text}` is three numbers");
+        core::array::from_fn(|index| parts[index].parse().expect("a recorded position"))
+    }
+
+    /// Wait for the route's undeliverable hook to hold `want` messages and return
+    /// them. The book is polled and not the frame, for the reason
+    /// [`settle_notice_row`] gives in the other direction: there the write is to a
+    /// store and the frame's queue is the only barrier on it, and here the hook is
+    /// written by the route's own worker task and the message it carries has
+    /// already crossed the away queue, so the observation is the thing waited on.
+    /// The bound is the failure message, so a queue that never hands over fails
+    /// here rather than hanging.
+    async fn settle_away_messages(
+        seen: &Arc<Mutex<Vec<OutboundMessage>>>,
+        want: usize,
+    ) -> Vec<OutboundMessage> {
+        let deadline = std::time::Instant::now() + NOTICE_SETTLE_BOUND;
+        loop {
+            if seen.lock().unwrap().len() >= want {
+                return seen.lock().unwrap().clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the route's hook held no {} messages within {NOTICE_SETTLE_BOUND:?}",
+                want
+            );
+            tokio::time::sleep(NOTICE_SETTLE_STEP).await;
+        }
     }
 
     /// The second seat `Harness::admit_other` names, as text, and the two rows
@@ -24866,6 +25900,55 @@ mod tests {
             user_db: &std::path::Path,
             messaging: bool,
         ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                Self::group_chat_settings(groups_db, user_db, messaging),
+            )
+            .await
+        }
+
+        /// The same harness with the region's route between regions (Q768).
+        ///
+        /// `grid_send` is what `circuit_dispatch.rs` hands to
+        /// `GroupNoticeAway::new` as 530-531's `m_noticeSender`, so a notice a
+        /// member holds no root for leaves the fan-out, crosses the queue and is
+        /// handed to this. Every other setting is [`Harness::with_group_chat`]'s
+        /// and the two read the same [`Harness::group_chat_settings`], which is
+        /// why the only difference between the two harnesses is the one this
+        /// test is about.
+        async fn with_group_notice_route(
+            scene: Option<Arc<TerrainFrame>>,
+            groups_db: &std::path::Path,
+            user_db: &std::path::Path,
+            messaging: bool,
+            grid_send: Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
+        ) -> Self {
+            Self::with_scene_and_route(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                Self::group_chat_settings(groups_db, user_db, messaging),
+                grid_send,
+            )
+            .await
+        }
+
+        /// The ini text both group-chat harnesses merge over the fixed one.
+        fn group_chat_settings(
+            groups_db: &std::path::Path,
+            user_db: &std::path::Path,
+            messaging: bool,
+        ) -> String {
             let connection =
                 |path: &std::path::Path| format!("Data Source={};Version=3", path.display());
             let gate = if messaging {
@@ -24876,25 +25959,15 @@ mod tests {
             } else {
                 String::new()
             };
-            Self::with_scene_and_settings(
-                false,
-                false,
-                false,
-                None,
-                Duration::from_secs(120),
-                scene,
-                GodAccount::plain(),
-                format!(
-                    "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
-                     ServicesConnectorModule=Groups Local Service Connector\n\
-                     Realm=os_groups\nConnectionString={}\n{gate}\
-                     [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
-                     [GridUserService]\nConnectionString={}\n",
-                    connection(groups_db),
-                    connection(user_db),
-                ),
+            format!(
+                "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+                 ServicesConnectorModule=Groups Local Service Connector\n\
+                 Realm=os_groups\nConnectionString={}\n{gate}\
+                 [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+                 [GridUserService]\nConnectionString={}\n",
+                connection(groups_db),
+                connection(user_db),
             )
-            .await
         }
 
         /// One `&`-separated form field's value, searching every pair. The
@@ -25074,9 +26147,13 @@ mod tests {
         /// not carry. A key may also join a section the fixed ini does carry,
         /// which appending text could not do; see the merge below.
         ///
-        /// The region's own section carries none of the test's keys: this is
-        /// [`Harness::with_scene_and_settings_and_region`] with `region_settings`
-        /// empty, which is every caller but the people search's replay.
+        /// The region's own section carries none of the test's keys and the region
+        /// holds no route between regions either: this is
+        /// [`Harness::with_scene_and_settings_and_region`] with an empty
+        /// `region_settings` and `None` for the route, which is every caller but
+        /// the people search's replay and the group notice's. The fixed ini names
+        /// no `[Messaging]` transfer module, so the away queue Q768 builds over
+        /// that route holds each message and drops it.
         #[allow(clippy::too_many_arguments)]
         async fn with_scene_and_settings(
             short_timeout: bool,
@@ -25098,6 +26175,43 @@ mod tests {
                 god,
                 extra_settings,
                 String::new(),
+                None,
+            )
+            .await
+        }
+
+        /// The same, with the region's route between regions in the away queue.
+        ///
+        /// Q768: `grid_send` is what `circuit_dispatch.rs` hands to
+        /// `GroupNoticeAway::new` as 530-531's `m_noticeSender`, and the door
+        /// stands beside [`Harness::with_scene_and_settings_and_region`] rather
+        /// than as a parameter added to it for one reason: a caller that wants one
+        /// of the two extras should not have to name the other. Every caller of
+        /// this one leaves `region_settings` empty, and every caller of that one
+        /// leaves this one's route out.
+        #[allow(clippy::too_many_arguments)]
+        async fn with_scene_and_route(
+            short_timeout: bool,
+            fail_grid_user: bool,
+            fail_arrival: bool,
+            report_gate: Option<Arc<tokio::sync::Semaphore>>,
+            login_wait: Duration,
+            scene: Option<Arc<TerrainFrame>>,
+            god: GodAccount,
+            extra_settings: String,
+            grid_send: Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
+        ) -> Self {
+            Self::with_scene_and_settings_and_region(
+                short_timeout,
+                fail_grid_user,
+                fail_arrival,
+                report_gate,
+                login_wait,
+                scene,
+                god,
+                extra_settings,
+                String::new(),
+                grid_send,
             )
             .await
         }
@@ -25116,6 +26230,12 @@ mod tests {
         /// its `RegionUUID`, its `Location` and its address with it — the same
         /// repeated-section rule the merge above is written against, reached from
         /// the other side.
+        ///
+        /// This is the body the three doors above delegate to, and `grid_send` is
+        /// the tenth parameter Q768's merge brought into it: the route between
+        /// regions, which `circuit_dispatch.rs` hands to `GroupNoticeAway::new`.
+        /// [`Harness::with_scene_and_route`] is the door that fills it and every
+        /// other caller leaves it `None`, for the reason given there.
         #[allow(clippy::too_many_arguments)]
         async fn with_scene_and_settings_and_region(
             short_timeout: bool,
@@ -25127,6 +26247,7 @@ mod tests {
             god: GodAccount,
             extra_settings: String,
             region_settings: String,
+            grid_send: Option<Arc<ferroan_region::grid_send::GridSendRoute>>,
         ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
@@ -25324,6 +26445,15 @@ mod tests {
                 estate_handler,
                 None,
                 group_delivery,
+                // Q768: the route between regions, which this harness has unless
+                // [`Harness::with_scene_and_route`] was called with one. The notice
+                // path is built here — `scene` is `Some` above and so is
+                // `group_delivery` — and a member with no root in it goes to the
+                // away queue, whose hand-overs answer the pin's null transfer module
+                // at `GroupNoticeSender.cs` 84-85 when this is `None`.
+                grid_send,
+                // The estate fan-out queue, which a harness with no estate store
+                // has none of either.
                 None,
                 state.clone(),
             ));

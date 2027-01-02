@@ -4,13 +4,13 @@
 //! Q942's create path, replayed against every case of
 //! [fixtures/group-notices/group-notices.txt](../../../../fixtures/group-notices/group-notices.txt)
 //! this row owns: 0a-0c, 1a-1d, 2, 3, 4, 5 and 6. **The list of cases not
-//! replayed is empty.** The fourteen the fixture holds beyond them are named at the
+//! replayed is empty.** The fifteen the fixture holds beyond them are named at the
 //! foot of this module with the row that owns each.
 //!
-//! Twenty-one of the 33 tests below read their expectations out of that file at run
+//! Twenty-three of the 36 tests below read their expectations out of that file at run
 //! time by [`recorded`], [`rig_value`] and [`env_value`] and not transcribed, so a
 //! fixture change fails the test rather than passing a stale number. **The other
-//! twelve take theirs from somewhere else** — the C# at the pin, this row's own
+//! thirteen take theirs from somewhere else** — the C# at the pin, this row's own
 //! `docs/limits/` files, or another fixture — because each witnesses a bound, a
 //! refusal or a conversion no recorded case holds. The reader is the shape
 //! `crates/ferroan-region/src/group_notices.rs`'s own test module carries and is a
@@ -91,10 +91,11 @@
 //! lines.
 //!
 //! *`notice_sender_created=1` (0a-0c).* The module's `GroupNoticeSender`, whose
-//! away queue is 527-531 and is P5.28b (Q768), depending on P4.30's grid transfer.
-//! [`the_gate_reads_the_module_and_the_key`] witnesses the other two facts those
-//! three cases record and names this one as the recorded fact the row cannot
-//! replay.
+//! away queue is 527-531; Q768 (P5.28b) ports it as [`GroupNoticeAway`] in
+//! `src/group_notice_away.rs`, and this file replays case 15 over one. What the
+//! gate test below opens is a region naming no route, so it builds none — the
+//! window `GroupNoticeSender.cs` 84-85's null test covers — and it names the third
+//! recorded fact as one it cannot replay.
 //!
 //! *`attachment_hold_attempted=1` (case 6).* `HoldNoticeAttachment` (685-719),
 //! which Q771 (P5.29) owns. The divergence is the three inventory calls the hold
@@ -106,13 +107,20 @@
 //! Cases 7a, 7b, 8, 9, 10 and 12a-12d are Q767's read side and its list request
 //! and reply; 11a-11e are the grid arm in
 //! [`ferroan_region::group_notice_delivery`], whose own test module replays them
-//! against a fake seam. None is in this row's set.
+//! against a fake seam; 13a-13d and 14a-14f are Q760's (P5.26) invitations in
+//! `src/group_invites.rs`; and case 15 is Q768's (P5.28b) away queue, replayed here
+//! by [`case_15_the_away_queue_takes_the_members_with_no_root`] over a
+//! [`Region::open_routed`] and again end to end in `src/main.rs`. None of the
+//! fifteen is in this row's set.
 
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ferroan_region::grid_send::{GridSendRoute, GridSendSettings};
 use ferroan_region::group_chat::{DeliveryBudget, FrameDelivery};
+use ferroan_region::group_notice_away::GroupNoticeAway;
+use ferroan_scene::instant_message::OutboundMessage;
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, Presence, ViewerLink, terse::ViewerFeed,
 };
@@ -171,6 +179,47 @@ fn member_a() -> Uuid {
 /// delivered to, and is the third of the three the fan-out reaches.
 fn member_d() -> Uuid {
     member_agent(3)
+}
+
+/// Case 15's `member_<index>_agent_id`, read out of the fixture rather than
+/// transcribed, for the reason [`member_agent`] is. Index 0, 4 and 5 are case 5's
+/// `MemberA`, `MemberC` and `Sender`; 1 to 3 are the rig's three, of which the
+/// first two pass 518 and take 528's `else` and the third fails 518's first test.
+fn away_agent(index: usize) -> Uuid {
+    Uuid::parse_str(recorded("15").value(&format!("member_{index}_agent_id")))
+        .unwrap_or_else(|error| panic!("case 15's member {index} is not an identifier: {error}"))
+}
+
+/// The role whose mask is the one case 15 records for `index`.
+///
+/// The five role rows [`RIG`] seeds carry the five unions the oracle builds, so
+/// which role a member holds is read out of the fixture and not chosen here, and
+/// [`AWAY`] is held to it by [`the_away_seed_is_case_15`]. The comparisons are
+/// parenthesised because `==` binds tighter than `|`.
+fn away_role(index: usize) -> Uuid {
+    let mask: u64 = recorded("15")
+        .value(&format!("member_{index}_agent_powers"))
+        .parse()
+        .expect("the recorded mask is a number");
+    let send = env_value("power_send_notices");
+    let receive = env_value("power_receive_notices");
+    let visible = env_value("power_member_visible");
+    if mask == (send | receive | visible) {
+        role_all()
+    } else if mask == (send | receive) {
+        role_send_receive()
+    } else if mask == (send | visible) {
+        role_send_visible()
+    } else if mask == send {
+        role_send()
+    } else if mask == receive {
+        role_receive()
+    } else {
+        panic!(
+            "case 15's member {index} holds the mask {mask}, which is no union of the three \
+             bits the fixture's env block names"
+        )
+    }
 }
 
 /// The five role ids this file adds. The fixture's `rig` block names none: the rig
@@ -319,6 +368,39 @@ INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) VALUES
  ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000004','76700007-0000-4000-8000-000000000002'),
  ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000005','76700007-0000-4000-8000-000000000003'),
  ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000003','76700007-0000-4000-8000-000000000004'),
+ ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000003','76700001-0000-4000-8000-000000000001');";
+
+/// Case 15's six members and their six role rows, in the order the rig's connector
+/// answers them. The first, fifth and sixth are case 5's `MemberA`, `MemberC` and
+/// `Sender`; the three `7670000e` ids are the ones Q768's case adds, and the rig
+/// builds no client for any of the three and holds no presence under any of them,
+/// which is the whole of what 524's walk reads.
+///
+/// Each row names the role whose mask the fixture records for that member, so the
+/// SQL and the record cannot drift apart: [`the_away_seed_is_case_15`] holds every
+/// row to the `member_N_*` lines and to [`away_role`]. `OwnerRoleID` is the zero id
+/// for the reason [`RIG`]'s doc gives.
+///
+/// The three `e` runs are **lowercase**, which is the form `Uuid::to_string` renders
+/// them in and the form the fixture records them in — `away_agents` is
+/// `7670000e-…`, not `7670000E-…`. [`FAN_OUT`]'s ids carry no letter and so never
+/// showed it, and the seed test compares a literal, so an uppercase run here would
+/// have reddened the seed and nothing else: the store reads `PrincipalID` as text
+/// and hands it to `member_avatar`, which parses it either way.
+const AWAY: &str = "\
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID,AcceptNotices) VALUES
+ ('76700002-0000-4000-8000-000000000001','76700007-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000004',1),
+ ('76700002-0000-4000-8000-000000000001','7670000e-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000003',1),
+ ('76700002-0000-4000-8000-000000000001','7670000e-0000-4000-8000-000000000002','76700010-0000-4000-8000-000000000004',1),
+ ('76700002-0000-4000-8000-000000000001','7670000e-0000-4000-8000-000000000003','76700010-0000-4000-8000-000000000004',0),
+ ('76700002-0000-4000-8000-000000000001','76700007-0000-4000-8000-000000000003','76700010-0000-4000-8000-000000000005',1),
+ ('76700002-0000-4000-8000-000000000001','76700001-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000003',1);
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) VALUES
+ ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000004','76700007-0000-4000-8000-000000000001'),
+ ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000003','7670000e-0000-4000-8000-000000000001'),
+ ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000004','7670000e-0000-4000-8000-000000000002'),
+ ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000004','7670000e-0000-4000-8000-000000000003'),
+ ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000005','76700007-0000-4000-8000-000000000003'),
  ('76700002-0000-4000-8000-000000000001','76700010-0000-4000-8000-000000000003','76700001-0000-4000-8000-000000000001');";
 
 // ------------------------------------------------------------- the fixture
@@ -571,6 +653,28 @@ fn wire_prefix(case: &Recorded, agent: Uuid) -> String {
     panic!("no recorded datagram of this case is addressed to {agent}");
 }
 
+/// The `away_N_*` block of case 15's away list that carries a message to `agent`.
+///
+/// [`wire_prefix`] finds a delivered message the same way and for the same reason,
+/// with one difference that is Q768's own. The `wire_N_` blocks are the rig's
+/// `OrderedClients` order, which a single-threaded rig fixes; the `away_N_` blocks
+/// are the pin's **four workers** reading one queue at once (`GroupNoticeSender.cs`
+/// 69, whose `InFlight` case 15 records as `notice_sender_in_flight=4`), so their
+/// order is a race the rig settled only by sorting the list ordinally by
+/// `toAgentID` before writing it. Matching on the destination rather than on an
+/// index is therefore not a convenience here but the only reading that holds: a
+/// message the rig wrote as `away_1_` may be handed over first, and the fixture
+/// fixes no order the hand-over has to agree with.
+fn away_prefix(case: &Recorded, agent: Uuid) -> String {
+    for index in 0..case.number("away_count") {
+        let prefix = format!("away_{index}_");
+        if case.id(&format!("{prefix}to_agent_id")) == agent {
+            return prefix;
+        }
+    }
+    panic!("no recorded away message of this case is addressed to {agent}");
+}
+
 // ------------------------------------------------------------- the harness
 
 /// What the inventory listener answers 485's `GetItem`.
@@ -747,12 +851,28 @@ fn item_row(permissions: u32, asset_type: i32) -> String {
     )
 }
 
+/// `[Messaging] MessageKey` for [`Region::open_routed`]'s route, a value this
+/// module invented. The route never posts — `locate` asks the presence service
+/// first and that service is not there — so no assertion carries one.
+const ROUTE_KEY: &str = "not-a-real-key";
+
 /// One region: the seeded store, the frame, the create path built over both, and
 /// the inventory listener it asked.
 struct Region {
     seeded: Seeded,
     frame: Arc<TerrainFrame>,
     notices: GroupNoticeSend,
+    /// Q768: 530-531's away queue, the handle [`Region::notices`] holds. Every
+    /// region gets one; [`Region::open`] gives it no route and
+    /// [`Region::open_routed`] gives it one.
+    away: Arc<GroupNoticeAway>,
+    /// Q768: the messages the route took and could not place, read off the
+    /// undeliverable hook [`Region::open_routed`] subscribes. Always empty for a
+    /// region opened without a route, which has nowhere to place anything.
+    seen: Arc<Mutex<Vec<OutboundMessage>>>,
+    /// Q768: the route itself, kept beside the queue that hands to it so that
+    /// [`Region::finish`] can end both. `None` for a region opened without one.
+    route: Option<Arc<GridSendRoute>>,
     inventory: Option<Arc<Inventory>>,
     /// The parked listener's release door, `Some` only for [`Region::open_held`].
     park: Option<tokio::sync::oneshot::Sender<()>>,
@@ -788,7 +908,41 @@ impl Region {
         item: Option<Answer>,
         budget: DeliveryBudget,
     ) -> Region {
-        Self::open_inner(sql, notices, item, budget, false).await
+        Self::open_inner(sql, notices, item, budget, false, None).await
+    }
+
+    /// The same, with a route in the away queue (Q768).
+    ///
+    /// [`Region::open`] hands the queue `None`, which is 84-85's null transfer
+    /// module: the messages are collected, queued and dropped, and the witness is
+    /// the queue's `dropped` count. This builds a route over a loopback port nothing
+    /// listens on and subscribes its undeliverable hook, so a message the fan-out
+    /// collects is handed to the route, the route takes it, fails to place its
+    /// recipient and raises the hook with the whole [`OutboundMessage`] — which is
+    /// the only witness here of **which** messages the away list carried and what
+    /// each one said. The route's post is never reached: `locate` asks the presence
+    /// service first and that service is not there.
+    async fn open_routed(sql: &str, notices: Option<&str>, item: Option<Answer>) -> Region {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port answers");
+        let port = listener.local_addr().expect("the address is known").port();
+        drop(listener);
+        let base = format!("http://127.0.0.1:{port}");
+        Self::open_inner(
+            sql,
+            notices,
+            item,
+            DeliveryBudget::new(),
+            false,
+            Some(GridSendRoute::build(GridSendSettings {
+                grid_server_uri: base.clone(),
+                presence_server_uri: base,
+                user_account_server_uri: String::new(),
+                scope_id: Uuid::nil(),
+                message_key: ROUTE_KEY.to_owned(),
+                hypergrid: false,
+            })),
+        )
+        .await
     }
 
     /// The same as [`Region::open`], except the inventory listener holds its
@@ -797,7 +951,7 @@ impl Region {
     /// [`the_hold_stays_marked_while_the_driver_is_parked_midway_through_the_arm`]
     /// holds the driver open behind.
     async fn open_held(sql: &str, notices: Option<&str>, item: Option<Answer>) -> Region {
-        Self::open_inner(sql, notices, item, DeliveryBudget::new(), true).await
+        Self::open_inner(sql, notices, item, DeliveryBudget::new(), true, None).await
     }
 
     async fn open_inner(
@@ -806,6 +960,7 @@ impl Region {
         item: Option<Answer>,
         budget: DeliveryBudget,
         held: bool,
+        route: Option<Arc<GridSendRoute>>,
     ) -> Region {
         let seeded = Seeded::new(sql, notices).await;
         let mut park = None;
@@ -834,6 +989,25 @@ impl Region {
                 .expect("a region with no heightmap still starts a frame"),
         );
         let delivery = Arc::new(FrameDelivery::with_budget(Arc::clone(&frame), budget));
+        // Q768: the away queue and the book of what the route could not place. The
+        // hook is subscribed before the queue is built, so the first message the
+        // fan-out collects has somewhere to be recorded and not only counted.
+        let seen: Arc<Mutex<Vec<OutboundMessage>>> = Arc::new(Mutex::new(Vec::new()));
+        if let Some(route) = route.as_ref() {
+            let heard = Arc::clone(&seen);
+            route.subscribe(Arc::new(move |message: &OutboundMessage| {
+                heard
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(message.clone());
+            }));
+        }
+        // `None` for the walk in front of the route: this rig witnesses the
+        // fan-out's list and the route's book, and a hand-over that found a
+        // recipient seated here would take the message off the route the `seen`
+        // hook reads. The wiring is `circuit_dispatch.rs`'s and the binary's circuit
+        // test is where both of its outcomes are walked.
+        let away = GroupNoticeAway::new(route.clone(), None);
         // Built before the struct: a struct literal's fields are evaluated in
         // order, so reading `seeded.client` after moving `seeded` into it is a
         // move-before-use.
@@ -842,11 +1016,15 @@ impl Region {
             Arc::clone(&frame),
             inventory,
             delivery,
+            Arc::clone(&away),
         );
         Region {
             seeded,
             frame: Arc::clone(&frame),
             notices,
+            away,
+            seen,
+            route,
             inventory: book,
             park,
         }
@@ -858,6 +1036,35 @@ impl Region {
     fn release_park(&mut self) {
         if let Some(tx) = self.park.take() {
             let _ = tx.send(());
+        }
+    }
+
+    /// Q768: every message the route took and could not place, in the order the
+    /// hook raised them. The queue's own three figures — 62's `Waiting` and the
+    /// `handed` and `dropped` counts — are read off [`Region::away`] directly,
+    /// because they are the queue's and not the route's.
+    fn away_messages(&self) -> Vec<OutboundMessage> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Wait for `held` to answer true about the away queue, bounded, and fail with
+    /// `what` when it does not.
+    ///
+    /// The wave is a task and the fan-out is the caller, so a message the fan-out
+    /// queued is not yet handed over when [`Region::send`] answers: the frame's
+    /// barrier witnesses the frame's queue and not this one. The bound turns a slow
+    /// machine into a longer wait and not into a failure.
+    async fn settle_away(&self, what: &str, held: impl Fn() -> bool) {
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !held() {
+            assert!(
+                tokio::time::Instant::now() < until,
+                "{what} did not happen within 30 s"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 
@@ -937,6 +1144,14 @@ impl Region {
     }
 
     async fn finish(self) {
+        // Q768: end the wave and the route with it. `close` is 104's `Dispose` on
+        // the queue and the route's own end, and both drain what they hold before
+        // their tasks return, so a region this test is done with leaves no task
+        // parked on a queue nothing will fill again.
+        self.away.close();
+        if let Some(route) = self.route.as_ref() {
+            route.close();
+        }
         self.seeded.finish().await;
     }
 }
@@ -1411,6 +1626,129 @@ fn witness_message(
     );
 }
 
+/// One away message against the fixture's `away_N_*` block, which is the same
+/// thirteen fields [`witness_message`] reads off a delivered one plus the three the
+/// case puts beside them.
+///
+/// The two witnesses are different readings of one object and not two messages. 522
+/// builds the message, 523 stamps the member's id on it, and 526 and 528 only decide
+/// whether it goes to a root's client or into 514's list, so every field of an away
+/// message is a field the local delivery carries too. What only the away reading
+/// has is `to_root_only` and `result_notification_passed`: `GroupNoticeSender.cs`
+/// 90 calls `SendInstantMessage` with two arguments, so `IMessageTransferModule.cs`
+/// 49's third takes its default, and the result notification is the sender's own
+/// completion and not `GroupsModule.cs` 1671's. Ferroan hands the message to the
+/// route and has neither, which is why the case records them as the pin's figures
+/// and this reads them as the pin's figures.
+fn witness_away(im: &OutboundMessage, case: &Recorded, prefix: &str, stored: &StoredNotice) {
+    assert_eq!(
+        im.to_agent_id,
+        case.id(&format!("{prefix}to_agent_id")),
+        "523's destination"
+    );
+    assert_eq!(
+        im.dialog,
+        case.number(&format!("{prefix}dialog")) as u8,
+        "522's dialog"
+    );
+    assert_eq!(
+        im.from_group,
+        case.flag(&format!("{prefix}from_group")),
+        "1160's fromGroup"
+    );
+    assert_eq!(
+        im.offline,
+        case.value(&format!("{prefix}offline"))
+            .parse::<u8>()
+            .expect("the recorded offline is a byte"),
+        "1161's offline"
+    );
+    assert_eq!(
+        im.parent_estate_id,
+        case.value(&format!("{prefix}parent_estate_id"))
+            .parse::<u32>()
+            .expect("the recorded parent estate is a u32"),
+        "1163's ParentEstateID"
+    );
+    let position = case
+        .value(&format!("{prefix}position"))
+        .split(',')
+        .map(|axis| {
+            axis.trim()
+                .parse::<f32>()
+                .unwrap_or_else(|error| panic!("the recorded position is not a number: {error}"))
+        })
+        .collect::<Vec<f32>>();
+    assert_eq!(position.len(), 3, "the recorded position has three axes");
+    assert_eq!(
+        im.position,
+        [position[0], position[1], position[2]],
+        "1165's Position"
+    );
+    assert_eq!(
+        im.region_id,
+        case.id(&format!("{prefix}region_id")),
+        "1166's RegionID"
+    );
+    assert_eq!(
+        im.from_agent_id,
+        case.id(&format!("{prefix}from_agent_id")),
+        "1174's GroupID, which is the group and not the sender"
+    );
+    // 1173's stamp is the **stored** one and not the rig's fixed second, which is
+    // the divergence [`witness_message`] already names for a delivered message: the
+    // rig's connector defaults `GroupNoticeData.Timestamp` to the second it ran on
+    // and Ferroan's store writes the wall clock, so the fixture's `away_N_timestamp`
+    // reads `1767225600` and no Ferroan run reproduces it. What that figure does
+    // witness is read in the test instead — that the away block carries the same
+    // stamp the delivered blocks carry, which is 522 having built them the same way.
+    assert_eq!(
+        im.timestamp,
+        stored.timestamp(),
+        "1173's TMStamp: the second the store's row holds and the second the two \
+         delivered messages carry"
+    );
+    assert_eq!(
+        im.from_agent_name,
+        case.value(&format!("{prefix}from_agent_name")),
+        "1175's FromName"
+    );
+    assert_eq!(
+        im.message,
+        case.value(&format!("{prefix}message")),
+        "1176's Subject|Message pair"
+    );
+    assert_eq!(
+        im.binary_bucket,
+        case.bytes(&format!("{prefix}binary_bucket")),
+        "the nineteen-byte bucket 1177-1194 built"
+    );
+    assert_eq!(
+        im.binary_bucket.len(),
+        case.number(&format!("{prefix}binary_bucket_length")) as usize,
+        "the length the fixture states beside the bytes"
+    );
+    assert_eq!(
+        im.im_session_id,
+        stored.notice_id(),
+        "the notice id 453 minted and 503 stored, which the away message carries \
+         the same as the delivered ones"
+    );
+    assert!(
+        case.flag(&format!("{prefix}im_session_id_is_a_delivered_notice_id")),
+        "and the fixture records that relation rather than the number"
+    );
+    assert!(
+        !case.flag(&format!("{prefix}to_root_only")),
+        "`IMessageTransferModule.cs` 49's ToRootOnly defaults to false, and 90 \
+         passes two arguments; only `GroupsModule.cs` 1672's eject literal sets it"
+    );
+    assert!(
+        case.flag(&format!("{prefix}result_notification_passed")),
+        "90's completion is passed to the transfer module"
+    );
+}
+
 // ------------------------------------------------------------------ cases
 
 /// The rig's identifiers and case 5's member ids, held to the fixture's own block
@@ -1660,9 +1998,10 @@ fn no_attachment_bucket() -> Vec<u8> {
 /// the module's `m_groupNoticesEnabled`.
 ///
 /// The third recorded fact, `notice_sender_created=1`, is the module's
-/// `GroupNoticeSender` and is not ported — its away queue is 527-531 and is
-/// P5.28b (Q768), depending on P4.30's grid transfer. The module doc names it and
-/// no test here claims it.
+/// `GroupNoticeSender`, whose away queue is 527-531. Q768 (P5.28b) ports it as
+/// [`GroupNoticeAway`], and [`Region::open_routed`] builds one over a route; the
+/// [`Region::open`] this test takes builds one over `None`, which is 84-85's null
+/// transfer module. The module doc names the fact and no test here claims it.
 #[tokio::test]
 async fn the_gate_reads_the_module_and_the_key() {
     for (name, expected) in [("0a", true), ("0b", false), ("0c", true)] {
@@ -1684,8 +2023,9 @@ async fn the_gate_reads_the_module_and_the_key() {
         assert_eq!(
             case.number("notice_sender_created"),
             1,
-            "case {name} records the sender as created; it is Q768's and this row \
-             builds no one"
+            "case {name} records the sender as created; the region this test opens \
+             names no route, so the queue it builds drops every message and the \
+             module is Q768's to witness in its own file"
         );
         assert_eq!(
             client.notices_enabled(),
@@ -2256,6 +2596,341 @@ fn the_fan_out_seed_is_case_5() {
             .count(),
         1,
         "one role statement, five rows"
+    );
+}
+
+/// 15: the away queue. Six members, four outcomes, one notice.
+///
+/// The rig's member list holds `MemberA`, `MemberC` and the sender **with a root
+/// client** and `AwayOne`, `AwayTwo` and `SkippedAbsent` without one, which is
+/// 524's `GetActiveRootClient` answering null and not 518's filter: `SkippedAbsent`
+/// is absent *and* carries `AcceptNotices = 0`, so it is turned down by 518 first
+/// and never reaches 524 at all, and the case records the difference between the
+/// three in `member_N_presence`. `MemberC` is rooted and skipped on the power, so
+/// the frame's answer and the filter's are two readings and not one.
+///
+/// This region seats the three rooted members and **no one else**, and the route
+/// behind the away queue is a loopback port nothing listens on, so 527-528's list is
+/// carried by [`Region::open_routed`]'s own undeliverable hook: a message the queue
+/// hands to the route is taken, fails to place its recipient, and comes back whole
+/// in [`Region::away_messages`]. What that witnesses is the queue's own behaviour —
+/// which members it took, how many it handed over, what each message said — and not
+/// the far region's; the far region is Q944's `GridSendRoute` and
+/// `grid_send.rs`'s own tests.
+///
+/// Four things case 5 does not have are asserted here, because each is a way a
+/// wrong implementation could still match case 5:
+///
+/// * **`GetGroupNotice` is read four times for two delivered members.** 522 sits
+///   *inside* the walk and *above* 524, so a member who passes 518 and has no root
+///   is read for too. Case 5 records three reads for three delivered members and
+///   cannot tell the two apart; case 15's `connector_calls` carries four, and
+///   `delivered + away_count` is the figure that has to equal it. A walk that moved
+///   522 below 524, or that built one message for the whole list, reads twice.
+/// * **The delivered set and the away set are disjoint and together cover every
+///   member who passed 518.** Four flags record that, and this test recomputes all
+///   four from the two sets it observed rather than reading them back, so the flags
+///   are a claim the fixture makes and not a claim it dictates.
+/// * **The queue drained.** `away_queue_drained=1` is the rig's `Waiting == 0`
+///   after its own workers ran; here it is [`GroupNoticeAway::waiting`] after the
+///   settle, with `handed` at the away count and `dropped` at nothing, which is the
+///   same figure read off the queue that has to produce it.
+/// * **Every away message carries the delivered notice.** `imSessionID` is 453's
+///   `UUID.Random()` and cannot be pinned, so the rig records the *relation*
+///   `away_N_im_session_id_is_a_delivered_notice_id` and [`witness_away`] requires
+///   it against the stored row — the same id the two delivered messages carry.
+///
+/// Two of the pin's figures have **no analogue here** and are read as the pin's
+/// figures rather than reproduced: `to_root_only` is `IMessageTransferModule.cs`
+/// 49's defaulted third parameter, which `GroupNoticeSender.cs` 90 leaves at its
+/// default by passing two arguments, and `result_notification_passed` is the
+/// sender's own completion. Ferroan hands the message to the route and has neither;
+/// the route's `send` has no such parameter and the queue holds no task-completion
+/// source, for the reason the away module's "What is not here" gives. And
+/// `notice_sender_in_flight=4` is the width of the pin's wave, which two messages
+/// cannot witness — one worker taking both would record the same list — so it is
+/// held by `the_wave_carries_four_at_a_time_and_no_more` in
+/// [`ferroan_region::group_notice_away`] and not here.
+///
+/// The stored row is case 15's own as well: one notice, stored once, and the two
+/// away messages read back out of it through [`Region::stored`].
+#[tokio::test]
+async fn case_15_the_away_queue_takes_the_members_with_no_root() {
+    let case = recorded("15");
+    let rows = case.with_member_rows();
+    let away_count = case.number("away_count") as usize;
+    let region = Region::open_routed(AWAY, None, Some(Answer::Null)).await;
+    // The members 524 answers a root for, read off the fixture's own per-member
+    // `presence` figure and not off an index this file would have to assume: the rig
+    // built a client for each of them and none for the rest. Seating one of the
+    // absent three would put it on the delivered side of 524 and turn case 15 into
+    // case 5.
+    let mut feeds = Vec::new();
+    for index in 0..rows {
+        if case.value(&format!("member_{index}_presence")) != "root" {
+            continue;
+        }
+        let agent = away_agent(index);
+        feeds.push((index, agent, region.seat(agent).await));
+    }
+    assert_eq!(
+        feeds.len() as u32,
+        case.number("roots"),
+        "the frame holds a root for exactly the members the rig built a client for"
+    );
+    assert_eq!(
+        (rows as u32) - feeds.len() as u32,
+        case.number("absent"),
+        "and holds none for the rest"
+    );
+
+    let sender = rig_sender();
+    assert_eq!(
+        away_agent(rows - 1),
+        sender,
+        "the sender is case 15's last member, as it is case 5's: the pin does not \
+         exclude one from its own notice"
+    );
+    let outcome = region.send(sender, packet(&body(), Vec::new())).await;
+    let Outcome::Stored {
+        delivered: delivered_count,
+    } = outcome
+    else {
+        panic!("case 15 stored a notice, got {outcome:?}");
+    };
+    assert_eq!(
+        delivered_count as u32,
+        case.number("delivered"),
+        "the two rooted members who pass 518"
+    );
+    assert_eq!(
+        case.call_count("connector_calls", "getgroupnotice"),
+        delivered_count + away_count,
+        "522 sits inside the walk and above 524, so a member with no root is read \
+         for too: four reads for two delivered and two away"
+    );
+
+    // The wave is a task and the fan-out is the caller, so the settle is on both
+    // the queue's own figure and the hook's: `handed` counts a message the route
+    // accepted and the route places it afterwards.
+    region
+        .settle_away("both away messages to reach the route", || {
+            region.away.handed() == away_count as u64 && region.away_messages().len() == away_count
+        })
+        .await;
+    assert_eq!(
+        region.away.handed(),
+        away_count as u64,
+        "530-531's list was handed to the route whole"
+    );
+    assert_eq!(
+        region.away.dropped(),
+        0,
+        "nothing was refused on the way out: 84-85's null transfer module and the \
+         route's own queue-full are both answered by the hand-over, and neither \
+         happened"
+    );
+    assert_eq!(
+        region.away.waiting(),
+        0,
+        "the queue is empty once the wave has run"
+    );
+    assert!(case.flag("away_queue_drained"));
+
+    let rows_stored = region.stored().await;
+    assert_eq!(rows_stored.len(), 1);
+    let stored = &rows_stored[0];
+
+    // The away list, in the rig's own ordinal order, and the set this test read off
+    // the hook.
+    let recorded_away: Vec<Uuid> = case
+        .value("away_agents")
+        .split(',')
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| {
+            Uuid::parse_str(text.trim()).unwrap_or_else(|error| {
+                panic!("the recorded away id is not an identifier: {error}")
+            })
+        })
+        .collect();
+    assert_eq!(recorded_away.len(), away_count);
+    let mut ordinal = recorded_away
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<String>>();
+    ordinal.sort();
+    assert_eq!(
+        ordinal,
+        recorded_away
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<String>>(),
+        "the rig sorts the list ordinally before writing it, which is the only \
+         order it fixes for four concurrent workers"
+    );
+    // The away block's own stamp figure is the rig's fixed second, which no Ferroan
+    // run reproduces for the reason [`witness_away`] gives. What it does fix is that
+    // 522 built the away messages the same way it built the delivered ones: both
+    // blocks carry the same figure, so the stamp is one and not two.
+    let delivered_stamp = case.value("wire_0_im_timestamp");
+    for index in 0..away_count {
+        assert_eq!(
+            case.value(&format!("away_{index}_timestamp")),
+            delivered_stamp,
+            "the away message carries the delivered message's stamp"
+        );
+    }
+
+    let mut reached: Vec<Uuid> = Vec::new();
+    let mut queued: Vec<Uuid> = Vec::new();
+    for index in 0..rows {
+        let agent = away_agent(index);
+        let found = feeds.iter().find(|(_, seen, _)| *seen == agent);
+        let rooted = found.is_some();
+        let got = found.map(|(_, _, feed)| messages(feed)).unwrap_or_default();
+        let accept = case.flag(&format!("member_{index}_accept_notices"));
+        let powers: u64 = case
+            .value(&format!("member_{index}_agent_powers"))
+            .parse()
+            .expect("the recorded mask is a number");
+
+        // 518's two tests in the pin's order, then 524, then 527. The away branch
+        // sits where case 5's had `not_delivered`, because a member this case puts
+        // in the away list is by definition one with nothing delivered *here*.
+        let want = if !accept {
+            "skipped_accept_notices_false"
+        } else if powers & RECEIVE_NOTICES == 0 {
+            "skipped_agent_powers_lack_receive_notices"
+        } else if !got.is_empty() {
+            "delivered"
+        } else if recorded_away.contains(&agent) {
+            "away_queued"
+        } else {
+            "not_delivered"
+        };
+        assert_eq!(
+            case.value(&format!("member_{index}_verdict")),
+            want,
+            "member {index} ({agent})"
+        );
+        assert_eq!(
+            case.flag(&format!("member_{index}_has_receive_notices")),
+            powers & RECEIVE_NOTICES != 0,
+            "member {index}: the recorded power test"
+        );
+        assert_eq!(
+            case.value(&format!("member_{index}_presence")),
+            if rooted { "root" } else { "absent" },
+            "member {index}: the rig's presence figure is the frame's own, and it \
+             is 524's answer and not 518's"
+        );
+        assert_eq!(
+            case.number(&format!("member_{index}_delivered")) as usize,
+            got.len(),
+            "member {index} ({agent})"
+        );
+        if !got.is_empty() {
+            reached.push(agent);
+            witness_message(&got[0], &case, &wire_prefix(&case, agent), stored);
+        }
+        assert_eq!(
+            case.flag(&format!("member_{index}_away_queued")),
+            recorded_away.contains(&agent),
+            "member {index} ({agent})"
+        );
+        if recorded_away.contains(&agent) {
+            queued.push(agent);
+        }
+    }
+
+    // The away messages themselves, each matched to the block whose own
+    // `to_agent_id` names its destination.
+    let handed = region.away_messages();
+    assert_eq!(handed.len(), away_count);
+    for agent in &queued {
+        let message = handed
+            .iter()
+            .find(|candidate| candidate.to_agent_id == *agent)
+            .unwrap_or_else(|| panic!("the route took no message addressed to {agent}"));
+        witness_away(message, &case, &away_prefix(&case, *agent), stored);
+    }
+
+    // The four set relations, recomputed from the two sets above and then required
+    // to be the fixture's own claims.
+    let passing: Vec<Uuid> = (0..rows)
+        .filter(|index| {
+            case.flag(&format!("member_{index}_accept_notices"))
+                && case.flag(&format!("member_{index}_has_receive_notices"))
+        })
+        .map(away_agent)
+        .collect();
+    assert_eq!(
+        passing.len(),
+        delivered_count + away_count,
+        "four of the six pass 518: member 3 (`SkippedAbsent`) is turned down by the \
+         acceptNotices test and member 4 (`MemberC`) by the powers one, and the four \
+         that pass are the two delivered and the two away"
+    );
+    for agent in &passing {
+        assert!(
+            reached.contains(agent) || queued.contains(agent),
+            "{agent} passed 518 and is neither delivered nor away"
+        );
+    }
+    assert!(
+        reached.iter().all(|agent| !queued.contains(agent)),
+        "the two sets are disjoint: a member is delivered here **or** away, never \
+         both"
+    );
+    assert!(case.flag("away_agents_are_the_filter_passing_absent_members"));
+    assert!(case.flag("delivered_agents_are_the_filter_passing_root_members"));
+    assert!(case.flag("delivered_and_away_are_disjoint"));
+    assert!(case.flag("delivered_and_away_cover_the_filter_passing_members"));
+
+    assert_eq!(region.calls(), case.calls("inventory_calls"));
+    region.finish().await;
+}
+
+/// The seed `AWAY` is case 15's six rows, held to the fixture's own `member_N_*`
+/// lines and to [`away_role`]'s reading of each recorded mask, so that the SQL above
+/// cannot drift from the record it replays.
+#[test]
+fn the_away_seed_is_case_15() {
+    let case = recorded("15");
+    let rows = case.with_member_rows();
+    assert_eq!(rows, 6, "case 15 holds six members");
+    for index in 0..rows {
+        let principal = away_agent(index).to_string();
+        let held = away_role(index);
+        assert!(
+            AWAY.contains(&format!("'{GROUP}','{principal}','{held}'")),
+            "member {index} ({principal}) holds {}",
+            held
+        );
+        let accept = if case.flag(&format!("member_{index}_accept_notices")) {
+            1
+        } else {
+            0
+        };
+        assert!(
+            AWAY.contains(&format!("'{principal}','{held}',{accept})")),
+            "member {index}'s accept flag is the recorded one"
+        );
+    }
+    assert_eq!(
+        AWAY.matches("INSERT INTO os_groups_membership").count(),
+        1,
+        "one membership statement, six rows"
+    );
+    assert_eq!(
+        AWAY.matches("INSERT INTO os_groups_rolemembership").count(),
+        1,
+        "one role statement, six rows"
+    );
+    assert_eq!(
+        case.number("roots") + case.number("absent"),
+        rows as u32,
+        "every member is one or the other"
     );
 }
 
