@@ -39,12 +39,13 @@
 //! carries the session's wear and take-off on the failed-read leg too; and
 //! `BotManager.cs` 1610 and 507–514 copy the object with no flag in front of
 //! them, so whether the rows were read decides only what gets written **back** to
-//! the avatar service. The ten cases at the foot of this file are the review
+//! the avatar service. The eleven cases at the foot of this file are the review
 //! round's four causes — no service, failed read, a late read after a wear and a
 //! late read after a removal — through both doors; the read that answered and
 //! carried no rows, which the self-review found the look and the model disagreed
-//! on; and the arrival with no viewer link, the leg the drain documents and the
-//! one no case walked.
+//! on and the review's FIX settles; the wear that session made before such a
+//! read arrived; and the arrival with no viewer link, the leg the drain documents
+//! and the one no case walked.
 
 use super::attach::{attach_group, attach_post, root_of_uuid, wearer};
 use super::*;
@@ -394,10 +395,25 @@ impl Drain {
     }
 
     /// The attachment records the arriving look carries, which is
-    /// [`worn_attachments`] over the rows the read answered and the admitted
-    /// appearance's records when it answered nothing worth having —
-    /// [`login_attachments`](crate::login_attachments)'s own fall-through, which
-    /// a `None` and an empty `Some` both take.
+    /// [`worn_attachments`] over the rows a read that answered **with rows**
+    /// projected, and the admitted appearance's records on every leg the review's
+    /// FIX leaves standing them.
+    ///
+    /// The rig lets that answer and [`Drain::post`] disagree on the empty `Read`,
+    /// and the disagreement is the witness and not a slip. One region call writes
+    /// both — `circuit_dispatch.rs` 1850 takes the look's records from
+    /// `login_attachments` and 1903 posts the same `Option` — so in production the
+    /// two agree on every leg, and after the region's half of the FIX they agree
+    /// on this one at the empty vector. The rig writes the look **before** the
+    /// seat, because the seat reads it, and posts the read independently, which is
+    /// the shape the review's own first-arrival reproduction used: it "gave the
+    /// circuit one item at point 6 and posted a successful empty read". Keeping
+    /// them apart is what lets a case say which half a broken expectation came
+    /// from — the frame's drain reading the look's records it should have
+    /// replaced, or the region's fall-through answering them at all — and the
+    /// region's half has its own witness in
+    /// `crates/ferroan-region/src/main.rs`'s
+    /// `a_record_with_no_attachment_key_answers_none_of_the_admission`.
     fn look(&self) -> Vec<AttachmentRecord> {
         match self {
             Drain::Read(rows) if !rows.is_empty() => worn_attachments(rows),
@@ -635,12 +651,16 @@ fn model_records(rig: &HatRig) -> Vec<AttachmentRecord> {
 /// Q899 FIX 3, the adding half the review asks for: the viewer attaches a hat in
 /// the session it saves in, and the stored outfit carries the record the wear
 /// wrote into the presence's model — its point, its item and its asset alike.
-/// The self-review's finding 1 moved this case's base: the read answered and
-/// carried no rows, so the admission stands in for it and the model now starts
-/// wearing it, which makes the case a stronger witness of the two and not a
-/// weaker one, because the save's list is then neither half the rig could have
-/// read the wrong one off — not the snapshot's, which has no hat, and not the
-/// empty set the read leg used to clear the model to, which has no base.
+///
+/// The base is the admission because **no read answered**, which is the leg the
+/// review's FIX leaves it on. The self-review's finding 1 put this case's base
+/// here through the empty read, on the strength of `login_attachments` answering
+/// the admission for a `Some` that carried no rows; the FIX stops that, so the
+/// case names the leg that still lays the base rather than the one that no longer
+/// does. `a_read_that_carried_no_rows_honours_the_empty_answer_on_both_halves`
+/// is the empty read's own case and
+/// `a_wear_before_an_empty_read_survives_it_and_the_arrival_does_not` is the two
+/// together.
 ///
 /// The order is `AppearanceAttachments::get_attachments`' own — the pin's
 /// enumeration walks the entry array and so the order the keys were inserted
@@ -650,12 +670,12 @@ fn model_records(rig: &HatRig) -> Vec<AttachmentRecord> {
 /// 1031), which is why the base survives the wear it precedes.
 #[test]
 fn a_hat_the_viewer_attached_is_in_the_stored_outfit() {
-    let mut rig = hat_scene(Drain::Read(Vec::new()));
+    let mut rig = hat_scene(Drain::NoService);
     assert_eq!(
         model_records(&rig),
         vec![arrived_record()],
-        "the read answered and carried no rows, so the admission stands in for \
-         it and lays the base the look already wears: {:?}",
+        "no read answered, so the admission lays the base the look already wears: \
+         {:?}",
         model_records(&rig)
     );
 
@@ -787,9 +807,10 @@ fn an_npc_seat_saves_the_records_its_own_look_carries() {
 //
 // The four causes below are the review round's own, and the eight cases are
 // those four through both doors; the ninth is the read that answered and carried
-// no rows, which the self-review found the look and the model disagreed on, and
-// the tenth is the arrival with no viewer link, whose seed leg the drain's `None`
-// arm documents and no case walked.
+// no rows, which the self-review found the look and the model disagreed on and
+// the review's FIX settles, the tenth is the wear that session made before such a
+// read arrived, and the eleventh is the arrival with no viewer link, whose seed
+// leg the drain's `None` arm documents and no case walked.
 // Every expectation comes from the pin reading one `AvatarAppearance` off the
 // presence: `Scene.cs` 3436 and `ScenePresence.cs` 1239 seat the circuit's
 // appearance as the model's seed, `AttachmentsModule.cs` 1414 and 859 write and
@@ -855,26 +876,30 @@ fn a_grid_with_no_avatar_service_keeps_the_admission_in_the_cloned_bot() {
     );
 }
 
-/// Self-review finding 1, and the review's own case: the read answered and
+/// Self-review finding 1 and the review's FIX on it: the read answered and
 /// carried no rows, with no session change on top of it. This is the `NoService`
 /// case's twin and not the same leg — the post carries `Some(vec![])` and not
-/// `None` — and the two agree on the base because `login_attachments`
-/// (`crates/ferroan-region/src/avatar.rs` 252–258) answers the admission for
-/// both, so the save and the clone below carry the admission and not the empty
-/// set the frame's read leg used to clear to. The flag is the one thing that
-/// still tells the two legs apart.
+/// `None` — and the empty vector is now the whole of the answer rather than a
+/// silence the admission stands in for, so the save, the model and the clone all
+/// carry none. The flag is what still tells the two legs apart and both legs
+/// write it: an answer is an answer for the write-back whatever it holds.
+///
+/// The seated look still carries [`arrived_record`], because [`Drain::look`] lets
+/// the look and the post disagree on this leg and the look is the region's half
+/// of the answer. The model carrying none beside it is the frame's half, and a
+/// model holding the record would be the seed the drain used to lay.
 #[test]
-fn a_read_that_carried_no_rows_seeds_the_admission_on_both_halves() {
+fn a_read_that_carried_no_rows_honours_the_empty_answer_on_both_halves() {
     let mut rig = hat_scene(Drain::Read(Vec::new()));
 
     let stored = stored_outfit(&mut rig.scene, rig.owner, "no-rows");
     assert_eq!(
         stored.outfit.attachments,
-        vec![arrived_record()],
+        Vec::new(),
         "the save copies the presence's one object (`BotManager.cs` 1610's \
-         `new AvatarAppearance(ownerSP.Appearance, true)`) and the arrival seeded \
-         it with the admission, so the list is not the empty set a read that \
-         carried no rows used to clear it to"
+         `new AvatarAppearance(ownerSP.Appearance, true)`), which the arrival \
+         cleared to the answer the service gave, so the resident's last \
+         attachment does not come back through the next save"
     );
     assert!(
         !rig.scene.presences[&rig.owner].attachments_unread,
@@ -884,21 +909,68 @@ fn a_read_that_carried_no_rows_seeds_the_admission_on_both_halves() {
     );
     assert_eq!(
         model_records(&rig),
-        vec![arrived_record()],
-        "the model holds the admission the look carried, the same base the \
-         no-service leg lays"
+        Vec::new(),
+        "the model holds the empty answer and not the admission the look carried: \
+         {:?}",
+        model_records(&rig)
     );
     assert_eq!(
         cloned_look(&mut rig).attachments,
-        vec![arrived_record()],
+        Vec::new(),
         "and the clone door reads the same object (`BotManager.cs` 507–514), so \
-         the two owner copies of one appearance no longer differ on this leg"
+         the bot it seats wears nothing the service did not report"
     );
     let look = rig.scene.root_look(rig.owner).expect("the seated look");
     assert_eq!(
         look.outfit.attachments,
         vec![arrived_record()],
-        "the snapshot the region seated, which the model now agrees with"
+        "the look the rig seated before the seat, which the model did not take: \
+         the two posts disagree on this leg by design (`Drain::look`'s doc), and \
+         `crates/ferroan-region/src/main.rs`'s \
+         `a_record_with_no_attachment_key_answers_none_of_the_admission` is the \
+         witness that the look's own half answers none too"
+    );
+}
+
+/// The review's FIX and Q887's reconcile in one case: a hat worn in a session no
+/// read ever answered, and then a read that arrives and carries no rows. The base
+/// the read returns is empty, so the stretch is replayed over nothing and the hat
+/// is the whole of what the resident wears afterwards — and the admission is not,
+/// because the seed the drain used to lay put it back over the base the session
+/// had already replaced.
+///
+/// This is `a_late_read_after_a_wear_keeps_the_wear_on_top_of_the_rows` with the
+/// rows emptied, and the two differ in what the base is: that case's is the shirt
+/// its read brought and the hat is the change on top of it, and this one's is
+/// nothing at all, which is the only reading of "reconcile session changes over
+/// the returned base" in which the returned base carries nothing to reconcile
+/// against. The flag is written the same way by both.
+#[test]
+fn a_wear_before_an_empty_read_survives_it_and_the_arrival_does_not() {
+    let mut rig = hat_scene(Drain::NoService);
+
+    wear_hat(&mut rig);
+    late_read(&mut rig, vec![]);
+
+    assert_eq!(
+        model_records(&rig),
+        vec![hat_record()],
+        "the empty answer clears the model and the stretch replays the session's \
+         own wear over it, so the arrival the seed used to lay is gone and the hat \
+         is not: {:?}",
+        model_records(&rig)
+    );
+    assert!(
+        !rig.scene.presences[&rig.owner].attachments_unread,
+        "the late read is an answer whatever it carried, so the stretch it replayed \
+         ends here"
+    );
+    let stored = stored_outfit(&mut rig.scene, rig.owner, "empty-late-read");
+    assert_eq!(
+        stored.outfit.attachments,
+        vec![hat_record()],
+        "and the save, fired after the read, stores the list the wearer left and \
+         not the admission beside it"
     );
 }
 
@@ -1043,7 +1115,7 @@ fn a_late_read_after_a_removal_keeps_the_removal_in_the_cloned_bot() {
     );
 }
 
-/// The tenth case, and the leg no rig above walked: every one of them seats its
+/// The eleventh case, and the leg no rig above walked: every one of them seats its
 /// owner as a viewer, so every arrival here so far had a look to seed from. The
 /// link is gone, the presence stays rooted, the post answers `None` again, and
 /// the model comes back empty rather than keeping what it holds — the pin's

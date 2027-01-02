@@ -15805,54 +15805,46 @@ fn answer(
             // each key's clear lifts the appends the pass before it left at that
             // raw point, so a point the new reply clears does not stay
             // populated, and a point the reply does not name no longer keeps its
-            // records either — a read that answered **with rows** is the whole of
-            // what the resident wears, and the appearance the circuit carried is
-            // not part of it. A late read is the case that shows the difference:
-            // a hat worn while the list was unread is a change of the session's
-            // own, and the read that arrives after it replaces the admitted base
-            // and keeps the hat (`AttachmentChanges::reconcile` below), not the
-            // base with the hat beside it.
+            // records either — a read that answered is the whole of what the
+            // resident wears, and the appearance the circuit carried is not part
+            // of it. A late read is the case that shows the difference: a hat
+            // worn while the list was unread is a change of the session's own,
+            // and the read that arrives after it replaces the admitted base and
+            // keeps the hat (`AttachmentChanges::reconcile` below), not the base
+            // with the hat beside it.
             //
-            // A read that answered and carried **no rows** is the one leg that is
-            // not, and the difference is the base and not the write-back: it is
-            // an answer for the flag below and not for what the model starts at,
-            // because `login_attachments` (`crates/ferroan-region/src/avatar.rs`
-            // 252–258) substitutes the admitted appearance's records for it and
-            // its own doc says those records "go on to seed
-            // `AppearanceAttachments` on the frame's arrival". Clearing to nothing
-            // here would leave the look wearing the admission and the model
-            // wearing nothing, and `Scene::owned_appearance` reads the model for a
-            // viewer and the look for everything else, so the save door and the
-            // clone door would then disagree about one appearance. The pin holds
-            // no such leg to take the other side: `MakeAgent`
-            // (`LLLoginService.cs` 1069–1073) builds the circuit's appearance off
-            // one read and not two, so what its `avatar is null` branch answers —
-            // `new AvatarAppearance()`, an empty dictionary the parameterless
-            // constructor builds (190) — is what an admission that carried none
-            // leaves, and `login_attachments` answers the same empty list.
+            // An answer that carries **no rows** is the same leg and not a third
+            // one, and the pin says so. `ToAvatarAppearance`
+            // (`IAvatarService.cs` 274–279) builds a fresh `new AvatarAppearance()`
+            // at 276 and returns it untouched only when the row's `Data` is empty
+            // at 278; otherwise it clears the wearables at 281 and adds an
+            // attachment for every `_ap_` key it finds at 397–413, so a valid
+            // record whose last attachment was removed answers no rows, and
+            // `fixtures/avatar/appearance.json` records `attachments: []` for the
+            // thirteen reads whose fields carry no `_ap_` key. `login_attachments`
+            // answers the same nothing for the same `Some`, the fall-through to
+            // the admission being the `None` below and not the empty vector.
+            // Seeding here instead is the review's FIX: the model wore an item the
+            // service had reported gone, the flag below marked it read, and the
+            // next appearance save put it back into storage through
+            // `crates/ferroan-region/src/appearance_save.rs` 385's `if let
+            // Some(rows)`, the write-back `AvatarService.SetAvatar` 112 carries
+            // out by deleting every row the written appearance does not hold.
             //
-            // The admitted records are read once here, inside the drain and not
-            // above it: two legs lay this base, and the arrival of an agent the
-            // region never posted rows for is the common one and must not pay for
-            // a clone.
+            // The admitted records are read in the `None` arm and not above the
+            // `match`: one leg lays this base, and the arrival of an agent the
+            // region never posted rows for is the common one, so the leg that
+            // answers does not pay for a clone it has no use for.
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
-                let admitted = scene
-                    .viewers
-                    .get(&agent)
-                    .map(|viewer| viewer.link.look.outfit.attachments.clone())
-                    .unwrap_or_default();
                 match rows {
                     Some(rows) => {
-                        if rows.is_empty() {
-                            // The seed replaces as the `None` arm's does, so a
-                            // read that answers nothing twice lays the admission
-                            // once and not beside it, and the arm below and this
-                            // one are the same leg apart from the flag.
-                            avatar.appearance_attachments.seed(&admitted);
-                        } else {
-                            avatar.appearance_attachments.clear();
-                            avatar.appearance_attachments.load(&rows);
-                        }
+                        // The clear is the pin's own and the load is its reader's;
+                        // an answer carrying no rows loads nothing and leaves the
+                        // model empty, which is the answer the pin's fresh
+                        // appearance holds when no `_ap_` key matched one of its
+                        // own.
+                        avatar.appearance_attachments.clear();
+                        avatar.appearance_attachments.load(&rows);
                         // Q887's review FIX 1: the rows are what the service
                         // still holds, and a save that has not fired yet has not
                         // written them, so the read alone can put a stored item
@@ -15883,12 +15875,14 @@ fn answer(
                     // off the viewer link the region attached, which carries
                     // exactly the ones the circuit was admitted with, because
                     // `login_attachments` answers the service's rows when the read
-                    // really returned one and the admitted appearance's records
-                    // when it did not, and `circuit_dispatch.rs`'s `outfit` puts
-                    // that answer on the look. Seeding here is the pin's
-                    // `Scene.cs` 3436 handing `CreateAndAddChildScenePresence` the
-                    // appearance and `ScenePresence.cs` 1239 assigning it, read on
-                    // the Ferroan side one post later — and it is what makes the
+                    // really returned one, answers nothing when it returned one
+                    // carrying no rows, and answers the admitted appearance's
+                    // records when no read answered at all, and
+                    // `circuit_dispatch.rs`'s `outfit` puts that answer on the
+                    // look. Seeding here is the pin's `Scene.cs` 3436 handing
+                    // `CreateAndAddChildScenePresence` the appearance and
+                    // `ScenePresence.cs` 1239 assigning it, read on the Ferroan
+                    // side one post later — and it is what makes the
                     // two owner copies below see the admission on a leg no read
                     // answered (FIX 1) and see the session's own wear written into
                     // it from the first frame (FIX 3), every wear and take-off the
@@ -15899,7 +15893,7 @@ fn answer(
                     // wears the appearance its circuit carried this time and not
                     // the one the session before it left. An agent with no viewer
                     // link seeds the empty list the pin's parameterless
-                    // constructor holds, which is why the records above are read
+                    // constructor holds, which is why the records below are read
                     // with an `unwrap_or_default` and not behind an `if let`: the
                     // leg with no look to take them from replaces the model with
                     // nothing rather than leaving whatever it held in place.
@@ -15921,8 +15915,14 @@ fn answer(
                     // is the one the wear already wrote into: a change this
                     // presence records is a change it already made to this same
                     // list, and the stretch is cleared by the next read leg,
-                    // which replays it onto the rows that read brought.
+                    // which replays it onto the rows that read brought, or onto
+                    // nothing at all when the read brought none.
                     None => {
+                        let admitted = scene
+                            .viewers
+                            .get(&agent)
+                            .map(|viewer| viewer.link.look.outfit.attachments.clone())
+                            .unwrap_or_default();
                         avatar.appearance_attachments.seed(&admitted);
                         avatar.attachments_unread = true;
                     }
