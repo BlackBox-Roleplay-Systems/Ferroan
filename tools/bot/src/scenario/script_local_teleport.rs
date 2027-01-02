@@ -386,14 +386,26 @@ impl Observer {
     /// it is the field [`crate::local_teleport::compare`] judges on a refused leg.
     /// A terse block carries no id at all, so the local id learned from a full one
     /// is the only rule it has.
+    ///
+    /// The two rules are branched on and not OR-ed, because the terse rule is the
+    /// weaker of the two and the region renumbers. A full block for a *different*
+    /// avatar that carries the local id this agent was most recently numbered under
+    /// would be read as this avatar's position under an OR, and that is the
+    /// collision the struct's own doc names when it says a stale id is not
+    /// necessarily free. A full block is asked for its full id and for nothing
+    /// else, so the branch cannot lose this agent's own block, which carries the
+    /// full id the same loop learns the local id from.
     fn note(&mut self, packet: &IncomingPacket) -> Option<Vec3> {
         let mut found = None;
         for plane in world::avatar_planes(packet) {
             if plane.full_id == self.agent {
                 self.id = Some(plane.local_id);
             }
-            let mine =
-                (plane.full && plane.full_id == self.agent) || Some(plane.local_id) == self.id;
+            let mine = if plane.full {
+                plane.full_id == self.agent
+            } else {
+                Some(plane.local_id) == self.id
+            };
             if found.is_none() && mine {
                 found = Some(plane.position);
             }
@@ -2054,7 +2066,10 @@ mod tests {
     /// is the one [`crate::local_teleport::compare`] judges on a refused leg, so a
     /// second avatar's position would have read as a move the door never made.
     /// Both halves of the rule are witnessed here: the full block by its id, the
-    /// terse one by the local id learned from a full one.
+    /// terse one by the local id learned from a full one -- and the collision the
+    /// two rules are branched apart for, a full block for the other avatar carrying
+    /// this agent's learned local id, which an OR would take for this avatar's and
+    /// a branch does not.
     #[test]
     fn a_full_block_for_another_avatar_is_not_this_avatars_position() {
         let me = uuid::Uuid::from_u128(0x893);
@@ -2086,6 +2101,17 @@ mod tests {
             learned.note(&update_of(vec![avatar_block(9, other, there)])),
             None,
             "another avatar's full block was read as this one's move"
+        );
+        // The collision half of the rule. The region renumbered the other avatar
+        // into the local id this agent was most recently under, so the block below
+        // carries the learned id and a full id that is not this agent's. An OR of
+        // the two rules takes it on the learned id alone and reports `there`, which
+        // on a refused leg is the figure `compare` judges; the branch asks a full
+        // block for its full id and answers `None`.
+        assert_eq!(
+            learned.note(&update_of(vec![avatar_block(7, other, there)])),
+            None,
+            "another avatar's full block under this agent's learned local id was read as this one's move"
         );
         assert_eq!(
             learned.note(&terse_update_of(vec![terse_avatar_block(7, there)])),
