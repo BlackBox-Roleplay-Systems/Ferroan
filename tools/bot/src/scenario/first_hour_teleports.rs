@@ -4384,8 +4384,17 @@ mod tests {
             "the shape the reader held was not [`Outfit::OtherItem`] naming {OTHER}: {:?}",
             *seen.outfit.borrow()
         );
+        // The phrase and not the bare digit: `WORN_SLOT` is 4 and each of the three
+        // outfit notes ends with `OUTFIT_APART`, whose citation is
+        // "`AvatarFactoryModule.cs` 1344", so a `contains("4")` is satisfied by the
+        // citation alone and a note that dropped the slot would pass here and again in
+        // the empty-listing case further down. The other-slot case below already holds
+        // the phrase, for the 7 its note names, and
+        // [`the_silent_wait_names_the_outfit_and_not_the_arrival`] holds it for the note
+        // [`name_the_silence`] writes.
         assert!(
-            note.contains(&OTHER.to_string()) && note.contains(&WORN_SLOT.to_string()),
+            note.contains(&OTHER.to_string())
+                && note.contains(&format!("wearable type {WORN_SLOT}")),
             "the note does not name the item the region put on and the slot it put it in: \
              {note}"
         );
@@ -4420,7 +4429,8 @@ mod tests {
             *seen.outfit.borrow()
         );
         assert!(
-            note.contains(&WORN_SLOT.to_string()) && !note.contains(&ITEM.to_string()),
+            note.contains(&format!("wearable type {WORN_SLOT}"))
+                && !note.contains(&ITEM.to_string()),
             "an empty listing was not named as the absence of both halves of the pair: {note}"
         );
         assert!(
