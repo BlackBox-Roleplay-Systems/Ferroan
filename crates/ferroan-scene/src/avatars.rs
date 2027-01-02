@@ -2288,7 +2288,8 @@ mod tests {
     /// The witness is the count and not the answer: a build refused leaves no
     /// trace in the queues, in the records or in a refusal, because a refusal
     /// there is wrong by exactly what the build cost, so the drain's own result
-    /// is the same either way and only [`AvatarPackets::builds`] can see it.
+    /// is the same either way, on either door, and only [`AvatarPackets::builds`]
+    /// can see it.
     #[test]
     fn a_drain_with_no_room_builds_no_packet() {
         let _lock = crate::parcels::limits_lock();
@@ -2311,7 +2312,13 @@ mod tests {
         }
         assert_eq!(packets.owed_records(), MAX_OWED_AGENTS);
         assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
-        // What the staging itself built: the door's own first look at each record.
+        // The staged figure is held and not only the delta below, because the
+        // review's second FIX reaches two doors and a delta can witness one of
+        // them: a `push_owed` that built before it measured would leave `staged`
+        // at 8,192 and the ask's delta at zero, and every assertion in the case
+        // would stay green over the half of the FIX this one was written for.
+        assert_eq!(packets.builds(), 0);
+        // The drain's own baseline: what the staging itself built.
         let staged = packets.builds();
         // One category ask, which is the circuit's own one-packet request.
         assert_eq!(packets.take_on(PacketCategory::Task, 1).len(), 1);
