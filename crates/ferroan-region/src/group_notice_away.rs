@@ -586,28 +586,30 @@ impl Wave {
         // walk's own first test over the window between the fan-out and the
         // hand-over: a member who arrived in it is a recipient here, as a child or
         // as a root, and the grid is not tried for them.
-        if let Some(local) = local.as_ref() {
-            if local.is_local(message.to_agent_id).await {
-                // 163-172 and 174-180's `SendInstantMessage` on the client the walk
-                // found. The packet goes to the viewer and the grid is not tried:
-                // the pin decided by presence and not by success and its send
-                // returns void, so a refusal here is 526's own refusal for the same
-                // two reasons and is not retried over the wire.
-                match local.send(message.to_agent_id, &message) {
-                    Ok(()) => {
-                        handed.fetch_add(1, Ordering::AcqRel);
-                    }
-                    Err(error) => {
-                        dropped.fetch_add(1, Ordering::AcqRel);
-                        tracing::warn!(
-                            "ferroan-region: a group notice to {} could not be delivered in \
-                             this region: {error:?}",
-                            message.to_agent_id
-                        );
-                    }
+        if let Some(local) = local.as_ref()
+            && local.is_local(message.to_agent_id).await
+        {
+            // 163-172 and 174-180's `SendInstantMessage` on the client the walk
+            // found. The packet goes to the viewer and the grid is not tried:
+            // the pin decided by presence and not by success and its send
+            // returns void, so a refusal here is 526's own refusal for the same
+            // two reasons and is not retried over the wire.
+            match local.send(message.to_agent_id, &message) {
+                Ok(()) => {
+                    handed.fetch_add(1, Ordering::AcqRel);
                 }
-                return;
+                Err(error) => {
+                    dropped.fetch_add(1, Ordering::AcqRel);
+                    tracing::warn!(
+                        "ferroan-region: a group notice to {} could not be delivered in \
+                         this region: {error:?}",
+                        message.to_agent_id
+                    );
+                }
             }
+            // The hand-over is over: 174-180's child send returns and 183's post is
+            // the `else`, so neither is reached for a member this region holds.
+            return;
         }
         // 183: `SendGridInstantMessageViaXMLRPC(im, result)`, over Q944's route,
         // and 90's notification is the completion the route answers with.
