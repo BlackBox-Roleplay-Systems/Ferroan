@@ -87,8 +87,15 @@ internal sealed class Recorder : IDisposable
     /// configuration behind it (MemoryInfo.cs 26) — and the VM accounts a string
     /// as <c>4 + length × 2</c> bytes (MemoryCalc.cs 45-46), so a body of 65,536
     /// characters is 131,076 accounted bytes and is over the ceiling before the
-    /// script's own state is counted. The same arithmetic is why an LSL string
-    /// stops at 65,535 characters.
+    /// script's own state is counted. That arithmetic is the constant's whole
+    /// justification and no more: it puts 65,536 over the ceiling and says
+    /// nothing about a string limit, since <c>4 + 65,535 × 2</c> is 131,074 and
+    /// over it too, so the largest string it allows is 65,534. The pin holds no
+    /// limit of its own to cite instead — the Phlox tree's one <c>65535</c> is
+    /// <c>OS_ATTACH_MSG_ALL</c>'s <c>-65535</c> (DefaultConstants.cs 998), and
+    /// MMRScriptTokenize.cs 66's <c>MAX_STRING_LEN</c> is 4096, the tokeniser's
+    /// bound on a literal and not a runtime one — so this names the body the
+    /// case sends and stops there.
     /// </summary>
     private const int BodyOverScriptMemory = 64 * 1024;
 

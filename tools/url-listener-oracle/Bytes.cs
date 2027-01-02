@@ -20,16 +20,18 @@ namespace Ferroan.UrlListenerOracle;
 /// </para>
 ///
 /// <para>
-/// Two recorded cases carry a body or a URI of tens of thousands of identical
-/// bytes — the 65,536 the VM's ceiling refuses, and the URI that runs to the
-/// parser's bound — and neither is a number the recorder chose. A run of more
-/// than 32 identical bytes is therefore written as the byte's escape, the mark
-/// <c>×</c> and the count, so the fixture stays the size of the case and not the
-/// size of the run. The mark is U+00D7 and <see cref="Escape"/> never produces
-/// it: every byte it writes is ASCII, so a mark in the text can only be a mark
-/// and the encoding cannot be read two ways. A one-byte change inside a run
-/// changes the run's length or its byte, so it changes the text, and the
-/// mutation the fixture exists to catch still reddens the run.
+/// Four recorded cases carry a run of identical bytes the fixture would
+/// otherwise write out byte by byte — the URI path runs at 4,150 and 4,151 that
+/// bracket the parser's bound, the 65,536 the VM's ceiling refuses and the
+/// 78,905,344 of the at-limit upload — and not one of them is a number the
+/// recorder chose. A run of more than 32 identical bytes is therefore written as
+/// the byte's escape, the mark <c>×</c> and the count, so the fixture stays the
+/// size of the case and not the size of the run. The mark is U+00D7 and
+/// <see cref="Escape"/> never produces it: every byte it writes is ASCII, so a
+/// mark in the text can only be a mark and the encoding cannot be read two ways.
+/// A one-byte change inside a run changes the run's length or its byte, so it
+/// changes the text, and the mutation the fixture exists to catch still reddens
+/// the run.
 /// </para>
 /// </summary>
 internal static class Bytes
@@ -53,11 +55,11 @@ internal static class Bytes
         if (bytes is null || bytes.Length == 0)
             return "-";
 
-        // Sized from the input but capped: a recorded run is up to 65,536 bytes
-        // and comes back as one short line, and a builder that pre-allocated for
-        // the input would hold sixty-five thousand characters to write it. Growth
-        // is amortised, so the cap costs nothing but the first few
-        // reallocations.
+        // Sized from the input but capped: a recorded run is up to 78,905,344
+        // bytes and comes back as one short line, and a builder that
+        // pre-allocated for the input would hold seventy-nine million
+        // characters to write it. Growth is amortised, so the cap costs nothing
+        // but the first few reallocations.
         var text = new StringBuilder(Math.Min(bytes.Length, 256) + 16);
         int i = 0;
         while (i < bytes.Length)
