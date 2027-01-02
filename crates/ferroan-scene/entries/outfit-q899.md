@@ -182,6 +182,30 @@ row, so a replay that did not carry the take-off would bring the hat back and th
 save would store it. Each case asserts the stored or cloned symptom first and the
 explaining legs after it.
 
+The review's FIX adds one case to that file's sixteen and changes two others.
+`a_read_that_carried_no_rows_seeds_the_admission_on_both_halves` becomes
+`a_read_that_carried_no_rows_honours_the_empty_answer_on_both_halves`: the empty
+read was the one leg whose answer the drain did not honour, seeding the admission
+the look carried and marking it read, so the save, the model and the clone all
+returned the item the service had reported gone.
+`a_wear_before_an_empty_read_survives_it_and_the_arrival_does_not` is the same
+read with a session change on top, which is the one reading of "reconcile session
+changes over the returned base" in which the returned base carries nothing to
+reconcile against — the hat survives the clear and the arrival does not.
+`a_hat_the_viewer_attached_is_in_the_stored_outfit` moves from a `Drain::Read`
+carrying no rows to `Drain::NoService`, because the base it describes — the
+admission under the hat — is now laid by the leg that never read rather than by
+the leg that read nothing, and the empty read's base is nothing. The rig keeps
+the two posts disagreeing on that leg on purpose, and `Drain::look`'s own doc
+says why: one region call writes both in production, `circuit_dispatch.rs` 1850
+for the look and 1903 for the presence, so they agree on every leg there, while
+the review's own first-arrival reproduction "gave the circuit one item at point 6
+and posted a successful empty read" — and keeping them apart is what lets a case
+say whether the frame's drain or the region's fall-through broke. The region's
+half has its own witness in `crates/ferroan-region/src/main.rs`'s
+`a_record_with_no_attachment_key_answers_none_of_the_admission`, which walks the
+leg through the shipped circuit against a read the pin recorded.
+
 The late-read rig re-arrives through `Request::Arrive` alone and not through
 `seat_viewer_root`, whose opening `Request::Pose` would replace the rooted
 presence whole — model, unread flag and the recorded stretch alike — and leave the

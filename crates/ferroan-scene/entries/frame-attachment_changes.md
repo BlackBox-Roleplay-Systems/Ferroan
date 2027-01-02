@@ -47,7 +47,7 @@ admission and the session's changes in one list from the first frame. The delta
 is still what the save carries across that leg, because the rows are still
 unread and the worker still keeps the rows it read.
 [outfit-q899.md](outfit-q899.md) carries the seed, the gate that fell with it and
-the eight cases.
+the eleven cases beside them.
 
 Every call site sits beside the `changed`
 answer the pin's own save queue sits beside — `AttachmentsModule.cs`
@@ -66,7 +66,9 @@ rows loads the model with them, replays the stretch onto that model with
 `AttachmentChanges::reconcile` — every change back in through the same two writes
 the wearer's own doors made, `set_attachment` at the point the wear was given and
 `detach_attachment` for a take-off — and only then clears `attachments_unread`
-and empties the list. The replay is what closes the window a second arrival opens:
+and empties the list. A read that answered and carried no rows loads nothing at
+all, which is a valid record whose last attachment was removed, and the stretch
+is replayed over that nothing. The replay is what closes the window a second arrival opens:
 a save that has not fired yet has not written its rows, so a wearer who replaced
 the stored item at a point would otherwise have the stored item put back over
 their own and the record of the replace dropped with it. It is idempotent, which
