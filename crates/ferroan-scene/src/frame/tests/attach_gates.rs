@@ -548,7 +548,7 @@ fn the_temp_form_refuses_a_wearer_without_the_transfer_right() {
     // `frame/tests/detach.rs` gives its own second agent.
     scene.presences.insert(
         granter,
-        Avatar::new(granter, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(granter, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
     let part = Uuid::from_u128(FIRST_GROUP);
     let root = root_of_uuid(&scene, part);
@@ -605,7 +605,7 @@ fn the_temp_form_transfers_the_group_to_a_wearer_with_the_transfer_right() {
     // 3959-3960 reads the granter's presence, as the refusal case above seats.
     scene.presences.insert(
         granter,
-        Avatar::new(granter, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(granter, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
     let part = Uuid::from_u128(FIRST_GROUP);
     let root = root_of_uuid(&scene, part);

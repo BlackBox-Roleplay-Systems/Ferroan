@@ -67,6 +67,7 @@ use super::group_bridge::{
     group_names, group_profile, group_role_data, group_role_members, group_titles, group_update,
 };
 use super::group_invites::{group_invite, group_invite_response};
+use super::group_notice_attachment::{GroupNoticeAttachment, group_notice_attachment_post};
 use super::group_notice_send::{GroupNoticeSend, MAX_NOTICE_POSTS, group_notice_post};
 use super::group_notices::{group_notice_request, group_notices_list};
 use super::presence_bridge::presence_notifications;
@@ -406,6 +407,24 @@ pub(super) async fn dispatch_circuits(
             walk_inventory.clone(),
             Arc::clone(delivery),
         );
+        // Q771 (P5.29): the two dialogs after 533 — 33's accept and 34's decline,
+        // `GroupsModule.cs` 535-587 and 589-648 — which are the same handler's
+        // other two branches and which read the copy 501's hold put in the group's
+        // own folder. Built beside the create path because it asks the same two
+        // clients: the groups connector for 560's and 604's `GetGroupNotice`, and
+        // the arrival walk's inventory service for 577's give and 624's read. It
+        // takes its place from the semaphore above rather than a second one, the
+        // pin running 32, 33 and 34 inside the one `OnInstantMessage` handler on
+        // its one job queue. The two permission figures are the give worker's own
+        // (`startup.rs` 2243-2249): 577's `GiveInventoryItem` is P5.32's and reads
+        // both at 1270 and 1433.
+        let group_notice_attachments = GroupNoticeAttachment::new(
+            groups.clone(),
+            Arc::clone(&frame),
+            walk_inventory.clone(),
+            config.propagate_permissions,
+            config.staff_permissions != StaffPermissions::Enforce,
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -715,6 +734,21 @@ pub(super) async fn dispatch_circuits(
             // 526 sends.
             if let SceneCall::GroupNoticeSend(packet) = call {
                 return group_notice_post(&group_notices, &group_notice_posts, agent, packet);
+            }
+            // Q771: the accept and the decline, 33 and 34, which the circuit's
+            // dialog switch reads off the same instant message 32 rides and which
+            // `GroupsModule.OnInstantMessage` answers at 535 and 589. The queueing
+            // is Q942's FIX 1 for the same reason and on the same worker; what the
+            // viewer reads back is the create-update 586 or 647 puts on its feed
+            // and the refusal alert 582 raises, and neither is an answer to this
+            // post.
+            if let SceneCall::GroupNoticeAttachment(packet) = call {
+                return group_notice_attachment_post(
+                    &group_notice_attachments,
+                    &group_notice_posts,
+                    agent,
+                    packet,
+                );
             }
             // Q760: the (349) invite and the two (254) dialogs that answer one
             // join the same bridge and the same module test as the group requests above,

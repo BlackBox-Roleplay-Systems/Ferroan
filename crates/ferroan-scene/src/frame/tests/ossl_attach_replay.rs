@@ -841,7 +841,7 @@ fn oa_scene(
     ] {
         scene
             .presences
-            .insert(agent, Avatar::new(agent, pose_at(at), false));
+            .insert(agent, Avatar::new(agent, pose_at(at), false, serials()));
         oa_seat_viewer(&mut scene, agent);
     }
     oa_install_module(&mut scene);

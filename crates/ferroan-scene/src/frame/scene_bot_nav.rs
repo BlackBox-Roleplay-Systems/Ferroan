@@ -739,11 +739,13 @@ impl Scene {
         // 1240–1241: `if (jump && bot.IsColliding)
         // bot.PhysicsActor?.AvatarJump(FOLLOW_JUMP_IMPULSE);` — Ferroan's NPC
         // walks on the stand-in, which has no physics actor and whose jump
-        // impulse does nothing: `crate::animation` records the same no-op for
-        // the viewer-side `Jump(9.4f)`. The gate runs as the pin's; the
-        // impulse it gates is the one statement of the pin this step leaves
-        // without a write, and docs/found/Q634.md records it for the Phase 3
-        // character.
+        // impulse does nothing. Q981 wires the other `Jump(9.4f)`, the
+        // viewer's own, which the animator reports off a presence's movement
+        // animation; this one is the bot's own call and would need a seat to
+        // write a latch onto. The gate runs as the pin's; the impulse it gates
+        // is still the one statement of the pin this step leaves without a
+        // write, until a characters region gives the NPC an actor, and
+        // docs/found/Q634.md records it for the Phase 3 character.
         if jump && bot_colliding {
             let _impulse = crate::bot::FOLLOW_JUMP_IMPULSE;
         }

@@ -311,7 +311,7 @@ fn the_avatar_door_stores_the_colliders_in_the_order_they_arrived() {
     let seat = 100;
     scene
         .characters
-        .insert(agent, CharacterSeat::asked(seat, [128.0, 128.0, 30.0]));
+        .insert(agent, CharacterSeat::asked(seat, [128.0, 128.0, 30.0], 0));
 
     scene.avatar_collision_update(&character_delivery(seat, &[72, 31]));
 

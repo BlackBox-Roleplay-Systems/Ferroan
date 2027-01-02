@@ -460,7 +460,7 @@ fn a_ground_drop_during_the_copy_waits_for_the_reply_then_deletes() {
     deliver(
         &mut scene,
         Request::InventoryCreateUpdate {
-            deleter: wearer(),
+            to: CreateUpdateTo::Resolved { deleter: wearer() },
             item: copy_reply(named, wearer()),
         },
     );

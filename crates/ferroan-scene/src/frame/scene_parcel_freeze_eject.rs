@@ -321,7 +321,12 @@ impl Scene {
             // 1898's `EndCarry` and 1900-1905's actor round trip have no
             // counterpart: Ferroan keeps no carried set on the presence and the
             // pose is the actor's read, so the position write below is the whole
-            // of 1903. docs/found/Q658a.md records both.
+            // of 1903. docs/found/Q658a.md records both. The round trip's other
+            // half is the jump press, and this is where it stands in for one
+            // (Q981): 1901 takes the actor away and 1905 builds a fresh one,
+            // whose `_jumpLatched` starts false, so a press reported before the
+            // eject belonged to the actor 1901 removed.
+            avatar.body.drop_jump_press();
             avatar.pose.position = pos;
         }
         // 1906: `SendTerseUpdateToAllClients`. `update_presences` runs the

@@ -1716,7 +1716,7 @@ fn a_seat_that_refused_takes_its_contents_file_too() {
 fn seat_presence(scene: &mut Scene, agent: Uuid) {
     scene.presences.insert(
         agent,
-        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
 }
 
