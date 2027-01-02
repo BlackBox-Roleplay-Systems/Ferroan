@@ -159,7 +159,12 @@
 //!   was handed, a last login clamps `X` and `Y` only (`LLLoginService.cs` 786-787,
 //!   `ScenePresence.cs` 1518-1533) and the one adjustment left to `Z` is the ground
 //!   correction at 1549-1550, about a metre, so an arrival 500 m above the column the
-//!   walker stood on is refused and the correction's own metre is not. This is
+//!   walker stood on is refused and the correction's own metre is not. **And the position
+//!   is required and not merely compared**: a walk whose region never reported a place
+//!   before the (252) went out has nothing to measure the arrival against, so the row
+//!   withholds its answer on that shape the way it withholds one on a missing pair, and
+//!   names the walk's own empty hand -- [`knock`] asks for the folder and the landmark
+//!   and not for that. This is
 //!   why the step is **last** of the five and the last knocked step whose predecessors
 //!   it depends on: what was changed before it has to be there after it, and Q937's
 //!   clothes step is what leaves the look to compare against.
@@ -1156,6 +1161,8 @@ async fn find_person(
 /// not only that it witnessed something, and a missing value that turned into a FAIL
 /// would turn an upstream `change-clothes` failure into this step's failure, the way
 /// [`Built::moved`] is already coupled to the build step and run the wrong direction.
+/// **A skipped comparison and an earned PASS are not the same thing, and two of the three
+/// are now asked for.**
 /// **The third is not skipped and cannot be**, which is the review's first FIX: the
 /// review reproduced a PASS on a position, a successful fetch and no outfit of the
 /// walk's own, and a region can keep the bytes of the look and lose the shirt since
@@ -1167,6 +1174,14 @@ async fn find_person(
 /// the look and [`super::super::require_avatar`] asks for the same pair over eight
 /// seconds, and asks for the (382) as a third when the pair is held -- sent **before**
 /// the wait and not from inside its reader, which is an `Fn` and cannot send.
+/// **The first is skipped and still asked for**, which is this round's FIX: the walk with
+/// no reported position took the remaining two comparisons and, with the look and the
+/// pair matching, a PASS whose own note said the region had reported no place to compare.
+/// It still withholds rather than fails the walk -- [`knock`] asks for the folder and the
+/// landmark and not for a position, so a step upstream that missed its own report leaves
+/// the walk here with none, in the same thirty-four steps -- and the look alone stays a
+/// skipped comparison the row claims, which is the asymmetry the two reviews leave
+/// between them.
 ///
 /// The relogin is skipped when the logout was not answered, because a session whose
 /// circuit never got a reply is not one worth logging in over, and the arrival and the
@@ -1331,23 +1346,40 @@ enum Logout {
 /// (381) out of that list (1284), so the look's bytes and the worn pair are two facts
 /// and a row claims only the one it compared.
 ///
-/// The axis is a third one and not a fifth field of [`Restored`], and [`Restored::claims`]
-/// keeps its four sentences over the two it was built for: on the arm the third one is
-/// withheld the note below says so, and on the arm where it is held the PASS names the
-/// slot beside the claim. A third axis inside [`Restored::claims`] would have doubled
-/// that function's sentences to eight to say, on one of those two arms, what the arm
-/// itself says.
+/// **And the arrival answering is not a PASS on a walk with no place either**, which is
+/// the same hole read from the first axis: [`judged`] skips the place comparison when
+/// [`Restored::place`] holds nothing, so a walk whose region never reported a position
+/// before the (252) went out was awarded a PASS on the look and the outfit alone. The
+/// review reproduced that verdict with an arrival at (128, 128, 524), matching visual
+/// parameters, the correct shirt slot and item and a successful inventory fetch, and the
+/// row's own note said "the region having reported no place to compare" while its verdict
+/// said PASS. Nothing stops the walk reaching the door without one -- [`knock`] asks for
+/// the folder and the landmark and not for that, and a step upstream that missed its own
+/// position report carries on -- and `LLLoginService.cs` 785 reads the saved last
+/// position out of `pinfo.LastPosition` on the branch a last login takes, with
+/// `ScenePresence.cs` 2451 sending it, so the hole is the walk's own empty hand again
+/// and not the region's silence. The note names that hand the way the withheld pair's
+/// does.
 ///
-/// **Every one of the five notes below has to survive [`crate::first_hour::NOTE_BYTES`]**,
+/// Two axes therefore sit in the fold and not in [`Restored::claims`], and that function
+/// keeps its four sentences over the two values it was built for: on the arms where one
+/// is withheld the note below says so, and on the arm where all three are held the PASS
+/// names the slot beside the claim. A third and a fourth axis inside [`Restored::claims`]
+/// would have grown its sentences from four to sixteen to say, on those arms, what the
+/// arms themselves say -- and the two place-less sentences used to carry the reason in
+/// their own words, which is now the place arm's, so the arm no longer composes the same
+/// missing fact twice.
+///
+/// **Every one of the six notes below has to survive [`crate::first_hour::NOTE_BYTES`]**,
 /// and the bound is the reason two of them say less than they could and none of them
 /// quotes a uuid. [`super::resolve`] opens a lone wrong answer with 41 bytes of head and a
 /// PASS with 20, and [`super::row_of`] cuts the composed note at 240, keeping a note of
 /// exactly 240 whole -- so a wrong answer has 199 bytes of its own and a PASS 220.
-/// [`Restored::claims`] runs to 79 characters over its four sentences and that widest one
+/// [`Restored::claims`] runs to 64 characters over its four sentences and that widest one
 /// is what each arm is measured against, in `every_fold_note_survives_the_rows_bound`
 /// below as well as here: a uuid is 36 bytes and [`super::fetch_witness`]'s answer is 59,
 /// so a note carrying the claims sentence and the fetch's own words composes to 258 and
-/// the walk records it cut with the tail -- the reason -- gone. The four wrong arms name
+/// the walk records it cut with the tail -- the reason -- gone. The five wrong arms name
 /// the walk's item the way [`judged`]'s three outfit notes do, "the item the walk held",
 /// and the pin's citation for the withheld arm stays in this paragraph and in
 /// [`OUTFIT_APART`], where no cut can take it. What the fetch answered is therefore
@@ -1382,15 +1414,29 @@ fn relogin_row(
     // that changing.
     heard.wrong = heard.wrong.or(restored.wrong).or(fetched.wrong);
     let name = super::name_of_id(LogoutReply::ID);
-    match (restored.answer, compared.worn, fetched.answer) {
-        (Some(_), Some((slot, _)), Some(_)) => {
+    match (
+        restored.answer,
+        compared.place.is_some(),
+        compared.worn,
+        fetched.answer,
+    ) {
+        (Some(_), true, Some((slot, _)), Some(_)) => {
             heard.answer = Some(format!(
                 "{name}, the walker came back {}, with the item it had on in wearable type \
                  {slot}, and the fetch shows the walk's item",
                 compared.claims()
             ));
         }
-        (Some(_), None, Some(_)) => {
+        (Some(_), false, _, _) => {
+            heard.wrong.get_or_insert_with(|| {
+                format!(
+                    "the region answered {name}, the walker came back {}, and the walk holds no \
+                     place of its own to compare the arrival against",
+                    compared.claims()
+                )
+            });
+        }
+        (Some(_), true, None, Some(_)) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name}, the walker came back {}, and the walk holds no \
@@ -1399,7 +1445,7 @@ fn relogin_row(
                 )
             });
         }
-        (Some(_), _, None) => {
+        (Some(_), _, _, None) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name}, the walker came back {}, and the fetch does not \
@@ -1408,7 +1454,7 @@ fn relogin_row(
                 )
             });
         }
-        (None, _, Some(_)) => {
+        (None, _, _, Some(_)) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name}, the fetch shows the item the walk held, and the \
@@ -1416,7 +1462,7 @@ fn relogin_row(
                 )
             });
         }
-        (None, _, None) => {
+        (None, _, _, None) => {
             heard.wrong.get_or_insert_with(|| {
                 format!(
                     "the region answered {name}, the fetch does not show the item the walk held, \
@@ -1445,7 +1491,19 @@ fn relogin_row(
 /// left it on the object 267 saves.
 struct Restored {
     /// The position the region last reported for the walker, `None` when it never
-    /// reported one and the walk's comparison of places is skipped.
+    /// reported one.
+    ///
+    /// **Required for the row's answer, and not a third skipped comparison.** [`judged`]
+    /// still skips the place comparison on that shape and measures what it can, but
+    /// [`relogin_row`] withholds the answer, for the reason it withholds one on a missing
+    /// [`Restored::worn`]: the position is the first of the three facts the row compares,
+    /// a walk that never heard one before the (252) has nothing to measure the arrival
+    /// against, and `LLLoginService.cs` 785 reads that position out of
+    /// `pinfo.LastPosition` on the branch a last login takes -- so the hole is the walk's
+    /// own empty hand and not the region's silence. [`Built::walker`]'s `at` is what fills
+    /// it, and [`knock`] asks for the folder and the landmark beside it and not for that,
+    /// so a step upstream that missed its own position report leaves the walk here with
+    /// none and the walk carries on.
     place: Option<Vec3>,
     /// The visual parameters [`super::q937::clothes`] proved the region had stored,
     /// `None` when the clothes step's rebroadcast never answered and the walk's
@@ -1477,16 +1535,21 @@ impl Restored {
     /// walk holds neither value on every shape. A single sentence would have the PASS
     /// claim a comparison that was skipped, which is the same defect a step recording a
     /// PASS for a teleport it never sent has: the row says more than the wait saw.
+    ///
+    /// **The two place-less sentences name what was witnessed and not why.** They used to
+    /// carry the reason as well -- "the region having reported no place to compare" and
+    /// "the walk having neither a place nor a look of its own to compare" -- and
+    /// [`relogin_row`] now says it on an arm of its own, since a walk holding no place
+    /// never reaches a PASS. Left where it was, the place arm would have composed the same
+    /// missing fact twice in one sentence, and paid the bound for the second telling -- 48
+    /// bytes on the look arm and 66 on the bare one, the widest of the four falling from 79
+    /// characters to 64 -- out of the room the citations need.
     fn claims(&self) -> &'static str {
         match (self.place.is_some(), self.look.is_some()) {
             (true, true) => "at the place it stood and in the look it was wearing",
             (true, false) => "at the place it stood, the walk having no stored look to compare",
-            (false, true) => {
-                "in the look it was wearing, the region having reported no place to compare"
-            }
-            (false, false) => {
-                "to the region, the walk having neither a place nor a look of its own to compare"
-            }
+            (false, true) => "in the look it was wearing",
+            (false, false) => "to the region",
         }
     }
 }
@@ -1809,27 +1872,59 @@ fn judged(was: &Restored, seen: &Arrived) -> Read {
 }
 
 /// A wait that ran to its deadline with all three [`Heard`] fields empty says nothing
-/// about **which** of the three facts it was waiting for, and [`relogin_row`]'s two
-/// silent arms would then describe it as one it knew the answer to.
+/// about **which** of the facts it was waiting for, and [`relogin_row`]'s two silent arms
+/// would then describe it as one it knew the answer to.
 ///
-/// [`judged`] answers only with all three in hand, so the one shape a silent wait can
-/// leave after the arrival packets have come is the one where the first two arrived and
-/// the (382) did not: a region that answered the arrival and never answered the (381).
-/// [`Arrived::outfit`] holds the difference, and the note is written here and not in the
-/// fold because the fold is handed a [`Heard`] and not an [`Arrived`].
+/// [`judged`] answers only with all three in hand, so a silent wait leaves one of four
+/// shapes and [`Arrived`] holds which: whether the (250) arrived, whether the
+/// `AvatarAppearance` arrived, and -- when the walk held a pair and so sent a (381) --
+/// whether the (382) did. The note is written here and not in the fold because the fold
+/// is handed a [`Heard`] and not an [`Arrived`].
 ///
-/// It fires on that shape and no other. A wrong or an error already recorded, or an
-/// answer, leaves the fold's own `get_or_insert_with` to keep whichever note is first
-/// and this returns; either arrival fact missing leaves [`Arrived`] unable to say which
-/// packet the wait was still waiting for, and the fold's sentence -- "neither an arrival
-/// position nor an arrival look" -- is the true one; and a walk with no pair never sent
-/// the request, in which case [`judged`] answers on the two arrival facts alone and the
-/// shape never reaches a silent wait at all.
+/// **Three of the four are named here and the fourth is the fold's.** Both arrival facts
+/// in hand and no (382) is the note below: a region that answered the arrival and never
+/// answered the (381). Exactly one of the two arrived now names the observation that is
+/// missing, which is the review's follow-up -- the fold's sentence says **neither** and
+/// would be false on that shape, and which packet a timeout was still waiting for is the
+/// one fact the row cannot get anywhere else. Neither arrived is left to the fold, whose
+/// sentence is the true one there. A wrong or an error already recorded, or an answer,
+/// returns before any of it and leaves the fold's own `get_or_insert_with` to keep
+/// whichever note is first; and a walk with no pair never sent the request, in which case
+/// [`judged`] answers on the two arrival facts alone and the (382) shape never reaches a
+/// silent wait at all.
 fn name_the_silence(restored: &mut Heard, worn: Option<(u8, Uuid)>, seen: &Arrived) {
     if restored.answer.is_some() || restored.wrong.is_some() || restored.error.is_some() {
         return;
     }
-    if seen.place.borrow().is_none() || seen.look.borrow().is_none() {
+    let place = seen.place.borrow().is_some();
+    let look = seen.look.borrow().is_some();
+    if place != look {
+        // Exactly one of the two arrived, and which one is the whole of what a timed-out
+        // wait can say. The flag is the fact that arrived and the note names the one that
+        // did not, so the two branches read the other way round from the guard: a position
+        // in hand makes the missing one the look, and a look in hand makes it the position.
+        // Neither note interpolates, and so neither is a `format!`.
+        if place {
+            restored.wrong = Some(
+                "the new session sent the arrival position within the wait and no arrival look, \
+                 which `ScenePresence.cs` 2496 sends as the avatar's own appearance"
+                    .to_string(),
+            );
+        } else {
+            restored.wrong = Some(
+                "the new session sent the arrival look within the wait and no arrival position, \
+                 which `ScenePresence.cs` 2451 hands to `MoveAgentIntoRegion` off the saved last \
+                 position"
+                    .to_string(),
+            );
+        }
+        return;
+    }
+    if !place {
+        // Neither arrived, and there is nothing here to name: the fold's own sentence
+        // says **neither**, and on that shape it is the true one, so this function
+        // returns and leaves it standing. Both arrived and the pair is held, which is
+        // the shape the note below is for.
         return;
     }
     let Some((slot, _)) = worn else {
@@ -3687,14 +3782,22 @@ mod tests {
     /// four are a property of [`Restored`] and not of the fold's arms, and a fold that
     /// stopped calling `claims` would leave it green here and wrong there.
     ///
-    /// **A pair is held on all four**, which is new and is not a fifth combination: the
-    /// fold withholds a PASS on a walk with no [`Restored::worn`], so the four sentences
-    /// are only ever reached through a row that holds one. [`claims`] keeps its four
-    /// arms over the two values it was built for and the third axis is the fold's own,
-    /// for the reason [`relogin_row`]'s paragraph gives.
+    /// **A pair is held on all four**, which is not a fifth combination: the fold
+    /// withholds a PASS on a walk with no [`Restored::worn`], so the four sentences are
+    /// only ever reached through a row that holds one. [`claims`] keeps its four arms
+    /// over the two values it was built for and both axes are the fold's own, for the
+    /// reason [`relogin_row`]'s paragraph gives.
+    ///
+    /// **Two of the four are reached through a PASS and two through a wrong answer**,
+    /// which is what this round changed and is not a second property: the place is
+    /// required, so `look_only` and `neither` -- the two with no place -- take the arm
+    /// that withholds it, and their sentences are read off the wrong answer and not off
+    /// the answer. `claims` still returns four distinct sentences and the fold still
+    /// composes each of them into a row, so a fold that dropped the place arm turns the
+    /// last two expectations back into PASSes and fails on the first of them.
     #[test]
     fn the_relogin_row_says_which_of_the_two_facts_it_compared() {
-        let pass = |restored: &Restored| {
+        let row_of = |restored: &Restored| {
             relogin_row(
                 Logout::Answered,
                 Ok(()),
@@ -3708,55 +3811,77 @@ mod tests {
                     ..Default::default()
                 },
             )
-            .answer
-            .expect("both halves answered and a pair held, so the row says something")
+        };
+        // The sentence the row says, out of whichever of the two fields carries it: a
+        // PASS is the answer and a withheld one is the wrong answer beside it, and the
+        // four below are one property of [`Restored`] read through both.
+        let said = |row: &Heard| {
+            row.answer
+                .as_deref()
+                .or(row.wrong.as_deref())
+                .unwrap_or_default()
+                .to_string()
         };
 
-        let both = pass(&Restored {
+        let both = row_of(&Restored {
             place: Some(HERE),
             look: Some(vec![9, 8, 7]),
             worn: Some((WORN_SLOT, ITEM)),
         });
-        let place_only = pass(&Restored {
+        let place_only = row_of(&Restored {
             place: Some(HERE),
             look: None,
             worn: Some((WORN_SLOT, ITEM)),
         });
-        let look_only = pass(&Restored {
+        let look_only = row_of(&Restored {
             place: None,
             look: Some(vec![9, 8, 7]),
             worn: Some((WORN_SLOT, ITEM)),
         });
-        let neither = pass(&Restored {
+        let neither = row_of(&Restored {
             place: None,
             look: None,
             worn: Some((WORN_SLOT, ITEM)),
         });
         assert_eq!(
-            both,
+            said(&both),
             "LogoutReply, the walker came back at the place it stood and in the look it was wearing, with the item it had on in wearable type 4, and the fetch shows the walk's item"
         );
         assert_eq!(
-            place_only,
+            said(&place_only),
             "LogoutReply, the walker came back at the place it stood, the walk having no stored look to compare, with the item it had on in wearable type 4, and the fetch shows the walk's item"
         );
         assert_eq!(
-            look_only,
-            "LogoutReply, the walker came back in the look it was wearing, the region having reported no place to compare, with the item it had on in wearable type 4, and the fetch shows the walk's item"
+            said(&look_only),
+            "the region answered LogoutReply, the walker came back in the look it was wearing, and the walk holds no place of its own to compare the arrival against"
         );
         assert_eq!(
-            neither,
-            "LogoutReply, the walker came back to the region, the walk having neither a place nor a look of its own to compare, with the item it had on in wearable type 4, and the fetch shows the walk's item"
+            said(&neither),
+            "the region answered LogoutReply, the walker came back to the region, and the walk holds no place of its own to compare the arrival against"
+        );
+        // The place is required, so the two sentences with no place of the walk's own
+        // are no longer PASSes.
+        assert!(
+            matches!(
+                (
+                    both.answer.is_some(),
+                    place_only.answer.is_some(),
+                    look_only.answer.is_some(),
+                    neither.answer.is_some(),
+                ),
+                (true, true, false, false)
+            ),
+            "a walk with no place of its own was awarded a PASS on the look and the outfit"
         );
         assert!(
             matches!(
                 (
-                    both.contains("at the place"),
-                    both.contains("in the look"),
-                    place_only.contains("at the place"),
-                    place_only.contains("in the look"),
-                    look_only.contains("at the place"),
-                    look_only.contains("in the look"),
+                    said(&both).contains("at the place"),
+                    said(&both).contains("in the look"),
+                    said(&place_only).contains("at the place"),
+                    said(&place_only).contains("in the look"),
+                    said(&look_only).contains("at the place"),
+                    said(&look_only).contains("in the look"),
                 ),
                 (true, true, true, false, false, true)
             ),
@@ -3821,44 +3946,132 @@ mod tests {
         );
     }
 
-    /// **Every one of the five notes [`relogin_row`] writes survives the cut
+    /// **The shape the review reproduced with no place of the walk's own**: no position
+    /// before the (252), a stored look the arrival matches, the pair the walk held and a
+    /// fetch that shows the item.
+    ///
+    /// Its own test and not a sub-case of the claims test above, for the reason
+    /// [`the_relogin_step_does_not_pass_on_the_fetch_alone`] gives: libtest stops a test
+    /// at its first panic, and on the same unfixed code the claims test fails first on
+    /// its own `look_only` expectation rather than on this shape.
+    ///
+    /// The review ran the verdict by hand -- an arrival at (128, 128, 524), matching
+    /// visual parameters, the correct shirt slot and item and a successful inventory
+    /// fetch -- and got a PASS whose own note said "the region having reported no place
+    /// to compare". `LLLoginService.cs` 785 reads the saved last position out of
+    /// `pinfo.LastPosition` on the branch a last login takes and `ScenePresence.cs` 2451
+    /// sends it, so the arrival is the region's answer about a place, and a walk that
+    /// never heard one before the (252) has nothing to compare it against. The height
+    /// FIX refuses a 500 m change only where the walk holds a position: on this shape the
+    /// comparison at [`judged`] is skipped, the remaining two match, and the success arm
+    /// awarded the row anyway. Nothing stops the walk reaching the door this way, since
+    /// [`knock`] asks for the folder and the landmark and not for a position.
+    #[test]
+    fn the_relogin_step_does_not_pass_without_a_place() {
+        // A look and a pair, and no place -- the region having reported no position
+        // before the (252), which is the walk's own empty hand and not the region's
+        // silence.
+        let no_place = Restored {
+            place: None,
+            look: Some(vec![9, 8, 7]),
+            worn: Some((WORN_SLOT, ITEM)),
+        };
+
+        let row = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            Heard {
+                answer: Some("an arrival".to_string()),
+                ..Default::default()
+            },
+            &no_place,
+            Heard {
+                answer: Some("the item".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            row.answer.is_none(),
+            "the row passed on the look and the outfit alone: {:?}",
+            row.answer
+        );
+        assert!(matches!(resolve(&row), (first_hour::Verdict::Fail, _)));
+        let wrong = row
+            .wrong
+            .as_deref()
+            .expect("the missing place was not recorded as a wrong answer");
+        assert!(
+            wrong.contains("holds no place of its own"),
+            "the note does not name the walk's own empty hand: {wrong}"
+        );
+        // The walk's hand and not the region's silence: the arrival answered here, so a
+        // note about an arrival that never came would be false beside it.
+        assert!(
+            !wrong.contains("neither an arrival position nor an arrival look"),
+            "the note is the fold's silent sentence and not the missing place: {wrong}"
+        );
+        // And the row carries it whole. [`resolve`] opens a lone wrong answer with its
+        // own head and `row_of` cuts the composed note at [`crate::first_hour::NOTE_BYTES`],
+        // so the assertion is on the composed note and not on the one above.
+        let (_, note) = resolve(&row);
+        assert_eq!(
+            crate::first_hour::cut_note(&note),
+            note,
+            "the row cut the note the missing place wrote, and the tail it took is the reason"
+        );
+    }
+
+    /// **Every one of the six notes [`relogin_row`] writes survives the cut
     /// [`crate::first_hour::NOTE_BYTES`] makes**, and over the widest [`Restored::claims`]
-    /// sentence rather than one of the three narrower ones.
+    /// sentence each arm can reach.
     ///
     /// A note that reaches the bound loses its tail, and the tail of a note is its reason.
-    /// [`resolve`] opens a lone wrong answer with 41 bytes of head and a PASS with 20, so
-    /// the bound leaves a wrong answer 199 bytes of its own and a PASS 220, and
-    /// [`Restored::claims`] runs to 79 characters over its four sentences. A walk holding
-    /// neither a place nor a look is the shape that reaches the widest one, so that is the
-    /// [`Restored`] four of the five rows below are built from and the fifth is the PASS,
-    /// the one arm holding a pair as well.
+    /// [`resolve`] opens a lone wrong answer with 41 bytes of head and a PASS with 20, and
+    /// [`super::row_of`] cuts the composed note at 240, keeping a note of exactly 240 whole
+    /// -- so a wrong answer has 199 bytes of its own and a PASS 220. [`Restored::claims`]
+    /// runs to 64 characters over its four sentences, and the widest of them is "at the
+    /// place it stood, the walk having no stored look to compare", which a walk holding a
+    /// place and no look reaches: that is the [`Restored`] the three arms carrying a claim
+    /// are measured over. The place arm is measured over the widest it can compose, which
+    /// is "in the look it was wearing", since a walk with no place never reaches either of
+    /// the two place-holding sentences, and the PASS over the pair it holds as well.
     ///
     /// Measured against the narrowest sentence, which is the one a walk whose
-    /// `change-clothes` answered and whose region reported a position writes, all five of
-    /// the notes this round replaced were over: the withheld arm by 347, the fetch's
+    /// `change-clothes` answered and whose region reported a position writes, the five
+    /// notes of the round before were all over: the withheld arm by 347, the fetch's
     /// silence by 46, the two silent-arrival arms by 64 and 87, and the PASS by 9 of its
     /// 220 -- and against the widest the withheld arm was over by 374, which is the whole
     /// of the pin's citation and then the rest of the sentence.
     ///
-    /// A test and not five more assertions in the four fold tests above, and the reason is
-    /// the [`Restored`] they build: all four hold a place and a look, so a note measured
-    /// there is measured against the smallest number the fold can write. The verdict is
-    /// asserted beside the cut because a row the fold returned empty would resolve to a
-    /// MISSING whose note is 24 characters and would pass every assertion here without
-    /// having written a note at all.
+    /// A test and not six more assertions in the five fold tests above, and the reason is
+    /// that each of those five builds the [`Restored`] its own shape needs and none of
+    /// them asserts the cut, so a note measured only there is measured against whichever
+    /// sentence that shape happens to compose. The verdict is asserted beside the cut
+    /// because a row the fold returned empty would resolve to a MISSING whose note is 24
+    /// characters and would pass every assertion here without having written a note at all.
     #[test]
     fn every_fold_note_survives_the_rows_bound() {
-        // Neither a place nor a look, the shape `claims` tells in 79 characters.
+        // A place and no look and no pair, the shape `claims` tells in 64 characters --
+        // the widest of the four, and the one the two arms carrying a claim and a missing
+        // baseline are measured over.
         let bare = Restored {
-            place: None,
+            place: Some(HERE),
             look: None,
             worn: None,
         };
-        // The same two missing and the pair held, which is the arm the PASS is on and the
-        // only one that reaches it.
+        // The same with the pair held, which is the arm the PASS is on and the only one
+        // that reaches it.
         let paired = Restored {
-            place: None,
+            place: Some(HERE),
             look: None,
+            worn: Some((WORN_SLOT, ITEM)),
+        };
+        // No place at all, the shape the arm added this round withholds a PASS on, and a
+        // look and a pair so that the arm is measured over the widest [`claims`] sentence
+        // it can compose rather than over the shortest.
+        let placeless = Restored {
+            place: None,
+            look: Some(vec![9, 8, 7]),
             worn: Some((WORN_SLOT, ITEM)),
         };
         let arrived = || Heard {
@@ -3900,6 +4113,17 @@ mod tests {
                     Heard::default(),
                     &bare,
                     Heard::default(),
+                ),
+            ),
+            (
+                "the withheld place",
+                first_hour::Verdict::Fail,
+                relogin_row(
+                    Logout::Answered,
+                    Ok(()),
+                    arrived(),
+                    &placeless,
+                    fetch_shown(),
                 ),
             ),
             (
@@ -4105,8 +4329,8 @@ mod tests {
     /// The row a lone wrong answer becomes: [`resolve`]'s own head over the note, cut at
     /// [`crate::first_hour::NOTE_BYTES`] the way the walk's `row_of` cuts every row's
     /// note. A note that reaches the cut loses its tail, and every citation this module
-    /// writes sits at the end of its note. All six of [`judged`]'s notes hold this, and
-    /// [`name_the_silence`]'s holds it in its own test.
+    /// writes sits at the end of its note. All six of [`judged`]'s notes hold this, and the
+    /// three [`name_the_silence`] writes hold it in its own test.
     fn row_note(wrong: &str) -> String {
         let (_, note) = resolve(&Heard {
             wrong: Some(wrong.to_string()),
@@ -4508,12 +4732,23 @@ mod tests {
         );
     }
 
-    /// A wait that ran to its deadline with the two arrival facts in hand is the one
-    /// shape [`judged`] leaves silent, and [`relogin_row`]'s two silent arms would then
-    /// record the step as a MISSING -- the one verdict a gaps line excuses -- for a region
-    /// that answered the arrival and never answered the (381). [`name_the_silence`] turns
-    /// it into the wrong answer it is, and this holds it over every shape it decides
-    /// between, which is all seven of them.
+    /// A wait that ran to its deadline says nothing about **which** of the facts it was
+    /// waiting for, and [`relogin_row`]'s two silent arms would then record the step as a
+    /// MISSING -- the one verdict a gaps line excuses -- for a region that answered the
+    /// arrival and never answered the (381). [`name_the_silence`] turns what it can into
+    /// the wrong answer it is, and this holds it over every shape it decides between,
+    /// which is all eight of them.
+    ///
+    /// **Eight, and not the seven of the round before.** Three shapes return before
+    /// anything is read, a walk holding no pair returns on the fold's words, both arrival
+    /// facts in hand and no (382) is the note below, and the two shapes where exactly one
+    /// arrival fact came now each name the observation that is missing -- the review's
+    /// follow-up, since the fold's own sentence says **neither** an arrival position nor
+    /// an arrival look and a wait that received one of the two reached it as well, which
+    /// blamed the region for an arrival it had half answered. [`Arrived`] holds which one
+    /// came, and which packet a timed-out wait was still waiting for is the one fact the
+    /// row cannot get anywhere else. The eighth, neither arrived, is left to the fold,
+    /// whose sentence is the true one there.
     #[test]
     fn the_silent_wait_names_the_outfit_and_not_the_arrival() {
         let arrived = || {
@@ -4564,9 +4799,8 @@ mod tests {
             "the row cut the note the silent wait wrote, and the tail it took is the citation"
         );
 
-        // The five shapes it returns on before the pair is ever read, each leaving the
-        // fold's own words to stand: one of the three [`Heard`] fields already filled, and
-        // one arrival fact missing on each side.
+        // The three shapes it returns on before the pair is ever read, each leaving the
+        // field it writes as the one it was handed.
         let no_place = || {
             let seen = arrived();
             *seen.place.borrow_mut() = None;
@@ -4602,15 +4836,13 @@ mod tests {
                 },
                 arrived(),
             ),
-            ("no arrival place", Heard::default(), no_place()),
-            ("no arrival look", Heard::default(), no_look()),
         ] {
-            // What each of the five leaves is that the field [`name_the_silence`] writes is
-            // still the one it was handed: `None` for the two arrival shapes and for the
-            // answer and the failure, and "the place" for the wrong answer, which is the one
-            // of the five a test asserting `is_none()` would have failed on before the
-            // function was ever called. [`Heard`] derives `Default` and nothing else, so the
-            // field is copied and not the struct.
+            // What each of the three leaves is that the field [`name_the_silence`] writes
+            // is still the one it was handed: `None` for the answer and the failure, and
+            // "the place" for the wrong answer, which is the one of the three a test
+            // asserting `is_none()` would have failed on before the function was ever
+            // called. [`Heard`] derives `Default` and nothing else, so the field is copied
+            // and not the struct.
             let before = heard.wrong.clone();
             name_the_silence(&mut heard, pair, &seen);
             assert_eq!(
@@ -4618,6 +4850,64 @@ mod tests {
                 "{why} was overwritten with the missing (382)"
             );
         }
+
+        // **One of the two arrived and the other did not**, the shape the review's follow-up
+        // named. Each note says what the wait received, what it did not, and the pin site of
+        // the packet it was still waiting for; the fold's own sentence says **neither** and
+        // beside it would have been false.
+        for (why, seen, received, missing, sends) in [
+            (
+                "no arrival position",
+                no_place(),
+                "the arrival look",
+                "no arrival position",
+                "`ScenePresence.cs` 2451",
+            ),
+            (
+                "no arrival look",
+                no_look(),
+                "the arrival position",
+                "no arrival look",
+                "`ScenePresence.cs` 2496",
+            ),
+        ] {
+            let mut heard = Heard::default();
+            name_the_silence(&mut heard, pair, &seen);
+            let wrong = heard
+                .wrong
+                .as_deref()
+                .unwrap_or_else(|| panic!("{why} named nothing"));
+            assert!(
+                wrong.contains(received) && wrong.contains(missing),
+                "{why}: the note does not say which of the two the wait had: {wrong}"
+            );
+            assert!(
+                wrong.contains(sends),
+                "{why}: the note does not name the packet the wait was still waiting for: {wrong}"
+            );
+            assert!(
+                !wrong.contains("neither an arrival position nor an arrival look"),
+                "{why}: the note is the fold's silent sentence and not the missing fact: {wrong}"
+            );
+            // And the row carries it whole, for the reason the (382) note's does above.
+            let (_, note) = resolve(&heard);
+            assert_eq!(
+                crate::first_hour::cut_note(&note),
+                note,
+                "{why}: the row cut the note the silent wait wrote, and the tail it took is the citation"
+            );
+        }
+
+        // **Neither arrived**, and there is nothing here to name: the fold's own sentence
+        // says **neither** and on this shape it is the true one.
+        let mut heard = Heard::default();
+        name_the_silence(&mut heard, pair, &Arrived::default());
+        assert!(
+            heard.wrong.is_none(),
+            "a wait with neither arrival fact named one of them: {:?}",
+            heard.wrong
+        );
+
         // The last one is not the fold's words but the walk's own empty hand: a walk that
         // held no pair never asked, so the note would name an item it never held.
         let mut heard = Heard::default();
