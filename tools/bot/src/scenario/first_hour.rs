@@ -858,20 +858,23 @@ struct Built {
     /// Q970: the visual parameters the region stored as the walker's worn look, and
     /// which [`Built::walker`]'s last report and [`super::teleports::relogin`] read.
     ///
-    /// Set by Q937's `edit-shirt-save` alone, and only when the region's rebroadcast
+    /// Set by Q937's `change-clothes` alone, and only when the region's rebroadcast
     /// of the stored look came back: `q937::appearance_read` answers on a posted
     /// conversion carrying these parameters and nothing else, so the parameters it
-    /// answered on are the ones the region kept. The step runs at 38 and the relogin
-    /// at 39, immediately after it, which is the order that makes the comparison
-    /// possible -- [`super::teleports::relogin`] compares the look the **new** session
-    /// is sent on arrival against this one, and a region that restored the default
-    /// outfit sends different parameters.
+    /// answered on are the ones the region kept. That step is at 5 and the relogin at
+    /// 39, and the clothes step is the only one of the thirty-nine that posts an
+    /// appearance -- `edit-shirt-save` at 38 uploads an asset and relabels an item,
+    /// and the 267 it waits for names the item and not an appearance -- so nothing
+    /// walked between the two replaces what it proved.
+    /// [`super::teleports::relogin`] compares the look the **new** session is sent on
+    /// arrival against this one, and a region that restored the default outfit sends
+    /// different parameters.
     ///
     /// Held as the bytes and not as a boolean, because the row's claim is that the
     /// look came back and not only that a look came back, and because
     /// [`super::q937::VISUAL_PARAMS`] is a fixture's and the region's own stored look
     /// is what has to be compared against. `None` is the walk's own empty hand and
-    /// not the region's: a shirt step whose rebroadcast never answered left nothing
+    /// not the region's: a clothes step whose rebroadcast never answered left nothing
     /// stored, and [`super::teleports::relogin`] says so in the row instead of
     /// claiming a look it never saw.
     look: Option<Vec<u8>>,

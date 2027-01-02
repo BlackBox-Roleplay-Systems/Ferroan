@@ -609,12 +609,14 @@ async fn clothes(
         return Knock::Heard(appearance);
     }
     // The region kept the posted look, and [`Built::look`] is how Q970's relogin step
-    // at 39 -- the next one -- knows what to compare the new session's arrival look
-    // against. Recorded here and not read back out of the reader, because
-    // [`params_read`] answers on the posted conversion carrying [`VISUAL_PARAMS`] and
-    // on nothing else, so the parameters it answered on are these; and recorded only
-    // on this branch, because a step that ended above left the region holding a look
-    // nobody on either circuit ever saw.
+    // at 39 knows what to compare the new session's arrival look against. The two are
+    // thirty-four steps apart, and the distance is harmless because this is the only
+    // step of the thirty-nine that posts an appearance: nothing walked between the two
+    // replaces what the region stored here. Recorded here and not read back out of the
+    // reader, because [`params_read`] answers on the posted conversion carrying
+    // [`VISUAL_PARAMS`] and on nothing else, so the parameters it answered on are
+    // these; and recorded only on this branch, because a step that ended above left
+    // the region holding a look nobody on either circuit ever saw.
     built.look = Some(VISUAL_PARAMS.to_vec());
     let first = match probe(owner, chat, built, walker, session_id, worn, worn_read).await {
         Ok(heard) => heard,
@@ -2857,8 +2859,8 @@ mod tests {
     }
 
     /// Q970's relogin step at 39 compares the look the **new** session is sent on
-    /// arrival against the look this step proved the region kept, and [`Built::look`] is
-    /// how it is handed over.
+    /// arrival against the look the `change-clothes` step proved the region kept, and
+    /// [`Built::look`] is how it is handed over.
     ///
     /// Two sub-cases and they are [`clothes`]'s two branches: the rebroadcast answers,
     /// so the step runs on to the wearables and hands the parameters over; and the
@@ -2876,7 +2878,7 @@ mod tests {
     /// second copy of `[9, 8, 7]` here would be a fixture rather than a witness of the
     /// hand-over.
     #[tokio::test]
-    async fn the_shirt_step_hands_q970_the_look_the_region_kept() {
+    async fn the_clothes_step_hands_q970_the_look_the_region_kept() {
         // Seeded the way the positive control above seeds its three hops, because the
         // step has to reach the branch that hands the look over and that branch is
         // reached only by an answered rebroadcast followed by an answered first probe.

@@ -147,9 +147,9 @@
 //!   and 2496 sends the avatar's own appearance -- so the (250) and the
 //!   `AvatarAppearance` that are already in the owner's inbox when [`super::enter`]
 //!   returns are the region's answer to *did you put them back where they were*. This is
-//!   why the step is **last** of the five and the last
-//!   knocked step whose predecessors it depends on: what was changed before it has to be
-//!   there after it, and Q937's shirt step is what leaves the look to compare against.
+//!   why the step is **last** of the five and the last knocked step whose predecessors
+//!   it depends on: what was changed before it has to be there after it, and Q937's
+//!   clothes step is what leaves the look to compare against.
 //!
 //! The order the walk does them in is the order of [`crate::first_hour::STEPS`], and
 //! `log-out-in` is **last** of it at 39. Q937's `edit-shirt-save` moved from 39 to 38
@@ -1115,12 +1115,12 @@ async fn find_person(
 ///
 /// **Nothing is compared that the walk does not hold.** [`Built::walker`]'s `at` is the
 /// region's own last report of the walker's position and [`Built::look`] is what Q937's
-/// `edit-shirt-save` proved the region had stored, and a walk whose shirt step never
+/// `change-clothes` proved the region had stored, and a walk whose clothes step never
 /// answered has neither. Each comparison is therefore skipped on its own when its value
 /// is missing, and the row says which it compared -- which is why the fold is handed a
 /// [`Restored`] and not a boolean: a PASS has to name what it witnessed and not only
 /// that it witnessed something, and a missing value that turned into a FAIL would turn
-/// an upstream `edit-shirt-save` failure into this step's failure, the way
+/// an upstream `change-clothes` failure into this step's failure, the way
 /// [`Built::moved`] is already coupled to the build step and run the wrong direction.
 /// The wait still asks for **both** packets on either shape, because an arrival the
 /// region never sent is not a fact about the look and
@@ -1335,7 +1335,7 @@ struct Restored {
     /// reported one and the walk's comparison of places is skipped.
     place: Option<Vec3>,
     /// The visual parameters [`super::q937::clothes`] proved the region had stored,
-    /// `None` when the shirt step's rebroadcast never answered and the walk's
+    /// `None` when the clothes step's rebroadcast never answered and the walk's
     /// comparison of looks is skipped.
     look: Option<Vec<u8>>,
 }
@@ -1493,7 +1493,7 @@ fn judged(was: &Restored, seen: &Arrived) -> Read {
         wrong.get_or_insert_with(|| {
             format!(
                 "the region logged the walker back in the look {look:?} and not the {was:?} the \
-                 shirt step proved it had stored, and `LLLoginService.cs` 635 reads the saved \
+                 clothes step proved it had stored, and `LLLoginService.cs` 635 reads the saved \
                  appearance out of `m_AvatarService.GetAppearance`"
             )
         });
@@ -3138,7 +3138,7 @@ mod tests {
             ..Default::default()
         };
         // Both of the walk's own values held, which is the shape a walk whose
-        // `edit-shirt-save` answered and whose region reported a position reaches.
+        // `change-clothes` answered and whose region reported a position reaches.
         let both = Restored {
             place: Some(HERE),
             look: Some(vec![9, 8, 7]),
@@ -3273,7 +3273,7 @@ mod tests {
             asset: ASSET,
         };
         // Both of the walk's own values held, so neither comparison is skipped and the
-        // shape is the one a walk whose `edit-shirt-save` answered reaches.
+        // shape is the one a walk whose `change-clothes` answered reaches.
         let both = Restored {
             place: Some(HERE),
             look: Some(vec![9, 8, 7]),
@@ -3333,7 +3333,7 @@ mod tests {
     /// and the four of them distinct.
     ///
     /// A single sentence for all four would let a PASS claim a comparison that was
-    /// skipped: the walk holds no look when `edit-shirt-save`'s rebroadcast never
+    /// skipped: the walk holds no look when `change-clothes`'s rebroadcast never
     /// answered and no place when its region never reported the avatar, and both are
     /// ordinary shapes rather than defects. Held apart from the fold above because the
     /// four are a property of [`Restored`] and not of the fold's arms, and a fold that
