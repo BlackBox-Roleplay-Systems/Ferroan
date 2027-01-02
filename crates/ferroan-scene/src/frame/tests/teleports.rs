@@ -132,7 +132,7 @@ fn tp_scene(ini: &str, groups: Vec<crate::ObjectGroup>) -> Scene {
 
 fn tp_seat(scene: &mut Scene, agent: u128, at: [f32; 3], child: bool) {
     let id = Uuid::from_u128(agent);
-    let mut avatar = Avatar::new(id, pose_at(at), false);
+    let mut avatar = Avatar::new(id, pose_at(at), false, serials());
     avatar.body.set_child(child);
     scene.presences.insert(id, avatar);
 }

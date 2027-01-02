@@ -298,7 +298,7 @@ use crate::chat::{
 };
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
-    Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
+    ActorSerials, Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
 use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
 use crate::notecard::{
@@ -15431,6 +15431,10 @@ fn answer(
 ) -> bool {
     let fly_slow = scene.fly_slow;
     let culling_on = scene.interest.enabled;
+    // Q981's fix round: the region's actor counter, read out here so the six
+    // arms below that build a presence can hand it to `Avatar::new` without a
+    // closure capturing `scene` alongside the `&mut` borrow of `presences`.
+    let serials = Arc::clone(&scene.actor_serials);
     #[cfg(not(test))]
     let _ = physics_pose;
     let said = match &request {
@@ -15491,7 +15495,7 @@ fn answer(
                 // The cap is the module's gate on the create that drives this
                 // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
                 // no owner, group, appearance or attachments until then.
-                let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
+                let mut avatar = Avatar::new(agent, pose, scene.fly_slow, Arc::clone(&serials));
                 avatar.set_presence(crate::npc::PresenceType::Npc);
                 // `AddNewAgent` creates the presence through
                 // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
@@ -15762,7 +15766,7 @@ fn answer(
             // witnesses.
             let avatar = presences
                 .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+                .or_insert_with(|| Avatar::new(agent, pose, fly_slow, Arc::clone(&serials)));
             // Q451's review FIX A: the pin names the group inside the presence's
             // constructor (`ScenePresence.cs` 1253) and publishes the presence
             // only after it (`SceneGraph.cs` 732), so the group is written here,
@@ -16373,9 +16377,14 @@ fn answer(
         }
         Request::Complete { agent, hop, reply } => {
             let landed = hop.position;
-            let avatar = presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(landed, culling_on), fly_slow));
+            let avatar = presences.entry(agent).or_insert_with(|| {
+                Avatar::new(
+                    agent,
+                    fresh(landed, culling_on),
+                    fly_slow,
+                    Arc::clone(&serials),
+                )
+            });
             avatar.pose.position = hop.position;
             // `CopyFrom` sets `DrawDistance = cAgent.Far` through the setter,
             // which floors at 32 (`ScenePresence.cs` 5323 and 721).
@@ -17810,7 +17819,7 @@ fn answer(
                 if culling_on {
                     pose.draw_distance = crate::culling::DEFAULT_CULLING_DRAW_DISTANCE;
                 }
-                let mut avatar = Avatar::new(agent, pose, fly_slow);
+                let mut avatar = Avatar::new(agent, pose, fly_slow, Arc::clone(&serials));
                 // Chat can read this pose immediately. The actor waits until
                 // the arrival packet samples it, or a tick would change the
                 // position that packet and GridUser still report.
@@ -19241,10 +19250,14 @@ fn answer(
             {
                 scene.clear_seat(agent);
             }
-            let avatar = scene
-                .presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
+            let avatar = scene.presences.entry(agent).or_insert_with(|| {
+                Avatar::new(
+                    agent,
+                    fresh(position, culling_on),
+                    fly_slow,
+                    Arc::clone(&serials),
+                )
+            });
             avatar.pose.position = position;
             avatar
                 .body
@@ -19261,6 +19274,15 @@ fn answer(
             // character takes the same velocity through the carry door below.
             avatar.body.set_step_velocity(velocity);
             avatar.body.clear_contact();
+            // `TeleportWithMomentum`'s own round trip: `StandUp(false)` at 1877
+            // adds no actor, `RemoveFromPhysicalScene()` at 1885 takes it and
+            // `AddToPhysicalScene(isFlying)` at 1888 builds a fresh one, so the
+            // latch a press belonged to died at 1885 and the carry below writes a
+            // new actor's momentum (Q981). `clear_contact` above cannot carry it:
+            // `frame/scene_local_teleport.rs` 604 calls the same method for the
+            // stand-in arm of `LocalTeleport`, and the pin's `LocalTeleport`
+            // (1909-2000) round trips nothing, so the latch survives there.
+            avatar.body.drop_jump_press();
             if let (Some(physics), Some(handle)) = (physics, carry) {
                 // `SetCharacterCarry` (`JoltPhysicsBackend.cs` 3963-3975 at
                 // Pin10), the door the pin's `PhysicsActor?.SetMomentum` (1995)
@@ -19401,7 +19423,7 @@ fn answer(
             if culling_on {
                 pose.draw_distance = crate::culling::kept_far(pose.draw_distance);
             }
-            let mut avatar = Avatar::new(agent, pose, fly_slow);
+            let mut avatar = Avatar::new(agent, pose, fly_slow, Arc::clone(&serials));
             avatar.body.set_draw_distance(pose.draw_distance);
             avatar.body.set_child(true);
             avatar.body.set_actor(false);
@@ -22422,6 +22444,7 @@ impl Scene {
             agent_id,
             fresh(position, self.interest.enabled),
             self.fly_slow,
+            Arc::clone(&self.actor_serials),
         );
         avatar.set_presence(crate::npc::PresenceType::Npc);
         avatar.body.set_actor(false);
@@ -46676,6 +46699,7 @@ mod tests {
     mod viewer_time_replay;
     mod wind_replay;
     mod xfer_wiring;
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use super::*;
@@ -46704,6 +46728,19 @@ mod tests {
             control_flags: 0,
             draw_distance: 255.0,
         }
+    }
+
+    /// The region's actor counter for a test's presences (Q981's fix round), and
+    /// the one every scene built by hand below holds: one counter for the whole
+    /// module, because a test builds two presences into one scene far more often
+    /// than it builds one, and two bodies that each counted from zero would carry
+    /// the same number — the shape the fix removes. The promise itself, that no
+    /// number repeats in a region while presences come and go, is measured where
+    /// one rig's scene hands one counter to every presence it seats, in
+    /// `frame::tests::character`.
+    fn serials() -> Arc<ActorSerials> {
+        static SERIALS: OnceLock<Arc<ActorSerials>> = OnceLock::new();
+        Arc::clone(SERIALS.get_or_init(|| Arc::new(ActorSerials::default())))
     }
 
     fn object_scene(
@@ -46794,6 +46831,7 @@ mod tests {
             now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
+            actor_serials: serials(),
             watch: Arc::new(ChildWatch::new()),
             parcels: None,
             parcel_out: None,
@@ -72314,6 +72352,7 @@ mod tests {
             now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
+            actor_serials: serials(),
             watch: Arc::new(ChildWatch::new()),
             parcels: None,
             parcel_out: None,
@@ -82465,7 +82504,7 @@ mod tests {
         for agent in [on, elsewhere, child] {
             scene.presences.insert(
                 agent,
-                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
             );
         }
         scene.presences.get_mut(&on).unwrap().parcel = Some(parcel);
@@ -82536,7 +82575,7 @@ mod tests {
             feeds.push(feed);
             scene.presences.insert(
                 agent,
-                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
             );
             scene.presences.get_mut(&agent).unwrap().parcel = Some(parcel);
         }
@@ -82580,7 +82619,7 @@ mod tests {
         let (feed, _circuit_open) = open_viewer(&mut scene, quiet, true);
         scene.presences.insert(
             quiet,
-            Avatar::new(quiet, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(quiet, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         // Seated, but stamped on no parcel: the pin's filter compares the
         // stamp, and a root over no land has none.
@@ -108244,7 +108283,7 @@ mod tests {
         );
         scene.presences.insert(
             agent,
-            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         assert_eq!(
             scene.server_teleport(agent, spec()),
@@ -108351,7 +108390,7 @@ mod tests {
         let agent = Uuid::from_u128(7);
         scene.presences.insert(
             agent,
-            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         (scene, agent)
     }
@@ -108517,7 +108556,7 @@ mod tests {
         let other = Uuid::from_u128(8);
         scene.presences.insert(
             other,
-            Avatar::new(other, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(other, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         scene.add_attachment(agent, root_id, 4).unwrap();
         assert!(

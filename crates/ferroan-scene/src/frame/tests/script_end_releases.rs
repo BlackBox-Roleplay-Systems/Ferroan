@@ -66,7 +66,7 @@
 //! state both doors leave.
 //! `crates/ferroan-scene/entries/script-end-with-object-q841.md` carries both.
 
-use super::{Avatar, Scene, object_scene, pose_at};
+use super::{Avatar, Scene, object_scene, pose_at, serials};
 use crate::culling;
 use crate::frame::script_ends::drain_script_ends;
 use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
@@ -284,7 +284,12 @@ fn granted_row(item: u128) -> crate::InventoryItem {
 /// is not an actor, so `Body::is_child` answers true for it and the pin's walk
 /// over root presences would skip it.
 fn rooted_holder(scene: &mut Scene, agent: u128, item: u128, controls: u32) {
-    let mut avatar = Avatar::new(Uuid::from_u128(agent), pose_at([128.0, 128.0, 22.0]), false);
+    let mut avatar = Avatar::new(
+        Uuid::from_u128(agent),
+        pose_at([128.0, 128.0, 22.0]),
+        false,
+        serials(),
+    );
     avatar.body.new_actor();
     avatar
         .controls
