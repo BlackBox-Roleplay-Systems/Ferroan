@@ -72,6 +72,37 @@ pub fn run_http(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
     }
 }
 
+/// [`run_http`] for an oracle that binds two listeners. The URL listener oracle
+/// (Q925) records the inbound script address over the pin's plain HTTP socket
+/// and over its TLS socket, so the runner allocates a port for each and appends
+/// `--secure-port <n>` beside `--port <n>`. Neither number reaches the fixture:
+/// the recording carries a port token for each, which is what lets two runs on
+/// one machine — or two runs a month apart — produce the same bytes.
+pub fn run_url_listener(name: &str, project: &str, fixtures: &str, writing: bool) -> ExitCode {
+    let http = match crate::ports::alloc_dynamic() {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("oracle: could not allocate the plain listener's port: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let https = match crate::ports::alloc_dynamic() {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("oracle: could not allocate the TLS listener's port: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let extra = vec!["--secure-port".to_owned(), https.to_string()];
+    match run_inner_options(name, project, fixtures, None, Some(http), &extra, writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `oar-save verify` plus the D180 load proof. Once the pinned writer has
 /// reproduced `fixtures/oar-save`, the gated scene test writes the tall
 /// (4095 m cell) archive through `save_oar` and the oracle reads its
