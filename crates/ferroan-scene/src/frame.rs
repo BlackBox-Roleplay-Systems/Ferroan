@@ -19144,7 +19144,7 @@ fn answer(
             // One posted for an agent that never arrives leaves with its
             // departure, which takes the viewer and the presence beside it.
             //
-            // That second sentence is the whole of Q898, split off Q899 by
+            // That second sentence is the whole of Q988, split off Q899 by
             // the manager on 1 January: **the drain is the only reader of this
             // map**, so a read that succeeds while the owner is already seated
             // waits here for another arrival and the live presence keeps the
