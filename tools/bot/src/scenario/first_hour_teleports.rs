@@ -239,12 +239,18 @@ const HOME_SET: &str = "Home position set.";
 const OFFER_TEXT: &str = "first hour 970 offer";
 const OFFER_DIALOG: u8 = 22;
 
-/// `Constants.TeleportFlags.ViaLure`, `OpenSim.Framework/Constants.cs` 109 at Pin10.
+/// `Constants.TeleportFlags.ViaLure`, `Source/OpenSim.Framework/Constants.cs` 118 at
+/// Pin10, and `1 << 2` is the pin's own spelling of it: the enum is the one the pin
+/// declares (109-154), `ViaTelehub` is `1 << 6` at 126 and `ViaLogin` is `1 << 7` at
+/// 128, so the bit is the lure's and not either of those two.
 ///
 /// The acceptor's lure request carries it, and the pin gates on no lure flag anywhere
 /// on the path -- `OnTeleportLureRequest` (192-201) passes `teleportFlags` through to
 /// `RequestTeleportLocation` and reads nothing else -- so the value witnesses the step
-/// and not the region's answer.
+/// and not the region's answer. Nothing reads it back off the wire either: the loopback
+/// region's recorder holds the message number and the id the packet named, and the
+/// (71)'s named id is the destination the offer's end-to-end test reads back, so a flag
+/// beside it would be a second entry shape in a recorder that has one.
 const VIA_LURE: u32 = 1 << 2;
 
 /// The query id the people search carries, and the one the reply has to echo.
