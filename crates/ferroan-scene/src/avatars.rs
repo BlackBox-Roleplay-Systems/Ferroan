@@ -1237,9 +1237,9 @@ impl ViewerOwed {
     /// Terminate first because 1018 is the earlier line, then the notice at
     /// 1037-1040, then the (321) at 1044. No door carries more than one of the
     /// three families — `local_terminated` writes (300) alone and
-    /// `local_grant_rights` writes the notice and the (321) together — so the
-    /// order among the families is a figure nothing reads today, and within a
-    /// record it is 1035-1044's own.
+    /// `local_grant_rights` writes the notice and the (321) together — so this
+    /// order is decided within one post, and a record's own order across posts is
+    /// [`OwedSlot::rank`]'s, which is this same figure.
     fn slots(&self) -> Vec<OwedSlot> {
         let mut slots = Vec::new();
         if self.terminated {
@@ -1255,7 +1255,8 @@ impl ViewerOwed {
     }
 }
 
-/// One owed fact about one other agent, in the order the door first wrote it.
+/// One owed fact about one other agent, held in the order the pin's three
+/// `OutPacket` calls write.
 ///
 /// A slot carries the **value** and not a built packet, which is what makes a
 /// record small and what lets a later grant overwrite an earlier one without
@@ -1272,9 +1273,9 @@ pub(crate) enum OwedSlot {
 
 impl OwedSlot {
     /// Whether this and `other` are the same fact, which is the merge rule's
-    /// whole question: a later grant **overwrites** a slot of the same fact and
-    /// **joins** one of another, in place rather than at the back, so a record's
-    /// slot order stays the order the facts were first owed.
+    /// whole question: a later grant **overwrites** the slot of the same fact and
+    /// **joins** one of another. A record holds at most one slot per family, so
+    /// this is the same question [`Self::rank`] answers by family.
     fn same_fact(a: Self, other: Self) -> bool {
         matches!(
             (a, other),
@@ -1282,6 +1283,24 @@ impl OwedSlot {
                 | (Self::Notice(_), Self::Notice(_))
                 | (Self::Rights(_), Self::Rights(_))
         )
+    }
+
+    /// Where this family stands in a record, which is the order the pin writes
+    /// them: 1018's (300), then 1037-1040's notice, then 1044's (321).
+    ///
+    /// The record's order is the pin's line order and **not** the order the posts
+    /// arrived in, and the difference is the whole of the review's first FIX of
+    /// 2 January 2027: a merge that kept a slot where the fact it already held
+    /// stood carried the first post's rights position into the second, so the
+    /// notice 1040 owes was appended behind the (321) 1044 moved to and the
+    /// recipient read 1044 before 1040. Ranking the three families puts the
+    /// notice ahead of the rights whichever slot was created first.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Terminate => 0,
+            Self::Notice(_) => 1,
+            Self::Rights(_) => 2,
+        }
     }
 
     /// The packet this slot is, built for `owner`'s circuit against `other`.
@@ -1340,11 +1359,23 @@ pub(crate) struct OwedAgent {
     viewer: Uuid,
     /// The other agent, which is also the key this record stands under.
     other: Uuid,
-    /// The facts owed, in the order they were first owed.
+    /// The facts owed, in [`OwedSlot::rank`]'s order: 1018, 1037-1040 and 1044.
     slots: Vec<OwedSlot>,
 }
 
 impl OwedAgent {
+    /// How many packets this record is, one per slot.
+    ///
+    /// The figure the feed measures against [`AvatarPackets::fits`] **before** it
+    /// builds any of them, which is the review's second FIX of 2 January 2027:
+    /// both doors used to build the packets and then measure the built vector, so
+    /// a drain with no room built every standing record and threw it away. One
+    /// packet per slot is what [`Self::packets`] maps, so the measure is the same
+    /// figure and the build is what moves.
+    fn width(&self) -> usize {
+        self.slots.len()
+    }
+
     /// The packets this record is, in its own slot order.
     fn packets(&self) -> Vec<AvatarPacket> {
         self.slots
@@ -1380,14 +1411,24 @@ pub(crate) struct AvatarPackets {
     /// [`Self::push_owed`] merges what a friendship door wrote into the record
     /// for the other agent it names — overwriting a slot of the same fact and
     /// joining one of another — and the packets are built from the record only
-    /// when a drain has room for all of them ([`Self::offer_owed`]). A record is
-    /// **state** and not packets, which is what Q972's review measured the other
-    /// shape against: the first one retained the refused batch as packets
-    /// counted beside the queues, so a batch parked with one slot free left the
-    /// viewer owing 4,097 out of a bound of 4,096 and a second rights grant
-    /// replaced the notice the first one owed. See
+    /// when a drain has room for all of them ([`Self::offer_owed`]), measured on
+    /// the record's width before a single one is built. A record is **state** and
+    /// not packets, which is what Q972's review measured the other shape against:
+    /// the first one retained the refused batch as packets counted beside the
+    /// queues, so a batch parked with one slot free left the viewer owing 4,097
+    /// out of a bound of 4,096 and a second rights grant replaced the notice the
+    /// first one owed. See
     /// [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md).
     owed: BTreeMap<Uuid, OwedAgent>,
+    /// Packets this feed has built out of its standing records, counted under
+    /// `cfg(test)` and by nothing else.
+    ///
+    /// A record that does not fit builds nothing, and the only way a test can say
+    /// so is to count what was built: the packets a refused build makes and
+    /// throws away leave no trace in the queues, in the records or in a refusal,
+    /// because a refusal there is wrong by exactly the amount the build cost.
+    #[cfg(test)]
+    builds: usize,
 }
 
 impl AvatarPackets {
@@ -1410,6 +1451,10 @@ impl AvatarPackets {
     /// many records stand. Q972's review measured the shape this replaced: the
     /// refused batch retained as packets and counted here beside the queues, under
     /// which a viewer whose circuit never drained owed 4,097 out of 4,096.
+    ///
+    /// A standing record is measured against it on [`OwedAgent::width`] and **not**
+    /// on a built vector, so the answer is the same figure the build would have
+    /// returned and the build happens only when it says yes.
     fn fits(&self, len: usize) -> bool {
         self.queued().saturating_add(len) <= MAX_AVATAR_PACKETS
     }
@@ -1538,14 +1583,18 @@ impl AvatarPackets {
     /// and not the packet bound's.
     ///
     /// One record per pair, and a second post about the same pair **merges** into
-    /// it rather than replacing it. A later grant states a later fact, so a slot
-    /// of the same fact is overwritten in place and one of another fact joins it
-    /// behind: a revocation the bound refused and a later grant both stand, the
-    /// notice first and the (321) at the value the later grant moved to, which is
-    /// what 1037-1044 writes at the pin when nothing refuses. What the review
-    /// found is the shape this replaces — the second grant's batch **replaced**
-    /// the first's, the owed offline notice was erased and the viewer was left
-    /// showing the requester online
+    /// it rather than replacing it. A later grant states a later fact, so the slot
+    /// of the same fact is overwritten and one of another fact joins it, and the
+    /// record is then put into [`OwedSlot::rank`]'s order — 1018, 1037-1040, 1044
+    /// — so the notice stands ahead of the (321) whatever order the posts arrived
+    /// in: a revocation the bound refused and a later grant both stand, the notice
+    /// first and the (321) at the value the later grant moved to, which is what
+    /// 1037-1044 writes at the pin when nothing refuses. Two shapes came before
+    /// this one and the reviews found each in turn: the second grant's batch
+    /// **replaced** the first's, the owed offline notice was erased and the viewer
+    /// was left showing the requester online; then a rights-only record kept its
+    /// slot's position and put the next grant's notice behind the (321) the same
+    /// grant moved to
     /// ([docs/found/Q972.md](../../../docs/found/Q972.md)).
     ///
     /// An empty post is admitted and merges nothing: 1043's gate leaves nothing to
@@ -1578,10 +1627,7 @@ impl AvatarPackets {
             slots: Vec::new(),
         });
         for slot in owed.slots() {
-            // Overwrite in place, or join behind. The record's slot order is
-            // the order the facts were first owed, which is 1037-1044's own
-            // order for a post carrying both families and the arrival order
-            // for one carrying neither.
+            // Overwrite the slot of the same fact, or join with one of another.
             match record
                 .slots
                 .iter()
@@ -1591,11 +1637,24 @@ impl AvatarPackets {
                 None => record.slots.push(slot),
             }
         }
+        // The pin's line order and not the posts' arrival order (1018, 1037-1040,
+        // 1044), which is the review's first FIX of 2 January 2027: a grant that
+        // moved only the (321) leaves a rights slot standing, and a merge that
+        // keeps that slot's position puts the notice the next grant owes **behind**
+        // the (321) it moves to. Ranking the families puts 1040's notice ahead of
+        // 1044's (321) whichever slot was created first.
+        record.slots.sort_by_key(|slot| slot.rank());
         // The record left the map above and stays out while its packets are built
         // and pushed, because `push` takes `&mut self` and the map is part of
-        // `self`. `packets` is owned, so the borrow ends at this line.
-        let packets = record.packets();
-        if !self.fits(packets.len()) {
+        // `self`.
+        //
+        // The room is measured on the record's **width** and the build follows it,
+        // never the other way round: a record is one packet per slot, so `width`
+        // is the figure `packets` would have returned, and measuring before the
+        // build is the review's second FIX of the same day. Both doors used to
+        // build and then measure the built vector, so this door rebuilt the whole
+        // record on every post a full feed refused.
+        if !self.fits(record.width()) {
             // No room, so the record stands and the next drain that leaves room
             // builds it. Reported on the id that holds the records with
             // `Action::Delay`, and that id's **refusal** is not fired, because
@@ -1613,6 +1672,9 @@ impl AvatarPackets {
             });
             return false;
         }
+        let packets = record.packets();
+        #[cfg(test)]
+        self.count_build(&packets);
         for packet in packets {
             // Cannot refuse, for the reason `push_all` gives: the room above was
             // measured for the whole record a moment ago, and a `Coarse`
@@ -1640,6 +1702,13 @@ impl AvatarPackets {
     /// are tried in key order and not in the order the doors wrote them, and the
     /// pass goes on past a record it leaves, because a smaller one behind it can
     /// still fit.
+    ///
+    /// A record that does not fit is measured on its [`OwedAgent::width`] and its
+    /// packets are **not** built to find out. That is the review's second FIX of
+    /// 2 January 2027 and it is the whole cost of this method: the offer runs at
+    /// the top of every drain, the circuit asks the feed one packet at a time, and
+    /// a pass over the bound's 4,096 records used to build and discard 8,192
+    /// packets on every one of those asks for as long as the feed stayed full.
     fn offer_owed(&mut self) {
         let keys: Vec<Uuid> = self.owed.keys().copied().collect();
         for key in keys {
@@ -1651,11 +1720,17 @@ impl AvatarPackets {
             let Some(record) = self.owed.remove(&key) else {
                 continue;
             };
-            let packets = record.packets();
-            if !self.fits(packets.len()) {
+            // The width before the build, for the reason `push_owed` gives: this
+            // runs at the top of every `take` and `take_on`, the circuit asks one
+            // packet at a time, and a build a drain cannot admit is work paid on
+            // every ask for as long as the feed stays full.
+            if !self.fits(record.width()) {
                 self.owed.insert(key, record);
                 continue;
             }
+            let packets = record.packets();
+            #[cfg(test)]
+            self.count_build(&packets);
             for packet in packets {
                 // Cannot refuse: the room was measured for the whole record a
                 // moment ago and nothing between here and the loop takes a slot.
@@ -1754,6 +1829,20 @@ impl AvatarPackets {
     #[cfg(test)]
     pub(crate) fn owed_records(&self) -> usize {
         self.owed.len()
+    }
+
+    /// Packets built out of the standing records on this feed ([`Self::builds`]),
+    /// the figure a case reads before and after a drain to say whether that drain
+    /// built anything it could not admit.
+    #[cfg(test)]
+    pub(crate) fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// Count what a record's build made, under `cfg(test)` only.
+    #[cfg(test)]
+    fn count_build(&mut self, packets: &[AvatarPacket]) {
+        self.builds = self.builds.saturating_add(packets.len());
     }
 }
 
@@ -1914,6 +2003,102 @@ mod tests {
             packets.take(usize::MAX),
             owed_packets(Some(OwedNotice::Offline), Some(2)),
             "the notice the revocation owed survived the grant that came after it"
+        );
+        assert!(packets.is_empty());
+    }
+
+    /// **A rights-only record does not put the next grant's notice behind its
+    /// rights.** The independent review of 2 January 2027, the second shape the
+    /// merge rule left: the record kept a slot where the fact it already held
+    /// stood, so a post whose rights slot was created first carried that slot's
+    /// **position** into the next post and the notice 1037-1040 owes was appended
+    /// behind the (321) 1044 moves to. The recipient read `ChangeUserRights` and
+    /// then `SendAgentOffline`, which is 1044 before 1040.
+    ///
+    /// The pair is the review's own and it is a pair no grant alone produces:
+    /// **1 → 3** moves bit 2 only, so 1034's gate sends no notice and the record
+    /// holds a rights slot and nothing else; **3 → 2** then moves CanSeeOnline and
+    /// the new rights do not carry it, so 1037-1040 writes the (323) beside 1044's
+    /// (321) at 2. `FriendRights.CanSeeOnline` is 1.
+    ///
+    /// The order is read off [the recording](../../../fixtures/friends-rights/README.md)
+    /// and not built here: `grant-here` is a real `LLClientView` raising
+    /// `GrantUserRights` at a real `FriendsModule` at Pin10, and the friend's two
+    /// rows are what 1037-1040 and 1043-1044 wrote in the order they ran. The
+    /// feed is then held to those two names in that order, and [`owed_packets`]
+    /// spells the same two packets out field by field so the values are the pin's
+    /// too and not only their sequence.
+    #[test]
+    fn the_notice_a_later_grant_owes_outranks_the_rights_slot_already_held() {
+        let _lock = crate::parcels::limits_lock();
+        // The pin's own order for the pair, off the recording.
+        let recording: serde_json::Value = serde_json::from_str(
+            include_str!("../../../fixtures/friends-rights/observations.json"),
+        )
+        .expect("the friends-rights recording parses");
+        assert_eq!(
+            recording["revision"].as_str().expect("`revision` is a string"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording was made at the pin [docs/REFERENCES.md] names"
+        );
+        let grant = recording["cases"]
+            .as_array()
+            .expect("`cases` is a list")
+            .iter()
+            .find(|case| case["case"].as_str() == Some("grant-here"))
+            .expect("the recording holds `grant-here`");
+        let written: Vec<String> = grant["verdict"]["sent"]
+            .as_array()
+            .expect("`verdict.sent` is a list")
+            .iter()
+            .filter_map(|row| row.as_str())
+            .filter_map(|row| row.strip_prefix("friend:"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            written,
+            ["OfflineNotification", "ChangeUserRights"],
+            "the pin wrote 1040's notice before 1044's (321), which is the order \
+             this case holds the feed to"
+        );
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // 1 -> 3: the XOR is 2, CanSeeOnline did not move, so no notice and the
+        // (321) carries 3. A record of one rights slot, standing because the
+        // queues are at the bound.
+        assert!(!packets.push_owed(VIEWER, owed(None, Some(3))));
+        // 3 -> 2: the XOR is 1, CanSeeOnline moved and 2 does not carry it, so
+        // 1037-1040 owes the (323) and 1044's (321) carries 2.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(2))));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
+        assert_eq!(packets.owed_records(), 1);
+        // The bound's own drain: MAX waiting and the record's two packets not
+        // among them.
+        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS);
+        // Then the record, in the order the pin wrote them and not the order the
+        // slots were created in.
+        let delivered = packets.take(usize::MAX);
+        let names: Vec<&str> = delivered
+            .iter()
+            .map(|packet| match packet {
+                AvatarPacket::OnlineNotification(_) => "OnlineNotification",
+                AvatarPacket::OfflineNotification(_) => "OfflineNotification",
+                AvatarPacket::ChangeUserRights(_) => "ChangeUserRights",
+                AvatarPacket::TerminateFriendship(_) => "TerminateFriendship",
+                other => panic!("the record built a packet it is not: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            written,
+            "the feed delivered the recording's two rows in the recording's order"
+        );
+        assert_eq!(
+            delivered,
+            owed_packets(Some(OwedNotice::Offline), Some(2)),
+            "1040's notice before 1044's (321), whichever slot was created first"
         );
         assert!(packets.is_empty());
     }
@@ -2089,6 +2274,54 @@ mod tests {
              that stand are the 4,096"
         );
         assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
+    }
+
+    /// **A drain with no room builds nothing.** The independent review of
+    /// 2 January 2027, on the work a door does and not on the answer it gives:
+    /// both doors measured a record's fit **after** they had built its packets,
+    /// so every drain that found no room built every standing record's packets
+    /// and threw them away. [`Self::offer_owed`] runs at the top of `take_on`,
+    /// the circuit asks one packet at a time (`circuit.rs` 6225), and the retry
+    /// visits every pending friend on each of those asks.
+    ///
+    /// The witness is the count and not the answer: a build refused leaves no
+    /// trace in the queues, in the records or in a refusal, because a refusal
+    /// there is wrong by exactly what the build cost, so the drain's own result
+    /// is the same either way and only [`Self::builds`] can see it.
+    #[test]
+    fn a_drain_with_no_room_builds_no_packet() {
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // The review's own figure: the bound's 4,096 records, each a notice and a
+        // (321), and none of them fits the bound's own queues.
+        for index in 0..MAX_OWED_AGENTS {
+            assert!(!packets.push_owed(
+                VIEWER,
+                ViewerOwed {
+                    other: Uuid::from_u128(index as u128 + 1),
+                    notice: Some(OwedNotice::Offline),
+                    rights: Some(2),
+                    terminated: false,
+                }
+            ));
+        }
+        assert_eq!(packets.owed_records(), MAX_OWED_AGENTS);
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
+        // What the staging itself built: the door's own first look at each record.
+        let staged = packets.builds();
+        // One category ask, which is the circuit's own one-packet request.
+        assert_eq!(packets.take_on(PacketCategory::Task, 1).len(), 1);
+        assert_eq!(
+            packets.builds().saturating_sub(staged),
+            0,
+            "the ask found no room for any record and rebuilt all {} of them \
+             anyway",
+            MAX_OWED_AGENTS * 2
+        );
+        assert_eq!(packets.owed_records(), MAX_OWED_AGENTS);
     }
 
     fn coarse(you: i16) -> AvatarPacket {
