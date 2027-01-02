@@ -99,9 +99,13 @@
 // the sequence number and the appended acks are inside LLUDPServer.SendPacket,
 // which the override replaces. The cross-region leg stops at
 // TeleportAgentToDifferentRegion's first guard (795-816), because going further
-// needs a destination search, a caps URL and a second region. And the pin's log
-// lines are not captured: JobEngine's own "Job ... failed" line is the one that
-// would name a swallowed throw, and the call log carries that instead.
+// needs a destination search, a caps URL and a second region -- and what the leg
+// is asked at that guard is recorded, since Q949's review found the first
+// recording carrying the arguments of GetRegionByPosition and not its null
+// result, so a replay could restate the miss the guard produces without ever
+// asking. And the pin's log lines are not captured: JobEngine's own "Job ...
+// failed" line is the one that would name a swallowed throw, and the call log
+// carries that instead.
 //
 // One consequence is worth stating because it decides what the replay can
 // witness. EntityTransferModule.RequestTeleportLandmark 1660 chooses between
@@ -350,10 +354,10 @@ static class LookupRig
                 + "the row's box is 256, so Teleport's CompareRegionHandles against the scene's own "
                 + "RegionInfo (654) is false and the cross-region leg runs. It stops at its first "
                 + "guard (795-796), because the module's GetRegionContainingWorldLocation (2706-2722) "
-                + "reduces the world position to a grid corner and asks GetRegionByPosition, which "
-                + "nothing answers: \"The region you tried to teleport to was not found\", and the "
-                + "MapBlock buffer that marks the tile offline, which goes out through SendUDPPacket "
-                + "and is recorded in buffers and not in sent.",
+                + "reduces the world position to a grid corner and asks GetRegionByPosition, whose "
+                + "answer this case records as null: \"The region you tried to teleport to was not "
+                + "found\", and the MapBlock buffer that marks the tile offline, which goes out "
+                + "through SendUDPPacket and is recorded in buffers and not in sent.",
         });
 
         Add(new Spec
@@ -1064,11 +1068,31 @@ static class LookupRig
                     if (Answer.RegionThrows)
                         throw new InvalidOperationException("the grid service is down");
                     return (true, GridRow(Answer.Region));
+                case "GetRegionByPosition":
+                    // The cross-region leg's own read, asked at the grid corner
+                    // EntityTransferModule.GetRegionContainingWorldLocation
+                    // (2706-2722) reduces the destination handle's world location
+                    // to. It is answered explicitly and not left to the default
+                    // below, because the answer is the half of that leg the
+                    // recording used to leave out: the arguments were recorded
+                    // and the null result was not, so a replay could restate the
+                    // miss the pin's first guard (795-816) produces without ever
+                    // asking. Both rows that reach it are answered with the
+                    // connector's null, which is the whole of what those two
+                    // cases witness; a row would need a second live region and
+                    // the guard is reached before the teleport goes anywhere.
+                    return (true, GridRow(Answer.Position));
                 case "GetGridUserInfo":
                     if (Answer.GridUserThrows)
                         throw new InvalidOperationException("the grid user service is down");
                     return (true, GridUser(Answer.GridUser));
                 default:
+                    // Every other member of the three interfaces: IGridService
+                    // has 64 and IAssetService 11, and no case asks one but the
+                    // four the answers arrange. StubProxy answers the default of
+                    // the return type for these, which for a reference-returning
+                    // member is null -- the same null the explicit cases above
+                    // answer for a row they hold none of.
                     return (false, null);
             }
         }
@@ -1326,6 +1350,14 @@ static class LookupRig
         public Leg UserAsset { get; set; }
         public RegionRow Region { get; set; }
         public bool RegionThrows { get; set; }
+
+        /// What `GetRegionByPosition` answers at the grid corner the
+        /// cross-region leg reduces the destination handle to. Null on every
+        /// case: the two rows that reach the leg are answered with the
+        /// connector's null, which is the miss at `EntityTransferModule.cs`
+        /// 795-816, and no other case calls it. See [`Rig.Dispatch`].
+        public RegionRow Position { get; set; }
+
         public GridUserRow GridUser { get; set; }
         public bool GridUserThrows { get; set; }
         public string Note { get; set; }
@@ -1336,6 +1368,7 @@ static class LookupRig
             UserAsset = UserAsset,
             Region = Region,
             RegionThrows = RegionThrows,
+            Position = Position,
             GridUser = GridUser,
             GridUserThrows = GridUserThrows,
         };
@@ -1347,6 +1380,12 @@ static class LookupRig
         public Leg UserAsset { get; set; }
         public RegionRow Region { get; set; }
         public bool RegionThrows { get; set; }
+
+        /// See [`Spec.Position`]. Recorded rather than inferred so that the
+        /// replay supplies the position leg's answer to the destination hop
+        /// instead of constructing the failure the pin's first guard produces.
+        public RegionRow Position { get; set; }
+
         public GridUserRow GridUser { get; set; }
         public bool GridUserThrows { get; set; }
     }

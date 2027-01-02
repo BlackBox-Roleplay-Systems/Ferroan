@@ -2640,6 +2640,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -2734,6 +2735,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -2828,6 +2830,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -2868,7 +2871,7 @@
           }
         ],
         "outcome": "failure",
-        "note": "The destination is another region: the landmark\u0027s handle is one tile east and the row\u0027s box is 256, so Teleport\u0027s CompareRegionHandles against the scene\u0027s own RegionInfo (654) is false and the cross-region leg runs. It stops at its first guard (795-796), because the module\u0027s GetRegionContainingWorldLocation (2706-2722) reduces the world position to a grid corner and asks GetRegionByPosition, which nothing answers: \u0022The region you tried to teleport to was not found\u0022, and the MapBlock buffer that marks the tile offline, which goes out through SendUDPPacket and is recorded in buffers and not in sent."
+        "note": "The destination is another region: the landmark\u0027s handle is one tile east and the row\u0027s box is 256, so Teleport\u0027s CompareRegionHandles against the scene\u0027s own RegionInfo (654) is false and the cross-region leg runs. It stops at its first guard (795-796), because the module\u0027s GetRegionContainingWorldLocation (2706-2722) reduces the world position to a grid corner and asks GetRegionByPosition, whose answer this case records as null: \u0022The region you tried to teleport to was not found\u0022, and the MapBlock buffer that marks the tile offline, which goes out through SendUDPPacket and is recorded in buffers and not in sent."
       },
       {
         "name": "landmark-wrong-type",
@@ -2903,6 +2906,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -2997,6 +3001,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3062,6 +3067,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3127,6 +3133,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3197,6 +3204,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3268,6 +3276,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3368,6 +3377,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3433,6 +3443,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3468,6 +3479,7 @@
           "userAsset": null,
           "region": null,
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3525,6 +3537,7 @@
           "userAsset": null,
           "region": null,
           "regionThrows": true,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3570,6 +3583,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3614,6 +3628,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3653,6 +3668,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": {
             "userId": "00000000-0000-4000-8000-000000000949",
             "homeRegionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
@@ -3755,6 +3771,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -3815,6 +3832,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": {
             "userId": "00000000-0000-4000-8000-000000000949",
             "homeRegionId": "00000000-0000-0000-0000-000000000000",
@@ -3879,6 +3897,7 @@
           "userAsset": null,
           "region": null,
           "regionThrows": false,
+          "position": null,
           "gridUser": {
             "userId": "00000000-0000-4000-8000-000000000949",
             "homeRegionId": "00000000-0000-4000-8000-00000000094f",
@@ -3953,6 +3972,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": {
             "userId": "00000000-0000-4000-8000-000000000949",
             "homeRegionId": "00000000-0000-4000-8000-00000000094d",
@@ -4027,6 +4047,7 @@
           "userAsset": null,
           "region": null,
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": true
         },
@@ -4066,6 +4087,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": {
             "userId": "00000000-0000-4000-8000-000000000949",
             "homeRegionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
@@ -4137,6 +4159,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": {
             "userId": "00000000-0000-4000-8000-000000000949",
             "homeRegionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
@@ -4185,6 +4208,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -4234,6 +4258,7 @@
           "userAsset": null,
           "region": null,
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -4271,6 +4296,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -4299,6 +4325,7 @@
           "userAsset": null,
           "region": null,
           "regionThrows": true,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
@@ -4336,6 +4363,7 @@
             "scopeId": null
           },
           "regionThrows": false,
+          "position": null,
           "gridUser": null,
           "gridUserThrows": false
         },
