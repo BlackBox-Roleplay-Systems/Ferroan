@@ -1616,6 +1616,19 @@ fn restored_read(
         return judged(was, seen);
     }
     if packet.id == AgentWearablesUpdate::ID {
+        // The guard goes in front of the decode and not behind it. A walk holding no
+        // pair sent no request, and at the pin a (382) has exactly one caller --
+        // `Client_OnRequestWearables` at `AvatarFactoryModule.cs` 1284, with the only
+        // other call site commented out at 1172 -- so a listing with nothing asked for
+        // it is not an answer to any question this step put: recording it would put a
+        // verdict in [`Arrived::outfit`] that [`judged`] has no pair to read it against,
+        // and behind the decode that held for the well-formed listing alone, a pairless
+        // walk reading an undecodable one took [`people_travel::UNDECODABLE`] for the
+        // row's wrong answer, which is a claim about the step's own answer and not about
+        // traffic nobody requested.
+        let Some(worn) = was.worn else {
+            return Read::Other;
+        };
         let Ok(update) = packet.decode::<AgentWearablesUpdate>() else {
             return Read::Wrong(people_travel::UNDECODABLE.to_string());
         };
@@ -1624,15 +1637,6 @@ fn restored_read(
         {
             return Read::Other;
         }
-        // A walk holding no pair sent no request, and at the pin a (382) has exactly one
-        // caller -- `Client_OnRequestWearables` at `AvatarFactoryModule.cs` 1284, with
-        // the only other call site commented out at 1172 -- so a listing with nothing
-        // asked for it is not an answer to any question this step put, and recording it
-        // would put a verdict in [`Arrived::outfit`] that [`judged`] has no pair to read
-        // it against.
-        let Some(worn) = was.worn else {
-            return Read::Other;
-        };
         *seen.outfit.borrow_mut() = Some(outfit_of(worn, &update));
         return judged(was, seen);
     }
@@ -4461,10 +4465,13 @@ mod tests {
         }
 
         // The other side of the same question: a walk holding **no** pair, which sent no
-        // (381), and a listing arriving anyway. [`two_facts`] is the shape the four
-        // reader tests above hold and never feed a (382); this is what they would see if
-        // one turned up, and [`judged`] answers on the two arrival facts and holds no
-        // verdict it has no pair to read against.
+        // (381), and a listing arriving anyway, well-formed or not. [`two_facts`] is the
+        // shape the four reader tests above hold and never feed a (382); this is what
+        // they would see if one turned up, and [`judged`] answers on the two arrival
+        // facts and holds no verdict it has no pair to read against. The malformed one
+        // is in the list for the reason the pair guard sits in front of the decode: a
+        // listing nobody asked for is not this step's answer whether or not it decodes,
+        // and behind the decode it was `UNDECODABLE` the row recorded as a wrong answer.
         let bare = Arrived::default();
         for packet in [
             packet_of(
@@ -4476,6 +4483,7 @@ mod tests {
                 AgentWearablesUpdate::ID,
                 &wearing(walker_of(), NEW_SESSION, &[]),
             ),
+            short_body(AgentWearablesUpdate::ID, 3),
         ] {
             let read = restored_read(
                 &packet,
