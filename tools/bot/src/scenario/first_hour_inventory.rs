@@ -265,17 +265,37 @@ pub(super) static CREATE_ANSWERS: [MsgId; 1] = [UpdateCreateInventoryItem::ID];
 /// for one would be blaming a region for obeying the pin.
 pub(super) static TASK_ANSWERS: [MsgId; 1] = [ReplyTaskInventory::ID];
 
-/// What the region's answer to a create carries: the inventory item it stored.
+/// What the region's answer to a create carries: the inventory item it stored and
+/// the asset that item points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Created {
     /// `InventoryData.ItemID` -- the id the rename, the copy and the delete
     /// steps ask about.
-    ///
-    /// The asset id is not carried alongside it although the block has one, for
-    /// the reason `first_hour_objects::Taken::item` gives: no step of this walk
-    /// asks for an asset, and a field nothing reads is a field a later reader
-    /// takes for a fact.
     pub item: Uuid,
+    /// `InventoryData.AssetID` -- **Q970's landmark step reads this one**, and it is
+    /// the whole reason the field is here.
+    ///
+    /// The three create steps and the copy left it out for the reason
+    /// `first_hour_objects::Taken::item` gives: no step of the walk asked for an
+    /// asset, and a field nothing reads is a field a later reader takes for a fact.
+    /// A landmark is the step that asks for one, and it asks for the asset and not
+    /// for the item. `HandleTeleportLandmarkRequest` takes `Info.LandmarkID` as an
+    /// **asset** id -- `LLClientView.cs` 10712-10717 at Pin10 `7dbaf74dd6`, the id
+    /// handed to `m_assetService.Get` and never to the inventory -- and
+    /// `CreateNewInventoryItem`'s landmark branch (`InventoryAccessModule.cs`
+    /// 205-223) stores the asset first and then creates the item pointing at it, so
+    /// the landmark's asset id is the block's `AssetID`. A step that teleported to
+    /// the item id instead would hand the asset service an inventory item, get
+    /// `Could not find the landmark asset data` back at 10730, and record a FAIL
+    /// that reads like a door the server never opened.
+    ///
+    /// **No new check goes inside [`create_read`] for it.** The four creates that
+    /// already read this answer have no asset of their own to compare a block's
+    /// against, and a nil refusal added here would turn a region that numbers no
+    /// asset into a FAIL for all four of them at once. The landmark step is the one
+    /// that asked for an asset, so the landmark step is the one that refuses a nil
+    /// one, on the [`CreateRead::Answer`] it was handed.
+    pub asset: Uuid,
 }
 
 /// What one of the three create steps asked for, and the facts its answer is read
@@ -335,12 +355,12 @@ pub(super) enum CreateRead {
 ///
 /// **The callback is the question this step asked, and a block carrying another
 /// question's number is [`CreateRead::Other`] and not [`CreateRead::Wrong`].**
-/// The walk asks four creates in one run and each names its own, so a block that
-/// carries a different one is an answer to a question the walk already asked and
-/// got -- this walk's own earlier step, or the take whose call passes zero --
-/// and reading it as a wrong answer would put this step's FAIL on a packet that
-/// is not this step's. The hazard runs both ways, and the second way is why the
-/// take's predicate matches the callback with it: a create step whose answer
+/// The walk asks five creates in one run and each names its own: the notecard, the
+/// script, the copy, Q970's landmark, and the take whose call passes zero. So a
+/// block that carries a different one is an answer to a question the walk already
+/// asked and got, and reading it as a wrong answer would put this step's FAIL on a
+/// packet that is not this step's. The hazard runs both ways, and the second way is
+/// why the take's predicate matches the callback with it: a create step whose answer
 /// arrived late would have its own 267 read by `take-object`, whose predicate
 /// matched on the message number and the agent id alone before
 /// `first_hour_objects::TAKE_CALLBACK` was added to it, and what that loopback run
@@ -435,6 +455,7 @@ pub(super) fn create_read(packet: &IncomingPacket, who: Uuid, want: &Create) -> 
     }
     CreateRead::Answer(Created {
         item: block.item_id,
+        asset: block.asset_id,
     })
 }
 
@@ -1041,6 +1062,13 @@ mod tests {
     const ROOT: Uuid = Uuid::from_u128(5);
     const FOLDER: Uuid = Uuid::from_u128(6);
     const TASK: Uuid = Uuid::from_u128(7);
+    /// The asset the block's `AssetID` carries. **Q970's landmark step reads it**
+    /// and nothing else here does, so it is a constant of the builders and not a
+    /// field of any of them: [`create_full`] writes it on every 267 because the pin
+    /// writes `Item.AssetID` at `LLClientView.cs` 2884 at Pin10 `7dbaf74dd6` on
+    /// every create it sends, and a builder that left it nil would leave one field of
+    /// the pin's own reply unfilled for the four steps that never read it.
+    const ASSET: Uuid = Uuid::from_u128(8);
     const CALLBACK: u32 = 901;
     const NAME: &str = "Q967 notecard";
     /// The name `rename-item` asks for, as `the_four_witnesses_read_the_folder`
@@ -1086,10 +1114,10 @@ mod tests {
     }
 
     /// The 267 the pin builds for a create: the item it numbers, the folder it says
-    /// the item went into and the approval the pin writes on every create, with the
-    /// callback the request carried.
+    /// the item went into, the asset the item points at and the approval the pin
+    /// writes on every create, with the callback the request carried.
     ///
-    /// All three fields are [`create_full`]'s and not extra ones. A block list
+    /// All four fields are [`create_full`]'s and not extra ones. A block list
     /// whose `FolderID` stayed nil and whose `SimApproved` stayed false is a reply
     /// no road in the pin can write (`LLClientView.cs` 2877 and 2889 at Pin10
     /// `7dbaf74dd6`), so a helper that planted one would let a predicate that read
@@ -1124,6 +1152,7 @@ mod tests {
                 item_id: item,
                 callback_id: callback,
                 folder_id: folder,
+                asset_id: ASSET,
                 ..Default::default()
             });
         packet_of(UpdateCreateInventoryItem::ID, &message)
@@ -1145,6 +1174,7 @@ mod tests {
                 item_id: Uuid::from_u128(0xee),
                 callback_id: theirs,
                 folder_id: FOLDER,
+                asset_id: ASSET,
                 ..Default::default()
             });
         message
@@ -1153,6 +1183,7 @@ mod tests {
                 item_id: item,
                 callback_id: mine,
                 folder_id: FOLDER,
+                asset_id: ASSET,
                 ..Default::default()
             });
         packet_of(UpdateCreateInventoryItem::ID, &message)
@@ -1428,7 +1459,10 @@ mod tests {
                 AGENT.agent_id,
                 &want(CALLBACK)
             ),
-            CreateRead::Answer(Created { item: ITEM })
+            CreateRead::Answer(Created {
+                item: ITEM,
+                asset: ASSET,
+            })
         );
     }
 
@@ -1455,7 +1489,66 @@ mod tests {
                 AGENT.agent_id,
                 &want(CALLBACK)
             ),
-            CreateRead::Answer(Created { item: ITEM })
+            CreateRead::Answer(Created {
+                item: ITEM,
+                asset: ASSET,
+            })
+        );
+    }
+
+    /// **Q970's addition, and the only test in this module that reads the asset.**
+    /// A 267 whose block numbers an asset carries it over into [`Created`], and a
+    /// block whose asset is nil carries the nil.
+    ///
+    /// The three steps that were already reading this answer take `item` alone and
+    /// stay green either way, which is why the field needed a witness of its own:
+    /// dropping `asset: block.asset_id` from [`create_read`]'s answer would leave
+    /// every other test in this module passing and would leave Q970's landmark step
+    /// asking the asset service for [`Uuid::nil`], getting `Could not find the
+    /// landmark asset data` back at `LLClientView.cs` 10730 and recording a FAIL
+    /// that reads like a door the server never opened.
+    ///
+    /// The nil half is asserted too, and it is the half that says where the refusal
+    /// lives. A block that numbers no asset is still the answer -- the four creates
+    /// have no asset to compare it against, and a nil refusal inside [`create_read`]
+    /// would turn one such reply into a FAIL for all of them -- so the nil is carried
+    /// out and Q970's landmark step, the only step that asked for an asset, is the
+    /// one that refuses it.
+    #[test]
+    fn a_create_answer_carries_the_asset_it_stored() {
+        assert_eq!(
+            create_read(
+                &create(AGENT.agent_id, ITEM, CALLBACK),
+                AGENT.agent_id,
+                &want(CALLBACK)
+            ),
+            CreateRead::Answer(Created {
+                item: ITEM,
+                asset: ASSET,
+            })
+        );
+        let mut bare = UpdateCreateInventoryItem::default();
+        bare.agent_data.agent_id = AGENT.agent_id;
+        bare.agent_data.sim_approved = true;
+        bare.inventory_data
+            .push(update_create_inventory_item::InventoryData {
+                item_id: ITEM,
+                callback_id: CALLBACK,
+                folder_id: FOLDER,
+                ..Default::default()
+            });
+        assert_eq!(
+            create_read(
+                &packet_of(UpdateCreateInventoryItem::ID, &bare),
+                AGENT.agent_id,
+                &want(CALLBACK)
+            ),
+            CreateRead::Answer(Created {
+                item: ITEM,
+                asset: Uuid::nil(),
+            }),
+            "a block that numbers no asset is carried as the nil it is and not \
+             refused here: the landmark step is the one that asked for an asset"
         );
     }
 
@@ -1530,9 +1623,10 @@ mod tests {
     /// moved and deleted.
     ///
     /// The reproduction of the review's second finding, run against the code before
-    /// the flag went in: this packet answered `Answer(Created { item: ITEM })`
-    /// because the predicate read the message number, the agent id, the callback
-    /// and the item id and nothing else.
+    /// the flag went in: this packet answered `CreateRead::Answer` -- `Created`
+    /// carried the item alone until Q970 gave it an asset -- because the predicate
+    /// read the message number, the agent id, the callback and the item id and
+    /// nothing else.
     #[test]
     fn a_create_the_region_did_not_approve_is_wrong() {
         assert!(matches!(
@@ -1551,7 +1645,10 @@ mod tests {
                 AGENT.agent_id,
                 &want(CALLBACK)
             ),
-            CreateRead::Answer(Created { item: ITEM })
+            CreateRead::Answer(Created {
+                item: ITEM,
+                asset: ASSET,
+            })
         );
     }
 

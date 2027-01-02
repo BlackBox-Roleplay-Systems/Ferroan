@@ -128,9 +128,11 @@ impl Step {
 /// before this crate's answer table is consulted.
 ///
 /// Q922 opened it with nine, Q935 added `take-object` and `rez-object` to those
-/// nine's seven, and Q967 added the nine of the inventory family and the two doors
+/// nine's seven, Q967 added the nine of the inventory family and the two doors
 /// that read a prim: the seven inventory writes, `open-object-contents` and
-/// `select-land`. Every other step the walk does not do yet, and so says `Untried`
+/// `select-land`. Q970 added the five of Q936's eight that need no group:
+/// `teleport-landmark`, `teleport-home`, `teleport-offer`, `find-person` and
+/// `log-out-in`. Every other step the walk does not do yet, and so says `Untried`
 /// on both servers, is named in `fixtures/first-hour/untried.txt`. The test at the
 /// bottom of this file holds the two lists to each other in both directions: a
 /// knocked step in the untried list and an unknocked one out of it are both errors.
@@ -139,10 +141,22 @@ impl Step {
 /// reader of the table expects to find them and the order the walk's own test
 /// compares against: `teleport-map`, `make-friendship` and `end-friendship` are
 /// Q936's, and their answers are bounded by
-/// `tools/bot/src/scenario/first_hour_people_travel.rs` and not by that file's
-/// `answers`, which lists message numbers and cannot say which of them answers on
-/// which circuit. A step listed out of order reads as a step the walk does not
-/// do.
+/// `tools/bot/src/scenario/first_hour_people_travel.rs`; the other five are Q970's
+/// and are bounded by `tools/bot/src/scenario/first_hour_teleports.rs`. Neither
+/// bound is here, and `answers` in the scenario file cannot say either of them,
+/// because it lists message numbers and cannot say which of them answers on which
+/// circuit. A step listed out of order reads as a step the walk does not do.
+///
+/// `log-out-in` is **last** of the thirty, at 39, and Q937's `edit-shirt-save`
+/// moved in front of it at 38 to put it there. The brief's rule is that the relogin
+/// ends the session the other four doors run on, so what was changed before it has
+/// to be there after it -- and the shirt edit was the one step behind it that broke
+/// that rule rather than preserved it, because it posts to the capability the
+/// **first** login cached: the relogin registers a fresh path at `BunchOfCaps.cs`
+/// 246 and removes the old POST handler at `CapsHandlers.cs` 139, so an edit run
+/// after it gets an HTTP 404 and edits nothing, which both saved recordings of
+/// 1 January 2027 show. The two at the end trade places and neither is inside the
+/// brief's first fifteen, so those are still the brief's first fifteen by position.
 pub const KNOCKED: &[&str] = &[
     "walk",
     "chat",
@@ -155,10 +169,14 @@ pub const KNOCKED: &[&str] = &[
     "move-item",
     "delete-item",
     "teleport-map",
+    "teleport-landmark",
+    "teleport-home",
+    "teleport-offer",
     "make-friendship",
     "end-friendship",
     "instant-message",
     "look-at-profile",
+    "find-person",
     "build-object",
     "link-objects",
     "copy-object",
@@ -169,11 +187,15 @@ pub const KNOCKED: &[&str] = &[
     "upload-texture",
     "upload-mesh",
     "edit-shirt-save",
+    "log-out-in",
 ];
 
-/// The first hour, in the order the brief lists it. Steps 1 to 38 are the
-/// brief's; step 39 is the shirt edit Q931 adds to the clothes family, and it
-/// stays last so the first fifteen are the brief's first fifteen by position.
+/// The first hour, in the order the brief lists it. Steps 1 to 37 and 39 are the
+/// brief's, `log-out-in` among them, and step 38 is the one it does not carry: the
+/// shirt edit Q931 adds to the clothes family, moved in front of the brief's last
+/// step so that the relogin ends the session the shirt edit posts to. The two at the
+/// end trade places and neither is inside the brief's first fifteen, which stay the
+/// brief's first fifteen by position.
 ///
 /// The `door` column names what the viewer knocks with, a packet for every step
 /// but the two uploads, whose door is a capability and whose transport is
@@ -192,6 +214,16 @@ pub const KNOCKED: &[&str] = &[
 /// saves an edited wearable by knocking on both: the asset first and the save
 /// second. The column names the save, because the save is the step's subject and
 /// the asset is what makes the row MISSING on a server with no arm for it.
+///
+/// **Two entries were stale and Q970 corrected both**, each one naming the packet a
+/// reader of the step's name would expect rather than the one a viewer sends:
+/// `teleport-offer` said `ImprovedInstantMessage`, which is how the offer had been
+/// described all the way down into the walk's own untried reason, and `find-person`
+/// said `FindAgent`, which tracks a friend on the map and is not the people search.
+/// `HandleStartLure` (12264 at Pin10) answers a (70) and `HandleAvatarPickerRequest`
+/// (9527) a (26), and the two are in neither row. No test pinned either string:
+/// `every_step_has_a_unique_id_and_a_door` below holds the column non-empty and
+/// nothing else, which is how a stale door sits here for a whole item.
 pub const STEPS: &[Step] = &[
     Step::new("walk", "walk", "AgentUpdate, CompleteAgentMovement", "udp"),
     Step::new("fly", "fly", "AgentUpdate", "udp"),
@@ -268,7 +300,7 @@ pub const STEPS: &[Step] = &[
     Step::new(
         "teleport-offer",
         "teleport by offer",
-        "ImprovedInstantMessage",
+        "StartLure, TeleportLureRequest",
         "udp",
     ),
     Step::new(
@@ -295,7 +327,7 @@ pub const STEPS: &[Step] = &[
         "AvatarPropertiesRequest",
         "udp",
     ),
-    Step::new("find-person", "find a person", "FindAgent", "udp"),
+    Step::new("find-person", "find a person", "AvatarPickerRequest", "udp"),
     Step::new(
         "create-group",
         "create a group",
@@ -359,9 +391,9 @@ pub const STEPS: &[Step] = &[
         "NewFileAgentInventory",
         "http",
     ),
-    Step::new("log-out-in", "log out and in again", "LogoutRequest", "udp"),
-    // Q931, the clothes family's second step. Last, so positions 1 to 15 stay
-    // the brief's first fifteen.
+    // Q931, the clothes family's second step. In front of the relogin and not behind
+    // it, for the reason the relogin's own comment below gives: this step posts to a
+    // capability the login cached, and the relogin replaces it.
     //
     // The step knocks on two packets and the column names the second, because the
     // second is its subject. A viewer saves an edited wearable by uploading the
@@ -387,6 +419,13 @@ pub const STEPS: &[Step] = &[
         "UpdateInventoryItem",
         "udp",
     ),
+    // Q970, and last of the list. The relogin replaces the owner session, so nothing
+    // may be walked behind it: `edit-shirt-save` used to be, and it posts to the
+    // capability the **first** login cached, which the relogin replaces --
+    // `BunchOfCaps.cs` 246 registers a fresh path and `CapsHandlers.cs` 139 removes
+    // the old POST handler -- so an edit run after it gets an HTTP 404 before it can
+    // edit anything. Both saved recordings of 1 January 2027 show that 404.
+    Step::new("log-out-in", "log out and in again", "LogoutRequest", "udp"),
 ];
 
 /// What one step said on one server.
