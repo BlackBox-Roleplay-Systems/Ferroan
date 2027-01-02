@@ -909,6 +909,22 @@ mod tests {
         }
     }
 
+    /// A document's top-level keys in the order they were written. [`Map`] keeps
+    /// insertion order and [`from_xml`] keeps document order, so this reads back
+    /// what the writer wrote and not a sorted view of it: the same reading
+    /// `the_key_order_ferroan_packs_is_the_one_the_pin_writes` makes of the
+    /// recording in `tests/outfit_recording.rs`, which compares two documents and
+    /// so needs no list of its own.
+    fn key_order(bytes: &[u8]) -> Vec<String> {
+        from_xml(bytes)
+            .expect("a document this module wrote")
+            .as_map()
+            .expect("and a map at its top")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// A packed look reads back as the look it came from: every wearable item
     /// and asset and every attachment record, in the order the pin's own `Pack`
     /// writes them and the order `Unpack` reads them. This is the round trip
@@ -1132,6 +1148,35 @@ mod tests {
             "and the writer emits the pinned four-byte form the capture holds and \
              not the integer it used to: a row this region writes is a row the \
              pin's `BakedFromOSD` (155–172) reads"
+        );
+
+        // The two cache keys' *position*, which every assertion above reads by
+        // name and so cannot see: a `pack` that wrote `bakedcache` before `te8`,
+        // or after `visualparams`, carries the same nine keys under the same nine
+        // names and the same values and passes all of them. The pin writes
+        // `serial` 785, `height` 786, `aphz` 787, `wearables` 828, `te8` 835,
+        // `bakedcache` 849, `bc8` 852, `visualparams` 857 and `attachments` 865,
+        // and this look carries no layer past `MAXWEARABLE_PV7` (60), so 817's
+        // `wrbls8` is not among the nine. No recorded row reaches the pair, which
+        // is why the position is witnessed here and not by the fixture: all five
+        // cases carry `serial 0` and a null `m_cacheitems`, so `key_order` over a
+        // recorded document answers this list less `bakedcache` and `bc8` — seven
+        // keys for the four, and eight for `universal`, which adds `wrbls8`.
+        assert_eq!(
+            key_order(&saved),
+            [
+                "serial",
+                "height",
+                "aphz",
+                "wearables",
+                "te8",
+                "bakedcache",
+                "bc8",
+                "visualparams",
+                "attachments",
+            ],
+            "the two cache keys land between the `te8` and the `visualparams`, \
+             where 835, 845–853 and 856–857 write them"
         );
     }
 
