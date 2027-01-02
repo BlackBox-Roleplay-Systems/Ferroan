@@ -931,8 +931,10 @@ public static class Program
         /// twice: the first is what the module **asked** since the last clear and
         /// the second is what the store **held** afterwards. A decline whose
         /// deletes answered `true` and removed nothing would leave the call log
-        /// byte-identical and the two differ only here, which is the one case in
-        /// the seventeen that makes no read after its last write.
+        /// byte-identical and the two differ only here, `Rows()` being the one
+        /// observation that can see the difference: every decline's log is deletes
+        /// alone with no read after them, and `decline-after-accept-here`'s second
+        /// step is the one case whose deletes have rows to remove.
         public JsonObject Observations()
         {
             (JsonArray online, JsonArray offline) = NoticeIds();
@@ -1296,10 +1298,14 @@ public static class Program
         /// answers and returns `true` of its own, so a service whose delete
         /// answered `true` and removed nothing leaves every recorded call, every
         /// later answer and the whole of the module's own behaviour untouched.
-        /// `decline-after-accept-here`'s second step is the one case in the
-        /// seventeen that makes no read after its last write, so for it the call
-        /// log is the only thing the deletes leave behind and a delete that
-        /// deleted nothing would pass byte for byte. The pin removes each
+        /// `decline-after-accept-here`'s second step is the one case whose deletes
+        /// have rows to remove: the prelude holds the accept's two, the clear takes
+        /// the call log and not the rows, and the door takes the store from two to
+        /// none, while every other decline starts from a store the doors never
+        /// filled and its two deletes match nothing. It also makes no read after
+        /// them, as twelve of the seventeen logs end on a write with no read behind
+        /// it, so the call log is the only thing the deletes leave behind and a
+        /// delete that deleted nothing would pass byte for byte. The pin removes each
         /// matching row at `SQLiteFriendsData.cs` 65 and executes the deletion at
         /// 69, so a row still here after a `true` is a row the pin's own store
         /// would not have held.
