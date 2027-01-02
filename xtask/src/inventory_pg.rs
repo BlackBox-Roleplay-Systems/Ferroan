@@ -138,7 +138,7 @@ fn cross_read(dll: &Path, run: &Run) -> ExitCode {
 /// thread: the cross-read and the two store tests wipe and seed the same two
 /// tables, and libtest would otherwise run them in parallel.
 fn run_selection(dll: &Path, csharp: &str, rust: &str, root: &Path, filter: &str) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env("FERROAN_INVENTORY_CROSS", "1")

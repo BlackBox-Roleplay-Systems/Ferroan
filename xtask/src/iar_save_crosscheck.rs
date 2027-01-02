@@ -31,7 +31,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 
 const LABEL: &str = "iar-save crosscheck";
 /// Where the port's archives and the pin's record both live.
@@ -82,7 +82,7 @@ pub fn crosscheck() -> ExitCode {
 /// removed either way, so a stale export in the environment cannot turn one half
 /// into the other.
 fn run_port(root: &Path, dir: &Path, loaded: Option<&Path>) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env(ARCHIVES_ENV, dir)

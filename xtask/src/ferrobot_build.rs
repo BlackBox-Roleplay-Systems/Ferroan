@@ -41,7 +41,7 @@ pub(crate) fn build() -> Result<PathBuf, String> {
     let errors = log
         .try_clone()
         .map_err(|_| "could not open Ferrobot build log")?;
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(&source)
         .args([
@@ -57,12 +57,6 @@ pub(crate) fn build() -> Result<PathBuf, String> {
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors);
-    // This build is a child of the `cargo run` that started the task, so it
-    // inherits the variables cargo sets for that child. They are dropped for the
-    // same reason as in `live::build_binary_with_profile`: a build script of this
-    // workspace that declares one of them would otherwise see it as changed on
-    // every other build. (Q993)
-    crate::live::drop_cargo_run_environment(&mut command);
     println!("ferrobot: building pinned client {pin}");
     run(&mut command, BUILD_TIMEOUT)
         .map_err(|error| format!("Ferrobot build {error}; see {}", log_path.display()))?;

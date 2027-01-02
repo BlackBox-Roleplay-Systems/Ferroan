@@ -10,6 +10,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -1264,6 +1265,39 @@ pub(crate) fn drop_cargo_run_environment(command: &mut Command) {
     }
 }
 
+/// A `cargo` command for a build this task spawns inside another one, with the
+/// 17 variables already removed.
+///
+/// Every nested cargo command this crate starts is built here or in
+/// [`nested_cargo_build_from_cargo`], so a call site cannot forget the drop and
+/// put the two records out of step: the region binary, the pinned Ferrobot client
+/// and the `cargo test -p <crate>` an oracle verify task runs are all children of
+/// the `cargo run -p xtask` that started the task.
+/// `every_cargo_command_in_the_crate_comes_from_the_constructor` in the tests
+/// below reads each source file and requires these to be the only place in the
+/// crate that names the program. (Q993)
+pub(crate) fn nested_cargo_build() -> Command {
+    let mut command = Command::new("cargo");
+    drop_cargo_run_environment(&mut command);
+    command
+}
+
+/// The program a nested build runs: the one `CARGO` names when the task has one,
+/// and `cargo` otherwise. This task's own legs and the proofs that have resolved
+/// it this way since before Q993 keep it; the resolution is not what Q993 is
+/// about and only the drop is new. (Q993)
+pub(crate) fn cargo_program() -> OsString {
+    env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
+}
+
+/// [`nested_cargo_build`] for the builds that run the program [`cargo_program`]
+/// names rather than the one `PATH` resolves. (Q993)
+pub(crate) fn nested_cargo_build_from_cargo() -> Command {
+    let mut command = Command::new(cargo_program());
+    drop_cargo_run_environment(&mut command);
+    command
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<PathBuf, String> {
     use std::io::Read;
@@ -1275,7 +1309,7 @@ pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<Pat
         .map_err(|error| format!("could not create Cargo log directory: {error}"))?;
     let stderr =
         File::create(&log).map_err(|error| format!("could not create Cargo log: {error}"))?;
-    let mut command = Command::new("cargo");
+    let mut command = nested_cargo_build();
     command
         .args([
             "build",
@@ -1291,7 +1325,6 @@ pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<Pat
         .current_dir(repo_root())
         .stdout(Stdio::piped())
         .stderr(stderr);
-    drop_cargo_run_environment(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not build {name}: {error}"))?;
@@ -5077,7 +5110,11 @@ fn main() {
         );
 
         nested_build(&package, &target, Some(&leaked), false);
-        assert_eq!(build_script_runs(&target), 2, "the control did not re-run it");
+        assert_eq!(
+            build_script_runs(&target),
+            2,
+            "the control did not re-run it"
+        );
         nested_build(&package, &target, None, false);
         assert_eq!(
             build_script_runs(&target),
@@ -5085,5 +5122,90 @@ fn main() {
             "the control did not re-run it on the way back"
         );
         dir.assert_removed();
+    }
+
+    /// Q993's coverage, over the whole crate and not over one call site.
+    ///
+    /// The throwaway crate above holds [`drop_cargo_run_environment`]; a call site
+    /// that went back to naming the program itself would put the two records out
+    /// of step and leave every step paying the cascade with the suite green. The
+    /// two live builds are not the only nested cargo commands in the crate: the
+    /// oracle verify tasks run `cargo test -p <crate>` the same way, from the
+    /// fifteen files beside this one, and each of those is a child of the same
+    /// `cargo run -p xtask`.
+    /// So the census reads every source file of `xtask/src` and requires the
+    /// production half -- everything before the file's own test module, which
+    /// builds its commands on purpose -- to name a cargo program twice in the
+    /// whole crate, both times at the top of this file where the two builders get
+    /// it, and both builders to be the ones that drop. (Q993)
+    #[test]
+    fn every_cargo_command_in_the_crate_comes_from_the_constructor() {
+        /// Everything before the file's own test module.
+        fn production_half(text: &str) -> &str {
+            text.split_once("\nmod tests")
+                .map_or(text, |(head, _)| head)
+        }
+
+        /// The two ways a source file names the program a nested build runs.
+        fn cargo_programs(text: &str) -> usize {
+            text.matches("Command::new(\"cargo\")").count()
+                + text.matches("var_os(\"CARGO\")").count()
+        }
+
+        let sources = crate::repo_root().join("xtask").join("src");
+        let mut census: Vec<(String, usize)> = Vec::new();
+        for entry in fs::read_dir(&sources).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.extension().is_some_and(|ext| ext == "rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            census.push((
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                cargo_programs(production_half(&text)),
+            ));
+        }
+        census.sort();
+        assert!(
+            census.len() > 100,
+            "the census read {} files from {}, which is not this crate's src",
+            census.len(),
+            sources.display()
+        );
+        let carriers: Vec<&str> = census
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let total: usize = census.iter().map(|(_, count)| count).sum();
+        assert_eq!(
+            carriers,
+            ["live.rs"],
+            "a nested build that names the program itself inherits what `cargo run` \
+             set for the task, and the workspace's build scripts read that name as a \
+             change: take the command from `nested_cargo_build`"
+        );
+        assert_eq!(
+            total, 2,
+            "the crate's production half names a cargo program {total} times and must \
+             name it twice, once in each constructor"
+        );
+        let live = fs::read_to_string(sources.join("live.rs")).unwrap();
+        let production = production_half(&live);
+        for constructor in [
+            "fn nested_cargo_build()",
+            "fn nested_cargo_build_from_cargo()",
+        ] {
+            let at = production
+                .find(constructor)
+                .expect("live.rs is the one file the census counted");
+            let body = &production[at..];
+            let body = body.split_once("\n}").map_or(body, |(head, _)| head);
+            assert!(
+                body.contains("drop_cargo_run_environment(&mut command)"),
+                "`{constructor}` no longer applies the drop, so every nested build in \
+                 the crate inherits the 17 variables again"
+            );
+        }
     }
 }

@@ -574,7 +574,7 @@ pub fn parcels() -> ExitCode {
         .ok_or("parcel oracle failed")?;
         fs::write(root.join("fixtures/regionstore/parcels.json"), json)
             .map_err(|e| e.to_string())?;
-        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        let status = crate::live::nested_cargo_build_from_cargo()
             .current_dir(&root)
             .env("FERROAN_PARCEL_ORACLE_DB", db)
             .args([
@@ -1035,7 +1035,7 @@ fn postgres_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) ->
 
 /// `ado` is the C# connection string the terrain tests hand the oracle.
 fn postgres_tests(root: &Path, dll: &Path, connection: &str, ado: &str) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env("FERROAN_REGIONSTORE", "1")
@@ -2520,7 +2520,7 @@ fn run(dll: &Path, label: &str, args: &[&str]) -> Result<String, String> {
 /// Runs one `cargo test` filter with the given environment, for a leg whose
 /// evidence a Rust test reads.
 fn cargo_test_named(filter: &str, env: &[(&str, &str)]) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command.current_dir(crate::repo_root()).args([
         "test",
         "--locked",
@@ -2550,7 +2550,7 @@ fn cargo_test_named(filter: &str, env: &[(&str, &str)]) -> bool {
 
 /// `ado` is the C# connection string the terrain tests hand the oracle.
 fn mysql_tests(root: &Path, dll: &Path, connection: &str, ado: &str) -> bool {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env("FERROAN_REGIONSTORE", "1")
@@ -2945,7 +2945,7 @@ pub fn reopen() -> ExitCode {
         Ok(path) => path,
         Err(code) => return code,
     };
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let mut command = crate::live::nested_cargo_build_from_cargo();
     command
         .current_dir(root)
         .env("FERROAN_REGIONSTORE", "1")
@@ -2996,7 +2996,7 @@ pub fn reopen() -> ExitCode {
 }
 
 fn verify_fixture(root: &Path, dll: &Path) -> ExitCode {
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(root)
         .env("FERROAN_REGIONSTORE", "1")

@@ -586,10 +586,9 @@ mod yengine_tokens;
 mod yengine_values;
 
 use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 /// Directories never searched for Markdown files.
 const SKIP_DIRS: &[&str] = &[".git", "target", ".scratch"];
@@ -1869,13 +1868,21 @@ fn check(docs_only: bool) -> ExitCode {
             "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
         ],
     ];
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    if !licence::dependencies(&root, &cargo) {
+    // Q993: this task is itself `cargo run -p xtask`, so the four cargo commands
+    // below inherit the 17 variables `cargo run` sets for the program it runs,
+    // and a nested build re-runs the build scripts whose `rerun-if-env-changed`
+    // names one of them. Both constructors come from `live`, the one file that
+    // names a cargo program, and the census test in `live::tests` requires it.
+    if !licence::dependencies(&root, &crate::live::cargo_program()) {
         return ExitCode::FAILURE;
     }
     for step in steps {
         println!("$ cargo {}", step.join(" "));
-        match Command::new(&cargo).args(step).current_dir(&root).status() {
+        match crate::live::nested_cargo_build_from_cargo()
+            .args(step)
+            .current_dir(&root)
+            .status()
+        {
             Ok(status) if status.success() => {}
             Ok(_) => return ExitCode::FAILURE,
             Err(error) => {

@@ -357,7 +357,7 @@ pub(crate) fn replay_on(leg: &Leg) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut command = Command::new("cargo");
+    let mut command = crate::live::nested_cargo_build();
     command
         .current_dir(crate::repo_root())
         .env(format!("{}_SQL_REPLAY", leg.prefix), leg.engine.label())
