@@ -5811,9 +5811,7 @@ fn main() {
                     .collect();
                 let binds = match words.last().copied() {
                     Some("let") | Some("const") | Some("static") => true,
-                    Some("mut") => {
-                        words.get(words.len().checked_sub(2).unwrap_or(0)) == Some(&"let")
-                    }
+                    Some("mut") => words.get(words.len().saturating_sub(2)) == Some(&"let"),
                     _ => false,
                 };
                 if !binds {
