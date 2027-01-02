@@ -637,7 +637,13 @@ enum Answer {
 /// records every `METHOD` it is handed and every case holds that list to the
 /// fixture's `inventory_calls`, so an unexpected call shows up as a mismatch and
 /// not as a plausible answer.
-fn reply_for(method: &str, body: &str, item: Answer, add_item: Option<bool>) -> String {
+fn reply_for(
+    method: &str,
+    body: &str,
+    item: Answer,
+    add_item: Option<bool>,
+    owner: Option<Uuid>,
+) -> String {
     if method == "GETITEM" {
         return match item {
             Answer::Null => result_reply(false),
@@ -648,7 +654,7 @@ fn reply_for(method: &str, body: &str, item: Answer, add_item: Option<bool>) -> 
             | Answer::Held {
                 permissions,
                 asset_type,
-            } => item_row(permissions, asset_type),
+            } => item_row(permissions, asset_type, owner.unwrap_or(rig_sender())),
         };
     }
     match (method, item) {
@@ -697,6 +703,15 @@ struct Inventory {
     /// which needs the add to succeed, and the oracle's rig answers one value for a
     /// whole case only because it seeds the notice instead of storing it.
     add_item: Mutex<Option<bool>>,
+    /// What the answered row's `Owner` is, for the one phase that needs an owner
+    /// other than the sender's. `None` is [`rig_sender`], which every case but the
+    /// group-copy accept needs: 485's read asks with the sender as principal and is
+    /// answered with the sender's own row, while a give whose giver 572 parsed out
+    /// of a notice whose hold **took** is the group, and the row it is answered with
+    /// is the group's copy, which 694 built with the group as its owner. The rig
+    /// answers one row for every `GETITEM`, so the two phases need one door between
+    /// them exactly as [`Self::add_item`] does for 15b's.
+    owner: Mutex<Option<Uuid>>,
 }
 
 impl Inventory {
@@ -732,6 +747,7 @@ async fn listen(item: Answer) -> (String, Arc<Inventory>) {
         calls: Mutex::new(Vec::new()),
         item,
         add_item: Mutex::new(None),
+        owner: Mutex::new(None),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -761,6 +777,10 @@ async fn listen(item: Answer) -> (String, Arc<Inventory>) {
                         .add_item
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    *state
+                        .owner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 );
                 (axum::http::StatusCode::OK, reply)
             }
@@ -784,6 +804,7 @@ async fn listen_held(item: Answer) -> (String, Arc<Inventory>, tokio::sync::ones
         calls: Mutex::new(Vec::new()),
         item,
         add_item: Mutex::new(None),
+        owner: Mutex::new(None),
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
     let gate = Arc::new(Mutex::new(Some(rx)));
@@ -823,6 +844,10 @@ async fn listen_held(item: Answer) -> (String, Arc<Inventory>, tokio::sync::ones
                     state.item,
                     *state
                         .add_item
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    *state
+                        .owner
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 );
@@ -900,13 +925,17 @@ fn form_value(body: &str, key: &str) -> String {
 /// own — `rig item_name`, `rig asset_type_value`, `rig item`, `rig sender` — and the
 /// two the case decides are its permissions and its asset type, the type being a
 /// parameter so that 505's cast can be read on a value the rig's own 7 is not. The
-/// other fields [`InventoryClient::get_item`] builds are this rig's own figures and
+/// `Owner` is a parameter for one road of its own: 485's read is answered with the
+/// sender's row, while a give whose giver 572 parsed out of a notice whose hold took
+/// is the group and is answered with the group's copy, 694 having built it with the
+/// group as its owner and the give refusing a row whose owner is not its sender.
+/// The other fields [`InventoryClient::get_item`] builds are this rig's own figures and
 /// not the recording's: the pin's rig item answers zero or empty for nine of the
 /// twelve 697-709 copies, so the fixture witnesses those nine by relation and not by
 /// figure, and case 15a holds the copy to the rest by reading them back out of this
 /// row with [`answered_field`]. `attachment_save.rs`'s `item_row` is the shape this
 /// follows.
-fn item_row(permissions: u32, asset_type: i32) -> String {
+fn item_row(permissions: u32, asset_type: i32, item_owner: Uuid) -> String {
     format!(
         r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{asset}</AssetID><AssetType>{kind}</AssetType><BasePermissions>1</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{creator}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{permissions}</CurrentPermissions><Description>the rig's item</Description><EveryOnePermissions>4</EveryOnePermissions><ExperienceID>{experience}</ExperienceID><Flags>0</Flags><Folder>{folder}</Folder><GroupID>{nil}</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>8</GroupPermissions><ID>{item}</ID><InvType>6</InvType><Name>{name}</Name><NextPermissions>16</NextPermissions><Owner>{owner}</Owner><SalePrice>137</SalePrice><SaleType>2</SaleType></item></ServerResponse>"#,
         asset = Uuid::from_u128(0x76700020_0000_4000_8000_000000000001),
@@ -917,7 +946,7 @@ fn item_row(permissions: u32, asset_type: i32) -> String {
         nil = Uuid::nil(),
         item = rig_item(),
         name = rig_value("item_name"),
-        owner = rig_sender(),
+        owner = item_owner,
         permissions = permissions,
     )
 }
@@ -947,6 +976,21 @@ fn answered_field(row: &str, field: &str) -> String {
             .find(&close)
             .unwrap_or_else(|| panic!("the answered item's {field} does not close"));
     row[start..end].to_owned()
+}
+
+/// A bool the recording answered, spelled the way the service's forms spell it.
+///
+/// The oracle's `B()` writes `1` and `0` — `held.GroupOwned` at its 2009 and the
+/// copy's at 2131 — and the add-item body 712 and 1431 hand the connector writes
+/// `True` and `False`, so one value in two spellings has to meet somewhere before
+/// the two can be compared. This is where, and a figure that is neither is the
+/// recording's own error rather than a case for the port to answer.
+fn body_bool(recorded: &str) -> &str {
+    match recorded {
+        "1" => "True",
+        "0" => "False",
+        other => panic!("the fixture's bool is neither 1 nor 0, got `{other}`"),
+    }
 }
 
 /// One region: the seeded store, the frame, the create path built over both, and
@@ -1102,6 +1146,20 @@ impl Region {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(answer);
     }
 
+    /// Set the `Owner` the answered `GETITEM` row names, the door the group-copy
+    /// accept needs. [`rig_sender`] is the owner of the sender's item and so of the
+    /// row 485 answers a hold, which every case but this one reads back; a give
+    /// whose giver 572 parsed out of a notice whose hold took is the group, 1217's
+    /// read asks with the group as principal, and the row it is answered with is the
+    /// group's own copy, 694 having built it with the group as its owner.
+    fn answer_item_owner(&self, owner: Uuid) {
+        let book = self.inventory.as_ref().expect("the listener is there");
+        *book
+            .owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(owner);
+    }
+
     /// One dialog packet, as [`Region::send`] runs a notice and with the same
     /// barrier behind it.
     async fn dialog(
@@ -1110,6 +1168,34 @@ impl Region {
         packet: &ferroan_client::GroupNoticeAttachmentPacket,
     ) -> crate::group_notice_attachment::Outcome {
         let outcome = self.attachments().on_instant_message(agent, packet).await;
+        self.barrier(agent).await;
+        outcome
+    }
+
+    /// One dialog over the two arms built with **no** inventory client, the shape
+    /// `circuit_dispatch.rs` takes when the region's config names no
+    /// `[InventoryService] InventoryServerURI`.
+    ///
+    /// The store, the frame and the connector are the same three [`Region::attachments`]
+    /// builds over and the client is the one thing dropped. That is the state a grid
+    /// reaches when the key is removed under a notice the store already holds: 560 and
+    /// 604 answer the row, 614 finds an attachment on it, and 577 and 624 have nobody
+    /// to ask. The listener's book stays, so a test here can still read what the *send*
+    /// asked of the service before the client went.
+    async fn dialog_without_inventory(
+        &self,
+        agent: Uuid,
+        packet: &ferroan_client::GroupNoticeAttachmentPacket,
+    ) -> crate::group_notice_attachment::Outcome {
+        let outcome = crate::group_notice_attachment::GroupNoticeAttachment::new(
+            self.seeded.client.clone(),
+            Arc::clone(&self.frame),
+            None,
+            true,
+            true,
+        )
+        .on_instant_message(agent, packet)
+        .await;
         self.barrier(agent).await;
         outcome
     }
@@ -4380,7 +4466,7 @@ async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
     );
     // The twelve against the figure 485 answered and not against non-emptiness,
     // which a zeroed or a dropped field passes.
-    let answered = item_row(permissions, asset_type);
+    let answered = item_row(permissions, asset_type, rig_sender());
     for (key, column) in [
         ("AssetID", "asset_id_is_the_sender_item_asset"),
         ("InvType", "inv_type_is_the_sender_item_inv_type"),
@@ -4423,18 +4509,33 @@ async fn case_15a_the_hold_takes_and_the_notice_carries_the_groups_copy() {
             "712's `{key}` is the sender item's own, the figure 485 answered"
         );
     }
+    // The five fields 694-711's initialiser leaves alone, each held to the figure
+    // the pin's own `held` object answered and the oracle recorded beside them, and
+    // not to the literal this port writes. The rig's item answers a sale of 137 at
+    // type 2, so those two are figures the copy could have taken off the sender's
+    // item and did not; the group pair is a nil and a false on both sides. What
+    // witnesses that the copy answered none of them is the recording's own line and
+    // not this file's expectation of it.
     assert_eq!(
         form_value(held, "GroupID"),
-        Uuid::nil().to_string(),
+        case.value("held_group_id"),
         "694-711 sets no group, so the copy belongs to no group"
     );
     assert_eq!(
         form_value(held, "GroupOwned"),
-        "False",
+        body_bool(case.value("held_group_owned")),
         "and is not group-owned"
     );
-    assert_eq!(form_value(held, "SalePrice"), "0", "712 carries no sale");
-    assert_eq!(form_value(held, "SaleType"), "0");
+    assert_eq!(
+        form_value(held, "SalePrice"),
+        case.value("held_sale_price"),
+        "712 carries no sale"
+    );
+    assert_eq!(
+        form_value(held, "SaleType"),
+        case.value("held_sale_type"),
+        "and no sale type"
+    );
     // The fifth field 694-711's initialiser leaves alone. `InventoryItemBase.cs` 409
     // is `m_experienceID = UUID.Zero`, the doc at 393-395 reads "the Experience a
     // script item was compiled into, or UUID.Zero", and 694-711 assigns no Experience
@@ -4631,20 +4732,45 @@ async fn case_15b_an_accept_gives_the_copy_to_the_folder_the_bucket_names() {
         "1265's `Folder = recipientFolderId`, and 1398-1421's resolution skipped \
          because it is not nil"
     );
-    assert_eq!(form_value(copy, "Name"), rig_value("item_name"), "1258's");
+    assert_eq!(form_value(copy, "Name"), rig_value("item_name"), "1262's");
     assert_eq!(
         form_value(copy, "AssetType"),
         rig_asset_type().to_string(),
-        "1259's"
+        "1263's"
     );
+    // The four 1424-1427 leaves the clone clears, each held to the figure the pin's
+    // copy answered and the oracle recorded at 2130-2135 and not to the literal this
+    // port writes. The rig's item answers a sale of 137 at type 2, so 1426-1427's
+    // zeroes are the clone's own and not the item's carried through, and the
+    // recording is what says so. The last of the five is 1267's
+    // `ExperienceID = item.ExperienceID`, the one field of the initialiser the copy
+    // takes off the item and none of the four clears; `copy_experience_id` had no
+    // assertion at all before this one, though the fixture records it at 2135.
     assert_eq!(
         form_value(copy, "GroupID"),
-        Uuid::nil().to_string(),
-        "1423's `itemCopy.GroupID = UUID.Zero`"
+        case.value("copy_group_id"),
+        "1424's `itemCopy.GroupID = UUID.Zero`"
     );
-    assert_eq!(form_value(copy, "GroupOwned"), "False", "1424's");
-    assert_eq!(form_value(copy, "SalePrice"), "0", "1425's");
-    assert_eq!(form_value(copy, "SaleType"), "0", "1426's");
+    assert_eq!(
+        form_value(copy, "GroupOwned"),
+        body_bool(case.value("copy_group_owned")),
+        "1425's"
+    );
+    assert_eq!(
+        form_value(copy, "SalePrice"),
+        case.value("copy_sale_price"),
+        "1426's"
+    );
+    assert_eq!(
+        form_value(copy, "SaleType"),
+        case.value("copy_sale_type"),
+        "1427's"
+    );
+    assert_eq!(
+        form_value(copy, "ExperienceID"),
+        case.value("copy_experience_id"),
+        "1267's `ExperienceID = item.ExperienceID`"
+    );
     assert!(case.flag("copy_folder_is_the_named_folder"));
     assert!(case.flag("copy_id_is_not_the_sender_item"));
 
@@ -4870,6 +4996,275 @@ async fn case_15c_a_decline_moves_the_attachment_to_the_recipients_trash() {
         decliner.create_updates.len()
     );
     assert!(decliner.alerts.is_empty());
+    region.finish().await;
+}
+
+/// The accept and the decline over a give worker with no inventory client, which is
+/// the one road the string at `group_notice_attachment.rs` 214 is observable on and
+/// the one that const's own doc names. The pin has no such road — `scene.InventoryService`
+/// is never null on a loaded scene, so 577 always has a service to call, overwrites
+/// 576's `message` on every refusal it takes and reaches 580's null branch only
+/// through a throw the handler does not catch — so Ferroan's `None` stands in for it,
+/// 582's alert goes out with 576's text unoverwritten, and 624's read has nobody to
+/// make it and 626's silence is what the decliner gets.
+///
+/// Neither road is in the fixture, so the two figures here are the pin's own lines
+/// and not a case's: 576's string at 582, and 626's silence. What the fixture
+/// witnesses is the row both arms act on, case 15b's `in` lines, and the notice is
+/// one this rig stored the way 15b's is — a send whose hold failed, so 501's `?? item`
+/// carries the sender's item and the sender's owner. That matters on the decline,
+/// where 614's guard would answer `NoAttachment` on a nil row and never reach 624, and
+/// on the accept, which has no guard at all between 560 and 577.
+#[tokio::test]
+async fn a_region_naming_no_inventory_service_alerts_on_the_accept_and_is_silent_on_the_decline() {
+    let case = recorded("15b");
+    let sender = rig_sender();
+    let recipient = member_a();
+    let region = Region::open(
+        &format!(
+            "{}{}",
+            member(&sender.to_string(), &role_send().to_string(), true),
+            member(&recipient.to_string(), &role_receive().to_string(), true),
+        ),
+        None,
+        Some(Answer::Item {
+            // The same 488's test 15b answers with: the item is the sender's and
+            // carries both bits, which is what would have to hold for the give to
+            // run were there one to run.
+            permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+            asset_type: rig_asset_type(),
+        }),
+    )
+    .await;
+    let feed = region.seat(recipient).await;
+    let _sender_feed = region.seat(sender).await;
+
+    let stored = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
+        .await;
+    assert!(
+        matches!(stored, Outcome::Stored { .. }),
+        "560 reads a stored notice, got {stored:?}"
+    );
+    let notice = stored_attachment_notice(&region).await;
+    // The fan-out's message is drained here, as in 15b, so what the dialog's own read
+    // finds is the dialog's and not the send's.
+    drop(dialog_feed(&feed));
+
+    // 576's own string, written out and not read off the const: the const is what the
+    // port sends and a test that named it would be comparing the port with itself.
+    let no_item = "Could not find group notice attached item";
+    let bucket = sixteen(&case);
+    let outcome = region
+        .dialog_without_inventory(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+                recipient,
+                notice,
+                Some(bucket),
+            ),
+        )
+        .await;
+    let crate::group_notice_attachment::Outcome::Refused(text) = outcome else {
+        panic!("580's null road refused with 576's text, got {outcome:?}");
+    };
+    assert_eq!(text, no_item, "576's string, unoverwritten");
+    let seen = dialog_feed(&feed);
+    assert_eq!(
+        seen.alerts,
+        vec![(no_item.to_owned(), false)],
+        "582's alert, modal as the pin's `false` leaves it"
+    );
+    assert!(
+        seen.create_updates.is_empty(),
+        "580 answered null, so 586 never ran, got {:?}",
+        seen.create_updates.len()
+    );
+    assert!(seen.messages.is_empty(), "and a refusal posts no message");
+
+    // The decline, over the same row: 614's guard passes and 624's read has nobody to
+    // make it, so 626's return is silent and 643's alert -- unreachable on the pin
+    // anyway, as 15c records -- is not reached either.
+    let outcome = region
+        .dialog_without_inventory(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+                recipient,
+                notice,
+                None,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(outcome, crate::group_notice_attachment::Outcome::NoItem),
+        "624-626's road, got {outcome:?}"
+    );
+    let seen = dialog_feed(&feed);
+    assert!(seen.alerts.is_empty(), "626 returns silently");
+    assert!(
+        seen.create_updates.is_empty(),
+        "639's move never ran, so 647's reply never went"
+    );
+    assert!(seen.messages.is_empty());
+
+    region.finish().await;
+}
+
+/// The accept over a notice whose **hold took**, which is the one road the module's
+/// own doc names — "with the hold in place the owner is the **group**, so the give
+/// reads the group's own copy" — and 15a's row records: 508 stores `attached.Owner`,
+/// the group's, and 570-572 therefore parses the giver out of the group's id, so
+/// 1217's read asks the service with the group as principal and 577 copies the
+/// group's row and not the sender's.
+///
+/// Neither case joins the two halves. 15b's notice is 501's other branch — a failed
+/// hold, so `?? item` keeps the sender's item and 508 the sender — and the rig that
+/// stores a notice stops at the row while the rig that reads one asserts that
+/// failed-hold row. This drives both over 15b's own bucket and holds the notice to
+/// the two figures 15a records rather than to literals this file writes.
+///
+/// The give's answered figures are 15b's and not 15a's: [`item_row`] answers every
+/// `GETITEM` with one row, so the permissions 485's read and 1217's both get are the
+/// two bits 577 needs at 1244-1251, and `Answer::Held` answers `AddItem` true for
+/// 712 and 1431 alike, which is why no flip is needed between the two phases as
+/// 15b's has.
+#[tokio::test]
+async fn an_accept_over_a_notice_whose_hold_took_reads_the_groups_own_copy() {
+    let hold = recorded("15a");
+    let case = recorded("15b");
+    let sender = rig_sender();
+    let group = rig_group();
+    let recipient = member_a();
+    let region = Region::open(
+        &format!(
+            "{}{}",
+            member(&sender.to_string(), &role_send().to_string(), true),
+            member(&recipient.to_string(), &role_receive().to_string(), true),
+        ),
+        None,
+        Some(Answer::Held {
+            permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+            asset_type: rig_asset_type(),
+        }),
+    )
+    .await;
+    let feed = region.seat(recipient).await;
+    let _sender_feed = region.seat(sender).await;
+
+    let stored = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
+        .await;
+    assert!(
+        matches!(stored, Outcome::Stored { .. }),
+        "560 reads a stored notice, got {stored:?}"
+    );
+
+    let book = region.inventory.as_ref().expect("the listener is there");
+    let added = book.bodies("ADDITEM");
+    assert_eq!(added.len(), 1, "712 asked once");
+    let held_id = form_value(&added[0], "ID");
+    assert_ne!(
+        held_id,
+        rig_item().to_string(),
+        "694's `UUID.Random()`, so 507 stores an id 501 did not fall back to"
+    );
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1, "the send stored exactly one notice");
+    let notice = rows[0].notice_id();
+    assert_eq!(rows[0].attachment_item_id, held_id, "507's `attached.ID`");
+    assert!(!hold.flag("stored_item_is_the_sender_item"));
+    assert_eq!(
+        rows[0].attachment_owner_id,
+        group.to_string(),
+        "508's `attached.Owner.ToString()`, the group's"
+    );
+    assert!(hold.flag("stored_attachment_owner_is_the_group"));
+
+    // The fan-out's message is drained here, as in 15b, and the send's calls stay in
+    // the same book: 485 read the item, 501's hold asked three more, and the dialog's
+    // begin after these counts.
+    drop(dialog_feed(&feed));
+    let send_reads = book.bodies("GETITEM").len();
+    let send_adds = book.bodies("ADDITEM").len();
+    let before = region.calls().len();
+
+    // The knob the two phases need. The sender's row was answered above with the
+    // sender as its `Owner`, which is what 485's read is for; from here on the rig
+    // answers the group's copy, the row 1217's read is given to and the row 694
+    // built with the group as its owner.
+    region.answer_item_owner(group);
+
+    let bucket = sixteen(&case);
+    let outcome = region
+        .dialog(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+                recipient,
+                notice,
+                Some(bucket),
+            ),
+        )
+        .await;
+    let crate::group_notice_attachment::Outcome::Given { item, folder } = outcome else {
+        panic!("the give ran over the group's row, got {outcome:?}");
+    };
+    assert_eq!(folder, rig_recipient_folder(), "551-552's decode");
+    assert_eq!(folder, case.id("named_folder"), "`in named_folder`");
+
+    // 1217's read, and the giver it read for. This is the whole of the join: the
+    // principal is the group 508 stored, where 15b's notice carries the sender.
+    let reads = &book.bodies("GETITEM")[send_reads..];
+    assert_eq!(reads.len(), 1, "1217 asked once");
+    assert_eq!(
+        form_value(&reads[0], "PRINCIPAL"),
+        group.to_string(),
+        "570-572's giver is the group 508 stored, and not `im.toAgentID` 571 \
+         started with nor the sender 15b's notice carries"
+    );
+    assert_eq!(
+        form_value(&reads[0], "ID"),
+        held_id,
+        "577 was given the attachment's id, which is the group's copy"
+    );
+
+    let added = &book.bodies("ADDITEM")[send_adds..];
+    assert_eq!(
+        added.len(),
+        1,
+        "1431 added once, `AddItem` having answered true"
+    );
+    let copy = &added[0];
+    assert_eq!(
+        form_value(copy, "ID"),
+        item.to_string(),
+        "the copy the arm named"
+    );
+    assert_eq!(
+        form_value(copy, "Owner"),
+        recipient.to_string(),
+        "1256's `Owner = recipient`, over a source the group owns"
+    );
+    assert_eq!(
+        form_value(copy, "Folder"),
+        rig_recipient_folder().to_string(),
+        "1265's, and 1398-1421's resolution skipped because it is not nil"
+    );
+    assert_eq!(
+        &region.calls()[before..],
+        case.calls("inventory_calls"),
+        "1217's read and 1431's add, and nothing between them: no fallback, and no \
+         1433-1440 removal"
+    );
+
     region.finish().await;
 }
 
