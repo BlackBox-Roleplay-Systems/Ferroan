@@ -847,12 +847,15 @@ async fn offer(
     // what happened, and a MISSING is the one verdict a gaps line excuses: the door is
     // Q863's, which has `StartLure` (70) and landed the `TeleportLureRequest` (71) the
     // acceptor answers with. Writing a wrong answer here would have taken that door
-    // away from the item that owns it. The wrong-circuit shape lands in the same place
-    // for the same reason -- [`offer_read`] refuses a (254) at the offerer as traffic
-    // and not as a wrong answer, so the acceptor is left with nothing either -- and
-    // [`first_hour::Verdict::Fail`] is still earned on this step by a (254) that
-    // arrives and is not the pin's, by a refused send and by a landing off the place
-    // leg two answered with.
+    // away from the item that owns it. The wrong-circuit shape does **not** land in the
+    // same place as that silence, and the difference is the packet: [`offer_read`]
+    // hands a (254) on the offerer's circuit to [`misrouted`], which recognizes this
+    // request's invitation and reports the routing, so the acceptor is left with
+    // nothing **and** the row carries a wrong answer, while a region with no arm for
+    // the (70) leaves the wait empty and the row a MISSING.
+    // [`first_hour::Verdict::Fail`] is earned on this step by a misrouted invitation,
+    // by a (254) that arrives and is not the pin's, by a refused send and by a landing
+    // off the place leg two answered with.
     //
     // [`take_offer`] is spent only when the offer came back, because a (71) carrying
     // the nil lure id leg two would have answered with is a question the pin never
@@ -1314,11 +1317,17 @@ fn home_read(
 /// `offline` are the pin's own zero, `parent_estate_id` and `region_id` are
 /// `GridInstantMessage` defaults the lure never sets, `timestamp` is a wall clock and
 /// not a fact about the step, `binary_bucket` is `Array.Empty<byte>()` from the lure's
-/// constructor, and `estate_block` is four zero bytes (1248-1251). A 254 on the
-/// **offerer's** circuit is traffic and not a wrong answer, for the reason the
-/// friendship reads in `people_travel` give: the pin sends an offer to `toAgentID`'s
-/// client, so one that arrives at the offerer is a region routing it to the wrong
-/// viewer, and the circuit check refuses it.
+/// constructor, and `estate_block` is four zero bytes (1248-1251).
+///
+/// A 254 on the **offerer's** circuit is not discarded before it is examined either.
+/// `MessageTransferModule.SendInstantMessage` selects the **recipient's** presence by
+/// `toAgentID` (160-162 at Pin10) and sends to that client's circuit (168), so one
+/// that arrives at the offerer is either this request's invitation delivered to the
+/// wrong viewer -- a routing failure, and [`misrouted`] says so -- or somebody else's
+/// traffic. The circuit check goes first because it is the cheapest and because a
+/// verdict read off a circuit the step is not listening on would be a verdict about a
+/// packet nobody sent it; [`misrouted`] is what keeps the first of the two from
+/// reading as the second.
 fn offer_read(
     packet: &IncomingPacket,
     arrived: Where,
@@ -1327,7 +1336,7 @@ fn offer_read(
     dest: &Cell<Uuid>,
 ) -> Read {
     if arrived != on {
-        return Read::Other;
+        return misrouted(packet, arrived, on, offer);
     }
     if packet.id != ImprovedInstantMessage::ID {
         return Read::Other;
@@ -1391,6 +1400,71 @@ fn offer_read(
         ));
     }
     Read::Answer
+}
+
+/// The verdict on a 254 that arrived on a circuit the offer step is not waiting on.
+///
+/// [`offer_read`] refuses everything off the acceptor's circuit before examining it,
+/// and that was too much: `MessageTransferModule.cs` 160-168 at Pin10 selects the
+/// recipient's presence by `toAgentID` and sends to that client's circuit, so an
+/// invitation the region built for the acceptor and delivered to the **offerer** is a
+/// routing failure and not traffic. Every field that identifies this request is
+/// checked here -- the sender, the recipient, the dialog, the name and the text -- and
+/// a packet carrying all five on the wrong circuit is the step's own invitation
+/// delivered to the wrong viewer, which is a [`Read::Wrong`] and a
+/// [`crate::first_hour::Verdict::Fail`].
+///
+/// The identity is the five fields and not the packet's contents: the destination and
+/// the position are what the invitation is *worth*, and a misrouted one carrying a
+/// stale position or no destination at all is still this request's invitation on the
+/// wrong circuit. Checking them here would let a region that misrouted **and** built
+/// the invitation badly read as unrelated traffic, which is the one shape the review
+/// of this step found it could not tell apart.
+///
+/// Everything else on the circuit stays ignorable: another viewer's instant message, a
+/// group invitation, a `BusyAutoResponse` echoed back by a delivery relay
+/// (`Where::Delivery`'s note at `LLClientView.cs` 181-186), a termination, and a
+/// packet that is not a 254 or would not decode. A delivery relay that failed and
+/// echoed this same invitation back to its sender is the same shape on the wire and
+/// reads the same way, and the note names the routing, which is the observable fact.
+///
+/// Genuine silence never reaches here: no packet means no read, the wait ends empty
+/// and [`resolve`] gives the step a MISSING.
+fn misrouted(packet: &IncomingPacket, arrived: Where, on: Where, offer: &Offer) -> Read {
+    if packet.id != ImprovedInstantMessage::ID {
+        return Read::Other;
+    }
+    let Ok(message) = packet.decode::<ImprovedInstantMessage>() else {
+        return Read::Other;
+    };
+    if message.agent_data.agent_id != offer.from
+        || message.message_block.to_agent_id != offer.to
+        || message.message_block.dialog != OFFER_DIALOG
+        || field_str(&message.message_block.from_agent_name) != offer.name
+        || field_str(&message.message_block.message) != OFFER_TEXT
+    {
+        return Read::Other;
+    }
+    Read::Wrong(format!(
+        "an offer from {} addressed to {} that the region routed to {} instead of {}, where \
+         `MessageTransferModule.SendInstantMessage` 160-168 sends it",
+        offer.from,
+        offer.to,
+        circuit(arrived),
+        circuit(on)
+    ))
+}
+
+/// [`Where`] named in a note, which its derived `Debug` does not give: `Owner` beside
+/// `Chat` leaves the reader to guess which circuit is whose, and the two are the
+/// offerer's and the acceptor's on this step.
+fn circuit(who: Where) -> &'static str {
+    match who {
+        Where::Either => "either circuit",
+        Where::Owner => "the offerer's circuit",
+        Where::Chat => "the acceptor's circuit",
+        Where::Delivery => "the two circuits of a delivery",
+    }
 }
 
 /// A reader of the (28) the people search waits for.
@@ -1584,7 +1658,9 @@ mod tests {
         /// to [`AWAY`] first.
         PositionOfTheTarget,
         /// The same packet routed to the offerer's own peer, which is a region sending
-        /// an instant message to the wrong viewer and not a wrong answer.
+        /// an instant message to the wrong viewer. [`misrouted`] recognizes it on the
+        /// offerer's circuit and the row is a FAIL and not a MISSING; `Unanswered`
+        /// below is the shape that reads as silence, and the one the live run got.
         RoutedToTheOfferer,
         /// No (254) at all, because the region has no arm for the (70): the offer half
         /// of the lure is not ported -- `crates/ferroan-scene/src/frame/scene_lure.rs`
@@ -2346,46 +2422,113 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_on_the_other_circuit_is_traffic_and_not_a_wrong_answer() {
-        // `MessageTransferModule.SendInstantMessage` sends to `toAgentID`'s client, so a
+    fn a_254_on_the_offerer_s_circuit_is_a_routing_failure_and_not_traffic() {
+        // `MessageTransferModule.SendInstantMessage` selects the recipient's presence by
+        // `toAgentID` (160-162 at Pin10) and sends to that client's circuit (168), so a
         // (254) that arrives at the offerer is a region routing it to the wrong viewer.
-        // The circuit check goes in front of every field check, and the sender check
-        // goes in front of the session one: a nil sender is a wrong answer and another
-        // agent's is traffic.
+        // [`misrouted`] recognizes this request's invitation on the wrong circuit and
+        // reports the routing, and everything else there stays ignorable: a packet that
+        // is not a (254), one that would not decode, and one carrying any of the five
+        // fields that identify the request differently.
         let offer = offer_of(walker_of(), Uuid::from_u128(0xB5), AWAY);
-        let read = offer_read(
-            &packet_of(
-                ImprovedInstantMessage::ID,
-                &offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY),
+        let reader = |packet: &IncomingPacket| {
+            offer_read(
+                packet,
+                Where::Owner,
+                Where::Chat,
+                &offer,
+                &Cell::new(Uuid::nil()),
+            )
+        };
+        let read = reader(&packet_of(
+            ImprovedInstantMessage::ID,
+            &offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY),
+        ));
+        assert_eq!(
+            wrong_of(read),
+            format!(
+                "an offer from {} addressed to {} that the region routed to the offerer's \
+                 circuit instead of the acceptor's circuit, where \
+                 `MessageTransferModule.SendInstantMessage` 160-168 sends it",
+                walker_of(),
+                Uuid::from_u128(0xB5)
             ),
-            Where::Owner,
-            Where::Chat,
-            &offer,
-            &Cell::new(Uuid::nil()),
+            "this request's invitation on the offerer's circuit was not reported as a \
+             routing failure"
         );
-        assert!(
-            matches!(read, Read::Other),
-            "an offer on the offerer's circuit was read"
-        );
-        let read = offer_read(
-            &packet_of(LogoutReply::ID, &LogoutReply::default()),
-            Where::Chat,
-            Where::Chat,
-            &offer,
-            &Cell::new(Uuid::nil()),
-        );
-        assert!(matches!(read, Read::Other));
-        let mut message = offering(Uuid::nil(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        // The destination and the position are not part of the identity: a misrouted
+        // invitation carrying neither is still this request's on the wrong circuit.
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
         message.message_block.id = Uuid::nil();
+        message.message_block.position = HERE;
         assert!(
-            wrong_of(offer_read(
-                &packet_of(ImprovedInstantMessage::ID, &message),
+            wrong_of(reader(&packet_of(ImprovedInstantMessage::ID, &message)))
+                .contains("routed to"),
+            "a misrouted invitation with no destination and a stale position was not \
+             recognized"
+        );
+        // Everything else on the circuit, each one field of the packet above.
+        for traffic in [
+            packet_of(LogoutReply::ID, &LogoutReply::default()),
+            short_body(ImprovedInstantMessage::ID, 3),
+            packet_of(
+                ImprovedInstantMessage::ID,
+                &offering(stranger(), Uuid::from_u128(0xB5), "First Resident", AWAY),
+            ),
+            packet_of(
+                ImprovedInstantMessage::ID,
+                &offering(walker_of(), stranger(), "First Resident", AWAY),
+            ),
+        ] {
+            assert!(
+                matches!(reader(&traffic), Read::Other),
+                "traffic on the offerer's circuit was read as a routing failure"
+            );
+        }
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.dialog = 25;
+        assert!(matches!(
+            reader(&packet_of(ImprovedInstantMessage::ID, &message)),
+            Read::Other
+        ));
+        let message = offering(walker_of(), Uuid::from_u128(0xB5), "Chat Resident", AWAY);
+        assert!(matches!(
+            reader(&packet_of(ImprovedInstantMessage::ID, &message)),
+            Read::Other
+        ));
+        let mut message = offering(walker_of(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.message = str_field("some other offer");
+        assert!(matches!(
+            reader(&packet_of(ImprovedInstantMessage::ID, &message)),
+            Read::Other
+        ));
+    }
+
+    #[test]
+    fn an_offer_with_no_sender_is_a_wrong_answer_and_another_agent_s_is_traffic() {
+        // The sender check on the acceptor's own circuit, and the order it sits in: a
+        // nil sender is a wrong answer and another agent's is traffic, so the two are
+        // read apart by the nil and not by the comparison.
+        let offer = offer_of(walker_of(), Uuid::from_u128(0xB5), AWAY);
+        let reader = |message: &ImprovedInstantMessage| {
+            offer_read(
+                &packet_of(ImprovedInstantMessage::ID, message),
                 Where::Chat,
                 Where::Chat,
                 &offer,
                 &Cell::new(Uuid::nil()),
-            )) == "an offer with no sender at all",
+            )
+        };
+        let mut message = offering(Uuid::nil(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        message.message_block.id = Uuid::nil();
+        assert!(
+            wrong_of(reader(&message)) == "an offer with no sender at all",
             "an offer with no sender was read as another agent's traffic"
+        );
+        let message = offering(stranger(), Uuid::from_u128(0xB5), "First Resident", AWAY);
+        assert!(
+            matches!(reader(&message), Read::Other),
+            "another agent's offer on the acceptor's circuit was read as a wrong answer"
         );
     }
 
@@ -3556,13 +3699,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_region_that_routes_the_offer_to_the_offerer_does_not_answer_the_step() {
+    async fn a_region_that_routes_the_offer_to_the_offerer_is_a_routing_failure() {
         // `MessageTransferModule.SendInstantMessage` sends to `toAgentID`'s client, so a
-        // (254) at the offerer is a region routing it to the wrong viewer and the
-        // circuit check in [`offer_read`] refuses it as traffic. The acceptor is left
-        // without the one packet that can answer it and the wait runs out, which is a
-        // MISSING and not a FAIL: traffic is not a wrong answer, and the silence a gaps
-        // line excuses is the silence a wait ran its whole budget with.
+        // (254) at the offerer is a region routing it to the wrong viewer. The acceptor
+        // is left without the one packet that can answer it and the wait runs out -- but
+        // the packet **did** arrive, on the other circuit, and it is this request's own
+        // invitation, so [`misrouted`] reports the routing and [`resolve`] gives the row
+        // a FAIL under "the region answered, and it is not this" rather than the MISSING
+        // below. The two are told apart by the packet and not by the silence: the
+        // `Unanswered` region sends nothing at all, and that is the shape
+        // `fixtures/first-hour/gaps.txt` needs a line for.
+        //
+        // The wait runs its whole [`first_hour::STEP_WAIT`] here, because a
+        // [`Read::Wrong`] does not end one and the acceptor never answers: 15 s of this
+        // test is the shape and not the harness.
         let harness = harness_with_neighbour();
         let mut stage = stage(
             &harness,
@@ -3583,13 +3733,13 @@ mod tests {
         .await;
         let (verdict, note) = resolve(&heard);
         assert!(
-            matches!(verdict, first_hour::Verdict::Missing),
+            matches!(verdict, first_hour::Verdict::Fail),
             "the offer step recorded {verdict:?} ({note}) against a region that routed the \
              offer to the offerer"
         );
         assert!(
-            note.contains("no answer within"),
-            "the note does not say the wait ran out: {note}"
+            note.contains("routed to the offerer's circuit"),
+            "the note does not carry the routing: {note}"
         );
         assert!(
             stage.saw.named_of(TeleportLureRequest::ID).is_empty(),
