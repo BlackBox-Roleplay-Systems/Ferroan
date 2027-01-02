@@ -335,6 +335,13 @@ pub async fn give_service(
             }
         }
         GiveAdd::Stored | GiveAdd::Refused => {}
+        GiveAdd::AddThrew => {
+            // 1431's throw leaves `GiveInventoryItem` ahead of 1433-1440, so the
+            // removal below does not run. The copy is with the service if the
+            // throw was 652's and was never stored if it was 616's, and the
+            // assets moved at 1429 in either case.
+            return GiveOutcome::AddThrew;
+        }
     }
 
     // 1433-1440: a source the recipient may not copy is removed after the copy
@@ -350,7 +357,9 @@ pub async fn give_service(
     // The pin ignores `AddInventoryItem`'s answer at 1431 and returns the copy
     // alike, so a refused store still gives the recipient the bulk update and
     // the message (`fixtures/give/cases.json`, `folder-add-fails`), and the
-    // removal above runs whatever the store answered (1433-1440).
+    // removal above runs whatever the store **answered** (1433-1440). A store
+    // that threw is not an answer and is the arm above, which returns before
+    // this line: the pin never reaches 1433 with one.
     GiveOutcome::Given(copy)
 }
 
@@ -912,12 +921,34 @@ enum GiveAdd {
     Moved { folder: InvFolder },
     /// Both stores failed, or the fallback found no folder to store in (650).
     Refused,
+    /// 616's or 652's `AddItem` **threw** rather than answered. The connector
+    /// catches nothing in 413-445 and rethrows at
+    /// `XInventoryServicesConnector.cs` 847, `AddInventoryItem` carries no `try`
+    /// around either call and 1431 carries none either, so the pin leaves
+    /// `GiveInventoryItem` where the throw stands: before 625-650's fallback when
+    /// it is 616's, and before 1433-1440's removal whichever it is. This is not
+    /// [`GiveAdd::Refused`] read the other way. A false at 616 is the pin's own
+    /// route into the fallback, and a throw there skips it; a false at 652 is
+    /// 650's refused store, and a throw there leaves the method.
+    AddThrew,
 }
 async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) -> GiveAdd {
     let mut item = to_inv_item(copy);
     let attempted = !copy.folder.is_nil();
-    if attempted && inventory.add_item(&item).await.unwrap_or(false) {
-        return GiveAdd::Stored;
+    if attempted {
+        // 616's `AddItem`. A false is what sends the fallback below; a throw is
+        // not, and nothing between here and 847's rethrow catches one.
+        match inventory.add_item(&item).await {
+            Ok(true) => return GiveAdd::Stored,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the store of given item {} threw: {error}; Scene.Inventory.cs 616's AddItem leaves the method and 625-650's fallback never runs",
+                    copy.id
+                );
+                return GiveAdd::AddThrew;
+            }
+        }
     }
     // 625-650: the folder the first store was refused in.
     let mut found = None;
@@ -956,16 +987,26 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
     };
     copy.folder = folder.id;
     item.folder = folder.id;
-    if inventory.add_item(&item).await.unwrap_or(false) {
-        if attempted {
-            GiveAdd::Moved { folder }
-        } else {
-            // 657's `originalFolder.IsNotZero()` is false: the caller named no
-            // folder for 661 to tell the recipient was wrong about.
-            GiveAdd::Stored
+    // 652, the fallback's own store. A throw here escapes `AddInventoryItem` the
+    // way 616's does, and 1431 carries no `try` to catch it.
+    match inventory.add_item(&item).await {
+        Ok(true) => {
+            if attempted {
+                GiveAdd::Moved { folder }
+            } else {
+                // 657's `originalFolder.IsNotZero()` is false: the caller named no
+                // folder for 661 to tell the recipient was wrong about.
+                GiveAdd::Stored
+            }
         }
-    } else {
-        GiveAdd::Refused
+        Ok(false) => GiveAdd::Refused,
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the fallback store of given item {} threw: {error}; Scene.Inventory.cs 652's AddItem leaves the method and 1433-1440's removal never runs",
+                copy.id
+            );
+            GiveAdd::AddThrew
+        }
     }
 }
 

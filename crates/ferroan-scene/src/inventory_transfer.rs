@@ -826,6 +826,16 @@ pub enum GiveOutcome {
     Refused(String),
     /// The copy the service stored, with the folder it landed in.
     Given(GiveCopy),
+    /// 1431's `AddInventoryItem` **threw** rather than answered, so the pin
+    /// leaves `GiveInventoryItem` with the copy built, the assets transferred at
+    /// 1429 and 1433-1440's removal unrun. The connector rethrows at
+    /// `XInventoryServicesConnector.cs` 847 and neither 616's call nor 1431's
+    /// carries a `try`, so the throw escapes 227's call inside `OnOffered`,
+    /// which has none either: no alert (232-236), no bulk update (238-239) and
+    /// no message (245-257). A boolean refusal is not this one — it still
+    /// follows 625-650's fallback rules, 1431 discards its answer and the copy
+    /// goes out as [`GiveOutcome::Given`] all the same.
+    AddThrew,
     /// A folder the give created (1589), with the bulk walk's packets (213)
     /// and the per-item refusals the give alerted to the sender (1512, 1578).
     FolderGiven(FolderGiven),

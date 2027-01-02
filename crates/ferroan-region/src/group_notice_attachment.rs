@@ -45,20 +45,23 @@
 //   `scene.InventoryService` is never null on a loaded scene — so the accept
 //   alerts 576's default text, the one place that string is reachable, and the
 //   decline takes 626's silent return; a connector call that fails on the wire is
-//   logged and answered the same null, 560 and 624 having no `try` of their own;
-//   639's `MoveItems` answer is discarded by the pin and logged here on a false and
-//   the arm goes on to 647 either way; 641-645's `if (itemCopy == null)` is dead in
-//   the pin, the local having been null-checked at 625 and reassigned nowhere, and
-//   is not ported; 552's `new UUID(im.binaryBucket, 0)` is read as the sixteen
-//   bytes in the order the fixture records `ToBytes` writing at 1193, which is the
-//   order `Uuid::from_bytes` reads; the two arms take a place from Q942's
-//   `region.group-notice-posts` budget and not one of their own, the pin running
-//   all three dialogs inside the one handler's job queue; and 586's and 647's
-//   create-update is posted through the frame's `InventoryCreateUpdate` door, which
-//   resolves the recipient off the row and not off the client that asked — so the
-//   decliner hears 647 when the decliner owns the item, which is the ordinary case
-//   because a given item is re-owned by its recipient, and hears nothing when the
-//   item names another owner. The pin sends to `remoteClient` either way.
+//   logged and answered the same null, 560 and 624 having no `try` of their own,
+//   and 690's folder read is the null the pin's own connector answers out of its
+//   catch at `XInventoryServicesConnector.cs` 642-647, so 691's `AddFolder` runs
+//   after it; 639's `MoveItems` answer is discarded by the pin and logged here on a
+//   false and the arm goes on to 647, while a throw there is not an answer and ends
+//   the decline, 500's propagating through 639 with no `try` to catch it, and 1431's
+//   add leaving 577's give with the job spent and no alert and no 586; 641-645's
+//   `if (itemCopy == null)` is dead in the pin, the local having been null-checked
+//   at 625 and reassigned nowhere, and is not ported; 552's `new
+//   UUID(im.binaryBucket, 0)` is read as the sixteen bytes in the order the fixture
+//   records `ToBytes` writing at 1193, which is the order `Uuid::from_bytes` reads;
+//   the two arms take a place from Q942's `region.group-notice-posts` budget and not
+//   one of their own, the pin running all three dialogs inside the one handler's job
+//   queue; and 586's and 647's create-update is posted through the frame's
+//   named-recipient door, addressed to the client the pin's `remoteClient` is and
+//   not to an owner resolved off the row, the row itself keeping the `OwnerID` the
+//   service holds. The pin sends to `remoteClient` either way.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -257,15 +260,23 @@ pub async fn hold_notice_attachment(
     group: Uuid,
     item: &InvItem,
 ) -> Option<InvItem> {
-    // 690: `inventory.GetFolder(groupID, groupID) == null`.
+    // 690: `inventory.GetFolder(groupID, groupID) == null`. The test is the
+    // connector's null and not a throw this function sees: the remote
+    // `GetFolder` catches at `XInventoryServicesConnector.cs` 642-647, logs
+    // 645's line and returns null at 647, so a transport failure here **is**
+    // 690's null and 691's `AddFolder` runs after it. Returning `None` instead
+    // would abandon the group's copy on a read failure and leave the notice
+    // pointing at the sender's own item through 501's `?? item`, which is 714's
+    // state and not this one.
     let found = match inventory.folder(group, group).await {
         Ok(folder) => folder,
         Err(error) => {
             tracing::debug!(
                 "ferroan-region: the group notice attachment folder read for {group} failed: {error}; \
-                 GroupsModule.cs 714-718 logs and keeps no copy"
+                 the connector's own catch at XInventoryServicesConnector.cs 642-647 answers null, so \
+                 GroupsModule.cs 690 sees a null and 691's AddFolder runs"
             );
-            return None;
+            None
         }
     };
     if found.is_none() {
@@ -386,6 +397,22 @@ pub enum Outcome {
     /// whose folder is the trash 638 put on it. The two are the item's id and the
     /// trash's.
     Moved { item: Uuid, folder: Uuid },
+    /// 577's give **threw** rather than answered, so `message` never filled, 580's
+    /// null is never answered and neither 582's alert nor 586's create-update runs.
+    /// The throw is 1431's `AddInventoryItem` — at 616's add or at 652's, both of
+    /// which `Scene.AddInventoryItem` makes — rethrown at
+    /// `XInventoryServicesConnector.cs` 847, and nothing between it and 227's call
+    /// inside `OnOffered` carries a `try`. The assets 1429 transferred stay
+    /// transferred and 1433-1440's removal is unrun. A boolean refusal is
+    /// [`Outcome::Refused`] and not this one: 1431 discards its answer and the copy
+    /// goes out as [`Outcome::Given`] all the same.
+    AddThrew,
+    /// 639's `MoveItems` **threw** rather than answered, so the decline ends where
+    /// the throw is and 647 never runs: `XInventoryServicesConnector.cs` 500's
+    /// `MakeRequest` propagates through 639, which carries no `try` of its own. A
+    /// completed call answering `false` is discarded at 639 and 647 runs, which is
+    /// [`Outcome::Moved`].
+    MoveThrew,
 }
 
 /// The region's two attachment arms (Q771): the four handles they need and nothing
@@ -547,6 +574,11 @@ impl GroupNoticeAttachment {
                     folder: copy.folder,
                 }
             }
+            // 577's give threw, so `message` is null and unexamined and 580's null is
+            // never answered: no alert at 582-584 and no create-update at 586. The
+            // give's own store already logged the throw, so this arm adds no line of
+            // its own and spends the job silent.
+            GiveOutcome::AddThrew => Outcome::AddThrew,
             GiveOutcome::FolderGiven(_) | GiveOutcome::FolderHalted { .. } => {
                 tracing::error!(
                     "ferroan-region: the group notice give for notice {notice_id} answered a folder outcome, which give_service does not answer; the viewer is told nothing"
@@ -631,7 +663,9 @@ impl GroupNoticeAttachment {
         // owner and not the decliner, which for an item read out of the decliner's own
         // inventory is the same id and for anything else is the pin's own choice. The
         // answer is discarded at 639 — the pin assigns nothing — so a false is logged
-        // here and the arm goes on to 647 either way, which is what the pin does.
+        // here and the arm goes on to 647, which is what the pin does. A **throw** is
+        // not an answer and ends the arm: 500's `MakeRequest` propagates through 639,
+        // which carries no `try` of its own, and 647 is behind it.
         match inventory
             .move_items(item.owner, &[(item.id, trash.id)])
             .await
@@ -645,9 +679,10 @@ impl GroupNoticeAttachment {
             }
             Err(error) => {
                 tracing::warn!(
-                    "ferroan-region: the move of group notice attachment {} to the trash for {agent} failed: {error}; GroupsModule.cs 639 discards the answer and 647 runs either way",
+                    "ferroan-region: the move of group notice attachment {} to the trash for {agent} failed: {error}; GroupsModule.cs 639 throws and 647 never runs",
                     item.id
                 );
+                return Outcome::MoveThrew;
             }
         }
         // 641-645's `if (itemCopy == null)` is dead: the local was null-checked at 625
@@ -681,12 +716,18 @@ impl GroupNoticeAttachment {
     }
 
     /// 586's and 647's `SendInventoryItemCreateUpdate(itemCopy, 0)`, through the
-    /// frame's one channel. The frame resolves the recipient and seats the packet, so
-    /// a stopped frame drops it with its own line — a failure mode the pin does not
-    /// have, and the reason the failure is logged and not returned.
+    /// frame's one channel and at an address the poster names rather than one the
+    /// frame resolves off the row. Both sites send to `remoteClient` — the viewer
+    /// whose dialog was answered — so the packet's seat and its `AgentData.AgentID`
+    /// are the acceptor's or the decliner's, while the row it carries keeps the
+    /// `OwnerID` the service holds and `create_update_packet` writes into
+    /// `inventory_data`. The create, buy, take and ops callers post one off a row
+    /// they did not just read and keep the resolving door. The frame seats the packet
+    /// either way, so a stopped frame drops it with its own line — a failure mode the
+    /// pin does not have, and the reason the failure is logged and not returned.
     fn create_update(&self, agent: Uuid, item: &InvItem) {
         let reply = create_update_item(item);
-        if let Err(error) = self.frame.inventory_create_update(agent, reply) {
+        if let Err(error) = self.frame.inventory_create_update_to(agent, reply) {
             tracing::warn!(
                 "ferroan-region: the create-update reply for item {} was not posted: {error}",
                 item.id
