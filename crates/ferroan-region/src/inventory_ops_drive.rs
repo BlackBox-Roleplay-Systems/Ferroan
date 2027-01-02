@@ -944,6 +944,7 @@ fn give_copy(item: &InvItem) -> GiveCopy {
         // element narrows it the way the pin's `AddElem` overloads do.
         sale_type: item.sale_type as u8,
         creation_date: item.creation_date,
+        experience_id: item.experience_id,
     }
 }
 
@@ -8516,10 +8517,11 @@ mod tests {
     /// was told about. `SendBulkUpdateInventory` (`LLClientView.cs` 2843-2853)
     /// hands the event queue the `InventoryItemBase` and nothing else, so the row
     /// is the item as the write left it and carries every field [`GiveCopy`]
-    /// holds. The one asymmetry runs the other way: the row carries an
-    /// `experienceId` and [`GiveCopy`] holds none, and so does the pin's own
-    /// bulk-update element (`EventQueueGetHandlers.cs` 466-516's twenty-one
-    /// fields name no experience), which `docs/found/Q912.md` records.
+    /// holds. The experience is the one field the row has and the element does
+    /// not: [`GiveCopy`] carries `Scene.Inventory.cs` 1267's
+    /// `ExperienceID = item.ExperienceID`, and the pin's own bulk-update element
+    /// names no experience either (`EventQueueGetHandlers.cs` 466-516's
+    /// twenty-one fields), which `docs/found/Q912.md` records.
     fn assert_bulk(
         copy: &GiveCopy,
         row: &serde_json::Value,
@@ -8599,6 +8601,12 @@ mod tests {
             copy.sale_type,
             fixture_number(row, "saleType", what) as u8,
             "{what}: the sale type"
+        );
+        assert_eq!(
+            copy.experience_id,
+            uuid("experienceId"),
+            "{what}: the experience link, which the row carries and the element \
+             does not"
         );
         assert_date(
             copy.creation_date as i64,

@@ -335,12 +335,15 @@ pub struct GiveSource {
     pub creator_id: String,
     pub creator_data: String,
     pub owner: Uuid,
+    /// 1267's `ExperienceID = item.ExperienceID`: the link the sender's item
+    /// carries and the copy takes with it.
+    pub experience_id: Uuid,
 }
 
 /// The copy `GiveInventoryItem` writes (1254-1268) and the service stores.
 /// `folder` is the zero uuid until the worker resolves it, and `group_id`,
 /// `group_owned`, `sale_price` and `sale_type` are the cleared values of
-/// 1424-1427.
+/// 1424-1427. `experience_id` is 1267's, which none of those four clears.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GiveCopy {
     pub id: Uuid,
@@ -365,6 +368,9 @@ pub struct GiveCopy {
     /// `InventoryItemBase.SaleType` is a `byte` (`InventoryItemBase.cs` 345).
     pub sale_type: u8,
     pub creation_date: i32,
+    /// 1267's `ExperienceID = item.ExperienceID`, the one field of the
+    /// initialiser the copy takes off the sender's item and 1424-1427 leaves.
+    pub experience_id: Uuid,
 }
 
 /// `Permissions.PropagatePermissions() && recipient != senderId` (1270).
@@ -387,8 +393,8 @@ pub struct CopyInput {
 }
 
 /// The checks of 1211-1251 and the masks of 1270-1396, with the sale and
-/// group fields of 1424-1427. The folder is left as [`CopyInput::folder`];
-/// the worker resolves it and then stores the copy.
+/// group fields of 1424-1427 and the experience link of 1267. The folder is left
+/// as [`CopyInput::folder`]; the worker resolves it and then stores the copy.
 ///
 /// `Err(text)` is one of the refusal strings the module alerts to the sender.
 pub fn copy_item(item: &GiveSource, input: &CopyInput) -> Result<GiveCopy, String> {
@@ -439,6 +445,8 @@ pub fn copy_item(item: &GiveSource, input: &CopyInput) -> Result<GiveCopy, Strin
         sale_price: 0,
         sale_type: 0,
         creation_date: input.creation_date,
+        // 1267: `ExperienceID = item.ExperienceID`.
+        experience_id: item.experience_id,
     };
 
     if input.propagate && input.recipient != input.sender {
@@ -1437,6 +1445,7 @@ mod tests {
             creator_id: Uuid::from_u128(4).to_string(),
             creator_data: String::new(),
             owner: Uuid::from_u128(1),
+            experience_id: Uuid::nil(),
         }
     }
 
@@ -1571,6 +1580,22 @@ mod tests {
         assert_eq!(copy.name, "Given Item");
         assert_eq!(copy.asset_type, 6);
         assert_eq!(copy.inv_type, 6);
+        assert_eq!(copy.group_id, Uuid::nil());
+        assert!(!copy.group_owned);
+        assert_eq!(copy.sale_price, 0);
+        assert_eq!(copy.sale_type, 0);
+    }
+
+    /// 1267's `ExperienceID = item.ExperienceID`, the one field of the
+    /// initialiser the copy takes off the source rather than the recipient, and
+    /// none of 1424-1427's four clears touches. The same copy holds the four
+    /// zeroes, so the link is the only field of the source's own that survives.
+    #[test]
+    fn the_copy_carries_the_source_experience_link() {
+        let mut item = source();
+        item.experience_id = Uuid::from_u128(0xc9);
+        let copy = copy_item(&item, &input()).expect("a copyable item is given");
+        assert_eq!(copy.experience_id, Uuid::from_u128(0xc9));
         assert_eq!(copy.group_id, Uuid::nil());
         assert!(!copy.group_owned);
         assert_eq!(copy.sale_price, 0);
@@ -2684,6 +2709,7 @@ mod replay {
             creator_id: creator().to_string(),
             creator_data: String::new(),
             owner: sender(),
+            experience_id: Uuid::nil(),
         };
         let draw = CopyInput {
             recipient: recipient(),
@@ -4015,6 +4041,7 @@ mod replay {
             // `AddElem` overloads do.
             sale_type: row.sale_type as u8,
             creation_date: row.creation_date,
+            experience_id: Uuid::nil(),
         }
     }
 
@@ -4691,6 +4718,7 @@ mod replay {
             } else {
                 sender()
             },
+            experience_id: Uuid::nil(),
         };
         let draw = CopyInput {
             recipient,
@@ -4900,6 +4928,7 @@ mod replay {
             creator_id: creator().to_string(),
             creator_data: String::new(),
             owner: sender(),
+            experience_id: Uuid::nil(),
         };
         let removed = removes_source(&source, input.bypass);
         if removed {

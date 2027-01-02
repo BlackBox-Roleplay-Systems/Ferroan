@@ -92663,6 +92663,7 @@ mod tests {
             creator_id: creator.to_string(),
             creator_data: String::new(),
             owner: sender,
+            experience_id: Uuid::nil(),
         };
         let copy = copy_item(
             &source,
@@ -93118,6 +93119,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_456,
+            experience_id: Uuid::nil(),
         };
         let updates = vec![
             row(first_item, first_folder, "First"),
@@ -93688,6 +93690,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_600_000_000,
+            experience_id: Uuid::nil(),
         };
         let answered = [row(item, "Renamed"), row(second_item, "Second")];
         // Each element holds the job's place, cloned in as the region's worker
@@ -94921,6 +94924,7 @@ mod tests {
             creator_id: creator.to_string(),
             creator_data: String::new(),
             owner: sender,
+            experience_id: Uuid::nil(),
         };
         copy_item(
             &source,

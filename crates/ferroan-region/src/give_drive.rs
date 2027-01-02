@@ -249,6 +249,8 @@ pub async fn give_service(
         creator_id: item.creator_id.clone(),
         creator_data: item.creator_data.clone(),
         owner: item.owner,
+        // 1267: `ExperienceID = item.ExperienceID`.
+        experience_id: item.experience_id,
     };
     let input = CopyInput {
         recipient,
@@ -967,11 +969,9 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
     }
 }
 
-/// The stored row `AddItem` posts (616): every field the connector writes,
-/// with the copy's cleared group and sale values. The experience id is the nil
-/// uuid because [`GiveCopy`] carries none — the give path snapshots no link —
-/// which is what the pin's own `InventoryItemBase` initializer leaves when the
-/// copy has none (`docs/found/Q28f.md` 58).
+/// The stored row `AddItem` posts (616): every field the connector writes, with
+/// the copy's cleared group and sale values and 1267's experience link, which
+/// the copy carries off the sender's item and none of 1424-1427 clears.
 pub fn to_inv_item(copy: &GiveCopy) -> InvItem {
     InvItem {
         id: copy.id,
@@ -995,7 +995,7 @@ pub fn to_inv_item(copy: &GiveCopy) -> InvItem {
         sale_price: copy.sale_price,
         sale_type: i32::from(copy.sale_type),
         creation_date: copy.creation_date,
-        experience_id: Uuid::nil(),
+        experience_id: copy.experience_id,
     }
 }
 
