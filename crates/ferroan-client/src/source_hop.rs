@@ -32,7 +32,9 @@
 //   Source/OpenSim.Framework/Util.cs (RegionHandleToRegionLoc)
 //   Source/OpenSim.Framework/MapBlockData.cs
 //   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
-//     (Teleport, the unknown-region map block)
+//     (Teleport, GetTeleportDestinationRegion and
+//      GetRegionContainingWorldLocation, the unknown-region failure and map
+//      block)
 //   OpenSim-NGC/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 //   OpenMetaverse SimAccess.Down (254) and the PG access byte (13)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -44,6 +46,16 @@
 //! read while the neighbour calls are in flight. This module builds those
 //! packets and the event. It does not call the neighbour and it does not
 //! change the agent's presence.
+//!
+//! The pin's first guard rides along with the packets it sends:
+//! [`destination_corner`] reduces a destination handle and the position's own
+//! offset to the corner the grid is asked about, and [`report_unknown_region`]
+//! sends the failure and the offline tile a destination that resolved to
+//! nothing leaves. Both live here and not in the region that runs the hop
+//! because the dependency runs region to client, and
+//! [`crate::lookup_outcome_replay`] feeds the recording's answers through them,
+//! so the corner the replay logs and the tile it sends are production's and not
+//! a restatement of what the recording happened to hold.
 
 use std::future::Future;
 use std::net::Ipv4Addr;
@@ -110,6 +122,95 @@ pub fn offline_map_block(agent: Uuid, handle: u64) -> MapBlockReply {
     });
     message.omitted_trailing_blocks = 0;
     message
+}
+
+/// `Util.RegionHandleToWorldLoc`'s two halves: a handle carries the region's
+/// own world location in metres, x in the high word and y in the low.
+fn handle_world(handle: u64) -> (u32, u32) {
+    ((handle >> 32) as u32, handle as u32)
+}
+
+/// One world metre plus an offset, cut down to the 256 m grid line the corner
+/// is asked about: `EntityTransferModule.cs` 2717-2718 at Pin10
+/// `7dbaf74dd6`, `(uint)px & 0xffffff00u`.
+///
+/// `None` is Ferroan's guard on that cast and not the pin's. `(uint)px` of a
+/// double that is negative, past `u32::MAX` or NaN is unchecked in C# and wraps,
+/// and a corner wrapped out of range would ask the grid about a place the
+/// landmark's own position never reached. Neither of the recording's two rows
+/// that reach this leg is out of range, so no case witnesses the refusal.
+fn grid_corner(world: u32, offset: f32) -> Option<i32> {
+    let metres = f64::from(world) + f64::from(offset);
+    if !metres.is_finite() || metres < 0.0 || metres > f64::from(u32::MAX) {
+        return None;
+    }
+    i32::try_from((metres as u32) & 0xffff_ff00).ok()
+}
+
+/// What `EntityTransferModule.GetTeleportDestinationRegion` (847-876 at Pin10
+/// `7dbaf74dd6`) reduces a destination handle and the position's own offset to
+/// before it asks the grid anything.
+///
+/// The reduction is the pin's and it is two shapes. A handle whose y half is
+/// zero is legacy HG — a linked region mapped into y = 0 with no size
+/// information — so the only question left is about the handle's own x (853
+/// -859) and the position does not ride along. Any other handle reduces each
+/// axis to its grid corner (862-866, then 2706-2722) and the position rides
+/// along with whichever row comes back (868-873).
+///
+/// `None` is the pin's refusal to ask at all, and it is a miss and not a
+/// question: an axis whose metres leave the range [`grid_corner`] cuts from, or
+/// a zero-y handle whose x half does not fit an `i32`. The caller reports the
+/// miss without having logged a call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DestinationCorner {
+    /// The handle's own x half, in metres.
+    pub world_x: u32,
+    /// The handle's own y half, in metres.
+    pub world_y: u32,
+    /// The corner's x, the metre cut to the grid line.
+    pub x: i32,
+    /// The corner's y.
+    pub y: i32,
+    /// Whether the axes were offset to reach the corner, and so whether a row
+    /// that answers moves the position into it (868-873).
+    pub adjust: bool,
+}
+
+/// [`DestinationCorner`] for one handle and position.
+pub fn destination_corner(handle: u64, position: [f32; 3]) -> Option<DestinationCorner> {
+    let (world_x, world_y) = handle_world(handle);
+    if world_y == 0 {
+        return Some(DestinationCorner {
+            world_x,
+            world_y,
+            x: i32::try_from(world_x).ok()?,
+            y: 0,
+            adjust: false,
+        });
+    }
+    Some(DestinationCorner {
+        world_x,
+        world_y,
+        x: grid_corner(world_x, position[0])?,
+        y: grid_corner(world_y, position[1])?,
+        adjust: true,
+    })
+}
+
+/// `EntityTransferModule.TeleportAgentToDifferentRegion`'s first guard (793-816
+/// at Pin10 `7dbaf74dd6`), the whole of it: a destination that resolved to
+/// nothing sends [`NOT_FOUND`] at 801 and one offline [`MapBlockReply`] tile at
+/// 804-814, in that order, and returns before the pinned transition at 1006 so
+/// neither crossing word is raised (Q762).
+///
+/// The tile goes out through `SendUDPPacket` and not through the teleport's own
+/// reliable window, which is why the recording holds it in `buffers` and not in
+/// `sent`.
+pub async fn report_unknown_region(out: &HopOut, agent: Uuid, handle: u64) {
+    tracing::debug!("source hop: unknown region");
+    out.teleport_failed(NOT_FOUND).await;
+    out.map_block(offline_map_block(agent, handle)).await;
 }
 
 /// Flags stored in the event. Other bits, including godlike, are dropped.
@@ -332,6 +433,42 @@ mod tests {
     fn region_loc_divides_the_handle_by_256() {
         let handle = (256_000_u64 << 32) | 256_000;
         assert_eq!(region_loc(handle), (1000, 1000));
+    }
+
+    #[test]
+    fn a_destination_handle_reduces_to_the_corner_the_pin_asks_about() {
+        // The offset path, `EntityTransferModule.cs` 862-866: each of the
+        // handle's own metres advanced by the position's offset and cut to the
+        // grid line. The numbers are the ones `landmark-far` records at
+        // `IGridService.GetRegionByPosition(00000000-…, 256256, 256000)`.
+        assert_eq!(
+            destination_corner((256_000_u64 << 32) | 256_000, [256.0, 0.0, 30.0]),
+            Some(DestinationCorner {
+                world_x: 256_000,
+                world_y: 256_000,
+                x: 256_256,
+                y: 256_000,
+                adjust: true,
+            })
+        );
+        // The legacy-HG path, 853-859: a handle whose y half is zero is asked
+        // about at its own x and at y = 0, and the position does not ride along.
+        assert_eq!(
+            destination_corner((256_000_u64 << 32) | 0, [128.0, 64.0, 30.0]),
+            Some(DestinationCorner {
+                world_x: 256_000,
+                world_y: 0,
+                x: 256_000,
+                y: 0,
+                adjust: false,
+            })
+        );
+        // A position that leaves the range the corner is cut from refuses the
+        // ask rather than wrapping into it.
+        assert_eq!(
+            destination_corner((256_000_u64 << 32) | 256_000, [-256_001.0, 0.0, 30.0]),
+            None
+        );
     }
 
     #[test]

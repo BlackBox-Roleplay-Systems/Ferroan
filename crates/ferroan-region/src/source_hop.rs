@@ -67,8 +67,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ferroan_client::{
-    CapsRegistry, EventQueueError, FinishEvent, HopOut, HopRequest, INTERNAL, NOT_FOUND,
-    RESOLVE_FAILED, SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
+    CapsRegistry, EventQueueError, FinishEvent, HopOut, HopRequest, INTERNAL, RESOLVE_FAILED,
+    SourceHop, caps_seed, connect_reason, destination_corner, report_unknown_region,
+    teleport_finish_event,
 };
 use ferroan_llsd::Llsd;
 #[cfg(test)]
@@ -611,10 +612,11 @@ async fn perform(work: HopWork<'_>) {
     let Some((destination, position)) =
         locate(directory, grid, request.region_handle, request.position).await
     else {
-        tracing::debug!("source hop: unknown region");
-        out.teleport_failed(NOT_FOUND).await;
-        out.map_block(offline_map_block(session.agent_id, request.region_handle))
-            .await;
+        // `EntityTransferModule.cs` 795-816: the failure at 801 and the offline
+        // tile at 814. Both are sent from `ferroan-client` and not from here,
+        // because [`crate::lookup_outcome_replay`]'s own destination leg reports
+        // the same miss and a tile written twice lets one of them drop it.
+        report_unknown_region(out, session.agent_id, request.region_handle).await;
         return;
     };
     let Some((ip, port)) = viewer_endpoint(destination.endpoint) else {
@@ -826,32 +828,35 @@ async fn locate(
     }
 }
 
+/// `EntityTransferModule.GetTeleportDestinationRegion`'s half that asks the
+/// grid: [`destination_corner`] reduces the handle and the position to the
+/// corner, `IGridService.GetRegionByPosition` answers about it (2719 at Pin10
+/// `7dbaf74dd6`), and a row that came back moves the position into the region
+/// the corner landed in (868-873).
+///
+/// The pin remembers a corner it found nothing at for thirty seconds
+/// (`m_notFoundLocationCache`, consulted at 2712-2713 and filled at 2745) and
+/// Ferroan asks again. No row of the recording repeats a corner, so the
+/// difference is in how many times the grid is asked and not in what either
+/// answers about one ask.
 async fn grid_destination(
     grid: &HopGrid,
     handle: u64,
     mut position: [f32; 3],
 ) -> Result<Option<(HopDestination, [f32; 3])>, GridError> {
-    let (world_x, world_y) = handle_world(handle);
-    let (x, y, adjust) = if world_y == 0 {
-        let Ok(x) = i32::try_from(world_x) else {
-            return Ok(None);
-        };
-        (x, 0, false)
-    } else {
-        let (Some(x), Some(y)) = (
-            grid_corner(world_x, position[0]),
-            grid_corner(world_y, position[1]),
-        ) else {
-            return Ok(None);
-        };
-        (x, y, true)
-    };
-    let Some(found) = grid.client.region_by_position(grid.scope, x, y).await? else {
+    let Some(corner) = destination_corner(handle, position) else {
         return Ok(None);
     };
-    if adjust {
-        position[0] += world_x as f32 - found.loc_x as f32;
-        position[1] += world_y as f32 - found.loc_y as f32;
+    let Some(found) = grid
+        .client
+        .region_by_position(grid.scope, corner.x, corner.y)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if corner.adjust {
+        position[0] += corner.world_x as f32 - found.loc_x as f32;
+        position[1] += corner.world_y as f32 - found.loc_y as f32;
     }
     Ok(Some((destination_from(found), position)))
 }
@@ -871,23 +876,11 @@ fn destination_from(found: LocatedRegion) -> HopDestination {
     }
 }
 
-fn grid_corner(world: u32, offset: f32) -> Option<i32> {
-    let metres = f64::from(world) + f64::from(offset);
-    if !metres.is_finite() || metres < 0.0 || metres > f64::from(u32::MAX) {
-        return None;
-    }
-    i32::try_from((metres as u32) & 0xffff_ff00).ok()
-}
-
 fn handle_cells(handle: u64) -> (u32, u32) {
     (
         ((handle >> 40) & 0x00ff_ffff) as u32,
         ((handle >> 8) & 0x00ff_ffff) as u32,
     )
-}
-
-fn handle_world(handle: u64) -> (u32, u32) {
-    ((handle >> 32) as u32, handle as u32)
 }
 
 /// Region handle of the resolved destination, in metres.
