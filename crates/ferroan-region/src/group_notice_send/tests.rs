@@ -5401,7 +5401,14 @@ async fn an_accept_over_a_notice_whose_hold_took_reads_the_groups_own_copy() {
 
 /// `region.group-notice-posts` spent by Q771's two dialogs as well: eight posts in
 /// flight across **all three** dialogs, and the ninth reports the bound and starts
-/// no task whichever dialog it carries.
+/// no task whichever dialog it carries. All three are driven here and against **one**
+/// semaphore, which is all that "all three" rests on: `circuit_dispatch.rs` 249
+/// builds the count once and 736 and 748 hand that one to the create post and to the
+/// two attachment posts, so a post of any of the three reports the bound under Q942's
+/// route name rather than under one of its own, and a test that drove 33 and 34 alone
+/// would witness two counts and not one. Q942's own bound test
+/// [`the_post_bound_spends_eight_places_and_reports_the_ninth`] holds a semaphore of
+/// its own, so the sharing is this test's to witness and is witnessed here.
 ///
 /// This is the post itself, which `case_15b_…` and `case_15c_…` do not reach. Those
 /// drive `GroupNoticeAttachment::on_instant_message` directly, the way
@@ -5448,6 +5455,14 @@ async fn the_attachment_post_spends_eight_places_and_reports_the_ninth() {
         );
     }
     let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop");
+    // 32 first, and against the same `posts`: 249's one count refusing Q942's create
+    // post beside this row's two is the whole of the doc's "all three".
+    let answer = group_notice_post(&region.notices, &posts, sender, packet(&body(), Vec::new()));
+    assert!(
+        matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+        "dialog 32: the create post is refused by the same eight places and answers \
+         the same Applied"
+    );
     for dialog in dialogs {
         let answer = crate::group_notice_attachment::group_notice_attachment_post(
             &region.attachments(),
@@ -5464,24 +5479,37 @@ async fn the_attachment_post_spends_eight_places_and_reports_the_ninth() {
     region.barrier(sender).await;
     assert_eq!(
         limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop") - before,
-        2,
-        "both dialogs reported the bound once each, under Q942's route name and not \
-         one of their own"
+        3,
+        "all three dialogs reported the bound once each, under Q942's route name and \
+         not one of their own"
     );
     assert!(
         alerts(&feed).is_empty(),
-        "and neither sent the viewer anything: 580's alert is the give's, and a post \
-         with no place ran no give"
+        "and none of the three sent the viewer anything: 580's alert is the give's, \
+         and a post with no place ran no give"
     );
     assert!(
         region.stored().await.is_empty(),
-        "and neither stored a notice"
+        "and none of the three stored a notice"
     );
 
-    // With the places free the same two posts run, which is what tells the refusal
+    // With the places free the same three posts run, which is what tells the refusal
     // apart from a region that is simply off.
     drop(held);
     let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop");
+    let answer = group_notice_post(&region.notices, &posts, sender, packet(&body(), Vec::new()));
+    let SceneAnswer::Parts(mut driver, mut parts, hold) = answer else {
+        panic!("dialog 32: an accepted post answers the shape the worker drives");
+    };
+    assert!(
+        hold.as_ref().is_some_and(WriteHold::holding),
+        "dialog 32: the hold is marked with the post"
+    );
+    driver.as_mut().await;
+    assert!(
+        matches!(parts.recv().await, Some(Ok(SceneReply::Applied))),
+        "dialog 32: the driver leaves the arm's end as the one part"
+    );
     for dialog in dialogs {
         let answer = crate::group_notice_attachment::group_notice_attachment_post(
             &region.attachments(),
@@ -5508,7 +5536,13 @@ async fn the_attachment_post_spends_eight_places_and_reports_the_ninth() {
     assert_eq!(
         limit_hits(ferroan_diag::REGION_GROUP_NOTICE_POSTS, "drop") - before,
         0,
-        "the two posts that got places reported nothing"
+        "the three posts that got places reported nothing"
+    );
+    assert_eq!(
+        region.stored().await.len(),
+        1,
+        "and 32's arm ran to its end, the notice stored: the refusal above is the \
+         bound and not a region that is simply off"
     );
     region.finish().await;
 }
