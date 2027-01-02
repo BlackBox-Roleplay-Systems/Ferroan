@@ -119,7 +119,8 @@
 //!   (wired at 1806); `SendLogoutPacket` (`LLClientView.cs` 3414-3437) writes
 //!   `AgentData.AgentID` and `SessionID` and **one** `InventoryData` block whose
 //!   `ItemID` is `UUID.Zero`. The reply never reaches the inbox -- `Session::dispatch`
-//!   decodes it, sets `logged_out` and returns -- so the witness is
+//!   decodes it, compares the two ids it wrote against the agent its own circuit carries
+//!   and sets `logged_out` when they are the session's -- so the witness is
 //!   [`crate::session::Session::logout`] and not a packet, and the step's other half is
 //!   a fetch: the region that logged the viewer out has to still hold the item the
 //!   landmark step planted, so the walk logs in again with [`super::enter`] and fetches
@@ -983,10 +984,18 @@ async fn find_person(
 /// (`tools/bot/src/session.rs` 406-420) sends the (252), pumps until `Session::dispatch`
 /// has seen the (253) and set `logged_out`, and returns; a `LogoutReply` is one of the
 /// two packets `dispatch` does not push into the inbox (599-729), so there is nothing
-/// to slice and no [`super::Read`] to write. Everything the three halves can each go
-/// wrong is folded by [`relogin_row`], which is a pure function and has a test per
-/// case, because two of the three halves need a login server and a loopback region
-/// between them.
+/// to slice and no [`super::Read`] to write.
+///
+/// A decodable (253) is not yet this session's acknowledgement, and `dispatch` says so
+/// rather than the step: `SendLogoutPacket` writes the departing agent and session at
+/// `LLClientView.cs` 3425-3426, and the arm compares both against the agent its own
+/// circuit carries before setting `logged_out`. The two viewers the walk logs in share
+/// a region, so a reply naming the other one is a real packet on the wire and no
+/// acknowledgement for the session being closed -- and a step that read any decodable
+/// reply as its own would go on to a login and a fetch and record a row the region had
+/// never answered for. Everything the three halves can each go wrong is folded by
+/// [`relogin_row`], which is a pure function and has a test per case, because two of
+/// the three halves need a login server and a loopback region between them.
 ///
 /// The relogin is skipped when the logout was not answered, because a session whose
 /// circuit never got a reply is not one worth logging in over, and the fetch is
@@ -1031,9 +1040,11 @@ async fn relogin(
 
 /// What the logout returned.
 enum Logout {
-    /// The (253) arrived and the session is closed.
+    /// The (253) naming this agent and session arrived, and the circuit is closed.
     Answered,
-    /// The circuit drove to the deadline and the reply never came.
+    /// The circuit drove to the deadline and no (253) naming this session came -- either
+    /// none at all, or one naming another viewer's session, which `dispatch` drops
+    /// before this half sees it.
     Silent,
     /// The circuit itself broke.
     Broken(String),
@@ -1509,6 +1520,14 @@ mod tests {
     /// `ParseFakeParcelID` has, and not a packet carrying a position.
     const DEST: Uuid = Uuid::from_u128(0x0009_7001);
 
+    /// The chat viewer's session id, which [`stage`] gives the second circuit.
+    ///
+    /// [`Closing::AnotherSession`] writes it into the (253) the region answers the
+    /// owner's logout with, so the reply is a decodable packet naming a session
+    /// that is not the one being closed and the two ids at `LLClientView.cs`
+    /// 3425-3426 are the whole of what tells them apart.
+    const CHAT_SESSION: Uuid = Uuid::from_u128(3);
+
     /// What the loopback region answers a `TeleportLocationRequest` with.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Travel {
@@ -1590,6 +1609,39 @@ mod tests {
         Empty,
     }
 
+    /// What the loopback region answers a `LogoutRequest` (252) with, and whose
+    /// session id the (253) it sends carries.
+    ///
+    /// `SendLogoutPacket` writes the departing agent and session at
+    /// `LLClientView.cs` 3425-3426, so the two ids are the whole of what a reply
+    /// says about which session it closes. A separate name from the module's own
+    /// [`Logout`] fold input for the same reason [`Routing`] is separate from
+    /// [`Offer`]: one is the step's verdict about a logout and the other is a
+    /// region's behaviour about one, and the first is read from a `Heard` while
+    /// the second is written by the test.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Closing {
+        /// The request's own session id back, which is the pin's.
+        ItsOwn,
+        /// The **other** viewer's session id, which `stage` gives the second
+        /// circuit. The reply decodes and is a (253) and names neither half of the
+        /// session being closed, so the session that reads it has no
+        /// acknowledgement and its wait runs out.
+        AnotherSession(Uuid),
+        /// No (253) at all.
+        Silent,
+    }
+
+    /// The session id [`closing_session_id`] writes into the (253), and `None` for a
+    /// region that sends no (253).
+    fn closing_session_id(closing: Closing, request: &LogoutRequest) -> Option<Uuid> {
+        match closing {
+            Closing::ItsOwn => Some(request.agent_data.session_id),
+            Closing::AnotherSession(session) => Some(session),
+            Closing::Silent => None,
+        }
+    }
+
     /// What the loopback region answers each of the five doors with. Every field
     /// defaults to the pin's own behaviour on that door, so a test names the one door
     /// it breaks and leaves the other four alone.
@@ -1604,8 +1656,7 @@ mod tests {
         alert: Option<&'static str>,
         offer: Routing,
         rows: Rows,
-        /// Whether a `LogoutRequest` is answered with a (253).
-        logout: bool,
+        closing: Closing,
     }
 
     impl Default for Shapes {
@@ -1617,7 +1668,7 @@ mod tests {
                 alert: Some(HOME_SET),
                 offer: Routing::AsThePinWritesIt,
                 rows: Rows::Found,
-                logout: true,
+                closing: Closing::ItsOwn,
             }
         }
     }
@@ -1731,7 +1782,8 @@ mod tests {
             "the relogin is not where this test looked for it"
         );
         assert_eq!(
-            order[order.len() - 1], "log-out-in",
+            order[order.len() - 1],
+            "log-out-in",
             "a step was put behind the relogin, so whatever it changes is changed in a \
              session the relogin replaced"
         );
@@ -1753,7 +1805,8 @@ mod tests {
         // assertions above: either of them alone would still hold with the shirt edit
         // anywhere in front.
         assert_eq!(
-            order[here - 1], "edit-shirt-save",
+            order[here - 1],
+            "edit-shirt-save",
             "the shirt edit is no longer the step immediately in front of the relogin"
         );
     }
@@ -2713,7 +2766,7 @@ mod tests {
             socket,
             Agent {
                 agent_id: harness.chat.principal_id,
-                session_id: Uuid::from_u128(3),
+                session_id: CHAT_SESSION,
                 circuit_code: 43,
             },
         )
@@ -3100,15 +3153,17 @@ mod tests {
 
             // (252): the logout, answered with the (253) `SendLogoutPacket` writes at
             // 3414-3437 -- the agent id, the session id and one `InventoryData` holding
-            // `UUID.Zero`, sent at once and not queued.
+            // `UUID.Zero`, sent at once and not queued. Which session id goes in is
+            // [`closing_session_id`]'s and not always the request's own, because a
+            // region that wrote another viewer's id would still be sending a (253).
             if packet.id == LogoutRequest::ID {
                 saw.record(packet.id, Uuid::nil());
-                if shapes.logout
-                    && let Ok(request) = packet.decode::<LogoutRequest>()
+                if let Ok(request) = packet.decode::<LogoutRequest>()
+                    && let Some(session_id) = closing_session_id(shapes.closing, &request)
                 {
                     let mut reply = LogoutReply::default();
                     reply.agent_data.agent_id = request.agent_data.agent_id;
-                    reply.agent_data.session_id = request.agent_data.session_id;
+                    reply.agent_data.session_id = session_id;
                     reply.inventory_data.push(logout_reply::InventoryData {
                         item_id: Uuid::nil(),
                     });
@@ -3953,7 +4008,7 @@ mod tests {
         let mut stage = stage(
             &harness,
             Shapes {
-                logout: false,
+                closing: Closing::Silent,
                 ..Shapes::default()
             },
         )
@@ -3972,6 +4027,60 @@ mod tests {
             matches!(verdict, first_hour::Verdict::Missing),
             "the relogin step recorded {verdict:?} ({note}) against a region that never \
              answered the logout"
+        );
+        assert_eq!(stage.saw.count(), 1, "the logout was not one request");
+        let request = LogoutRequest {
+            agent_data: logout_request::AgentData {
+                agent_id: stage.owner.agent().agent_id,
+                session_id: stage.owner.agent().session_id,
+            },
+        };
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_logout_reply_naming_another_session_is_not_an_acknowledgement() {
+        // The same verdict as the shape above and for a different reason, which is what
+        // makes it worth a test of its own: the (253) **does** arrive, it decodes and
+        // it is a (253), and its session id is the chat viewer's and not the owner's.
+        // `Session::dispatch` reads the two ids at `LLClientView.cs` 3425-3426, so
+        // `logged_out` stays down, `Session::logout` drives to its deadline and the
+        // relogin is skipped -- a MISSING and not the FAIL below.
+        //
+        // Before the id match this is the FAIL: a session that took any decodable reply
+        // as its own acknowledgement advanced to the login, and with a grid that has no
+        // login endpoint the row read "the circuit failed" beside a note about a step
+        // that had never been acknowledged. The harness names no endpoint in both
+        // tests, so the only thing between them is the id.
+        let harness = Harness {
+            login_uri: "http://127.0.0.1:1/".to_string(),
+            ..harness_with_neighbour()
+        };
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                closing: Closing::AnotherSession(CHAT_SESSION),
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = Built {
+            folder: Some(FOLDER),
+            landmark: Some(first_hour_inventory::Created {
+                item: ITEM,
+                asset: ASSET,
+            }),
+            ..Default::default()
+        };
+        let heard = run(&mut stage, &harness, &context(), "log-out-in", &mut built).await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Missing),
+            "the relogin step recorded {verdict:?} ({note}) against a region whose (253) \
+             named another session"
         );
         assert_eq!(stage.saw.count(), 1, "the logout was not one request");
         let request = LogoutRequest {
