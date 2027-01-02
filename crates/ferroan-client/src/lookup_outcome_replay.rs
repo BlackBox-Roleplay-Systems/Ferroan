@@ -1371,7 +1371,12 @@ async fn idle(frames: usize) {
 /// recording holds, so the queue is polled rather than counted, and the wait at
 /// the end is for the rows whose read never answers. Three ways to no command
 /// meet here and all three are the same `None`: the frame dropped the seat, the
-/// channel closed, or the read ran out of time.
+/// channel closed, or the read ran out of time. The last is the whole of the
+/// wait's `unwrap_or_default`: tokio's `recv` answers `Option` and not `Result`,
+/// its `RecvError` being deprecated with the note "This type is unused because
+/// recv returns an Option", so the timeout yields
+/// `Result<Option<ServerTeleportCommand>, Elapsed>` and `Elapsed` falls to `None`
+/// through `Option`'s own `Default`.
 async fn seat_command(state: &mut State) -> Option<ServerTeleportCommand> {
     for _ in 0..SEAT_POLLS {
         let seat = state.teleport_seat.as_mut()?;
