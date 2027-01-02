@@ -29830,13 +29830,18 @@ mod tests {
     /// is spawned for all twenty-four and its gates are fixed where it is spawned,
     /// one case needs two adds to the same call that answer differently, and one
     /// needs a frame that holds no presence for the agent whose circuit it serves.
+    /// The first of the three is the only one another test reaches, and it names
+    /// that test rather than leaving the listing to read as a gap in the product.
     const CREATE_NOT_WALKED: &[(&str, &str)] = &[
         (
-            "create-a-script-restricted-to-administrators",
+            WIRE_ADMINS_ONLY,
             "its gates are the one case's own: `recorded_link_gates` reads \
              `scriptCreatorsAreAdminsOnly` off the recording and builds a staff gate \
              for it, and this walk spawns one worker whose gates are fixed, so the \
-             case would be served by gates built for the other twenty-three",
+             case would be served by gates built for the other twenty-three. \
+             [`the_administrators_only_script_create_is_refused_over_a_real_circuit`] \
+             walks it instead, over a circuit whose worker carries [`wire_admins_only_gates`], \
+             which is why this walk still spawns one worker and not two",
         ),
         (
             "create-the-first-add-is-refused",
@@ -31236,6 +31241,269 @@ mod tests {
              {answered} answered, {alerted} alerted, {silent} silent, {stood_aside} \
              aside, over {} roads walked",
             roads.len()
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// The create `CREATE_NOT_WALKED` lists as the one whose gates are its own,
+    /// and the one [`the_administrators_only_script_create_is_refused_over_a_real_circuit`]
+    /// walks over a circuit of its own.
+    const WIRE_ADMINS_ONLY: &str = "create-a-script-restricted-to-administrators";
+
+    /// The control that same walk sends after the refusal: a create of an
+    /// inventory type 2483's first clause does not test, over the **same** socket,
+    /// the **same** worker and the **same** gates. Without it the refusal's two
+    /// silences — an empty service timeline and an empty window — are also what a
+    /// 305 the region never admitted would leave, and a silence with no positive
+    /// control beside it is the vacuity the walk above warns the folder walk about.
+    const WIRE_NOT_LSL_CONTROL: &str = "create-an-object";
+
+    /// One recorded create taken out of the fixture's `creates` array whole, by the
+    /// name the oracle gave it. [`give_walked`] splits that array into the walk's
+    /// two lists and asserts the two cover it; a walk of one case needs neither,
+    /// and the name is this module's own constant rather than a literal so that the
+    /// listing in `CREATE_NOT_WALKED` and the walk agree by construction.
+    fn wire_one_create(name: &str) -> serde_json::Value {
+        let recording = give_recording();
+        let cases = recording["creates"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording's `creates` is an array"));
+        cases
+            .iter()
+            .find(|case| give_name(case) == name)
+            .unwrap_or_else(|| panic!("the recording carries no create named {name}"))
+            .clone()
+    }
+
+    /// The gates [`recorded_link_gates`] (`inventory_ops_drive.rs` 11003) builds
+    /// for the one recorded create whose own `scriptCreatorsAreAdminsOnly` is
+    /// true: bypass off, the state on, the staff gate bound and no library. They
+    /// are built here and not called from there because that function lives in
+    /// another file's test tree and a binary's `mod tests` cannot reach it.
+    ///
+    /// The gate is [`staff_config`]'s with the grid clause live, which is the same
+    /// gate `grid_god_gate` builds over there: `serverside_object_permissions`
+    /// defaults to true at `config.rs` 3642 and the shipped module list carries
+    /// `DefaultPermissionsModule` at 3620, so both configurations answer `Enforce`
+    /// and both allow grid gods. Under `Enforce` [`StaffGate::is_god`] runs its
+    /// clauses at all (`staff.rs` 1090-1105), so the resident's level is read and
+    /// answered rather than the module's absence answering false for everything —
+    /// which would refuse the create for a reason 170-171 does not give.
+    fn wire_admins_only_gates() -> ferroan_region::inventory_ops_drive::EditGates {
+        ferroan_region::inventory_ops_drive::EditGates {
+            bypass: false,
+            script_creators_admins_only: true,
+            staff: Some(StaffGate::from_config(&staff_config("allow_grid_gods=true\n"))),
+            library: ferroan_services::library::Library::absent(),
+        }
+    }
+
+    /// The twenty-seventh recorded create, the one the walk above lists beside the
+    /// reason it does not take it, walked over a circuit whose worker carries the
+    /// case's **own** gates.
+    ///
+    /// This is the second half of the review's finding about the viewer entry
+    /// point. [`every_recorded_create_answers_over_the_circuit`]
+    /// (`inventory_ops_drive.rs` 9526) does walk this case, and its gates are the
+    /// recording's own through [`recorded_link_gates`], but it builds the job at
+    /// the door (`create_job_from`, 9537) and calls the worker (9576), so the
+    /// 305's own handlers are not in it: `LLClientView.HandleCreateInventoryItem`
+    /// (10411-10427) could have dropped the subtype, zeroed the callback or
+    /// misread the folder and that replay would not have reddened. The walk above
+    /// holds the packet path but spawns **one** worker for twenty-four cases whose
+    /// gates are fixed where it is spawned, and this case is the one of the
+    /// twenty-seven whose gates are not those. So neither replay had both, and
+    /// this one supplies the pair for the single case that needs it.
+    ///
+    /// What it asserts, and why each is there. **The service served nothing at
+    /// all.** 170-171's `CanCreateUserInventory` false is a bare `return` and it
+    /// sits ahead of 173's `GetFolder`, which is the first call this create makes;
+    /// the case's folder is seeded and would have been found, so an empty timeline
+    /// is the order of the pin's two gates and not a missing row. That ordering is
+    /// the whole of the finding's ask about the service log, and it is also the
+    /// assertion a resident who **could** create would break: 2481's bypass would
+    /// admit, 173 would read the folder, the add would land and `addItem` would
+    /// appear on the timeline.
+    ///
+    /// **The originating socket carries no 267 and no alert.** 171's return is
+    /// silent — no alert, no item, and the job's place in the bound freed with it
+    /// — 1777 is never reached, and the recording carries no callback id, no alert
+    /// and no row. The window is read on the socket the 305 arrived on, which is
+    /// the same question the walk above asks of its twenty-four: a reply posted to
+    /// a circuit of its own never reaches this one.
+    ///
+    /// **The frame holds the agent.** 199's `TryGetScenePresence` is the door
+    /// behind the create, so an unseated agent answers the same silence the gate
+    /// does. The seat is asserted rather than argued for the reason the walk above
+    /// argues it.
+    ///
+    /// **And the control is served.** [`WIRE_NOT_LSL_CONTROL`] goes out on the same
+    /// socket to the same worker under the same gates, and 2483's first clause
+    /// admits it because its inventory type is not LSL. Its two calls, its 267 and
+    /// its callback id are the witness that the circuit delivered both 305s and
+    /// that the worker's gates are the admins-only ones rather than a worker that
+    /// never ran.
+    ///
+    /// What this walk does not witness is 2484's third clause, that the agent is
+    /// not an administrator: the resident here is refused and a grid god would be
+    /// admitted, and the god side is `inventory_ops_drive`'s own Q912 FIX 7 gate
+    /// tests (12857 onward) and the replay that walks this case with
+    /// [`recorded_link_gates`]. Admitting one would need a second harness, because
+    /// the level is a property of the region's account and not of the packet.
+    #[tokio::test]
+    async fn the_administrators_only_script_create_is_refused_over_a_real_circuit() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+        let (stub, inventory, assets) = wire_service().await;
+        // The worker `startup.rs` spawns, on the frame's own receiver and with the
+        // case's own gates and not the walk above's.
+        let worker = ferroan_region::inventory_ops_drive::spawn(
+            Arc::clone(&frame),
+            inbox,
+            inventory,
+            Some(assets),
+            wire_admins_only_gates(),
+        );
+        let probe = Arc::clone(&frame);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        let mut sequence = 3;
+
+        // The circuit-code handshake, acknowledged, so the first case's window
+        // starts clean. Its contents are read for nothing here.
+        drain_circuit(&socket, Duration::from_millis(300)).await;
+
+        let refused_case = wire_one_create(WIRE_ADMINS_ONLY);
+        let control_case = wire_one_create(WIRE_NOT_LSL_CONTROL);
+
+        movement(&socket, expect, sequence).await;
+        sequence += 1;
+        let seat = drain_seat(&socket).await;
+        assert!(
+            seat.updates.is_empty() && seat.alerts.is_empty(),
+            "the seat carries no create's answer: {} and {} of them",
+            seat.updates.len(),
+            seat.alerts.len()
+        );
+        assert_eq!(
+            wire_seated(&probe, expect.agent_id).await,
+            "SOME",
+            "the frame holds no presence for the agent this circuit serves, so the \
+             silence below could have been 199's `TryGetScenePresence` and not 170-171's \
+             gate, and this walk would prove nothing"
+        );
+        let seat_ids: Vec<MsgId> = seat
+            .other
+            .iter()
+            .chain(seat.housekeeping.iter())
+            .copied()
+            .collect();
+
+        // The refused create. Seeded first, so that 173 would have found its
+        // folder and the empty timeline below is the gate's and not the row's.
+        let refused_folder = give_uuid(&refused_case["input"], "folderId", WIRE_ADMINS_ONLY);
+        stub.seed_create(&refused_case, expect.agent_id);
+        let before = stub.timeline().len();
+        send_recorded_create(&socket, &expect, &refused_case, sequence).await;
+        sequence += 1;
+        // A settle and not [`wait_for_wire_calls`]: this is the one road through a
+        // create that asks the service for nothing, so there is no call to wait
+        // for and the window has to be held open instead. The job's whole cost is
+        // 170's one frame read for the level.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let window = drain_circuit(&socket, Duration::from_millis(400)).await;
+
+        let timeline = stub.timeline();
+        let served = &timeline[before.min(timeline.len())..];
+        assert_eq!(
+            timeline.len(),
+            before,
+            "{WIRE_ADMINS_ONLY}: 170-171's refusal is ahead of 173's `GetFolder`, so \
+             the service served {} call(s) past index {before} for a create whose \
+             folder {refused_folder} was seeded and would have been found, and they \
+             are {served:?}",
+            served.len()
+        );
+        assert!(
+            window.updates.is_empty(),
+            "{WIRE_ADMINS_ONLY}: the creator is owed no 267 — 171's return is silent, \
+             1777 is never reached and the recording carries no callback id — and the \
+             socket the 305 arrived on carried {}",
+            window.updates.len()
+        );
+        assert!(
+            window.alerts.is_empty(),
+            "{WIRE_ADMINS_ONLY}: and no alert either. 1781's alert belongs to an add \
+             that answered and then refused, which a create the gate stopped never \
+             reaches, and the socket carried {}",
+            window.alerts.len()
+        );
+        let strangers: Vec<MsgId> = window
+            .other
+            .iter()
+            .copied()
+            .filter(|id| !seat_ids.contains(id))
+            .collect();
+        assert!(
+            strangers.is_empty(),
+            "{WIRE_ADMINS_ONLY}: and nothing else came back on the originating \
+             circuit. The window carried {} 267s and {} alerts and {} ids besides \
+             them, of which {} are not among the {} the seat itself put on this socket: {}",
+            window.updates.len(),
+            window.alerts.len(),
+            window.other.len(),
+            strangers.len(),
+            seat_ids.len(),
+            wire_names(&strangers)
+        );
+
+        // The control, over the same socket, the same worker and the same gates.
+        let control_folder =
+            give_uuid(&control_case["input"], "folderId", WIRE_NOT_LSL_CONTROL);
+        stub.seed_create(&control_case, expect.agent_id);
+        let before = stub.timeline().len();
+        send_recorded_create(&socket, &expect, &control_case, sequence).await;
+        wait_for_wire_calls(&stub, before, 2, WIRE_NOT_LSL_CONTROL).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let window = drain_circuit(&socket, Duration::from_millis(400)).await;
+        let timeline = &stub.timeline()[before..];
+        assert_eq!(
+            timeline,
+            [
+                format!("METHOD=GETFOLDER:{control_folder}"),
+                "METHOD=ADDITEM".to_owned(),
+            ],
+            "{WIRE_NOT_LSL_CONTROL}: the same worker under the same gates serves this \
+             create, because 2483's first clause tests the inventory type and not the \
+             configuration, so the silence above is 171's and not a circuit that \
+             delivered nothing"
+        );
+        assert_eq!(
+            window.updates.len(),
+            1,
+            "{WIRE_NOT_LSL_CONTROL}: one 267 on the same socket the refused create's \
+             305 arrived on"
+        );
+        assert_eq!(
+            window.updates[0].inventory_data[0].callback_id,
+            give_number(&control_case["input"], "callbackId", WIRE_NOT_LSL_CONTROL) as u32,
+            "{WIRE_NOT_LSL_CONTROL}: 1777 forwards the packet's own callback id, which \
+             is the value this walk's packet carries"
         );
 
         worker.abort();
