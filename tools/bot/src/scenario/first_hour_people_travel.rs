@@ -1339,6 +1339,7 @@ mod tests {
             home_console: None,
             login_sessions: std::sync::Arc::new(crate::session_ledger::SessionLedger::new()),
             scripted_witnesses: Vec::new(),
+            shirt: None,
         }
     }
 
