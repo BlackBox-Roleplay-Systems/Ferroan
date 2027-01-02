@@ -108,6 +108,27 @@
 //! and a walker seen past the face or beside it fails as a miss and not as a
 //! negative hold, which is the review's FIX on the wall.
 //!
+//! And the reach is a hold only once the walker has stopped, which is the
+//! re-review's FIX 4: the gate broke on the first pose inside the band, and both
+//! recordings ended on a walker that was still moving - C# 0.7804 m in the 608 ms
+//! before its last two rows, Ferroan 0.9343 m over the 407 ms before its - so the
+//! number it reported was a position and not a stop. The gate keeps sampling and
+//! reports off [`settle_verdict`], which asks for two samples at strictly
+//! increasing stamps no further than [`SETTLE_TOL`] apart over at least
+//! [`SETTLE_SPAN_MS`], or for a stream silent [`SETTLE_SILENCE_MS`] after the last
+//! sample the band held; a walker that reaches the band and never stops fails the
+//! run carrying how far it moved. A pose arriving after the in-band ones and
+//! falling back short of the band cancels the hold and restarts the quiet timer,
+//! because updates that go on short of the wall are not silence.
+//!
+//! The band is the approach's own poses and not the stream's whole history. Its
+//! cursor is read before the teleport request goes out, because [`reach`] calls a
+//! pre-approach view [`Reach::Short`] while the refusal holds the walker at 7.5 m,
+//! and a server that climbs the rise the pin refuses is held at the wall by a
+//! sample sitting in front of the approach's own. The stream is still read from
+//! its head and the [`Reach::Miss`] fail-fast still reads all of it, because a pose
+//! the wall missed is a finding wherever it happened.
+//!
 //! The landing stands past the wall at 11.5 to 14.5 m and no side reaches it on
 //! foot. The refusal holds the walk at 7.5 m, the approach's walker is held at
 //! the wall, and a server that climbs the rise the pin refuses walks on to the
