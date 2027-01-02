@@ -46519,7 +46519,7 @@ mod tests {
     // the recording cannot carry: the 100 ms `RezChecked` leaves on a missing item
     // (6476) and on a success (6496), which the harness's sleep counter does not
     // count, and the over-distance refusal (6466-6469) the recording was missing
-    // until this row added it as `Sets/Rez.cs`'s seventh section. The rig adds
+    // until this row added it as `Sets/Rez.cs`'s fifth section. The rig adds
     // the region's script-rez worker's half, which no frame test has had.
     mod rez_lane_replay;
     mod rez_linked;
