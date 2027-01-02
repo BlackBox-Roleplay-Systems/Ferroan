@@ -936,9 +936,17 @@ async fn find_person(
 /// between them.
 ///
 /// The relogin is skipped when the logout was not answered, because a session whose
-/// circuit never got a reply is not one worth logging in over, and the fetch is skipped
-/// when the relogin failed, because there is no session to fetch with. Both are
-/// recorded as a circuit failure and not as silence.
+/// circuit never got a reply is not one worth logging in over, and the fetch is
+/// skipped when the logout was not answered **or** the relogin failed, because there
+/// is no session to fetch with. Both are recorded as a circuit failure and not as
+/// silence.
+///
+/// The fetch's guard is nested inside the logout's and not written beside it as
+/// `matches!(logout, Logout::Answered) && reenter.is_ok()`, because `reenter` is only
+/// ever written inside that branch: a flat second guard reads `Ok(())` on the two
+/// shapes that never logged in and spends [`fetch_witness`]'s own
+/// [`first_hour::STEP_WAIT`] on a session with no circuit, to be thrown away by the
+/// fold's first two arms. Nested, the two skips cannot drift apart again.
 async fn relogin(
     harness: &Harness,
     owner: &mut Session,
@@ -954,16 +962,16 @@ async fn relogin(
         Err(error) => Logout::Broken(error.to_string()),
     };
     let mut reenter = Ok(());
+    let mut fetched = Heard::default();
     if matches!(logout, Logout::Answered) {
         match enter(&context.http, harness, &harness.owner, "last").await {
             Ok((session, _reply)) => *owner = session,
             Err(error) => reenter = Err(error),
         }
-    }
-    let mut fetched = Heard::default();
-    if reenter.is_ok() {
-        let want = first_hour_inventory::Shown::Present(created.item);
-        fetched = fetch_witness(context, owner, chat, built, folder, &want).await;
+        if reenter.is_ok() {
+            let want = first_hour_inventory::Shown::Present(created.item);
+            fetched = fetch_witness(context, owner, chat, built, folder, &want).await;
+        }
     }
     Knock::Heard(relogin_row(logout, reenter, fetched, folder, created.item))
 }
@@ -994,7 +1002,9 @@ enum Logout {
 /// answer, for the reason [`super::fetch_witness`] gives: the write may not have landed
 /// yet. And all three good is a PASS naming the message the step's witness is --
 /// `LogoutReply`'s own name, since the reply is not in the inbox for
-/// [`super::name_of_id`] to be handed a packet of.
+/// [`super::name_of_id`] to be handed a packet of. The silent and broken arms return
+/// before the fetch is read, and [`relogin`] does not run it on those two shapes at
+/// all, so what they discard is the default and not a spent wait.
 fn relogin_row(
     logout: Logout,
     reenter: Result<(), String>,
