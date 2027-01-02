@@ -10348,7 +10348,7 @@ mod tests {
              nothing and both arms would take their log-and-return"
         );
 
-        let (sender_seat, sender_socket) = seated_viewer(&harness).await;
+        let (sender_seat, _sender_socket) = seated_viewer(&harness).await;
         let (member, member_socket) = seated_notice_seat(&harness, NOTICE_MEMBER_A).await;
         assert_ne!(sender_seat.agent_id, member.agent_id);
         // 570-572's giver and 624's subject, as this region holds them. The fixture
@@ -10570,24 +10570,25 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // 647's reply, on the **decliner's** circuit: the accept's was consumed above
+        // and this is the next one the member's socket carries, so reading it here is
+        // itself the witness that the packet went to the client the dialog arrived on
+        // and not to the row's owner.
         let moved = only_packet::<ferroan_protocol::msgs::UpdateCreateInventoryItem>(
-            &sender_socket,
+            &member_socket,
             ferroan_protocol::msgs::UpdateCreateInventoryItem::ID,
         )
         .await;
         let moved_row = &moved.inventory_data[0];
         assert_eq!(moved_row.item_id, item, "the attachment's id");
         assert_eq!(moved_row.folder_id, trash, "2891's, now the trash");
-        assert_eq!(moved_row.owner_id, owner, "2896's");
+        assert_eq!(moved_row.owner_id, owner, "2896's, the item's owner");
         assert_eq!(
-            moved.agent_data.agent_id, owner,
-            "2876's `AgentData.AgentID`, the frame having resolved the owner and not \
-             the client 647 named"
-        );
-        assert_ne!(
             moved.agent_data.agent_id, member.agent_id,
-            "and not the decliner's, which is where the pin puts it"
+            "2876's `AgentData.AgentID`, the decliner 647's `remoteClient` is, which \
+             is not the row's owner and the two are different agents here"
         );
+        assert_ne!(moved.agent_data.agent_id, owner, "and not the owner's");
         let bodies = recorded
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -10632,17 +10633,17 @@ mod tests {
             trash.to_string(),
             "638's `itemCopy.Folder = trash.ID`"
         );
-        // 647's reply is above, read before these bodies, and it carries the one
-        // divergence this row leaves. The pin sends it to `remoteClient`, the
-        // decliner; Ferroan's frame resolves the recipient off the row, to the item's
-        // owner when that agent is present and to nobody when it is not. The owner
-        // here is a seated viewer who is **not** the decliner, so the reply is on the
-        // owner's circuit and the decliner's holds none — which is the divergence
-        // witnessed in the running region rather than only asserted about.
-        // `docs/found/Q771.md` records it and the module header names it, and the
-        // ordinary grid agrees with the pin because an item a decliner holds was given
-        // to them and a given item is re-owned by its recipient
-        // (`Scene.Inventory.cs` 1256).
+        // 647's reply is above, read off the **decliner's** socket before these
+        // bodies, and the packet still carries the row's owner in its own data: 2876's
+        // `AgentData.AgentID` is the client the packet is addressed to and 2896's
+        // `OwnerID` is the item's owner. The owner here is a seated viewer who is not
+        // the decliner, so the two disagree on this case and the reply is on the
+        // decliner's circuit while the row names the owner's — the split the pin makes
+        // at 647 and 2896, and not one this port resolved away. `create_update` posts
+        // through the frame's named-recipient door
+        // (`TerrainFrame::inventory_create_update_to`); the create, buy, take and ops
+        // callers keep the resolving door, each posting a row it did not just read and
+        // keep.
         harness.finish().await.unwrap();
         drop(harness);
         scratch.assert_removed();
