@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Nine
+// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Eleven
 // runs of one scene that can rez, each its own harness:
 //
 // - rez: a full-permission object item, the scene's own bypass answer (true
@@ -61,9 +61,9 @@
 //   posts a `PhloxLoadRequest`, and the scheduler compiles and runs it over later
 //   passes). So the inner script's `state_entry` and `on_rez` — the second
 //   carrying the call's parameter — are delivered before the caller's
-//   `object_rez`. The other eight sections hold no script item and the four that
+//   `object_rez`. The other ten sections hold no script item and the four that
 //   reach a placement record `rez scripts 0`, which is why this one exists: a
-//   port that dropped the list would match all eight of them.
+//   port that dropped the list would match all ten of them.
 // - pair (Q450f): the same call, but the item is stored under a name holding one
 //   code point outside the BMP — `box` and U+1F600 — and the script never writes
 //   that name out. It reads it back with `llGetInventoryName(INVENTORY_OBJECT, 0)`,
@@ -94,6 +94,32 @@
 //   zero distance and 6472's lookup by a name the prim holds, so 6463 is the only
 //   gate that can refuse and a port that turned the NaN into a number would
 //   answer the success branch and reach `World.RezObject` at 6485.
+// - lone (Q450f): the same item, the same call at the same position, but the
+//   name the script asks for is cut out of a *different* string than the one the
+//   prim holds. The item is stored under `box` and U+FFFD; the script asks
+//   `llGetSubString("box" and U+1F600, 0, 3)`, which cuts by UTF-16 unit with an
+//   inclusive end (`LSLSystemAPI.cs` 15588-15601, the `Substring(s, e - s + 1)`
+//   at 15596) and so answers four units of a five-unit name: `box` and the lone
+//   high half U+D83D. The pin keeps that unit — `SyscallShim.cs` 53-58 hands the
+//   .NET string through unchanged and `FindInventoryItem` 19524 compares it
+//   ordinally against the stored name, which is U+FFFD and not U+D83D — so the
+//   run misses an item whose name renders to the same bytes. The recording holds
+//   `added 0`, the item still in the prim, and the not-found text of 6472-6477;
+//   what no section held before is the figure that text carries, `626f78efbfbd`,
+//   whose last three bytes are what .NET's UTF-8 encoder gives a lone half **and**
+//   what the stored name already ends on. One figure on two lines of this section,
+//   and the two new sections are the only ones that hold it.
+// - genuine (Q450f): the control, and the reason `lone` is a claim and not a
+//   curiosity. The stored name is the same `box` and U+FFFD, the call is the same
+//   at the same position, and the same `llGetSubString(x, 0, 3)` runs — over a
+//   name read back out of the prim's own inventory, whose length is four units and
+//   whose fourth is a genuine U+FFFD rather than half of a pair. So the cut
+//   answers the whole name, 19524 finds it, and the run places the object:
+//   `added 1`, `rez name 626f78efbfbd`, the item still in the prim, and the three
+//   permission questions `lone` never asks. Between the two, `626f78efbfbd` is the
+//   same six bytes on both sides, and the only thing that tells them apart is the
+//   UTF-16 unit behind it: U+D83D in the name the script asked for and U+FFFD in
+//   the name the prim holds.
 //
 // The scene that can rez is the first deliverable of the row, and the reason
 // this set exists is that the harness scene already answers it. Every path that
@@ -160,6 +186,19 @@ internal static partial class Program
             // marker and the shout — and, as `far` holds, the run carries no
             // `canrez`, `bypass` or `propagate` line.
             AppendScriptRez(sb, yengine, "nan", RezNanSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true);
+            // Q450f: the same item under a name whose fourth unit is a genuine
+            // U+FFFD, and a call naming four units of a *different* five-unit
+            // name, so `RezChecked` 6472 looks `box` and U+D83D up against a prim
+            // holding `box` and U+FFFD and misses. `said` is three — the marker,
+            // the unit count the cut holds and the shout — and the run asks none of
+            // the three permission questions, all of which sit after the lookup.
+            AppendScriptRez(sb, yengine, "lone", LoneSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true, itemName: LoneItemName, said: 3);
+            // Q450f: the control. The same stored name and the same cut, over a
+            // name the prim holds whose length is four units, so the cut answers all
+            // of it, the lookup finds it and the run places the object. `said` stays
+            // two — the marker and the unit count — and, as `pair`'s does, this
+            // source carries no `object_rez` handler.
+            AppendScriptRez(sb, yengine, "genuine", GenuineSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true, itemName: LoneItemName);
             return sb.ToString();
         }
 
@@ -172,11 +211,13 @@ internal static partial class Program
                 ("script-rez-inner.lsl", RezScriptSource),
                 ("script-rez-pair.lsl", PairSource),
                 ("script-rez-nan.lsl", RezNanSource),
+                ("script-rez-lone.lsl", LoneSource),
+                ("script-rez-genuine.lsl", GenuineSource),
             };
     }
 
     // The object item every run of this helper stores, by name and id. The asset
-    // id is the helper's own for seven of the nine (`TestHelpers.ParseTail(0x10)`,
+    // id is the helper's own for nine of the eleven (`TestHelpers.ParseTail(0x10)`,
     // TaskInventoryHelpers.cs 204), fixed because each run stores one item in one
     // harness: `scripted` names its own below and `noasset` replaces it further
     // down still.
@@ -190,6 +231,15 @@ internal static partial class Program
     // code point and not the character, so the bytes the recording hexes are the
     // bytes this literal holds whatever encoding the file is read as.
     private const string PairItemName = "box\U0001F600";
+
+    // The `lone` and `genuine` runs' item name (Q450f): `box` and U+FFFD, the
+    // replacement character — four UTF-16 units and six UTF-8 bytes, the same
+    // six bytes a lone high surrogate renders to once the engine writes it in
+    // its three-byte form. That collision is the whole of what the two sections
+    // say, so the name is stored and never written out by either script: the
+    // escape is the code point and not the character, for the reason
+    // `HashLoneSurrogate.cs` 60-62 gives.
+    private const string LoneItemName = "box\uFFFD";
     private static readonly UUID RezItemId = new("00000000-0000-0000-0000-000000004501");
 
     // The `noasset` run replaces the item's asset id with one nothing was stored
@@ -202,7 +252,7 @@ internal static partial class Program
     // section of any set stores under — the rule the tool's README names after
     // Q546's first generate run. The object asset gets its own id for the same
     // reason in the other direction: this section's stored document is not the
-    // other eight's, and naming the same id for two documents is the sort of
+    // other ten's, and naming the same id for two documents is the sort of
     // thing a later section would inherit by accident. `00004511`-`00004513`
     // follow the Q450b and Q450c sets' `0000450b`-`00004510`
     // (`OnRez.cs` 136-137, `ObjectRez.cs` 162-171) without meeting them.
@@ -236,15 +286,18 @@ internal static partial class Program
     /// <paramref name="said"/> is how many lines the section's scripts and the
     /// engine put on the chat channel together: two for every section here — the
     /// calling script's marker and then either its `object_rez` line, the unit
-    /// count `pair` says, or the engine's own refusal shout on DEBUG_CHANNEL — and
-    /// four for `scripted`, whose rezzed object adds a script that says two of its
-    /// own.
+    /// count `pair` says, or the engine's own refusal shout on DEBUG_CHANNEL —
+    /// three for `lone`, the one section whose script says a marker, a unit count
+    /// and a refusal shout together, and four for `scripted`, whose rezzed object
+    /// adds a script that says two of its own.
     /// <paramref name="itemName"/> is the name the stored object item carries,
     /// which is the name `RezChecked` 6472 looks up and the one
     /// `GetRezReadySceneObjects` 1277 copies onto the rezzed root, so it is a
     /// recorded value on two lines and not only an input. Every section here
     /// stores `box` except `pair`, which stores `box` and U+1F600 so that the
-    /// script has a name to copy one UTF-16 unit at a time.
+    /// script has a name to copy one UTF-16 unit at a time, and `lone` and
+    /// `genuine`, which store `box` and U+FFFD so that the two sections differ in
+    /// the UTF-16 unit behind the fourth byte pair and in nothing else.
     /// </summary>
     private static void AppendScriptRez(
         StringBuilder sb,
@@ -477,10 +530,14 @@ internal static partial class Program
 
     private static string Num(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-    // The six sources. Every one says a marker first, so the run's pump has a
-    // line to wait for before the rez answers; the success runs say a second
-    // line from `object_rez`, which is the pin's own proof that the rezzed root's
-    // key reached the calling script (LSLSystemAPI.cs 6413-6420).
+    // The eight sources. Every one says a marker first, so the run's pump has a
+    // line to wait for before the rez answers; `RezSource` is the one caller source
+    // that carries an `object_rez` handler and says a second line from it, which is
+    // the pin's own proof that the rezzed root's key reached the calling script
+    // (LSLSystemAPI.cs 6413-6420). `RezScriptSource` says two lines of its own
+    // inside the rezzed object, and the six caller sources with no handler say the
+    // marker alone, `pair`, `lone` and `genuine` adding the unit count the name
+    // they cut holds.
     private static readonly string RezSource = """
         // Q450d: llRezObject rezzes the object out of this prim's task inventory.
         default
@@ -621,6 +678,66 @@ internal static partial class Program
         }
         """;
 
+    // The `lone` run's argument, as the LSL literal its source carries: `box` and
+    // U+1F600, spelled in escapes and not as the character so that the generated
+    // text cannot depend on this file's code page — `HashLoneSurrogate.cs` 60-62's
+    // reason for the same literal in the same tree. `$$"""` is the interpolated raw
+    // string, because a raw string cannot spell an escape on its own; the LSL text
+    // below holds no `{{`, so nothing else interpolates.
+    private const string BoxEmojiLiteral = "\"box\uD83D\uDE00\"";
+
+    // Q450f: the truncated name. `llGetSubString` cuts a .NET string by UTF-16 unit
+    // with an inclusive end (`LSLSystemAPI.cs` 15588-15601, the
+    // `Substring(s, e - s + 1)` at 15596), so `(0, 3)` over the five-unit `box`
+    // and U+1F600 answers four units: `box` and the lone high half U+D83D.
+    // `SyscallShim.cs` 53-58 hands that string through unchanged and
+    // `FindInventoryItem` 19524 compares it against the stored `box` and U+FFFD,
+    // the same six bytes and a different fourth unit, so 6472-6477 shouts the
+    // not-found text for a name the prim holds and leaves its `ScriptSleep(100)`
+    // on the return. The unit count is said because it is the pin's own figure for
+    // the cut and the one number a port cutting bytes or code points would get
+    // wrong. The name is a literal here and not a read-back because the point is
+    // the cut; `genuine` is the read-back.
+    private static readonly string LoneSource = $$"""
+        // Q450f: four units of a five-unit name, cut where the pin's own
+        // llGetSubString leaves the high surrogate half alone. RezChecked 6472
+        // looks the cut up at 19524 against an item stored under box and U+FFFD.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "start");
+                string name = llGetSubString({{BoxEmojiLiteral}}, 0, 3);
+                llSay(0, "units " + (string)llStringLength(name));
+                llRezObject(name, <12.5, 40.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
+            }
+        }
+        """;
+
+    // Q450f: the control, and `lone`'s other half. The stored name is the same
+    // `box` and U+FFFD, the call is the same at the same position, and the same cut
+    // runs — `(0, 3)` over a four-unit name answers those four units and all four —
+    // so what `llRezObject` names is the stored name and 19524 finds it. The name
+    // is read back out of the prim's inventory rather than written as a literal,
+    // which is what `pair` does and what keeps U+FFFD out of this file's own source
+    // as well as out of the wire: the section's two lines are the marker and the
+    // pin's own count of the cut, and the placement is the recording's evidence.
+    private static readonly string GenuineSource = """
+        // Q450f: the same cut over a name the prim holds, whose fourth unit is a
+        // genuine U+FFFD and not half of a pair. RezChecked 6472 looks it up at
+        // 19524 and finds it, so the run places the object.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "start");
+                string name = llGetSubString(llGetInventoryName(INVENTORY_OBJECT, 0), 0, 3);
+                llSay(0, "units " + (string)llStringLength(name));
+                llRezObject(name, <12.5, 40.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
+            }
+        }
+        """;
+
     // Q450e: the script stored *inside* the rezzed object. `Scene.RezObject` 3472
     // hands the call's parameter to `group.CreateScriptInstances(param, true,
     // DefaultScriptEngine, 3)`, the `true` being `postOnRez`, and Phlox stores it
@@ -637,7 +754,7 @@ internal static partial class Program
     // the four said lines rather than on an item key it cannot name.
     //
     // Its first line is the pin's engine first-line rule naming Phlox
-    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the eight
+    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the ten
     // sections above. Those reach the engine through `SchedulerHarness.RezScript`
     // and `RezScriptInto`, which invoke `OnRezScript` with `Engine.Name` themselves
     // (`SchedulerHarness.cs` 298-318); this one reaches it through the scene's own
