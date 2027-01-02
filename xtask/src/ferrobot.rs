@@ -1039,8 +1039,11 @@ mod tests {
     /// region resends a stream of reliable datagrams, about ten times what a
     /// default receive buffer holds over the call, as a region does to a
     /// viewer that does not acknowledge. It answers `LogoutRequest` once and
-    /// stops, as a region that closes the circuit after the reply does. An
-    /// undriven companion's buffer is full then, and the reply is lost.
+    /// stops, as a region that closes the circuit after the reply does, and
+    /// the reply names the session that asked, because a reply that named
+    /// neither is no longer an acknowledgement and the wait would run out on
+    /// an answer the buffer did deliver. An undriven companion's buffer is
+    /// full then, and the reply is lost.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_driven_companion_gets_its_logout_reply_after_a_long_call() {
         use ferroan_protocol::msgs::{ImprovedTerseObjectUpdate, LogoutReply, LogoutRequest};
@@ -1062,10 +1065,26 @@ mod tests {
                 tokio::select! {
                     received = region.recv_from(&mut buf) => {
                         let (len, _) = received.unwrap();
-                        if parse_packet(&buf[..len]).is_ok_and(|packet| packet.id == LogoutRequest::ID) {
+                        let Ok(packet) = parse_packet(&buf[..len]) else {
+                            continue;
+                        };
+                        if packet.id == LogoutRequest::ID {
+                            // The two ids the departing session is named by, echoed out of
+                            // the request: `SendLogoutPacket` writes `AgentData.AgentID`
+                            // from `m_agentId` and `SessionID` from `m_sessionId` at
+                            // `LLClientView.cs` 3425-3426, and `Session::dispatch`
+                            // compares both against the circuit's own agent before it
+                            // calls the logout acknowledged. A default reply carries nils
+                            // for both and would leave this wait running to its timeout,
+                            // which is the shape the companion's own evidence at
+                            // `logout_evidence` already counts as another session's reply.
+                            let request = packet.decode::<LogoutRequest>().unwrap();
+                            let mut reply = LogoutReply::default();
+                            reply.agent_data.agent_id = request.agent_data.agent_id;
+                            reply.agent_data.session_id = request.agent_data.session_id;
                             let mut bytes = Vec::new();
                             ferroan_protocol::build_packet(
-                                &LogoutReply::default(),
+                                &reply,
                                 sequence,
                                 true,
                                 false,
