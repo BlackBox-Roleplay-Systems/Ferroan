@@ -29779,9 +29779,11 @@ mod tests {
     /// `CREATE_WITHOUT_AN_ENVIRONMENT_MODULE` names the same one over there.
     const WIRE_WITHOUT_MODULE: &str = "create-a-settings-item";
 
-    /// The 25 of the 27 recorded creates one worker's gates and one seated presence
-    /// can carry, in the recording's own order — `CREATE_REPLAYED`'s twenty-six
-    /// less the one whose gates are not this walk's.
+    /// The 24 of the 27 recorded creates one worker's gates and one seated presence
+    /// can carry, in the recording's own order — `CREATE_REPLAYED`'s twenty-six less
+    /// the two this walk's own rig does not reach, and `CREATE_NOT_YET`'s one beside
+    /// them, all three named in `CREATE_NOT_WALKED` with the reason each is not
+    /// taken.
     const CREATE_WALKED: &[&str] = &[
         "create-an-object",
         "create-a-notecard",
@@ -30010,7 +30012,7 @@ mod tests {
             let folder_id = give_uuid(input, "folderId", &what);
             // A missing folder has to leave the id out of the map and not merely
             // unseeded, and the branch says so rather than relying on [`reset`]
-            // having cleared it: every one of the twenty-five names the same folder
+            // having cleared it: every one of the twenty-seven names the same folder
             // id, so the case before one of the two that carry `folderMissing` put a
             // row there.
             if give_flag(input, "folderMissing", &what) {
@@ -30371,8 +30373,6 @@ mod tests {
         }
     }
 
-    /// Wait for the frame to hold a presence for `agent` — the login pose a
-
     /// One window off a viewer's socket, ended by a fixed `window` with no datagram
     /// arriving inside it, and every reliable packet it reads acknowledged as
     /// [`move_task_wire_answers`] acknowledges them so that the circuit's own
@@ -30657,10 +30657,12 @@ mod tests {
 
     /// The road one recorded create stopped at, counted over the whole walk so that
     /// the per-case comparisons cannot pass vacuously. The four are exclusive and
-    /// their sum is the twenty-five, so a worker that delivered nothing at all would
-    /// move `Answered` to nothing and `Silent` to everything, and one that answered
-    /// every create the door does not stand aside for would move `Aside` to
-    /// `Answered`.
+    /// their sum is the twenty-four, so a worker that delivered nothing at all would
+    /// move `Silent` to twenty-two and empty `Answered` and `Alerted`, and one that
+    /// delivered a 267 to every create the door does not stand aside for would move
+    /// `Answered` to twenty-two and empty `Silent` and `Alerted`. `Aside` is the
+    /// door's and not the worker's — [`create_aside`] reads the case's own
+    /// `allowCreate` and its name — so neither mutation moves it.
     enum WireRoad {
         /// A 267 over the circuit.
         Answered,
@@ -30685,7 +30687,7 @@ mod tests {
     }
 
     /// The door one recorded create stands aside at, where the recording's call
-    /// list is not the one this chain reaches. Two of the twenty-five, and the same
+    /// list is not the one this chain reaches. Two of the twenty-four, and the same
     /// two `every_recorded_create_answers_over_the_circuit` names: the case whose
     /// `allowCreate` the pin's hub handler refused before the scene ever saw it, so
     /// the recording carries no call and no row at all and Ferroan's gate admits an
@@ -31282,13 +31284,15 @@ mod tests {
             FOLDER_WALKED.len(),
             "every recorded folder op is walked and none is listed"
         );
-        let mut sequence = 3;
 
         let mut written = 0usize;
         let mut unwritten = 0usize;
         let mut owed: Vec<String> = Vec::new();
         let mut wanted: Vec<Vec<(String, String)>> = Vec::new();
-        for case in &cases {
+        // 3 and one more per case: `seated_viewer` spent 1 on the circuit code and
+        // 2 on the movement, and the circuit drops a repeated reliable sequence
+        // before any arm runs.
+        for (sequence, case) in (3..).zip(cases.iter()) {
             let what = give_name(case);
             let input = &case["input"];
             let expected = &case["expected"];
@@ -31299,7 +31303,6 @@ mod tests {
             stub.seed_folder(case, agent);
             let before = stub.timeline().len();
             send_recorded_folder(&socket, &expect, case, sequence).await;
-            sequence += 1;
             wait_for_wire_calls(&stub, before, want.len(), &what).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
             let window = drain_circuit(&socket, Duration::from_millis(300)).await;
