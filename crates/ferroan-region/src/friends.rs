@@ -1264,7 +1264,7 @@ impl Friendships {
 
     /// `RecacheFriends` (1116-1125): re-read the list for one agent, and write
     /// it only if the cache holds them. An agent it does not hold is left alone,
-    /// which is the pin's `TryGetValue` guard at 1121-1124.
+    /// which is the pin's `TryGetValue` guard at 1122-1123.
     ///
     /// On the same lock as the fill and for the same reason: the pin's one call
     /// site is `AddFriendship` (748) inside the module's thread, so two refreshes

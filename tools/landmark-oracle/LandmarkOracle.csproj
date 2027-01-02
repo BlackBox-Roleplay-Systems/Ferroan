@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.LandmarkOracle</RootNamespace>
     <AssemblyName>LandmarkOracle</AssemblyName>
-    <Description>AssetLandmark decode, TryParseScalar cultures, Util.CompareRegionHandles, the teleport sentences and the region-handle delivery category from the pinned landmark code.</Description>
+    <Description>AssetLandmark decode, TryParseScalar cultures, Util.CompareRegionHandles, the teleport sentences, the region-handle delivery category, and what each answer to a landmark or map lookup does when the pinned handlers are run.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -31,11 +31,35 @@
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing HGEntityTransferModule.cs." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing LLClientView.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/ServiceThrottle/ServiceThrottleModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing ServiceThrottleModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Interfaces/IGridUserService.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing IGridUserService.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing SceneHelpers.cs." />
   </Target>
 
   <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). OpenSim.Framework alone
+         served the decode, scalar and CompareRegionHandles rows, because those call
+         one class. The lookupOutcomes section runs the pin's own handlers, so the
+         oracle builds against the projects those handlers live in and against the
+         pin's test harness, which is where SceneHelpers, ClientStackHelpers,
+         StubProxy and TestLLUDPServer come from. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
       <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Interfaces/OpenSim.Services.Interfaces.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/OpenSim.Region.ClientStack.LindenUDP.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
@@ -43,10 +67,13 @@
          of. They are content, not compiled code: the oracle reads their text at run
          time and records the sentence or category, its line and a digest of the whole
          file, so a pin move that rewrites any of them fails verify instead of silently
-         changing the recording. LSLSystemAPI.cs, EntityTransferModule.cs and
-         LLClientView.cs are not compiled here because llTeleportAgent,
-         RequestTeleportLandmark and HandleTeleportLandmarkRequest need a script host,
-         a scene, a grid service and a client, none of which an oracle can stand up. -->
+         changing the recording. Two of the four are not run at all: LSLSystemAPI.cs,
+         because llTeleportAgent needs a script host and a TaskInventory, and
+         HGEntityTransferModule.cs, because no Ferroan call site reaches the hypergrid
+         sibling. EntityTransferModule.cs and LLClientView.cs are compiled and run by
+         lookupOutcomes, and their rows stay recorded beside the runs that produce the
+         same sentences, because a row carries the sentence's own line number and a
+         digest of the whole file and a run carries neither. -->
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/Phlox.ScriptEngine/LSLSystemAPI.cs"
              Link="pinned/LSLSystemAPI.cs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs"
