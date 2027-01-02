@@ -13730,7 +13730,7 @@
         "readParentId": "00000000-0000-4000-8000-0000000000E3"
       },
       "expected": {
-        "posted": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efolder_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E1\u003C/uuid\u003E\u003Ckey\u003Eparent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-0000000000E2\u003C/uuid\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EA New Category\u003C/string\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cinteger\u003E6\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "posted": "",
         "path": "\u00ABpath\u00BB",
         "pathIsDrawn": true,
         "pathVersion": 4,

@@ -4316,7 +4316,11 @@ static class Program
             }
         }
 
-        string posted = string.IsNullOrEmpty(c.Body)
+        // The document the case is about, which is not always what goes over the
+        // wire: `CategorySend` carries it only on a POST, so the one GET case sends
+        // no body at all and its record reads `posted` back off the wire below
+        // rather than claiming this document left.
+        string document = string.IsNullOrEmpty(c.Body)
             ? CategoryBody(c.FolderId, c.ParentId, c.Label, c.Type)
             : c.Body;
 
@@ -4341,7 +4345,7 @@ static class Program
             && path[0] == '/'
             && Guid.TryParseExact(path[1..], "D", out drawn);
 
-        CategoryWire wire = CategorySend(listener.Port, path, c.Method, posted);
+        CategoryWire wire = CategorySend(listener.Port, path, c.Method, document);
         // The listener's own clock, written on every reply at
         // `OSHttpServer/HttpResponse.cs` 254, and the only header in the set that
         // is not a fact about the handler.
@@ -4353,9 +4357,11 @@ static class Program
 
         return new
         {
-            // What went over the wire, recorded so the replay posts these bytes and
-            // not a document it rebuilds from the four terms.
-            posted,
+            // What went over the wire, read back off the send below and not rebuilt
+            // from the four terms: the replay posts these bytes, so a method the
+            // sender puts no body on records nothing and the request compared is
+            // the request the pin's listener received.
+            posted = wire.Posted,
             path = pathIsDrawn ? "«path»" : path,
             pathIsDrawn,
             pathVersion = pathIsDrawn ? drawn.Version : 0,
@@ -4384,6 +4390,10 @@ static class Program
     /// re-rendered -- and <see cref="Version"/>, <see cref="Status"/> and
     /// <see cref="Reason"/> are the status line split on the two spaces it has.
     /// <see cref="BodyLength"/> is the body's length in bytes and not in characters.
+    /// <see cref="Posted"/> is the one component that is not the reply: the bytes
+    /// <see cref="CategorySend"/> wrote as the request's own body, carried back so
+    /// the record's `posted` is what went over the wire and not a second computation
+    /// standing beside the send that could drift from it.
     /// </summary>
     sealed record CategoryWire(
         string Version,
@@ -4391,7 +4401,8 @@ static class Program
         string Reason,
         string[] Headers,
         string Body,
-        int BodyLength);
+        int BodyLength,
+        string Posted);
 
     /// How long one blocking read or write on <see cref="CategorySend"/>'s socket may
     /// wait for the listener, the same twenty seconds <c>AddResponder</c> gives the
@@ -4423,7 +4434,9 @@ static class Program
     /// <c>Host</c>, and for a POST a <c>Content-Length</c> and the body. A GET
     /// carries neither, which is what <c>HttpClient</c> sent for the same case, and
     /// it is why the 404 the GET case records is the handler's and not the
-    /// listener's.
+    /// listener's. The bytes written are the record's `posted` and not the
+    /// document the case builds, so the one case whose method carries no body
+    /// records none.
     ///
     /// <c>Connection: close</c> does two jobs. It keeps the
     /// <c>Keep-Alive:timeout=…, max=…</c> pair out of the reply -- the status switch
@@ -4433,10 +4446,14 @@ static class Program
     /// <c>AddResponder</c> asks the same of the connector's own answers for the same
     /// reason.
     /// </summary>
-    static CategoryWire CategorySend(int port, string path, string method, string posted)
+    static CategoryWire CategorySend(int port, string path, string method, string document)
     {
+        // The framing test lives here and not in the caller, because the record's
+        // `posted` is read back off `body` at the return below. A second copy of
+        // the test standing in `ObserveCategory` is how the record came to claim a
+        // body the one GET case never sent.
         byte[] body = method.Equals("POST", StringComparison.Ordinal)
-            ? Encoding.UTF8.GetBytes(posted)
+            ? Encoding.UTF8.GetBytes(document)
             : Array.Empty<byte>();
 
         StringBuilder request = new($"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
@@ -4471,7 +4488,8 @@ static class Program
             statusLine.Length > 2 ? statusLine[2] : string.Empty,
             lines[1..],
             Encoding.UTF8.GetString(raw, split + 4, raw.Length - split - 4),
-            raw.Length - split - 4);
+            raw.Length - split - 4,
+            Encoding.UTF8.GetString(body));
     }
 
     /// <summary>
