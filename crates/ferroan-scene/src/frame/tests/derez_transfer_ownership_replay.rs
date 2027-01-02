@@ -2766,9 +2766,10 @@ fn dto_viewer_scene(agent: Uuid) -> (Scene, u32) {
         .objects
         .local_id_of_uuid(host)
         .expect("the scripted prim entered the scene");
-    scene
-        .presences
-        .insert(agent, Avatar::new(agent, pose_at(DTO_AT_TARGET), false));
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at(DTO_AT_TARGET), false, serials()),
+    );
     (scene, host_local)
 }
 

@@ -1350,6 +1350,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // a packet the sender's own feed carries.
             | SceneCall::PrivateMessage(_)
             | SceneCall::GroupNoticeSend(_)
+            // Q771's accept and decline post the same way: the pin's two arms
+            // (`GroupsModule.cs` 535-587 and 589-648) return void and answer the
+            // viewer with packets on its feed — the create-update at 586 or 647
+            // and the refusal alert at 582 — and not with a scene reply.
+            | SceneCall::GroupNoticeAttachment(_)
             | SceneCall::EstateChangeInfo(_)
             // Q726's estate commands answer `Applied` too: the restart is the
             // pin's void delegate, and the home and kick raises answer Applied
@@ -30313,9 +30318,13 @@ async fn notice_post(name: &str, dialog: u8) -> Option<crate::group_notice_send:
     // The worker asks the stub on its own task, so the record is waited
     // for here and not read the instant the packet was handled. The wait
     // ends on the record: a dialog the switch routes here posts within a
-    // few yields, and one it leaves alone — 33, 34 and 37 above — runs the
-    // loop to its bound and still posts nothing, which is the negative
-    // assertion the test below makes of them.
+    // few yields, and one it leaves alone — 37 above — runs the loop to
+    // its bound and still posts nothing, which is the negative assertion
+    // the test below makes of it.
+    //
+    // The stub records `SceneCall::GroupNoticeSend` alone. A dialog the switch
+    // routed to another variant would therefore read as one left alone, which is
+    // why Q771's two dialogs are witnessed by `notice_call` and not here.
     for _ in 0..1024 {
         if !posted
             .lock()
@@ -30365,24 +30374,27 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
         .expect("the recorded dialog is a byte");
     assert_eq!(dialog, crate::group_notice_send::DIALOG_GROUP_NOTICE);
 
-    // The three the fixture's own env block names as belonging elsewhere — 33 and 34
-    // to Q771 (P5.29) and 37 to the request path — which the switch leaves alone.
-    // They go first, so a refusal that killed the circuit would show up as a missing
-    // post below and not as a quiet pass.
-    for key in [
-        "dialog_group_notice_inventory_accepted",
-        "dialog_group_notice_inventory_declined",
-        "dialog_group_notice_requested",
-    ] {
-        let other = notice_value(&env, key)
-            .parse::<u8>()
-            .expect("the recorded dialog is a byte");
-        assert_ne!(other, dialog, "{key} is not the notice's own dialog");
-        assert!(
-            notice_post("4", other).await.is_none(),
-            "dialog {other} posts nothing"
-        );
-    }
+    // 37, the request path's, which this switch leaves alone. It goes first, so a
+    // refusal that killed the circuit would show up as a missing post below and not
+    // as a quiet pass.
+    //
+    // Q942 wrote this loop over three keys and two of them — 33 and 34, which Q771
+    // (P5.29) now answers — were **vacuous**: `notice_post`'s recording stub keeps
+    // `SceneCall::GroupNoticeSend` and drops every other variant, so a dialog routed
+    // to a different post read here as one left alone. They are in
+    // `a_group_notice_accept_and_decline_post_the_scene_call`, whose stub records
+    // every variant, and 37 is the only negative left here.
+    let requested = notice_value(&env, "dialog_group_notice_requested")
+        .parse::<u8>()
+        .expect("the recorded dialog is a byte");
+    assert_ne!(
+        requested, dialog,
+        "the request path is not the notice's own dialog"
+    );
+    assert!(
+        notice_post("4", requested).await.is_none(),
+        "dialog {requested} posts nothing"
+    );
 
     for name in ["4", "6"] {
         let pair = notice_pairs(name, "in ");
@@ -30425,6 +30437,329 @@ async fn a_group_notice_dialog_posts_the_scene_call() {
              case 4 as the empty array the fixture records for it"
         );
     }
+}
+
+/// Q771 (P5.29): dialogs 33 and 34, the viewer answering a notice it was sent, are
+/// the same handler's other two branches and ride the same switch. Each posts one
+/// [`SceneCall::GroupNoticeAttachment`], and this is the decode half of both doors:
+/// the region's tests in `ferroan-region` witness the arm from
+/// `GroupNoticeAttachment::on_instant_message` onward and this witnesses the switch
+/// that produces the post. What neither witnesses is the post itself —
+/// `group_notice_attachment_post`, its place from `region.group-notice-posts`, its
+/// marked parts answer and its bound's readout — which
+/// `group_notice_send::tests::the_attachment_post_spends_eight_places_and_reports_the_ninth`
+/// holds, and the dispatch arm in `circuit_dispatch.rs`, which
+/// `main.rs`'s `a_notice_attachment_a_viewer_accepts_is_given_in_the_named_folder`
+/// reaches over a real circuit.
+///
+/// It has a helper of its own and not a second assertion in
+/// [`a_group_notice_dialog_posts_the_scene_call`], and the reason is worth recording
+/// because it is a test that could not otherwise fail: that test's recording stub
+/// keeps `SceneCall::GroupNoticeSend` and drops every other variant, so a dialog the
+/// switch routed to a *different* post read there as one it left alone. Q942 wrote
+/// that loop over 33, 34 and 37 as three negatives and only 37 was ever a real one.
+/// This helper records every variant, and the negative below is 37 alone.
+///
+/// The pin reads four fields off the block for these two: 354's `remoteClient.AgentId`
+/// as the agent, 540's and 594's `new UUID(im.imSessionID)` as the notice, 551-552's
+/// first sixteen bytes of `im.binaryBucket` as the folder, and the dialog byte
+/// itself, which decides which of 535 and 589 runs. It reads no `toAgentID` — 571
+/// takes one into `giver` and 572 overwrites it before anything reads it — and no
+/// message, no name, no timestamp and no region id, and the packet below sets a
+/// session id and a region id that are neither the notice's nor the group's so that a
+/// post which took either would fail rather than pass. The bucket is the one of the
+/// four the recorded cases cannot push past the cut — 15b's is exactly sixteen bytes
+/// and 15c carries none — so
+/// [`a_group_notice_binary_bucket_of_twenty_bytes_is_cut_and_of_fifteen_reads_no_folder`]
+/// takes 551's threshold from both sides.
+///
+/// **The agent assertion cannot tell the connection's id apart from a
+/// sender-supplied one, and no test at this door can.** A decoy in the block's
+/// `AgentData.AgentID` would be the right experiment and is not available:
+/// `valid_packet_ids` (`circuit.rs` 13758-13771) reads both ids out of the body and
+/// refuses the packet unless they are the circuit's, so a switch reading the block's
+/// field and one reading `expect.agent_id` are handed the same number and no packet
+/// reaches either. That rule is witnessed upstream, by
+/// `an_agent_animation_is_forwarded_block_by_block`, which asserts both directions of
+/// it — a matching pair passes and a mismatched one does not. What this test can
+/// honestly make is the weaker one: the post carries the recorded agent, and not the
+/// nil id and not the group the block addresses.
+#[tokio::test]
+async fn a_group_notice_accept_and_decline_post_the_scene_call() {
+    let env = notice_pairs("", "env ");
+    for (key, want) in [
+        (
+            "dialog_group_notice_inventory_accepted",
+            crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+        ),
+        (
+            "dialog_group_notice_inventory_declined",
+            crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+        ),
+    ] {
+        let recorded = notice_value(&env, key)
+            .parse::<u8>()
+            .expect("the recorded dialog is a byte");
+        assert_eq!(recorded, want, "{key} names the dialog the switch reads");
+    }
+
+    // 37 is the third dialog the fixture's env block names and the only one of the
+    // three this row does not answer: `GroupNoticeRequested` is Q767's read side and
+    // its post is `SceneCall::GroupNoticeRequest`. It is the negative this test can
+    // still make, and it is made against a stub that records every variant.
+    let requested = notice_value(&env, "dialog_group_notice_requested")
+        .parse::<u8>()
+        .expect("the recorded dialog is a byte");
+    assert!(
+        notice_call("15b", requested).await.is_none(),
+        "dialog {requested} posts no attachment post"
+    );
+
+    for name in ["15b", "15c"] {
+        let pair = notice_pairs(name, "in ");
+        let value = |key: &str| notice_value(&pair, key);
+        let dialog = value("dialog")
+            .parse::<u8>()
+            .expect("the case's own dialog parses");
+        let post = notice_call(name, dialog)
+            .await
+            .unwrap_or_else(|| panic!("case {name}: dialog {dialog} posts a scene call"));
+        let SceneCall::GroupNoticeAttachment(packet) = post else {
+            panic!("case {name}: the switch posted {post:?}, not the attachment's");
+        };
+        assert_eq!(
+            packet.dialog, dialog,
+            "case {name}: the dialog rides the post"
+        );
+        let agent = value("agent").parse::<Uuid>().expect("the recorded agent");
+        assert_ne!(
+            agent,
+            Uuid::nil(),
+            "case {name}: a real agent, not the nil id"
+        );
+        assert_ne!(
+            agent,
+            value("to_group")
+                .parse::<Uuid>()
+                .expect("the recorded group"),
+            "case {name}: the agent and the group the block addresses are different"
+        );
+        assert_eq!(
+            packet.from_agent, agent,
+            "case {name}: 354's `remoteClient.AgentId`. This does **not** separate the \
+             connection's id from a sender-supplied field — `valid_packet_ids` refuses \
+             a packet whose `AgentData` ids are not the circuit's, so a decoy would be \
+             dropped before the switch read it and the two would be handed the same \
+             number. The rule that does separate them is witnessed by \
+             `an_agent_animation_is_forwarded_block_by_block`; what this witnesses is \
+             that the switch took an id and took the recorded one."
+        );
+        assert_eq!(
+            packet.notice,
+            value("notice_id")
+                .parse::<Uuid>()
+                .expect("the recorded notice"),
+            "case {name}: 540's and 594's `new UUID(im.imSessionID)`"
+        );
+        // 551-552's cut. Case 15b records the sixteen bytes and 15c records no
+        // bucket at all, which is 551's false and 548's zero id standing; the
+        // decline arm reads no part of the block, so both are the right answer.
+        match pair
+            .iter()
+            .find(|(key, _)| key == "bucket")
+            .map(|(_, text)| text.as_str())
+        {
+            Some(text) => {
+                let bytes = notice_bytes(text);
+                assert_eq!(
+                    bytes.len(),
+                    value("bucket_length")
+                        .parse::<usize>()
+                        .expect("the recorded length"),
+                    "case {name}: the recorded bucket is the length it names"
+                );
+                let mut expected = [0u8; 16];
+                expected.copy_from_slice(bytes.first_chunk::<16>().expect("sixteen bytes"));
+                assert_eq!(
+                    packet.bucket,
+                    Some(expected),
+                    "case {name}: 551-552 read the first sixteen and the switch cut \
+                     no further"
+                );
+            }
+            None => assert_eq!(
+                packet.bucket, None,
+                "case {name}: no block, so 551's test is false and 548's zero stands"
+            ),
+        }
+    }
+}
+
+/// 551-552's threshold from both sides, and the reason this is a test of its own and
+/// not a third assertion in the one above is a property of the two recorded cases
+/// rather than of the cut: 15b's bucket **is** the sixteen bytes the folder occupies
+/// and 15c carries no block at all, so
+/// [`a_group_notice_accept_and_decline_post_the_scene_call`] witnesses
+/// `first_sixteen` at exactly sixteen and at zero and at nothing between or above. A
+/// cut that read the wrong sixteen bytes, that refused a block longer than sixteen,
+/// or that took a fifteen-byte block as a folder would leave that test green.
+///
+/// The twenty-byte leg's answer is 15b's own recorded folder and not a second
+/// constant, so what it witnesses is that the cut stops at sixteen and not that it
+/// stops at some other sixteen; the short leg drops the last byte of those sixteen.
+/// 551 is `im.binaryBucket != null && im.binaryBucket.Length >= 16` over 548's
+/// `UUID.Zero`, and 589-612's decline arm reads no part of the block, so the accept
+/// dialog's two legs are the whole of it.
+#[tokio::test]
+async fn a_group_notice_binary_bucket_of_twenty_bytes_is_cut_and_of_fifteen_reads_no_folder() {
+    let pair = notice_pairs("15b", "in ");
+    let value = |key: &str| notice_value(&pair, key);
+    let dialog = value("dialog")
+        .parse::<u8>()
+        .expect("the case's own dialog parses");
+    let recorded = notice_bytes(value("bucket"));
+    assert_eq!(
+        recorded.len(),
+        value("bucket_length")
+            .parse::<usize>()
+            .expect("the recorded length"),
+        "15b records the bucket it names"
+    );
+    assert_eq!(
+        recorded.len(),
+        16,
+        "and it is exactly sixteen, which is the whole of why this leg exists"
+    );
+
+    let mut expected = [0u8; 16];
+    expected.copy_from_slice(&recorded);
+    let mut longer = recorded.clone();
+    longer.extend_from_slice(&[0x41, 0x42, 0x43, 0x44]);
+    assert_eq!(
+        attachment_post("15b", dialog, Some(longer)).await.bucket,
+        Some(expected),
+        "twenty bytes on the block and 551-552 still read the first sixteen"
+    );
+
+    assert_eq!(
+        attachment_post("15b", dialog, Some(recorded[..15].to_vec()))
+            .await
+            .bucket,
+        None,
+        "one byte under the threshold and 548's `UUID.Zero` stands"
+    );
+}
+
+/// The attachment post one dialog made over a block carrying `bucket` whole, which
+/// is [`notice_call_with_bucket`] with the post taken out of the answer.
+async fn attachment_post(
+    name: &str,
+    dialog: u8,
+    bucket: Option<Vec<u8>>,
+) -> crate::GroupNoticeAttachmentPacket {
+    match notice_call_with_bucket(name, dialog, bucket).await {
+        Some(SceneCall::GroupNoticeAttachment(packet)) => packet,
+        other => panic!("case {name}: the block posted {other:?}, not the attachment's"),
+    }
+}
+
+/// One dialog over the packet case `name` recorded, with **every** scene call the
+/// switch made out of it.
+///
+/// [`notice_post`] is the same shape for dialog 32's post alone; see the test above
+/// for why a second variant needed a second helper rather than a second assertion.
+async fn notice_call(name: &str, dialog: u8) -> Option<SceneCall> {
+    notice_call_with_bucket(name, dialog, recorded_bucket(name)).await
+}
+
+/// The block's `binaryBucket` exactly as the case recorded it, which is the only
+/// bucket [`notice_call`] can put on the wire: 15b records sixteen bytes and 15c
+/// records none.
+fn recorded_bucket(name: &str) -> Option<Vec<u8>> {
+    notice_pairs(name, "in ")
+        .iter()
+        .find(|(key, _)| key == "bucket")
+        .map(|(_, text)| notice_bytes(text))
+}
+
+/// [`notice_call`] with the block's bucket supplied whole, and a second entry point
+/// rather than a further assertion in the test because the recorded cases leave
+/// nothing above the cut to cut: 15b's bucket **is** the sixteen bytes 551-552
+/// reads and 15c carries no block at all, so `first_sixteen`'s `bucket.len() < 16`
+/// guard is witnessed only at zero and only at exactly sixteen. `None` is 15c's
+/// empty block and `Some` is whatever length the leg asks for, which is what puts
+/// the threshold's two sides within reach of one door.
+async fn notice_call_with_bucket(
+    name: &str,
+    dialog: u8,
+    bucket: Option<Vec<u8>>,
+) -> Option<SceneCall> {
+    let pair = notice_pairs(name, "in ");
+    let value = |key: &str| notice_value(&pair, key);
+    let expect = identity(value("agent").parse().expect("the recorded agent"));
+    let posted: Arc<Mutex<Vec<SceneCall>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posted = Arc::clone(&posted);
+        Arc::new(move |_agent, call| {
+            posted
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            Ok(SceneReply::Applied).into()
+        })
+    });
+    // The worker is armed here the way `notice_post` arms it and for the reason its
+    // comment gives: without an engine installed the post would be admitted and
+    // dropped silently.
+    let scene = state
+        .login_scene
+        .clone()
+        .expect("the stub installed above is the scene the worker asks");
+    let (engine, _answers) = spawn_group_requests(scene);
+    state.group_requests = Some(engine);
+
+    let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.message_block.to_agent_id = value("to_group").parse().expect("the recorded group");
+    packet.message_block.id = value("notice_id").parse().expect("the recorded notice");
+    // Not decoys for anything these two arms read: 535-648 takes no region id and no
+    // session id of its own, and both are set to figures that are neither.
+    packet.message_block.region_id = expect.region_id;
+    packet.message_block.dialog = dialog;
+    // A name with a second one behind its NUL, so a post that read 503's field here
+    // would carry something the case never recorded.
+    packet.message_block.from_agent_name = b"Second Name\0Third Name\0".to_vec();
+    packet.message_block.message = b"No message is read\0".to_vec();
+    packet.message_block.from_group = true;
+    packet.message_block.offline = 1;
+    if let Some(bytes) = bucket {
+        packet.message_block.binary_bucket = bytes;
+    }
+
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 7, &[])).await;
+
+    for _ in 0..1024 {
+        if !posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    let mut posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        posted.len() <= 1,
+        "one dialog posts at most one scene call, and this posted {}",
+        posted.len()
+    );
+    posted.pop()
 }
 
 /// Q942's FIX 1: a (58) notice-list request sent after a group notice must
@@ -34785,4 +35120,262 @@ async fn a_held_transfer_answer_wakes_the_circuit_when_the_asset_bucket_refills(
         "the circuit wakes no later than the asset bucket's refill, not at the sixty-second \
          resend, ping and ack this test pushed out"
     );
+}
+
+/// The outbound leg of the (334) (Q931): the datagram the circuit writes for
+/// `SendAssetUploadCompleteMessage` (`LLClientView.cs` 6037-6045), against the
+/// packet oracle's own capture of the message.
+///
+/// Three figures this holds and a reader could get wrong. The **field order** is
+/// the template's and not the pin's assignment order: 6040-6042 writes `Type`,
+/// `Success` and `UUID`, while `message_template.msg` 7396-7399 declares the one
+/// `AssetBlock` `UUID`, `Type`, `Success`, and the generated writer keeps
+/// template order — so the sixteen-byte id is at the front of the body and the
+/// two one-byte fields behind it, and a transcription that followed 6040-6042's
+/// order would put `0x2a 01` where the id's first two bytes belong. The
+/// **number** is `Low(334)`, four wire bytes `ff ff 01 4e` and not one. The
+/// **reliable** bit is `OutPacket`'s (6044), which is `encode_payload`'s default
+/// and not a field the pin's method sets.
+///
+/// What this test cannot hold is the coding, and the next one is. The capture's
+/// flag byte is 64 for a reason that has nothing to do with 6043: the generator
+/// writes the template's own default (`tools/reference-oracle/Packets.cs`
+/// 339-343, and 334 is marked `Unencoded` at `message_template.msg` 7394), so
+/// the capture never exercised the pin's force. The circuit reaches 64 by the
+/// other route — it asks for zero coding at 6043's force and `build_raw` clears
+/// the bit because the coded form of this payload is a byte longer — and the two
+/// agreeing is a coincidence of this particular asset id, not a witness.
+#[tokio::test(start_paused = true)]
+async fn a_fed_asset_upload_complete_is_the_captured_datagram() {
+    use ferroan_protocol::{PacketFlags, msgs::AssetUploadComplete};
+
+    let captured: &[u8] = include_bytes!("../../../fixtures/oracle/packet/AssetUploadComplete.bin");
+
+    // The capture's three field values, each traced to the generator that wrote
+    // it: `SampleId` for the `LLUUID` (`Packets.cs` 80, 432-433), `0x2A` for the
+    // `S8` (391-392) and `1` for the `BOOL` (394-395).
+    let sample =
+        Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").expect("the generator's sample id");
+    let mut message = AssetUploadComplete::default();
+    message.asset_block.uuid = sample;
+    message.asset_block.type_ = 0x2a;
+    message.asset_block.success = true;
+
+    let (sent, _) = fed_run(vec![crate::AvatarPacket::AssetUploadComplete(message)]).await;
+    let packets = of_id(&sent, AssetUploadComplete::ID);
+    assert_eq!(
+        packets.len(),
+        1,
+        "one (334) goes out, as 6044's single `OutPacket` writes one"
+    );
+    let raw = packets[0];
+    assert_eq!(
+        raw.len(),
+        captured.len(),
+        "the datagram is the length the oracle's own writer produced, so no ack \
+         joined it and none of the body was dropped"
+    );
+    assert_eq!(
+        &raw[5..],
+        &captured[5..],
+        "from the extra-length byte on — the number, the `AssetBlock` and its \
+         three fields in the template's order — the circuit's bytes are the \
+         capture's"
+    );
+    assert_ne!(
+        raw[0] & PacketFlags::RELIABLE,
+        0,
+        "6044's `OutPacket`, which is `encode_payload`'s default and not a field \
+         the pin's method sets"
+    );
+    assert_eq!(
+        raw[0], captured[0],
+        "both 64, by the two routes the doc comment above names"
+    );
+
+    // The body by hand, in the template's order (7396-7399): the `LLUUID` at 0,
+    // the `S8` `Type` at 16 and the `BOOL` `Success` at 17, inside the 18 body
+    // bytes the one `Single` block gives.
+    let packet = parse_packet(raw).unwrap();
+    assert_eq!(
+        packet.id,
+        AssetUploadComplete::ID,
+        "Low(334), `message_template.msg` 7394"
+    );
+    assert_eq!(packet.body.len(), 18, "the template's 18 body bytes");
+    let mut got = [0u8; 16];
+    got.copy_from_slice(&packet.body[0..16]);
+    assert_eq!(
+        got,
+        *sample.as_bytes(),
+        "6042's `UUID`, sixteen bytes in network order at the front of the block"
+    );
+    assert_eq!(
+        packet.body[16], 0x2a,
+        "6040's `Type`, an `S8` — one byte behind the id"
+    );
+    assert_eq!(
+        packet.body[17], 1,
+        "6041's `Success`, a `BOOL`: one byte, 1 or 0 (`Writer::bool`)"
+    );
+}
+
+/// What the captured (334) cannot show: that the arm asks for zero coding at
+/// all (Q931).
+///
+/// `SendAssetUploadCompleteMessage` forces `Header.Zerocoded = true`
+/// (`LLClientView.cs` 6043) where the template marks 334 `Unencoded`
+/// (`message_template.msg` 7394), and the circuit's arm follows the pin with
+/// `.set_coding(Coding::Zero)` exactly as the `XferConfirm` arm follows 6064
+/// over a template marking 19 `Unencoded`. Dropping that override leaves
+/// `encode_payload`'s template default, and this is the packet that reddens on
+/// it: an asset id of sixteen zeros is a single run, so the coding pays here and
+/// the bit survives — which no realistic stored id is guaranteed to do, and why
+/// the capture above cannot carry this witness.
+///
+/// The expected bytes are computed by hand from the coding rule and not read
+/// back off the encoder. The payload is the number `ff ff 01 4e`, the sixteen
+/// zero bytes of a nil id, the type `01` and the success `01`: twenty-two raw
+/// bytes. `zero_encode` emits each non-zero byte alone and a run of zeros as
+/// `00 <count>`, so the four number bytes pass through, the sixteen zeros become
+/// `00 10`, and the two trailing `01`s pass: `ff ff 01 4e 00 10 01 01`, eight
+/// bytes. Eight is not longer than twenty-two, which is the pin's
+/// `testlen <= dataLength` at `LLUDPServer.cs` 778 and `build_raw`'s
+/// `zero_encoded_len(payload) <= payload.len()` at `packet.rs` 361 — the same
+/// comparison on both sides, which is the reason the pin's zerocode and
+/// `Coding::Zero` are one observable and not two claims about it. So the flag
+/// byte keeps `MSG_RELIABLE` and takes `MSG_ZEROCODED`: `0xc0`.
+#[tokio::test(start_paused = true)]
+async fn the_forced_zerocode_survives_when_the_coding_is_shorter() {
+    use ferroan_protocol::{PacketFlags, msgs::AssetUploadComplete};
+
+    let mut message = AssetUploadComplete::default();
+    message.asset_block.uuid = Uuid::nil();
+    message.asset_block.type_ = 1;
+    message.asset_block.success = true;
+
+    let (sent, _) = fed_run(vec![crate::AvatarPacket::AssetUploadComplete(message)]).await;
+    let packets = of_id(&sent, AssetUploadComplete::ID);
+    assert_eq!(packets.len(), 1, "one (334) goes out, as 6044 writes one");
+    let raw = packets[0];
+    assert_eq!(
+        raw[0],
+        PacketFlags::RELIABLE | PacketFlags::ZEROCODED,
+        "6043's force, kept because the coded form is the shorter of the two; \
+         without the arm's `Coding::Zero` this byte is 64 and the body is the \
+         twenty-two raw ones"
+    );
+    assert_eq!(
+        raw.len(),
+        6 + 8,
+        "six header bytes and the eight coded ones, so nothing joined and none \
+         of the body was dropped"
+    );
+    assert_eq!(
+        &raw[5..],
+        &[0x00, 0xff, 0xff, 0x01, 0x4e, 0x00, 0x10, 0x01, 0x01],
+        "the extra length, then the number and the coded body: the run of \
+         sixteen zero bytes as `00 10`"
+    );
+}
+
+/// The (334) joins the asset outbox, and a dry asset bucket holds it while the
+/// task packet fed beside it leaves (Q931).
+///
+/// The two tests above hold the (334)'s bytes and its coding, and neither can
+/// see **which outbox** the packet joined: `fed_run` hands back the circuit's
+/// raw datagrams and `of_id` filters them by message number, and a packet the
+/// catch-all arm routed to the task bucket still leaves on it — so deleting
+/// `avatar_bucket`'s `AssetUploadComplete` arm leaves both green, and the
+/// recording's replay in `ferroan-scene` never reads the classification and is
+/// green with it too. This is the test that does not. The shape is
+/// Q939's dry-bucket pair: the asset channel is dried under the packet, so a
+/// circuit charging the (334) to `ASSET` holds it where the pin's own
+/// `DequeueOutgoing` keeps a packet whose bucket has no credit at the head for
+/// the next pass (`LLUDPClient.cs` 638-660), and serves the health packet
+/// beside it; one charging it to the task bucket — the catch-all's answer —
+/// leaves it in the first pass. The refill is the other half of the hold: a
+/// held answer is a delay and not a loss.
+#[tokio::test(start_paused = true)]
+async fn the_upload_answer_is_held_by_a_dry_asset_bucket_as_the_outbox_holds_it() {
+    use ferroan_protocol::msgs::{AssetUploadComplete, HealthMessage};
+
+    let mut message = AssetUploadComplete::default();
+    message.asset_block.uuid =
+        Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").expect("the generator's sample id");
+    message.asset_block.type_ = 0x2a;
+    message.asset_block.success = true;
+
+    let source = Arc::new(BlockFeed::default());
+    // The health packet first, as Q939's pair puts it: the pass serves the task
+    // packet and holds the answer behind it.
+    source.packets.lock().unwrap().extend([
+        crate::AvatarPacket::Health(1.0),
+        crate::AvatarPacket::AssetUploadComplete(message),
+    ]);
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    // The bot's blob with the task channel at its floor, as Q939's pair sets it,
+    // and the asset channel where the bot leaves it: the spend below dries the
+    // asset channel alone, so the health packet beside the (334) has credit.
+    let mut blob = ferroan_bot::throttle::initial_throttle_bytes();
+    blob[16..20].copy_from_slice(&8000.0f32.to_le_bytes());
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+
+    // Credit first, so the spend has something to take: a bucket that was never
+    // dripped holds none, and a spend against none proves nothing.
+    state.advance_throttle(Duration::from_millis(200));
+    assert!(
+        state
+            .throttle
+            .try_spend(ASSET, 5_000, state.throttle_clock.now_secs()),
+        "the asset bucket must take the spend and go negative, or the pass below \
+         proves nothing"
+    );
+    state.maintain(&io).await.unwrap();
+
+    let left = |id: ferroan_protocol::MsgId| {
+        io.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|bytes| parse_packet(bytes).unwrap().id == id)
+            .count()
+    };
+    assert_eq!(
+        left(HealthMessage::ID),
+        1,
+        "the task packet leaves while the asset bucket is dry: the two buckets are \
+         independent, and a health message is not held behind the upload's answer"
+    );
+    assert_eq!(
+        left(AssetUploadComplete::ID),
+        0,
+        "6044 writes the upload's answer on the `Asset` category, so a dry asset \
+         bucket holds it; a circuit routing it to the task outbox — the catch-all's \
+         answer — leaves it here"
+    );
+    assert_eq!(
+        state.pending_asset.len(),
+        1,
+        "and it waits in the asset bucket, which is where 6044's category puts it"
+    );
+
+    // Refill, and the answer leaves without the region sending it again.
+    state.advance_throttle(Duration::from_secs(1));
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        left(AssetUploadComplete::ID),
+        1,
+        "the refill lets it out: a held answer is a delay and not a loss"
+    );
+    assert!(state.pending_asset.is_empty(), "and the bucket drained");
 }

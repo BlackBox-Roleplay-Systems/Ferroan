@@ -228,6 +228,19 @@ does.
   tests are green. The same test asserts that the set names it loads and the
   folders this directory commits are the same, which is what keeps
   `corners/` from being renamed out from under that check.
+- `local-teleport/` — one object whose script calls `osLocalTeleportAgent` on the
+  avatar that spoke to it, once per leg: at a point inside the free east parcel of
+  `fixtures/regionstore/ban-neighbour.sql` and once deep inside the banned west
+  one. Q893's two rows, `script-teleport-narrow` and `script-teleport-refuse`,
+  install it beside a ban seed and ask it twice. The answer line the script says
+  after the call is the witness that the call ran and not a report of its
+  outcome, because `ScenePresence.LocalTeleport` discards the sentence
+  `TestLandRestrictions` hands it (`ScenePresence.cs` 1940 at Pin10), so a
+  refusal and a narrowing are silent alike and the script has nothing to say
+  about either. Its position, the two targets, the four lines and the flags are
+  read out of this folder by the scenario's own tests in `tools/bot` and not
+  restated there, so a fixture that moved the object or a target reddens in that
+  crate and not on the grid, where the driver's range gate would meet it.
 
 The later way to put a script into an object is the viewer's own messages: the
 bot rez a prim and `RezScript` it, which needs a handler Ferroan does not have
@@ -235,4 +248,8 @@ yet — the pin's door is `Scene.Inventory.cs` 2575 at Pin10, with the
 agent-inventory half at 2594, and no door in this tree decodes it. That is not
 built here; the store install above is what the three later items the manager's
 brief of 28 December 2026 names — temporary objects, a scripted local teleport
-and the viewer's script control — all wait for.
+and the viewer's script control — waited for. One of the three took it, and
+`local-teleport/` above is that one: Q893's two rows install it beside a ban
+seed and ask its script twice. Temporary objects turned out to need no script,
+the flag Q892 measures being the viewer's own `ObjectFlagUpdate`, and the
+viewer's script control still waits on the handler named above.

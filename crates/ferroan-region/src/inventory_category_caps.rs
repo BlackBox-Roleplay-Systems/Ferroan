@@ -559,6 +559,7 @@ mod tests {
     use std::sync::Mutex;
 
     use axum::response::IntoResponse;
+    use ferroan_http::url_decode;
     use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink, terse::ViewerFeed};
     use uuid::Uuid;
 
@@ -606,6 +607,17 @@ mod tests {
     /// attached feed with an open circuit and a presence at the region's middle.
     /// The feed's hold is returned because the circuit closes with it.
     async fn frame_with_viewer() -> (Arc<TerrainFrame>, Arc<ViewerFeed>) {
+        frame_seated(VIEWER).await
+    }
+
+    /// [`frame_with_viewer`] over any agent. The seat, the look and the arrival are
+    /// the same for every agent 1203 asks for, and the category replay needs a frame
+    /// holding a presence for the agent the recording named and not for [`VIEWER`]:
+    /// 1252 writes the circuit's agent as the row's owner and the recording records
+    /// that owner, while 1203's two cases need a frame that holds **no** presence for
+    /// it, which is what [`frame_with_viewer`] gives and what
+    /// `every_recorded_category_case_replays` asks for by name.
+    async fn frame_seated(agent: Uuid) -> (Arc<TerrainFrame>, Arc<ViewerFeed>) {
         let frame = Arc::new(
             TerrainFrame::start_without_map()
                 .expect("a region with no heightmap still starts a frame"),
@@ -613,7 +625,7 @@ mod tests {
         let feed = frame.new_feed();
         frame
             .attach(
-                VIEWER,
+                agent,
                 ViewerLink {
                     rights: DeleteRights::default(),
                     god: ferroan_scene::GodController::default(),
@@ -638,7 +650,7 @@ mod tests {
             .unwrap();
         frame
             .arrive(
-                VIEWER,
+                agent,
                 Presence {
                     position: [128.0, 128.0, 25.0],
                     rotation: [0.0, 0.0, 0.0, 1.0],
@@ -663,10 +675,21 @@ mod tests {
     struct MockCategory {
         /// What `ADDFOLDER` answers: 1254's `if (!added) break` on false.
         answer: Arc<Mutex<bool>>,
+        /// `ADDFOLDER`'s HTTP status, for the road 1253's throw takes instead. A
+        /// service answering a status that is not a 2xx makes `InventoryClient::post`
+        /// answer `Err` (`inventory.rs` 713-715), the way the pin's
+        /// `EnsureSuccessStatusCode` at 836 does, and 1274's `catch` takes it from
+        /// there; a `false` is 1254's `break` and a different arm of the same match.
+        /// `None` is the 200 every case answers today.
+        add_status: Arc<Mutex<Option<u16>>>,
         /// The row `GETFOLDER` answers, or `None` for the null 1257 breaks on. An
         /// outage and a folder that is not there read alike, as `GetFolder`
         /// (630-648) catches everything.
         found: Arc<Mutex<Option<String>>>,
+        /// `GETFOLDER`'s HTTP status, for 1257's throw. [`read_folder`] folds the
+        /// `Err` into the `None` 1258 breaks on, which is what the pin's connector
+        /// does at 630-648, so the two roads reach the same 400 by different arms.
+        read_status: Arc<Mutex<Option<u16>>>,
         recorded: Arc<Mutex<Vec<String>>>,
     }
 
@@ -674,13 +697,20 @@ mod tests {
         fn new() -> Self {
             Self {
                 answer: Arc::new(Mutex::new(true)),
+                add_status: Arc::new(Mutex::new(None)),
                 found: Arc::new(Mutex::new(None)),
+                read_status: Arc::new(Mutex::new(None)),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
         }
         /// The request bodies, in order.
         fn bodies(&self) -> Vec<String> {
             self.recorded.lock().unwrap().clone()
+        }
+        /// Forget what has been recorded, for a walk that serves several recorded
+        /// cases over this one mock.
+        fn clear(&self) {
+            self.recorded.lock().unwrap().clear();
         }
     }
 
@@ -708,6 +738,15 @@ mod tests {
                         let body = String::from_utf8_lossy(&bytes).into_owned();
                         mock.recorded.lock().unwrap().push(body.clone());
                         let method = field(&body, "METHOD");
+                        // The status the two knobs name, which is how a throw reaches
+                        // the handler: a non-2xx is an `Err` out of `post` and the
+                        // handler's `catch` at 1274 takes it, where a 200 answering
+                        // `False` is 1254's `break`.
+                        let status = match method.as_str() {
+                            "ADDFOLDER" => *mock.add_status.lock().unwrap(),
+                            "GETFOLDER" => *mock.read_status.lock().unwrap(),
+                            _ => None,
+                        };
                         let answer = match method.as_str() {
                             "ADDFOLDER" => *mock.answer.lock().unwrap(),
                             "GETFOLDER" => true,
@@ -723,7 +762,10 @@ mod tests {
                                 if answer { "True" } else { "False" }
                             )
                         });
-                        (axum::http::StatusCode::OK, reply).into_response()
+                        let status = status
+                            .and_then(|code| axum::http::StatusCode::from_u16(code).ok())
+                            .unwrap_or(axum::http::StatusCode::OK);
+                        (status, reply).into_response()
                     }
                 }),
             );
@@ -1293,6 +1335,466 @@ mod tests {
             field(added, "Name"),
             "Q".repeat(63),
             "1245-1246's cut, and not the viewer's 64 characters"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Q948 review FIX 1: the recorded category capability, replayed
+    // -----------------------------------------------------------------------
+
+    /// The fixture's whole `categories` array. Read from the file and not with
+    /// `include_str!`, because [`crate::inventory_ops_drive`]'s test module already
+    /// carries this document as a literal and a second copy of a half-megabyte
+    /// fixture inside one test binary buys nothing. The file's own digest is
+    /// witnessed beside it, by `the_fixture_is_the_file_its_sha256sums_name` below,
+    /// and not inside here, so that a mismatch blames the sums and not the walk.
+    fn categories() -> Vec<serde_json::Value> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/give/cases.json"
+        );
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path).expect("the give fixture is committed"),
+        )
+        .expect("the give fixture parses");
+        document["categories"]
+            .as_array()
+            .expect("the fixture carries a categories array")
+            .clone()
+    }
+
+    /// The fixture is the file its `SHA256SUMS` names, and this is that file's only
+    /// reader.
+    ///
+    /// `cargo xtask give verify` compares the whole document as text against a fresh
+    /// run of the pinned oracle, so what the pin does is witnessed twice over and
+    /// the file cannot drift from the oracle without a run failing. What no run
+    /// witnesses is the file against *this* repository: a regenerate that moved the
+    /// document and was committed without its sums would leave every expectation
+    /// below walking a file the fixture README's own digest no longer names, and
+    /// `verify` would still pass, because it re-runs the pin and not the sums. The
+    /// item's brief asks for `SHA256SUMS`, and a sums file nothing reads is a note
+    /// beside it rather than a check, so it is read here.
+    ///
+    /// The comparison is the digest of the bytes on disk and not of the parsed
+    /// document, because that is what `sha256sum` writes and what the recipe in
+    /// [fixtures/give/README.md](../../../fixtures/give/README.md) reproduces; a
+    /// re-serialisation of the same JSON would hash differently and pass nothing.
+    #[test]
+    fn the_fixture_is_the_file_its_sha256sums_name() {
+        use sha2::{Digest, Sha256};
+
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/give");
+        let sums =
+            std::fs::read_to_string(format!("{dir}/SHA256SUMS")).expect("the sums are committed");
+        let (expected, named) = sums.trim().split_once("  ").unwrap_or_else(|| {
+            panic!(
+                "SHA256SUMS is one `<digest>  <name>` line, the form `sha256sum` writes; \
+                 it holds {sums:?}"
+            )
+        });
+        assert_eq!(
+            named, "cases.json",
+            "SHA256SUMS names {named}, which is not the file Q948's five replays read"
+        );
+        let bytes =
+            std::fs::read(format!("{dir}/cases.json")).expect("the give fixture is committed");
+        let mut digest = Sha256::new();
+        digest.update(&bytes);
+        let observed: String = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            observed, expected,
+            "fixtures/give/cases.json moved under its SHA256SUMS: the sums name {expected} \
+             and the bytes hash to {observed}. Regenerate with \
+             `(cd fixtures/give && sha256sum cases.json > SHA256SUMS)` only after the run \
+             that wrote the file has been read"
+        );
+    }
+
+    /// One case's name, which is what every assertion in the walk below blames.
+    fn case_name(case: &serde_json::Value) -> String {
+        case["input"]["name"]
+            .as_str()
+            .expect("the case names itself")
+            .to_owned()
+    }
+
+    fn fixture_uuid(text: &str) -> Uuid {
+        Uuid::parse_str(text).unwrap_or_else(|error| panic!("the fixture's uuid {text}: {error}"))
+    }
+
+    /// One piece of text a recorded category case or expectation carries.
+    fn fixture_text(json: &serde_json::Value, key: &str, what: &str) -> String {
+        json[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is text"))
+            .to_owned()
+    }
+
+    /// One number a recorded category case or expectation carries.
+    fn fixture_number(json: &serde_json::Value, key: &str, what: &str) -> i64 {
+        json[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is a number"))
+    }
+
+    /// One boolean a recorded category case carries.
+    fn fixture_flag(json: &serde_json::Value, key: &str, what: &str) -> bool {
+        json[key]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{what}: the recorded {key} is a flag"))
+    }
+
+    /// A recorded status as the status Ferroan answers with.
+    fn status_of(code: i64, what: &str) -> StatusCode {
+        let port = u16::try_from(code)
+            .unwrap_or_else(|error| panic!("{what}: the recorded status {code}: {error}"));
+        StatusCode::from_u16(port).unwrap_or_else(|error| {
+            panic!("{what}: the recorded status {code} is not a status: {error}")
+        })
+    }
+
+    /// One header line of a recorded head, by name, with the one space the listener's
+    /// writer puts after the colon taken off. The head is recorded as the listener
+    /// wrote it — `Name: value`, in the head's own order, neither sorted nor
+    /// re-rendered — so the name is taken up to the first colon and the rest of the
+    /// line is the value.
+    fn head_field(expected: &serde_json::Value, name: &str, what: &str) -> String {
+        let lines = expected["headers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{what}: the case carries a head"));
+        lines
+            .iter()
+            .filter_map(|line| line.as_str())
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key == name).then(|| value.strip_prefix(' ').unwrap_or(value).to_owned())
+            })
+            .unwrap_or_else(|| panic!("{what}: the recorded head carries no {name}"))
+    }
+
+    /// One recorded service call, spelled the way the oracle's rig spelled it:
+    /// `addFolder` for 1253's add and `getFolder:<id>` for 1257's read. Those are
+    /// the two terms `expected.calls` holds, and they are read back out of
+    /// [`MockCategory`]'s recorded bodies, whose `METHOD` and `ID` terms are the
+    /// wire's own.
+    fn call_of(body: &str) -> String {
+        match field(body, "METHOD").as_str() {
+            "ADDFOLDER" => "addFolder".to_owned(),
+            "GETFOLDER" => format!("getFolder:{}", field(body, "ID")),
+            other => format!("?{other}"),
+        }
+    }
+
+    /// One term of a recorded folder row as the query string spells it: the text
+    /// terms verbatim and the two numbers in their decimal spelling.
+    fn row_field(row: &serde_json::Value, key: &str, what: &str) -> String {
+        match &row[key] {
+            serde_json::Value::String(value) => value.clone(),
+            other => other
+                .as_i64()
+                .unwrap_or_else(|| panic!("{what}: the recorded {key} is a number or text"))
+                .to_string(),
+        }
+    }
+
+    /// Q948 review FIX 1: all seventeen recorded `CreateInventoryCategory` cases
+    /// replayed through [`create_category`], each over the bytes the pin's listener
+    /// received and compared against the bytes it sent back — the status, the
+    /// content type, the body and the body's length in bytes — and against the
+    /// service calls the pin made and the row it handed to `AddFolder`.
+    ///
+    /// [`fixtures/give/README.md`]'s line 57 left the whole capability open on the
+    /// ground that hosting the bunch needs a `Caps`, a config-options object and a
+    /// scene graph, and the oracle now hosts all three over a real `BaseHttpServer`
+    /// on a probed port. This is the other half, and what it adds to the sixteen unit
+    /// tests above is the recording's own numbers. Those tests build their bodies
+    /// from [`body_str`], seed their read-back from [`found_row`] and take their
+    /// expected statuses off the handler's source. This test takes every figure from
+    /// the fixture and asserts none of them off the source, so a road Ferroan answers
+    /// differently from the handler, a body the `LLSDxmlEncode2` family spells
+    /// differently from [`to_xml_builder`], and a case whose recorded status is not
+    /// the status its own name claims are each things only the wire can say. One of
+    /// them is.
+    ///
+    /// **Sixteen compare on all four. One does not**, and the walk says so where it
+    /// happens rather than excepting it in a list. `a-category-with-no-inventory-
+    /// service` records a **500** and not the 501 of 1197-1201, because
+    /// `m_Scene.InventoryService` does not answer null and throws (`Scene.cs` 636-652,
+    /// and `m_InventoryService` is assigned nowhere else on a `Scene` in the tree but
+    /// inside that getter), the read sits before the handler's first `try` (1213), and
+    /// the throw lands in `SimpleStreamHandler.Handle`'s own filterless `catch` at 98 —
+    /// the `try` at 91 wraps 93-96 and 94 is the call, because `BunchOfCaps.cs` 294
+    /// hands the method to the constructor at `SimpleStreamHandler.cs` 48 that sets
+    /// `m_processRequest`. That catch sets a 500, logs nothing and lets 103 run, so
+    /// `Handle` returns normally into `BaseHttpServer.cs` 711 with `RawBuffer` still
+    /// null at 716's read — a zero-length 500 — and the listener's
+    /// `catch (Exception e)` at 870, the one that would have logged at 872, is never
+    /// reached. So 1197-1201 is unreachable through a `Scene`, and the head cannot tell
+    /// the two catches apart: which one answered is read off `SimpleStreamHandler.cs`
+    /// and not measured. Ferroan answers 501 because its inventory client is an `Option`
+    /// and `None` is a state a region can really be in, so the case is replayed like the
+    /// rest, the pin's 500 is asserted as the recording's own account of 1197, and
+    /// Ferroan's 501 is asserted beside it. The divergence is reported and not fixed on
+    /// either side, and is filed as TB484.
+    ///
+    /// The two 1203 cases collapse to one state here, and that is Ferroan's and not a
+    /// shortcut: `frame.presence` holds no departed presence, so 1204's `sp == null`
+    /// and `sp.IsDeleted` are one `None`, as `frame.rs` 21904-21906 records for the
+    /// same shape. Both therefore replay on the frame [`frame_with_viewer`] builds —
+    /// which holds a presence for [`VIEWER`] and none for the agent the recording
+    /// named — and both answer the 503 the pin recorded for each of them. The
+    /// `Retry-After: 60` the pin writes at 1207 is in both recorded heads and in
+    /// neither answer, because [`CapAnswer`] carries no header field; Q951 owns that
+    /// on the product side and this test records the header as a fact and compares
+    /// the content type, which [`status`] does carry.
+    ///
+    /// **Four of the head's six lines and three more recorded figures are facts
+    /// about the pin's listener and not about the answer**, and each is excepted
+    /// here by name, because [`CapAnswer`] carries `status`, `content_type`,
+    /// `body` and `content_range` and nothing else — no version phrase, no reason
+    /// phrase and no head list. `version` (`HTTP/1.1`) and `reason`
+    /// (`OK`, `BadRequest`, …) are the status line's other two terms, with nothing
+    /// in the answer to compare them against; `expected.threw`, named further
+    /// down, is the third. Of the six lines, `Date: «date»` is the listener's own
+    /// clock (`OSHttpServer/HttpResponse.cs` 254) folded to the fixture's existing
+    /// token, `Connection: close` and `Server: OSWebServer` are the status
+    /// switch's (268-289) and the server's, and `Retry-After: 60` is 1207's, above.
+    /// The other two **are** compared: `Content-Type` by name, and `Content-Length`
+    /// read out of the head below beside `bodyLength` and not instead of it.
+    /// `path` is the `«path»` token, and the two flags that say what it stands for
+    /// are asserted per case: Ferroan routes this cap by `exchange.name` and never
+    /// reads `exchange.path`, so a drawn path is a fact only the recording holds.
+    ///
+    /// One mock and one client serve all seventeen, the way
+    /// `every_recorded_folder_op_leaves_the_creator_unanswered` serves one worker
+    /// fourteen folder ops, so the walk opens one listener and one task and not
+    /// seventeen. Every knob is reset for every case and the recorded bodies cleared,
+    /// because a knob left over from one case would answer the next. `add_status` and
+    /// `read_status` are `Option`s and not queues for that reason: a queue repeats
+    /// its last entry once it runs out, which would leave every later add throwing.
+    ///
+    /// `NAME_METRICS` is held for the whole walk because one case — the 80-unit name
+    /// — fires the folder-name bound, and
+    /// `a_cut_folder_name_reports_the_name_and_an_exact_one_reports_nothing` reads
+    /// that counter as a delta under the same guard. `expected.threw` is not
+    /// compared: it is a fact about the C# rig and not about the answer, and all
+    /// seventeen carry `false`.
+    #[tokio::test]
+    async fn every_recorded_category_case_replays() {
+        let _guard = NAME_METRICS.lock().await;
+        let cases = categories();
+        assert_eq!(
+            cases.len(),
+            17,
+            "the fixture carries seventeen category cases, and a case added to the \
+             fixture is a case this walk has to account for"
+        );
+        let mock = MockCategory::new();
+        let inventory = category_service(mock.clone()).await;
+        let mut apart = 0usize;
+
+        for case in &cases {
+            let what = case_name(case);
+            let input = &case["input"];
+            let expected = &case["expected"];
+            let agent = fixture_uuid(&fixture_text(input, "agent", &what));
+            let method = fixture_text(input, "method", &what);
+            let no_service = fixture_flag(input, "noInventoryService", &what);
+            // 1203-1208: the agent the frame holds no presence for.
+            let absent =
+                !fixture_flag(input, "present", &what) || fixture_flag(input, "deleted", &what);
+
+            // The cap path's two flags, asserted before the walk asks anything of
+            // them. `GetNewCapPath()` (166-169) is `"/" + UUID.Random()` and the
+            // path is read back out of the registry the constructor filled and not
+            // typed, so a registration that took the literal road would carry the
+            // path as text and leave the `«path»` token standing for nothing. The
+            // draw is witnessed by the recording's own two figures and not by a
+            // value on this side, because `create_category` routes on
+            // `exchange.name` and never reads `exchange.path`.
+            assert!(
+                fixture_flag(expected, "pathIsDrawn", &what),
+                "{what}: the bunch registered the cap under a drawn path"
+            );
+            assert_eq!(
+                fixture_number(expected, "pathVersion", &what),
+                4,
+                "{what}: the draw is a version 4, as 166-169's UUID.Random() is"
+            );
+
+            let (frame, _feed) = if absent {
+                frame_with_viewer().await
+            } else {
+                frame_seated(agent).await
+            };
+
+            mock.clear();
+            *mock.answer.lock().unwrap() = !fixture_flag(input, "writeRefused", &what);
+            *mock.add_status.lock().unwrap() =
+                fixture_flag(input, "writeThrows", &what).then_some(503);
+            let read_throws = fixture_flag(input, "readThrows", &what);
+            *mock.read_status.lock().unwrap() = read_throws.then_some(503);
+            let row_missing = fixture_flag(input, "rowMissing", &what);
+            *mock.found.lock().unwrap() = if row_missing || read_throws {
+                None
+            } else {
+                Some(found_row(
+                    fixture_uuid(&fixture_text(input, "folderId", &what)),
+                    fixture_uuid(&fixture_text(input, "readParentId", &what)),
+                    &fixture_text(input, "readName", &what),
+                    fixture_number(input, "readType", &what)
+                        .try_into()
+                        .unwrap_or_else(|error| {
+                            panic!("{what}: the recorded read-back type: {error}")
+                        }),
+                    agent,
+                ))
+            };
+
+            let answer = create_category(
+                &post(
+                    agent,
+                    &method,
+                    fixture_text(expected, "posted", &what).into_bytes(),
+                ),
+                Some(&frame),
+                if no_service { None } else { Some(&inventory) },
+            )
+            .await;
+            assert!(answer.handled, "{what}: the cap handled the request");
+
+            // The status. Sixteen compare against the wire; the seventeenth is the
+            // case the pin's own throw takes, and its two figures are asserted beside
+            // each other so the divergence is witnessed here and not only described.
+            let recorded = fixture_number(expected, "status", &what);
+            let want = if no_service {
+                apart += 1;
+                assert_eq!(
+                    recorded, 500,
+                    "{what}: 1197-1201's 501 is unreachable through a `Scene`, because \
+                     `Scene.InventoryService` throws and `SimpleStreamHandler.Handle`'s \
+                     filterless catch at 98 answers what the throw left behind"
+                );
+                StatusCode::NOT_IMPLEMENTED
+            } else {
+                status_of(recorded, &what)
+            };
+            assert_eq!(
+                answer.status, want,
+                "{what}: the status the pin put on the wire"
+            );
+
+            // The content type, read out of the recorded head and not restated: the
+            // pin writes its own default on every road (`OSHttpServer/HttpResponse.cs`
+            // 10, 262) and [`status`] writes [`DEFAULT_MIME`] on every road, so the
+            // two agree on all seventeen and the comparison is of the wire against
+            // the answer and not of a constant against a constant. The socket and not
+            // an `HttpClient` is what makes it real: an `HttpClient` renders the
+            // default as `text/html; charset=UTF-8`, with a space the listener does
+            // not write.
+            assert_eq!(
+                answer.content_type,
+                head_field(expected, "Content-Type", &what),
+                "{what}: the content type"
+            );
+
+            // The body, and the length the head named. `String::from_utf8` and not
+            // the lossy read, so a body Ferroan wrote in an encoding the pin did not
+            // fails here and not in a comparison of two lossy decodings of it.
+            let want_body = fixture_text(expected, "body", &what);
+            let got_body = String::from_utf8(answer.body.clone())
+                .unwrap_or_else(|error| panic!("{what}: the answer's body is not UTF-8: {error}"));
+            assert_eq!(got_body, want_body, "{what}: the body 1261-1270 built");
+            assert_eq!(
+                answer.body.len(),
+                usize::try_from(fixture_number(expected, "bodyLength", &what))
+                    .unwrap_or_else(|error| panic!("{what}: the recorded body length: {error}")),
+                "{what}: the body's length in bytes, which is what the head named"
+            );
+            // The head's own line, read out of the head and not out of the
+            // fixture's restatement of it. The two agreeing is what the reply says,
+            // and a body the answer wrote in a length the head did not name fails
+            // here and not in `bodyLength` alone.
+            let head_length: usize = head_field(expected, "Content-Length", &what)
+                .parse()
+                .unwrap_or_else(|error| panic!("{what}: the head's Content-Length: {error}"));
+            assert_eq!(
+                answer.body.len(),
+                head_length,
+                "{what}: the length the head named, which is what the reply carried"
+            );
+
+            // The calls, in the order the handler made them. Without them a case that
+            // stopped at the door would agree with the empty body below and still
+            // pass, which is the whole of what separates the 404 from the 400.
+            let bodies = mock.bodies();
+            let served: Vec<String> = bodies.iter().map(|body| call_of(body)).collect();
+            let want_calls: Vec<String> = expected["calls"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{what}: the case carries its calls"))
+                .iter()
+                .map(|call| {
+                    call.as_str()
+                        .unwrap_or_else(|| panic!("{what}: the recorded call is text"))
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(
+                served, want_calls,
+                "{what}: the service calls, in the order the handler made them"
+            );
+
+            // The row 1252 handed to `AddFolder`, field for field, against the
+            // recording's `folders`. The six terms are the six the connector's
+            // `AddFolder` (344-358) puts on the wire, and `Type` is the pin's
+            // `(short)folderType` and not the viewer's integer: the type-zero case
+            // records 0 and the cut case records the 63 units 1245-1246 left.
+            let want_rows = expected["folders"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{what}: the case carries its rows"));
+            let added: Vec<&String> = bodies
+                .iter()
+                .filter(|body| field(body, "METHOD") == "ADDFOLDER")
+                .collect();
+            assert_eq!(
+                added.len(),
+                want_rows.len(),
+                "{what}: one add per recorded row, and the rows are {want_rows:?}"
+            );
+            for (got, want) in added.into_iter().zip(want_rows) {
+                for (term, key) in [
+                    ("ID", "id"),
+                    ("Name", "name"),
+                    ("Owner", "owner"),
+                    ("Type", "type"),
+                    ("ParentID", "parent"),
+                    ("Version", "version"),
+                ] {
+                    // Decoded, because the term on the wire is form-encoded and the
+                    // recording holds what the row held: `AddFolder` (344-358) puts
+                    // the name through the same encoder Ferroan's does, so the pin's
+                    // wire carried `A+New+Category` and its `folders` row carries
+                    // `A New Category`. The four UUID terms and the two numbers carry
+                    // nothing to decode, and decoding them is a no-op rather than a
+                    // special case.
+                    assert_eq!(
+                        url_decode(&field(got, term)),
+                        row_field(want, key, &what),
+                        "{what}: the row 1252 handed the service, {term}"
+                    );
+                }
+            }
+        }
+
+        assert_eq!(
+            apart, 1,
+            "one case of the seventeen is the one the pin answers with its listener's \
+             500 and Ferroan with 1197's 501, and it is not a case that moved"
         );
     }
 }

@@ -1163,6 +1163,19 @@ pub enum SceneCall {
     /// nothing — or the notice the group now holds, which reaches it through the
     /// fan-out at 513-531 like every other member's.
     GroupNoticeSend(crate::group_notice_send::Packet),
+    /// `ImprovedInstantMessage` whose dialog is `GroupNoticeInventoryAccepted`, 33,
+    /// or `GroupNoticeInventoryDeclined`, 34 (Q771). One post carrying the dialog
+    /// byte, as [`SceneCall::GroupChat`] carries its four: the pin reads the two in
+    /// one `if`/`else if` chain (`GroupsModule.cs` 535 and 589) inside the one
+    /// handler 342 is, and the region's port branches on the byte the same way.
+    ///
+    /// The post is not answered by a scene reply and is not silent to the viewer:
+    /// 586 and 647 each send the viewer an inventory create-update for the copy, and
+    /// 582 sends a refusal alert when the give answered null. Both travel the way
+    /// every other viewer packet does — the frame's feed, from the region's worker —
+    /// and not as this call's answer, so the answer is the post's own and the
+    /// evidence is the datagrams.
+    GroupNoticeAttachment(crate::group_notice_attachment::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -4862,9 +4875,11 @@ enum OutboxBound {
 /// `InitiateDownload`, `RequestXfer`, `XferConfirm` and `XferAbort` are written
 /// on it too, and each of those stays on the task outbox here as its own
 /// recorded deviation (docs/found/Q213.md, docs/found/Q683.md,
-/// docs/found/Q737.md, docs/found/Q738.md). Two further writes land there on
-/// packets this circuit does not encode at all — `FetchInventoryReply` (2685)
-/// and `AssetUploadComplete` (6044). `Xfer` is the ninth and the only
+/// docs/found/Q737.md, docs/found/Q738.md). One further write lands
+/// there on a packet this circuit does not encode at all — `FetchInventoryReply`
+/// (2685). `AssetUploadComplete` (6044) is encoded here since Q931 and routed on
+/// this same outbox, as the pin writes it, so it deviates nowhere and the count
+/// above does not move. `Xfer` is the ninth and the only
 /// conditional one: the pin picks its category on `isTaskInventory` (3037), and
 /// the one caller Ferroan ports passes `true` from `XferDownLoad` (424), so it
 /// belongs on the task outbox here whatever this enum says.
@@ -4922,6 +4937,12 @@ pub(crate) fn avatar_bucket(packet: &AvatarPacket) -> AvatarBucket {
     match packet {
         AvatarPacket::ParcelDwellReply(_) => AvatarBucket::Land,
         AvatarPacket::TransferInfo(_) | AvatarPacket::TransferPacket(_) => AvatarBucket::Asset,
+        // Q931: `SendAssetUploadCompleteMessage` writes this on the `Asset`
+        // category (`LLClientView.cs` 6044), so it is the one packet of the
+        // (333)/(334) pair the pin puts on the asset outbox and this arm follows
+        // it rather than joining the eight `Asset`-category deviations
+        // [`AvatarBucket`] records above.
+        AvatarPacket::AssetUploadComplete(_) => AvatarBucket::Asset,
         _ => AvatarBucket::Task,
     }
 }
@@ -7273,6 +7294,36 @@ impl State {
             AvatarPacket::TransferPacket(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
             }
+            // `SendAssetUploadCompleteMessage` (Q931): the (334) a wearable's
+            // upload ends with, built from the three arguments the pin's method
+            // takes — `AssetBlock.Type` (6040), `AssetBlock.Success` (6041) and
+            // `AssetBlock.UUID` (6042) — over `LLClientView.cs` 6037-6045. The
+            // template marks 334 `Unencoded`
+            // (`message_template.msg` 7394-7401) while the pin forces
+            // `Header.Zerocoded = true` at 6043, so the coding is overridden
+            // here exactly as the `XferConfirm` arm above overrides it for 19
+            // at 6064, and `encode_payload`'s reliable default is `OutPacket`'s
+            // (6044). The packet carries no `AgentData`, so there is no session
+            // for this side to stamp.
+            //
+            // The pin's zerocode and `Coding::Zero` are the same observable, not
+            // two claims about it. The pin reads `doZerocode` out of the flag
+            // byte, calls `ZeroEncode` and keeps the coded form only while
+            // `testlen <= dataLength`, clearing `MSG_ZEROCODED` and sending the
+            // raw body when it is not (`LLUDPServer.cs` 767-784);
+            // `build_raw` asks `zerocoded && zero_encoded_len(payload) <=
+            // payload.len()` and sets or leaves the bit on that one comparison
+            // (`ferroan_protocol`'s `packet.rs` 361-371). So requesting zero
+            // coding here does not promise a zero-coded datagram, and the
+            // captured `fixtures/oracle/packet/AssetUploadComplete.bin` is one
+            // where it is not kept: its flag is 64, the single isolated zero
+            // byte of its sample id costing the coded form a byte over the
+            // twenty-two raw ones. Both sides reach that byte the same way, which is
+            // why this arm asks and leaves the decision to `build_raw` as the
+            // `PreloadSound` and `ForceObjectSelect` arms above do.
+            AvatarPacket::AssetUploadComplete(packet) => {
+                encode_payload(packet)?.set_coding(Coding::Zero)
+            }
         })
     }
 
@@ -9029,6 +9080,41 @@ impl State {
                             ),
                             message: message_str(&block.message),
                             bucket: block.binary_bucket.clone(),
+                        },
+                    )?;
+                } else if dialog
+                    == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED
+                    || dialog
+                        == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED
+                {
+                    // Q771: the viewer answering a notice it was sent. The pin reads
+                    // these two dialogs in the `if` at 535 and the `else if` at 589
+                    // of the one handler 342 is, inside the same
+                    // `HandlerImprovedInstantMessage` (9126-9149) that raises
+                    // `OnInstantMessage` for the create path above, so the four
+                    // fields below are the same block read by the same switch and
+                    // the post rides the same one group worker (Q942's FIX 1).
+                    //
+                    // The dialog is carried rather than split into two posts because
+                    // the pin's two arms are one chain over one byte: 537 and 591
+                    // each test `m_groupNoticesEnabled` and nothing else differs
+                    // between the two entries, and [`SceneCall::GroupChat`] already
+                    // carries four dialogs on one post for the same reason.
+                    //
+                    // `block.binary_bucket` is cut to the sixteen bytes 551-552 can
+                    // decide from and not carried whole as the create path's is:
+                    // that one rides into an LLSD decode whose own budget bounds it,
+                    // and this one has no decode behind it. The byte order 552 reads
+                    // is the region's to decode and the region's port to record.
+                    self.request_group_notice_attachment(
+                        expect,
+                        crate::group_notice_attachment::Packet {
+                            dialog,
+                            from_agent: expect.agent_id,
+                            notice: block.id,
+                            bucket: crate::group_notice_attachment::first_sixteen(
+                                &block.binary_bucket,
+                            ),
                         },
                     )?;
                 } else if dialog == circuit_groups::DIALOG_GROUP_INVITATION_ACCEPT
@@ -16715,6 +16801,12 @@ mod tests {
                 // (`GroupsModule.cs` 436, 442, 482, 491 and the three silent
                 // returns at 430, 448 and 475), never a reply to this packet.
                 | SceneCall::GroupNoticeSend(_)
+                // Q771's accept and decline are the same kind of post: the two
+                // arms at `GroupsModule.cs` 535-587 and 589-648 return void,
+                // and what the viewer reads back is the create-update at 586 or
+                // 647 and the refusal alert at 582, all three put on this
+                // client's feed by the frame rather than answered here.
+                | SceneCall::GroupNoticeAttachment(_)
                 | SceneCall::EstateChangeInfo(_)
                 // Q726's estate commands answer Applied too: the restart is the
                 // pin's void delegate, and the home and kick raises answer

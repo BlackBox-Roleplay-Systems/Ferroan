@@ -894,7 +894,12 @@ fn push_rig_with(case: &PushCase, extra: &[PushEntity]) -> PushRig {
     for (agent, entity) in &rows {
         scene.presences.insert(
             *agent,
-            Avatar::new(*agent, push_pose(entity.position, entity.rotation), false),
+            Avatar::new(
+                *agent,
+                push_pose(entity.position, entity.rotation),
+                false,
+                serials(),
+            ),
         );
     }
 
@@ -937,7 +942,7 @@ fn push_rig_with(case: &PushCase, extra: &[PushEntity]) -> PushRig {
         // its handle is what `CreateAvatar` returned — so the pair is the placed
         // seat `placed_character` reads, where `CharacterSeat::asked` on its own
         // would be the create still unpaid and refuse at 6605.
-        let mut seat = CharacterSeat::asked(PUSH_CHARACTER_USER_DATA, centre);
+        let mut seat = CharacterSeat::asked(PUSH_CHARACTER_USER_DATA, centre, 0);
         seat.handle = handle;
         scene.characters.insert(*agent, seat);
         handles.insert(*agent, handle);
@@ -1595,7 +1600,7 @@ fn an_avatar_whose_character_is_not_placed_takes_no_push() {
         .characters
         .get_mut(&pushee)
         .unwrap_or_else(|| panic!("{}: the pushee holds no seat", case.key)) =
-        CharacterSeat::asked(PUSH_CHARACTER_USER_DATA, centre);
+        CharacterSeat::asked(PUSH_CHARACTER_USER_DATA, centre, 0);
 
     let answer = push_post(&mut rig, &case, impulse);
     assert_eq!(

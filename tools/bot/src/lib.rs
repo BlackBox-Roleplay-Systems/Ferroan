@@ -14,6 +14,7 @@ pub mod caps;
 mod caps_probe;
 pub mod circuit;
 pub mod first_hour;
+pub mod local_teleport;
 pub mod login;
 mod redact_scan;
 pub mod register;

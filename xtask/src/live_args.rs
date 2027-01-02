@@ -158,6 +158,21 @@ impl Physics {
         self == Self::Jolt
     }
 
+    /// True when the run selected nothing and so inherits the pin's own engine
+    /// (Q954). Only the Linux harness and the tests call it, which is the same
+    /// reason [`Physics::is_jolt`] is gated: both of its callers, `start_region_with`
+    /// in `grid.rs` and `start_region_with_proxy` in `live.rs`, are Linux-only.
+    ///
+    /// This is the `Default`, so it is what every harness invocation with no
+    /// `--physics` flag carries, and it is the selection Q924's login evidence
+    /// and this row's two-server course run are about. It is not a fourth engine
+    /// name: [`Physics::parse`] still refuses `ubODE`, because a flag that wrote
+    /// the key would stop being the shipped setting and start being a choice.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn is_shipped(self) -> bool {
+        self == Self::Shipped
+    }
+
     /// The `[Startup]` lines a C# region's ini carries for this selection:
     /// each on its own line, each indented four spaces, the shape both ini
     /// writers already use, and empty for the shipped default so that no key
@@ -748,6 +763,9 @@ fn run_spec(spec: RunSpec) -> ExitCode {
 }
 
 fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCode {
+    if crate::local_teleport::CASES.contains(&service) {
+        return crate::local_teleport::compare(service);
+    }
     if service == "first-hour" {
         return crate::first_hour::compare();
     }
@@ -829,7 +847,11 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "inventory-tree" => crate::inventory_tree::compare_inventory_tree(),
         "profiles" => crate::profiles_compare::compare_profiles(),
         _ => live::finish(Err(format!(
-            "live compare serves region, first-hour, assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet"
+            // The two Q893 cases are named off `CASES` and not written out here,
+            // so this list cannot fall behind the arm above it the way a literal
+            // would.
+            "live compare serves region, first-hour, {}, assets, accounts, auth, griduser, grid, presence, agentprefs, avatar, groups, inventory, inventory-tree and profiles; {service} is not wired yet",
+            crate::local_teleport::CASES.join(", ")
         ))),
     }
 }
@@ -1315,7 +1337,7 @@ fn enforce_flags(
     // reached. Answering that with the scripted refusal instead would leave the
     // user told to add `--physics basicphysics` and then refused for having done
     // so. Each message names one thing, and the registration table's own
-    // documented invocation (`register.rs` 465) is the form this check answers.
+    // documented invocation (`register.rs` 468) is the form this check answers.
     //
     // Placing it at the foot is also what keeps it reachable: `Policy::Pin8` does
     // not return early the way the four arms above do, so a row carrying the
@@ -1856,7 +1878,18 @@ mod tests {
         ]);
         assert_eq!(grid.physics, Physics::Basic);
         assert!(grid.ferroan_region);
-        assert_eq!(run(&["run", "login", "grid"]).physics, Physics::Shipped);
+        let shipped = run(&["run", "login", "grid"]);
+        assert_eq!(shipped.physics, Physics::Shipped);
+        // Q954: the arm the shipped-setting gate reads, and the selection is
+        // neither of the two named engines. The assertion is also what keeps
+        // `is_shipped` out of the dead-code warning a non-Linux test build would
+        // raise: both of its production callers, `start_region_with` in `grid.rs`
+        // and `start_region_with_proxy` in `live.rs`, are Linux-only, and the gate
+        // admits `test` for the reason `is_jolt`'s does, so on the two platforms
+        // CI also builds this is the call that uses it.
+        assert!(shipped.physics.is_shipped());
+        assert!(!shipped.physics.is_jolt());
+        assert!(!shipped.physics.is_basic());
         // Q153a: the second value, on the same scenario and the same shape.
         let jolt = run(&["run", "walk", "grid", "--physics", "jolt"]);
         assert_eq!(jolt.physics, Physics::Jolt);
@@ -1987,7 +2020,7 @@ mod tests {
     /// from a hand-kept list of scenario names: the flag off grid mode, the two
     /// runners with no bot session to wait in, and the handoff runner, whose
     /// store a set would add a part to before the run could refuse it. The last
-    /// is swept in the invocation `register.rs` 465 documents and not in the bare
+    /// is swept in the invocation `register.rs` 468 documents and not in the bare
     /// form the other three are swept in, because both handoff rows are
     /// `Policy::Pin8` and the bare form is refused by the Pin8 arm before the
     /// handoff is reached - a sweep of the bare form would pass without ever
@@ -2860,6 +2893,10 @@ mod tests {
             "temp-objects",
             "not-a-scenario",
             "first-hour",
+            // Q893's two rows, added here with the rows so the sweep reaches
+            // them and the tie-out below catches the next one that does not.
+            "script-teleport-narrow",
+            "script-teleport-refuse",
         ];
         for scenario in KNOWN {
             for grid in [false, true] {
@@ -2877,7 +2914,7 @@ mod tests {
         // The list above is hand-kept, which is how it fell behind: the product
         // is only as wide as the list, so a row registered after it was written
         // is swept by nothing and says nothing. Tie it to the table
-        // `tools/bot/src/register_rows.snap` renders (`register.rs` 1232-1245),
+        // `tools/bot/src/register_rows.snap` renders (`register.rs` 1356-1369),
         // in both directions - every registered name is swept, and every swept
         // name is either registered or the deliberate unknown-name sentinel -
         // so a missing row and a stale entry both fail here.
