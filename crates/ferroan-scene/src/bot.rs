@@ -2241,9 +2241,7 @@ mod tests {
         // The walk names no slot for `gone` either, and the one record the
         // session holds registered no host, so nothing is eligible.
         assert!(
-            session
-                .next_needing_collision_bridge(0)
-                .is_none(),
+            session.next_needing_collision_bridge(0).is_none(),
             "the poll collects nothing for a bot it does not hold"
         );
         assert_eq!(session.record_count(), 1, "nothing was stored");
@@ -2331,9 +2329,7 @@ mod tests {
         assert_eq!(visited, [a], "the record the poll retries");
         assert!(!session.record(a).expect("the record").collision_bridge);
         assert_eq!(
-            session
-                .next_needing_collision_bridge(0)
-                .map(|(_, bot)| bot),
+            session.next_needing_collision_bridge(0).map(|(_, bot)| bot),
             Some(a),
             "and it is still eligible for the next tick"
         );
