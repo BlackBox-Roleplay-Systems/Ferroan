@@ -39,6 +39,26 @@
 //!   that accepts and never answers, which parks the route's three workers and
 //!   leaves its queue full for as long as the test holds the accepted streams.
 //!
+//! # The local hand-over, and why every test above leaves it out
+//!
+//! [`GroupNoticeAway::new`]'s second parameter is a [`GroupNoticeDelivery`] — the
+//! walk 140-181's transfer module makes before 183 reaches the grid — and
+//! `circuit_dispatch.rs` always hands one over, whether or not a route was built.
+//! Every test above passes `None`, because that arm asks a frame and these tests
+//! hold a route and no scene; the arm is witnessed in two tests of its own below,
+//! and its two seams are fakes there for the reasons `group_notice_delivery`'s own
+//! header gives: [`ActiveRoots`] is a list and not a walk of `m_sceneList`
+//! (1466-1477), and [`Delivery`] is a list and not the frame. What is real stays
+//! real — the queue, the wave and the route — and so do the figures, which are the
+//! queue's and not the delivery's.
+//!
+//! The two witnesses are the arm's two outcomes and not the refusal's two reasons:
+//! a member the region holds is reached here and the route takes the other, and a
+//! send the region refuses is a drop and not a post to the grid.
+//! [`DeliveryError::Stopped`] and [`DeliveryError::NoPermit`] are the region's
+//! business; one of them stands here and both are witnessed in
+//! `group_notice_delivery`'s tests.
+//!
 //! # What is deterministic and why
 //!
 //! `#[tokio::test]` is a current-thread runtime, so a task runs only where another
@@ -75,6 +95,8 @@
 //! the fixture records the pin's per-recipient lines and each is matched on its own
 //! `agent_id`.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -87,6 +109,8 @@ use uuid::Uuid;
 use super::{GROUP_NOTICE_AWAY_QUEUE, GroupNoticeAway};
 
 use crate::grid_send::{GridSendJob, GridSendRoute, GridSendSettings};
+use crate::group_chat::{Delivery, DeliveryError};
+use crate::group_notice_delivery::{ActiveRoots, GroupNoticeDelivery};
 
 /// The sender every message here is addressed from, an invented id.
 const SENDER: Uuid = Uuid::from_u128(0x768_0001);
@@ -595,4 +619,245 @@ async fn close_ends_the_wave_after_the_queue_drains() {
     );
     assert_eq!(away.handed(), 3, "and no fourth hand-over follows");
     route.close();
+}
+
+// ------------------------------------------------------ the local hand-over
+
+/// [`ActiveRoots`] over one list of agents, standing in for the frame whose seat
+/// 1466-1477's walk reads.
+///
+/// The hand-over asks the **loosened** question only, because 524 already asked the
+/// root question when it put the member on the list; [`ActiveRoots::is_root`] is
+/// implemented because the trait carries both. It records every agent it was asked
+/// about and answers `false` to the root question, which is a row no witness below
+/// reads.
+struct LocalRoots {
+    local: Vec<Uuid>,
+    asked: Mutex<Vec<Uuid>>,
+}
+
+impl LocalRoots {
+    fn new(local: impl IntoIterator<Item = Uuid>) -> Arc<Self> {
+        Arc::new(Self {
+            local: local.into_iter().collect(),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn asked(&self) -> Vec<Uuid> {
+        self.asked
+            .lock()
+            .expect("the test holds no other lock")
+            .clone()
+    }
+}
+
+impl ActiveRoots for LocalRoots {
+    fn is_root(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.asked
+            .lock()
+            .expect("the test holds no other lock")
+            .push(agent);
+        Box::pin(std::future::ready(false))
+    }
+
+    fn is_local(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.asked
+            .lock()
+            .expect("the test holds no other lock")
+            .push(agent);
+        Box::pin(std::future::ready(self.local.contains(&agent)))
+    }
+}
+
+/// [`Delivery`] over a list: the region's send to a viewer, which takes one place
+/// from `region.group-chat-deliveries` and rides the frame's request until the
+/// packet is on the recipient's feed. A refusal is the second shape, and it is
+/// checked before anything is recorded so that a refused message leaves no trace
+/// but the count.
+struct AwayDelivery {
+    sent: Mutex<Vec<(Uuid, OutboundMessage)>>,
+    refuse: Option<DeliveryError>,
+}
+
+impl AwayDelivery {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            sent: Mutex::new(Vec::new()),
+            refuse: None,
+        })
+    }
+
+    fn refusing(error: DeliveryError) -> Arc<Self> {
+        Arc::new(Self {
+            sent: Mutex::new(Vec::new()),
+            refuse: Some(error),
+        })
+    }
+
+    fn sent(&self) -> Vec<(Uuid, OutboundMessage)> {
+        self.sent
+            .lock()
+            .expect("the test holds no other lock")
+            .clone()
+    }
+}
+
+impl Delivery for AwayDelivery {
+    fn send(&self, to: Uuid, message: &OutboundMessage) -> Result<(), DeliveryError> {
+        if let Some(error) = self.refuse {
+            return Err(error);
+        }
+        self.sent
+            .lock()
+            .expect("the test holds no other lock")
+            .push((to, message.clone()));
+        Ok(())
+    }
+}
+
+/// The queue with the local arm in it: a route, and a delivery over `roots` and
+/// `delivery`. This is the shape `circuit_dispatch.rs` builds.
+fn local_queue(
+    route: Arc<GridSendRoute>,
+    roots: Arc<LocalRoots>,
+    delivery: Arc<AwayDelivery>,
+) -> Arc<GroupNoticeAway> {
+    GroupNoticeAway::new(Some(route), Some(GroupNoticeDelivery::new(roots, delivery)))
+}
+
+/// 174-180's child send against 183's post: **a member the region holds is reached
+/// here, and the route takes the one it does not.**
+///
+/// Two recipients and one of them local. The local one is sent to and counted
+/// handed at 596-598, the other is posted to the route at 614, so `handed` reaches
+/// two while the listener accepts exactly **one** connection — a route that took
+/// both messages would carry the child to the grid as well, which is the mistake
+/// the arm exists to prevent: 524 asked for a root, so a member seated as a child
+/// was collected onto the away list at 527-528 by a walk that had no reason to look
+/// here, and `ToRootOnly = false` at `IMessageTransferModule.cs` 49 is what admits
+/// it at 174-180.
+///
+/// The message the local send was given is the one the queue took and not a copy of
+/// it: 527-528 collects the message 522 built and 523 re-addressed, and nothing
+/// between the list and 174-180's send restamps it, so all thirteen fields are the
+/// fan-out's.
+///
+/// [`Hold`] and not [`dead_route`] is what makes the second recipient's row
+/// legible: with a dead route the far message would be posted, answered undeliverable
+/// and handed over inside the same instant, and the one connection the listener
+/// accepted would be indistinguishable from two.
+#[tokio::test]
+async fn a_member_the_region_holds_is_reached_here_and_the_route_takes_the_other() {
+    let hold = Hold::start().await;
+    let route = route_at(hold.port);
+    let here = Uuid::from_u128(0x768_4001);
+    let elsewhere = Uuid::from_u128(0x768_4002);
+    let roots = LocalRoots::new([here]);
+    let delivery = AwayDelivery::new();
+
+    let away = local_queue(
+        Arc::clone(&route),
+        Arc::clone(&roots),
+        Arc::clone(&delivery),
+    );
+    away.send([message(here), message(elsewhere)]);
+
+    settle(
+        "both hand-overs to end, one at the local send and one at the route",
+        || away.handed() == 2,
+    )
+    .await;
+    settle(
+        "the route's worker to park in front of the listener with its one message",
+        || hold.count() == 1,
+    )
+    .await;
+
+    assert_eq!(
+        away.dropped(),
+        0,
+        "neither a refusal at 596 nor a refusal by the route"
+    );
+    let sent = delivery.sent();
+    assert_eq!(
+        sent.len(),
+        1,
+        "174-180's send and 183's post are one or the other, and only the far \
+         member reached the post"
+    );
+    assert_eq!(
+        sent[0].0, here,
+        "the local one is the member this region holds"
+    );
+    assert_eq!(
+        sent[0].1,
+        message(here),
+        "the message is the one the queue took, unchanged"
+    );
+    assert_eq!(
+        hold.count(),
+        1,
+        "one connection for one posted message, so the child was not posted too"
+    );
+    let mut asked = roots.asked();
+    let mut want = vec![here, elsewhere];
+    asked.sort();
+    want.sort();
+    assert_eq!(
+        asked, want,
+        "the loosened question once per message and for both of them: the wave \
+         takes its two concurrently, so the order the two arrived in is not \
+         asserted"
+    );
+
+    hold.release();
+    route.close();
+    away.close();
+}
+
+/// 596's `Err`: **a send the region refuses is a drop and not a post to the grid.**
+///
+/// The pin's 526 returns void and cannot fail, because the client the walk found
+/// exists; Ferroan's refuses for the two reasons [`DeliveryError`] names, and the
+/// arm reads a refusal as 418's counterpart does — logged, counted, and the member
+/// left with the line when the next notice is sent. The route here is a dead one,
+/// which is what makes the witness: had the refusal fallen through to 183 the
+/// message would have been posted and `handed` would have climbed to one, so
+/// `dropped` at one with `handed` at zero says the arm ended the message as 174-180
+/// did.
+///
+/// [`DeliveryError::NoPermit`] and not [`DeliveryError::Stopped`] stands for both,
+/// because the two differ in the region's business and not in this arm's.
+#[tokio::test]
+async fn a_local_send_that_is_refused_is_a_drop_and_not_a_post_to_the_grid() {
+    let route = dead_route().await;
+    let here = Uuid::from_u128(0x768_4011);
+    let roots = LocalRoots::new([here]);
+    let delivery = AwayDelivery::refusing(DeliveryError::NoPermit);
+
+    let away = local_queue(
+        Arc::clone(&route),
+        Arc::clone(&roots),
+        Arc::clone(&delivery),
+    );
+    away.send([message(here)]);
+
+    settle("the refusal to be counted", || away.dropped() == 1).await;
+
+    assert_eq!(
+        away.handed(),
+        0,
+        "183's post was not reached: 174-180's send answered and the arm returned"
+    );
+    assert!(delivery.sent().is_empty(), "and the seam took nothing");
+    assert_eq!(away.waiting(), 0, "the queue empties behind the refusal");
+    assert_eq!(
+        roots.asked(),
+        vec![here],
+        "the loosened question, once, and the root question never"
+    );
+
+    route.close();
+    away.close();
 }
