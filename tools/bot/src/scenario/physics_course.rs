@@ -116,58 +116,6 @@
 //! and because it is the far end of the line [`SCRIPT_STEPS`] is long enough to
 //! carry past.
 //!
-//! # The six legs the second re-review's FIX 3 asked for
-//!
-//! FIX 3 of the second re-review - `codex-review-auto-20270101-0511.md`'s Q954
-//! section, and not the third FIX of the first re-review that restored the wall
-//! above - is that the required movement cases and their controls are missing. The
-//! dispatch brief's sixth line asks both servers to walk "onto and off a low box,
-//! up a 0.4 m step, fall from a height and land", and to give each verdict a
-//! control that would fail. The executed course had a 0.25 m step and a 0.80 m
-//! step, a wall, and a landing no side reaches on foot, and no leg that walks onto
-//! or off anything: of the brief's four verdicts, "stopped before the wall" was
-//! read from [`approach_wall`]'s gate, "comes to rest" from the settle the
-//! re-review's FIX 4 put into it, and the other two - "stands on the box" and
-//! "never below the ground" - were not read at all, and neither recording carried a
-//! landing.
-//!
-//! [`course_legs`] is the answer, and it is six legs and not four: three cases and
-//! their three controls, each [`place_and_walk`] to a target of its own and a judge
-//! of its own, and each control differing from its case by nothing but the
-//! [`delete_piece`] before it. The wall-less control runs first of the six, because
-//! the wall is the piece the approach had just met and taking it away after the box
-//! and the step legs would leave those two walking past a hole in a course the
-//! earlier legs had already measured. Two new pieces make the cases possible - the
-//! box at 18.0 m, 0.30 m over the platform's top and two metres of box to stand on,
-//! and the 0.4 m step at 22.0 m against the pin's [`STEP_HEIGHT`] of 0.45 - and
-//! [`PLATFORM`] grew from twenty metres to thirty to carry them. The two stand 2.5 m
-//! apart and that gap is not spare room: a leg's [`LEG_STEPS`] walk ends past its
-//! own piece and short of the next one's, and a leg that walked further would walk
-//! out of the box and into the step, so the box's control would report a rise
-//! against the step and pass as a stand.
-//!
-//! Each verdict is read by a judge of its own, and a judge reads a **fact** and not
-//! a number from the other server. [`judge_control`] reads how far down the walk
-//! line the watcher saw the wall-less control and reports both of its faces, the
-//! wall's at 10.35 m and the landing's near face at 11.5 m, past or short.
-//! [`judge_stood`] reads the **rise** over the platform's top and not a height - the
-//! highest sample less the one the walker walked in on, and not the highest sample
-//! short of the piece's own face, whose lean the capsule is already carrying by then -
-//! so the settling cancels and the 0.30 m box and the 0.40 m step are one judgment.
-//! [`judge_ground`] reads a minimum against [`Z_TOL`] *and* a drop against the
-//! landing's own 1.4 m, because a bound on a minimum is satisfied by a leg that
-//! never fell. [`settle_verdict`] ends every leg's sentence, and the six sentences
-//! ride [`verdict`] whether the run passes or fails, because after this FIX they are
-//! the only place the box, the 0.4 m step and the fall are read from.
-//!
-//! A leg therefore reports and a leg fails, and the two are separate lists.
-//! [`verdict`] fails a run on a leg that never arrived or never came to rest and not
-//! on one whose numbers differ, because the two servers' engines differ and the
-//! brief's verdict is "never below the ground" and not "1.4 m to the millimetre";
-//! [`STOOD_RISE_TOL`] and [`FALL_DROP_TOL`] are written down from what the legs
-//! measure and not reasoned about, in the same way [`RECORDED_HOLD`] was, so the
-//! first run on both servers cannot be reddened by either.
-//!
 //! The cleanup follows [`super::finish_observed_walk`], not
 //! [`super::build_scenario`]. That function propagates every step with `?` and
 //! deletes only after the last assertion, so a failure part-way leaves the
@@ -242,23 +190,14 @@ const ARRIVAL_ABOVE_GROUND: f32 = 1.06;
 /// flags. The same updates on both sides, so the two files differ in what the
 /// region did with them and not in what the bot asked for.
 ///
-/// One hundred is long enough that the script is never what limits how far a side
-/// gets. Each iteration costs the two drives below it, 200 ms, so a hundred
-/// held-forward updates are twenty seconds of continuous walking: at the walk speed
-/// the pin declares - `AgentControlMidVel` 0.6 x 4.096 m/s scaled by
-/// `AvatarWalkSpeedFactor` 0.78125, `ScenePresence.cs` 1142 and `JoltConfig.cs`
-/// 201-204 - that is 38 m down the line, and the course ends at 22.5 m, the 0.4 m
-/// step's far face. A side that stops earlier stopped because a piece refused it.
-///
-/// It was sixty, and the re-review's FIX 3 is what moved it: the course ended at
-/// the landing's far face at 14.5 m and the camera field carried 15 m past it, so
-/// the claim held on both counts. The box and the 0.4 m step now stand past the
-/// landing and the course ends at 22.5 m, which sixty updates' 15 m field no longer
-/// reaches, so the step count went up with the course rather than the claim going
-/// down. A
-/// hundred and not ninety because the field is [`SCRIPT_STEPS`] x [`SCRIPT_STRIDE`]
-/// and ninety of them carry exactly 22.5 m - the far face and not past it.
-const SCRIPT_STEPS: usize = 100;
+/// Sixty is long enough that the script is never what limits how far a side gets.
+/// Each iteration costs the two drives below it, 200 ms, so sixty held-forward
+/// updates are twelve seconds of continuous walking: at the walk speed the pin
+/// declares - `AgentControlMidVel` 0.6 x 4.096 m/s scaled by `AvatarWalkSpeedFactor`
+/// 0.78125, `ScenePresence.cs` 1142 and `JoltConfig.cs` 201-204 - that is 23 m
+/// down the line, and the course ends at 14.5 m, the landing's far face. A side that
+/// stops earlier stopped because a piece refused it.
+const SCRIPT_STEPS: usize = 60;
 /// How far down the walk line the scripted position advances with each update, in
 /// metres.
 ///
@@ -272,9 +211,9 @@ const SCRIPT_STEPS: usize = 100;
 ///
 /// A quarter of a metre per update at the 200 ms the two drives cost is a walk of
 /// a little over a metre a second, which is a viewer's pace and not a server's, and
-/// one hundred of them carry the field twenty-five metres down the line - past
-/// the 0.4 m step's far face at 22.5 m, so the course runs out of course rather than
-/// the script running out of it.
+/// sixty of them carry the field 15 m down the line - past the landing's far face
+/// at 14.5 m, so the course runs out of course rather than the script running out
+/// of it.
 const SCRIPT_STRIDE: f32 = 0.25;
 /// How much forward travel the watcher has to see before the walk counts.
 const FORWARD: f32 = 1.0;
@@ -309,79 +248,6 @@ const APPROACH_STEPS: usize = 12;
 /// width of the landing's band, which `the_approach_lands_in_the_gap_and_reaches_the_wall`
 /// holds inside the gap between the high step and the wall.
 const LAND_TOL: f32 = 0.4;
-/// How far down the walk line the box leg puts the walker before it walks, in
-/// metres.
-///
-/// Half a metre short of the box's near face at 17.0 m, so the box is met by the
-/// leg's own script and not by the landing: [`STEP_ALONG`] is set the same way, and
-/// [`FALL_ALONG`] is the one target of the six that is a surface and not a gap.
-const BOX_ALONG: f32 = 16.5;
-/// How far down the walk line the 0.4 m step leg puts the walker, in metres. Half a
-/// metre short of the step's near face at 21.5 m, and past the box's far face at
-/// 19.0 m, so a leg that climbed the box and walked on is not put down inside it.
-const STEP_ALONG: f32 = 21.0;
-/// How far down the walk line the fall leg puts the walker, in metres: the landing's
-/// own centre at 13.0 m, and the one target of the six that is a surface and not a
-/// gap. The walker is put on top of it - [`ARRIVAL_ABOVE_GROUND`] above the landing's
-/// top, the height the region reports a standing avatar at - and walks off its far
-/// face at 14.5 m onto the platform's top, which is the ground the fall's bound is
-/// read against.
-const FALL_ALONG: f32 = 13.0;
-/// How many scripted updates each of the re-review's FIX 3 legs walks with.
-///
-/// Fewer than the [`APPROACH_STEPS`] the approach carries, and for the opposite
-/// reason: the approach has a wall at the end of its walk to be held by and none of
-/// these legs has, so a leg's walk has to be long enough to take the walker onto a
-/// piece and off its far face and no longer. Each update costs 200 ms and the walk
-/// speed the pin declares carries 0.38 m of it, so eight carry 3.0 m, and each of
-/// the three targets is half a metre short of the face its leg is about. The box
-/// leg's 3.0 m take it half a metre past the box's far face at 19.0 m and two metres
-/// short of the 0.4 m step's near face at 21.5 m; the step leg's take it a metre and
-/// a half past the step's far face at 22.5 m and two metres short of the platform's
-/// edge at 26.5 m; and the fall leg's take it off the landing's far face at 14.5 m
-/// and onto the platform, a metre short of the box it is about next.
-///
-/// Those gaps are what makes the box's control a control. With the approach's twelve
-/// the box leg would walk out of the box and into the 0.4 m step, and the control -
-/// the same walk with the box deleted - would then be reporting a rise against the
-/// step and passing as a stand.
-///
-/// The camera field is [`LEG_STEPS`] x [`SCRIPT_STRIDE`] = 2.0 m past each target and
-/// so past the face the leg meets, the last updates pressing against it rather than
-/// stopping short - the approach's own discipline of input the region can answer
-/// with, at a length this course's gaps allow.
-const LEG_STEPS: usize = 8;
-/// How much of a piece's own top the watcher has to see as a rise before the leg
-/// counts as having stood on it, in metres.
-///
-/// A tolerance on the **difference** of two heights and not on either height, which
-/// is what keeps it small: an avatar settles about a tenth of a metre below the
-/// height its own arrival reported on flat ground, and the same tenth is in both
-/// readings, so it cancels and what is left is the piece's own top. The bounds the
-/// course's earlier legs needed were absolute - [`RECORDED_HOLD`] is the largest
-/// hold any recorded leg measured - because a hold is read off one number and not
-/// off two.
-///
-/// Written down from the rise the legs measured and not reasoned about, in the same
-/// way [`RECORDED_HOLD`] was: a leg reports the rise it saw whatever this const says,
-/// so the first run on both servers cannot be reddened by it and the number is set
-/// after the run and not before.
-const STOOD_RISE_TOL: f32 = 0.10;
-/// How far the fall leg's drop may be from the landing's own height before the leg
-/// stops claiming it, in metres.
-///
-/// The same tolerance as [`STOOD_RISE_TOL`] and for the same reason: a drop is the
-/// difference of two heights read off the same avatar over the same ground, so the
-/// tenth of settling that is in each cancels and what is left is the geometry - here
-/// the landing's own 1.4 m and not the walker's standing height, which is in both
-/// readings. Written down from what the legs measure and not reasoned about, in the
-/// same way, and a leg reports the drop it saw whatever this const says.
-///
-/// It is not a gate but a reading, like the rest of a leg's sentence: [`verdict`]
-/// fails a run on a leg that never arrived or never came to rest and not on one whose
-/// numbers differ, because the two servers' engines differ and the brief's verdict is
-/// "never below the ground" and not "1.4 m to the millimetre".
-const FALL_DROP_TOL: f32 = 0.10;
 /// How wide the band in front of the wall's near face is, in metres: the walk's
 /// own measure of "at the wall", and the distance the gate allows between the
 /// watcher's view of the walker and the face.
@@ -557,23 +423,12 @@ impl Piece {
 /// are compared against a millimetre they cannot both hold.
 ///
 /// One prim, because a seam between two slabs is an edge and an edge is the one
-/// contact the comparator must not judge. Thirty by ten metres covers the whole
+/// contact the comparator must not judge. Twenty by ten metres covers the whole
 /// course - the first piece's near face is 2.0 m down the line and the last one's
-/// far face is 22.5 m - and ten metres across covers the widest piece at 1.5 m
+/// far face is 14.5 m - and ten metres across covers the widest piece at 1.5 m
 /// either side of the walk line. Its top sits at the terrain surface under the
 /// arrival and not above it, so the avatar's feet, a centimetre over that surface
 /// when the region puts it there, are a centimetre over this and not inside it.
-///
-/// It grew from twenty metres by ten at 6.5 m down the line and its near edge did
-/// not move. The re-review's FIX 3 put the box and the 0.4 m step past the landing,
-/// and the two were not squeezed into the two metres between the landing's far face
-/// at 14.5 m and the old far face: they stand 2.5 m apart so that each leg's own
-/// walk, [`LEG_STEPS`] updates of 0.384 m, ends past that leg's piece and short of
-/// the next one's near face. A leg that walked further would walk out of the box and
-/// into the step, and the box's control - the same walk with the box deleted - would
-/// then report a rise against the step and pass as a stand. Thirty metres puts the
-/// far edge at 26.5 m, 4.0 m past the last piece, and growing east kept one prim,
-/// one seam and the same top under the same terrain.
 ///
 /// Its bottom is therefore under the terrain by its own thickness, and that is the
 /// one piece for which the claim "nothing stands under the ground" does not hold:
@@ -583,17 +438,16 @@ impl Piece {
 /// physics flag, so `SceneObjectPart` rezzes the prim with `PrimFlags.Physics`
 /// clear (`SceneObjectPart.cs` 2350) and `ClampScale` takes the non-physical pair,
 /// 256 m a side (`Scene.cs` 211, `crates/ferroan-region/src/config.rs` 3924) - not
-/// the physical pair, whose cap is 10 m and would have cut this prim to a third of
-/// its length at thirty metres.
+/// the physical pair, whose cap is 10 m and would have cut this prim in half.
 const PLATFORM: Piece = Piece {
     name: "platform",
-    along: 11.5,
+    along: 6.5,
     above: -0.3,
-    size: Vec3::new(30.0, 10.0, 0.6),
+    size: Vec3::new(20.0, 10.0, 0.6),
     pitch: 0.0,
 };
 
-/// The seven pieces of the course, in the order the bot rezzes them. Six rest on
+/// The five pieces of the course, in the order the bot rezzes them. Four rest on
 /// [`PLATFORM`]; the landing is raised above it.
 ///
 /// All of them stand on the walk line rather than beside it, so the fixed input
@@ -612,29 +466,6 @@ const PLATFORM: Piece = Piece {
 /// [`STEP_CLEARANCE`], and `the_two_steps_stand_either_side_of_the_pin_step_height`
 /// reads the two rises off these boxes and not off this paragraph.
 ///
-/// The 0.4 m step is the case those two clearances were cut away from, and the
-/// re-review's FIX 3 asks it back: the dispatch brief's sixth line names "up a 0.4 m
-/// step", and the course carried a quarter of a metre and 0.8 m around a gap Q909
-/// cut deliberately. It comes back as a third piece and not as a replacement. Its
-/// rise sits below the pin's `StepHeight` 0.45 and inside [`STEP_CLEARANCE`] of it,
-/// so the compiler holds that position in the block below and the run records which
-/// way the engine resolved it: a difference between the two sides there is a finding
-/// and not a failure of the course, which is what "judge by facts and not by equal
-/// numbers" asks for.
-///
-/// The box is two metres long with a 0.30 m rise, past the landing at 17.0 m, and it
-/// is the brief's "onto and off a low box": long enough that a side which climbs it
-/// has ground to stand on for a leg and then a step back down to the platform's top,
-/// and low enough that the same side walks off its far face rather than down a rise
-/// it cannot refuse. The fall's leg is a teleport onto the landing and a walk off its
-/// far face, and needs no piece of its own.
-///
-/// The two stand 2.5 m apart, the box's far face at 19.0 m and the step's near face
-/// at 21.5 m, and the gap is not spare room: [`LEG_STEPS`] is what keeps a box leg's
-/// own walk inside it, and a leg that walked further would walk out of the box and
-/// into the step, so that the box's control - the same walk with the box deleted -
-/// would report a rise against the step and pass as a stand.
-///
 /// The wall stands between the high step and the landing, 0.3 m thick and 2.0 m
 /// tall at 10.5 m, and the walk never reaches it: the refusal holds the walker at
 /// 7.5 m, three metres short of its near face. It is the approach's piece, and
@@ -646,15 +477,10 @@ const PLATFORM: Piece = Piece {
 /// held at the refusal, the approach's walker at the wall, and a server that
 /// climbs the rise the pin refuses walks on to the wall and is held by it - the
 /// one side worth a finding. That is the course working and not the script
-/// running out: [`SCRIPT_STEPS`] carries the walker thirty-eight metres at the speed
-/// the pin declares and its camera field twenty-five, past every piece including the
-/// 0.4 m step's far face at 22.5 m, and the landing is kept because the ruling named
-/// the wall and not it. It is the fall leg's height as well, and
-/// the reason a fall leg needs no piece of its own: a teleport onto its top and a
-/// walk off its far face is a 1.4 m fall onto the platform, and the platform's top
-/// is the ground the "never below the ground" bound is read against rather than a
-/// terrain bowl whose surface under a fall nobody measured.
-const COURSE: [Piece; 7] = [
+/// running out: [`SCRIPT_STEPS`] carries the input twenty-three metres, past
+/// every piece including the landing's far face at 14.5 m, and the landing is
+/// kept because the ruling named the wall and not it.
+const COURSE: [Piece; 5] = [
     Piece {
         name: "step",
         along: 2.5,
@@ -695,54 +521,7 @@ const COURSE: [Piece; 7] = [
         size: Vec3::new(3.0, 3.0, 0.4),
         pitch: 0.0,
     },
-    Piece {
-        name: "box",
-        along: 18.0,
-        // Half its 0.3 m thickness, so the box rests on the platform and its top is
-        // 0.30 m above the platform's top. Two metres long and not one: a leg to
-        // stand on is what makes "onto and off" two halves and not a step up and a
-        // step back down from the same place.
-        //
-        // Four metres across the walk and not the other pieces' three, and the width
-        // is the only axis that can tell it apart from the ramp. A wait matches an
-        // object's box on every axis at once, so two pieces are confusable only when
-        // all of their axes are close: a 2.0 m ramp and a 2.0 m box, both three
-        // metres across, differ by 0.1 m on the one axis they share and by nothing on
-        // the others. Its length is fixed by the two metres of box it spans down the
-        // walk and its thickness by the 0.30 m top a leg is stood on, so the width is
-        // what is left, and four metres keeps it a full metre clear of every other
-        // box under the 0.5 m floor `MIN_SCALE_GAP` sets in this file's tests.
-        above: 0.15,
-        size: Vec3::new(2.0, 4.0, 0.3),
-        pitch: 0.0,
-    },
-    Piece {
-        name: "step-04",
-        along: 22.0,
-        // Half its 0.4 m thickness, and the same 0.4 m of box Q153d carried: a rise
-        // of 0.40 m against the pin's `StepHeight` 0.45, and inside the 0.15 m
-        // clearance the two steps above were cut to keep. The block below holds that
-        // position against the compiler.
-        //
-        // Four metres across for the reason the box is, and against two conflicts
-        // rather than one: at three metres it shares the length of both steps down
-        // the line and differs from them by 0.15 m and 0.4 m of thickness, which is
-        // under the same 0.5 m floor. Its length is the 1.0 m of box the two steps
-        // carry and its thickness the 0.4 m the FIX asked for, so the width is what
-        // is left of the three axes.
-        above: 0.2,
-        size: Vec3::new(1.0, 4.0, 0.4),
-        pitch: 0.0,
-    },
 ];
-
-/// The box and the 0.4 m step, by index into [`COURSE`]. Named because the block
-/// below and every leg the re-review's FIX 3 added read them, and a bare index in
-/// that many places is a position rather than a piece - the same reason
-/// [`wall_face`] reads `COURSE[3]` and not a number of its own.
-const BOX: usize = 5;
-/// The 0.4 m step's own index, beside [`BOX`]'s and for the same reason.
-const STEP_04: usize = 6;
 
 /// That the two steps straddle the pin's step height by the clearance is a fact
 /// about constants and not about any one run, so the compiler holds it here and not
@@ -764,35 +543,6 @@ const _: () = {
     assert!(high > STEP_HEIGHT);
     assert!(STEP_HEIGHT - low >= STEP_CLEARANCE);
     assert!(high - STEP_HEIGHT >= STEP_CLEARANCE);
-};
-
-/// That the 0.4 m step sits **inside** the clearance and not outside it is the other
-/// half of the same fact, held here for the same reason. The two steps above are cut
-/// so that neither is near the pin's `StepHeight`; the 0.4 m step the re-review's
-/// FIX 3 asked for is deliberately near it and just under it, 0.40 m against a
-/// `StepHeight` of 0.45, which is the position Q153d's single rise was cut out of and
-/// the one that decides climb-or-refuse: an engine that honours the limit climbs it
-/// and one that computes with a margin of its own refuses it, and the run records
-/// which. Without this block the straddle above could be read as covering all three
-/// pieces, and a future edit moving the 0.4 m step's `above` onto the limit would
-/// pass both blocks and quietly reinstate Q153d's case as the one that decides
-/// climb-or-refuse.
-///
-/// The interval is written with its lower half and not both halves. `open` inside
-/// `[STEP_HEIGHT - STEP_CLEARANCE, STEP_HEIGHT + STEP_CLEARANCE]` needs two
-/// comparisons, and the upper one is implied by the first assert here - a value under
-/// the limit is under the limit plus any positive clearance - so writing it would be
-/// a second copy of a fact the block already holds.
-///
-/// The box is held under [`STEP_HEIGHT`] as well, on the climb side: a 0.30 m rise is
-/// what a leg is walked up and stood on, and a box at or over the limit would turn
-/// "onto and off" into a refusal with an extra piece standing in front of it.
-const _: () = {
-    let open = COURSE[STEP_04].above + COURSE[STEP_04].size.z * 0.5;
-    let box_rise = COURSE[BOX].above + COURSE[BOX].size.z * 0.5;
-    assert!(open < STEP_HEIGHT);
-    assert!(open > STEP_HEIGHT - STEP_CLEARANCE);
-    assert!(box_rise < STEP_HEIGHT);
 };
 
 /// That the approach's arithmetic holds is a fact about six constants and two
@@ -836,31 +586,22 @@ const _: () = {
     assert!(SETTLE_SILENCE_MS < WAIT_MS);
 };
 
-/// Every prim the run rezzes and deletes, in the order it rezzes them: the seven
+/// Every prim the run rezzes and deletes, in the order it rezzes them: the five
 /// pieces first and [`PLATFORM`] last.
 ///
 /// Last, and not first, because [`clear_course`] deletes in this order and the
 /// ground is the one prim whose removal moves the avatar: deleted first, it drops
-/// the walker 0.6 m onto the terrain while six more deletes are still running and
+/// the walker 0.6 m onto the terrain while five more deletes are still running and
 /// the region's log fills with avatar blocks the cleanup made and the walk did not.
 /// Deleted last, the avatar is standing on it until the very end, and the pieces
 /// are gone before it goes.
 ///
 /// One array and not an iterator chained over `PLATFORM` and `COURSE`, because both
 /// are `const` items and a borrow of a const's element does not outlive the call
-/// that names it; copying eight small boxes out does. The last two are read by name
-/// and not by index because the box and the 0.4 m step are the two pieces the
-/// controls delete mid-run, and this is the array those deletes are checked against.
-fn rez_order() -> [Piece; 8] {
+/// that names it; copying six small boxes out does.
+fn rez_order() -> [Piece; 6] {
     [
-        COURSE[0],
-        COURSE[1],
-        COURSE[2],
-        COURSE[3],
-        COURSE[4],
-        COURSE[BOX],
-        COURSE[STEP_04],
-        PLATFORM,
+        COURSE[0], COURSE[1], COURSE[2], COURSE[3], COURSE[4], PLATFORM,
     ]
 }
 
@@ -892,27 +633,10 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
         }
         Err(error) => (Err(error), None),
     };
-    // Declared here and filled inside the arm below, because the legs run after the
-    // wall and the match is what knows the arrival. Empty on both the arms that
-    // never reach them, and the report reads as a course with no legs to report
-    // rather than as six legs that said nothing.
-    let mut legs: Vec<String> = Vec::new();
-    let mut leg_problems: Vec<String> = Vec::new();
     let check = match placement {
         (Ok(()), Some((origin, facing))) => {
             match walk_course(&mut walker, &mut watcher, origin, facing).await {
-                Ok(()) => {
-                    let wall = approach_wall(&mut walker, &mut watcher, origin, facing).await;
-                    // The re-review's FIX 3's legs and their controls, and after the
-                    // wall and not before it: the wall-less control deletes the wall
-                    // the approach had just met, and the box and the 0.4 m step stand
-                    // further down the line the approach walked to.
-                    let (sentences, failures) =
-                        course_legs(&mut walker, &mut watcher, origin, facing, &mut rezzed).await;
-                    legs = sentences;
-                    leg_problems = failures;
-                    wall
-                }
+                Ok(()) => approach_wall(&mut walker, &mut watcher, origin, facing).await,
                 Err(error) => Err(error),
             }
         }
@@ -945,24 +669,9 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
             String::new()
         }
     };
-    // The legs' failures join the wall's, in the order the legs ran: the wall first,
-    // because it ran first.
-    problems.extend(leg_problems);
     problems.extend(written.err());
     problems.extend(cleared.err());
-    // The legs' sentences ride the report line and ride into the failure as well.
-    // They are facts and not problems - a leg whose walker a piece refused decided
-    // one and the run passed with it - and a run that failed elsewhere still owes
-    // the reader what the legs saw rather than only what went wrong, which is the
-    // same reason [`clear_course`]'s count is appended to the failure and not
-    // dropped by it.
-    let legs = legs.join("; ");
-    let legs = if legs.is_empty() {
-        String::new()
-    } else {
-        format!(", {legs}")
-    };
-    let verdict = verdict(problems, &cleanup, &legs);
+    let verdict = verdict(problems, &cleanup);
 
     let (_seen, leaving_kills) = super::finish_observed_walk(
         harness,
@@ -975,7 +684,7 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     )
     .await?;
     Ok(format!(
-        "physics-course: pass ({cleanup}, {wall}{legs}, {} pose samples, \
+        "physics-course: pass ({cleanup}, {wall}, {} pose samples, \
          {dropped} dropped, {leaving_kills} leaving kills)\nlive: run passed",
         samples.len()
     ))
@@ -985,16 +694,11 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
 /// alone. A run that failed part-way still has to say whether its prims are
 /// gone, and the cleanup sentence is the only place that is witnessed, so it
 /// is appended to the failure rather than dropped by it.
-///
-/// `legs` is the FIX 3 legs' record, already carrying its own leading separator and
-/// empty when no leg ran. It is appended for the reason the cleanup is: a leg that
-/// decided a fact while another leg's failure cost the run would otherwise lose the
-/// fact, and the comparator reads the whole string and not its first clause.
-fn verdict(problems: Vec<String>, cleanup: &str, legs: &str) -> Result<(), String> {
+fn verdict(problems: Vec<String>, cleanup: &str) -> Result<(), String> {
     if problems.is_empty() {
         return Ok(());
     }
-    Err(format!("{} (after {cleanup}{legs})", problems.join("; ")))
+    Err(format!("{} (after {cleanup})", problems.join("; ")))
 }
 
 /// Both circuits have to know the walker before the course is placed: the
@@ -1541,8 +1245,7 @@ async fn approach_wall(
     // 7.5 m, three metres short of the face, and that covers the walk's last position
     // and no more: a server that climbs the rise the pin refuses walks on to the wall
     // and is held there - the module doc's own account of the course - and then its
-    // `Held` is a real sample sitting in front of the approach's own. [`place_and_walk`]
-    // scopes its band the same way, for the same reason and with the same read.
+    // `Held` is a real sample sitting in front of the approach's own.
     let cursor = watcher
         .seen
         .peek_pose_samples()
@@ -1779,617 +1482,6 @@ async fn clear_course(
     }
 }
 
-/// How far down the walk line a pose stands, in metres, measured in the frame the
-/// course was rezzed in: the arrival's own origin and its own horizontal facing, the
-/// pair [`place_at`] places every piece from.
-///
-/// [`reach`] carries the same projection inline and keeps it there, because it needs
-/// the delta for the `side` across the line as well and the two readings are of one
-/// vector. This is the `down` alone, which is what the FIX 3 legs' judges report and
-/// what [`judge_control`] judges.
-fn down_of(position: Vec3, origin: Vec3, forward: Vec3) -> f32 {
-    Vec3::new(position.x - origin.x, position.y - origin.y, 0.0).dot(forward)
-}
-
-/// The stop, in words, however [`settle_verdict`] called it.
-///
-/// One function and not three matches, because every leg of the course ends the same
-/// way and the six sentences this feeds would otherwise carry six spellings of one
-/// fact. The `hold` is the height above [`PLATFORM`]'s top in the FIX 3 bands and the
-/// metres short of the wall's face in [`approach_wall`]'s, and each reader names it
-/// for what it is.
-fn settle_text(settle: &Settle) -> String {
-    match settle {
-        Settle::Still {
-            from_ms,
-            to_ms,
-            step,
-            hold,
-        } => format!(
-            "still over {} ms with the last two samples {step:.4} m apart, at \
-             {hold:.4} m",
-            to_ms - from_ms
-        ),
-        Settle::Quiet {
-            at_ms,
-            quiet_ms,
-            hold,
-        } => format!("quiet {quiet_ms} ms after the sample at {at_ms} ms, at {hold:.4} m"),
-    }
-}
-
-/// Take one piece of the course away before a control walks, and wait for its kill on
-/// both circuits.
-///
-/// The controls need it: a wall-less approach, a box walked with no box and a 0.4 m
-/// step walked with no step are the same walks with one prim removed, and the piece
-/// has to go before the walker is put down and not after the cleanup, or the control
-/// would be walking into it.
-///
-/// Out of `rezzed` and not left in it, because [`clear_course`] drains that list and
-/// would send a second delete for the same local id. The count the cleanup reports is
-/// then of what is left standing and this leg's own sentence carries the delete. A
-/// delete that fails here leaves the prim standing and unlisted, which is why the
-/// failure is reported by the leg and not swallowed: the cleanup would not come back
-/// for it, and a control that walked into a prim still standing reports a rise that
-/// is not the piece's refusal.
-async fn delete_piece(
-    walker: &mut Session,
-    watcher: &mut Session,
-    rezzed: &mut Vec<(&'static str, SeenObject)>,
-    name: &str,
-) -> Result<(), String> {
-    let index = rezzed
-        .iter()
-        .position(|(piece, _)| *piece == name)
-        .ok_or_else(|| format!("no {name} among the confirmed pieces to delete"))?;
-    let (_, prim) = rezzed.remove(index);
-    let agent = walker.agent();
-    let delete = world::delete_object(agent, prim.local_id);
-    walker
-        .send(&delete, true)
-        .await
-        .map_err(|error| format!("the delete of {name}: {error}"))?;
-    super::wait_kill(walker, watcher, prim.local_id)
-        .await
-        .map_err(|error| format!("{name}: {error}"))
-}
-
-/// Put the walker down at a target, walk it `steps` updates and leave it to stop while
-/// the watcher's samples are collected.
-///
-/// The mechanics [`approach_wall`] carries inlined, and for the reason it carries them
-/// inlined. That function's two loops are each witnessed on the tokens of its own body
-/// by `the_wall_gate_the_approach_runs_is_the_one_the_tests_drive` - `break` counted
-/// at two, one for the landing and one for the gate, `settle_verdict` at one,
-/// `band.push` at one - so lifting the landing out of it to share here would redden a
-/// witness of a leg this one does not run. Two copies of the mechanics and one of the
-/// judgment, and the judgment is what comes back.
-///
-/// `deleted` is the name of a piece [`delete_piece`] takes away first, and `None` for a
-/// leg that walks with the course as it stands. It is here and not in
-/// [`course_legs`] because the band's cursor is taken after the walk and a control
-/// whose piece went after the teleport would be walking into it.
-///
-/// The band is the leg's own and not the stream's. [`PoseSamples`] keeps everything
-/// since the sampler was armed and [`approach_wall`] judges all of it, because a `Miss`
-/// anywhere in the stream is a finding wherever it happened; a leg's claim is about its
-/// own walk and not about the legs before it. So the cursor is the length of the list
-/// on entry and every sample after that one is this leg's, and the file
-/// [`write_samples`] writes at the end of the run still carries the whole stream.
-///
-/// The third field of every entry is the walker's height above [`PLATFORM`]'s top,
-/// which is the quantity the FIX 3 legs judge and the one [`settle_verdict`] carries
-/// into its verdict. It is not a filter and no sample is refused: a band that stayed
-/// empty is reported by the deadline with the clock that ran out, and not by a sentence
-/// about a band that never filled.
-///
-/// The live view is read for nothing here, and [`approach_wall`] reads it: its
-/// fail-fast exists to catch a pose the samples skipped *and inside the band*, and this
-/// band takes every sample the circuit kept, so a pose the circuit skipped is one the
-/// file's dropped counter carries. `watcher.step()` at the foot of the loop is still
-/// what advances the circuit.
-///
-/// # Failures
-///
-/// Five, and none of them a verdict: a delete that failed, no region handle to teleport
-/// within, a `TeleportFailed`, a landing further from its request than [`LAND_TOL`], or
-/// a deadline with no settle. A walker a piece refused is not a failure of this
-/// function - it is the fact the leg's judge reports.
-#[allow(clippy::too_many_arguments)]
-async fn place_and_walk(
-    walker: &mut ObserverSession,
-    watcher: &mut ObserverSession,
-    origin: Vec3,
-    facing: Quat,
-    rezzed: &mut Vec<(&'static str, SeenObject)>,
-    deleted: Option<&'static str>,
-    target: Vec3,
-    steps: usize,
-) -> Result<(Vec<(u64, Vec3, f32)>, Settle), String> {
-    if let Some(name) = deleted {
-        delete_piece(&mut walker.session, &mut watcher.session, rezzed, name).await?;
-    }
-    let forward = world::horizontal_forward(facing);
-    let ground = origin.z - ARRIVAL_ABOVE_GROUND;
-    let handle = walker
-        .seen
-        .arrival_handle
-        .ok_or("the walker's arrival carried no region handle to teleport within")?;
-    let request = world::teleport_to_looking_at(walker.session.agent(), handle, target, forward);
-    walker
-        .session
-        .send(&request, true)
-        .await
-        .map_err(|error| format!("the leg's request: {error}"))?;
-    // The landing, and the region's own refusal if there is one.
-    let deadline = Instant::now() + WAIT;
-    let landed = loop {
-        walker.step().await?;
-        if let Some(reason) = walker.seen.teleport_failed.as_deref() {
-            return Err(format!("the region refused the leg: {reason}"));
-        }
-        if let Some(position) = walker.seen.landed {
-            break position;
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "saw no TeleportLocal and no TeleportFailed (region handle {handle})"
-            ));
-        }
-    };
-    let horizontal = (landed.x - target.x).hypot(landed.y - target.y);
-    if horizontal > LAND_TOL {
-        return Err(format!(
-            "the leg landed {horizontal:.4} m from its request, target \
-             {:.4},{:.4},{:.4}",
-            target.x, target.y, target.z
-        ));
-    }
-    // The cursor, taken after the landing is verified and before the first update.
-    // Two things hang on that line and both are the leg's claim. The delete's own
-    // blocks are behind it, so they are not in this leg's band. And the walk is in
-    // front of it, so the climb a [`judge_stood`] leg makes and the fall a
-    // [`judge_ground`] leg makes are both inside the band: a cursor taken after the
-    // walk would leave the first nothing short of its near face to read a rise against
-    // - every sample would be past the piece - and leave the second nothing above the
-    // platform to read a drop from, since the walker has already landed.
-    let cursor = watcher
-        .seen
-        .peek_pose_samples()
-        .map_or(0, |kept| kept.len());
-    // The walk itself: `steps` scripted updates at the target and one with no control
-    // flags, the mechanics [`walk_course`] and [`approach_wall`] send and aimed at the
-    // request's target rather than at what the region answered.
-    for index in 0..steps {
-        let update = script_update(walker.session.agent(), target, facing, index, steps);
-        walker
-            .session
-            .send(&update, false)
-            .await
-            .map_err(|error| format!("leg step {index}: {error}"))?;
-        walker.step().await?;
-        watcher.step().await?;
-    }
-    let stop = script_update(walker.session.agent(), target, facing, steps, steps);
-    walker
-        .session
-        .send(&stop, false)
-        .await
-        .map_err(|error| error.to_string())?;
-    // The samples, the settle and the clock. The cursor was taken above, before the
-    // walk, so the band is the walk and the settling that follows it and nothing the
-    // delete or the teleport put on the stream.
-    let deadline = Instant::now() + WAIT;
-    let mut band: Vec<(u64, Vec3, f32)> = Vec::new();
-    let mut judged = cursor;
-    let mut last_change = Instant::now();
-    let settle = loop {
-        if let Some(samples) = watcher.seen.peek_pose_samples() {
-            for sample in &samples[judged.min(samples.len())..] {
-                band.push((sample.at_ms, sample.position, sample.position.z - ground));
-                last_change = Instant::now();
-            }
-            judged = samples.len();
-        }
-        if let Some(settle) = settle_verdict(&band, last_change.elapsed()) {
-            break settle;
-        }
-        if Instant::now() >= deadline {
-            let quiet_ms = u64::try_from(last_change.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return Err(match band_pair(&band) {
-                // The moving control's own sentence, and the same one [`approach_wall`]
-                // makes: a leg whose walker got somewhere and never stopped is a
-                // different finding from one that never arrived, and has to carry how
-                // far it moved to stay unfounded. Both read the pair through
-                // [`band_pair`], so neither reports a span the gate would not have
-                // accepted.
-                Some((span_ms, step)) => format!(
-                    "the leg's walker never came to rest: {} samples in the band, the \
-                     last two {} ms and {:.4} m apart, and the pose stream quiet {} ms \
-                     when the {} ms deadline ran out",
-                    band.len(),
-                    span_ms,
-                    step,
-                    quiet_ms,
-                    WAIT.as_millis()
-                ),
-                None => format!(
-                    "the leg's walker never came to rest: {} sample in the band, and \
-                     the pose stream quiet {} ms when the {} ms deadline ran out",
-                    band.len(),
-                    quiet_ms,
-                    WAIT.as_millis()
-                ),
-            });
-        }
-        watcher.step().await?;
-    };
-    Ok((band, settle))
-}
-
-/// Whether the watcher saw the walker stand on a piece's top, and come off it again.
-///
-/// Two judgments over one band and no absolute height. The first is the **rise**: the
-/// highest the watcher saw the walker above [`PLATFORM`]'s top, less the height it saw
-/// it at the farthest point back down the walk line, has to be the piece's own top
-/// within [`STOOD_RISE_TOL`]. The second is the **way off**: a sample after the highest
-/// one and past the piece's far face has to be back within the same tolerance of the
-/// height the walker walked in on.
-///
-/// Differences and not heights, because an avatar settles about a tenth of a metre
-/// below the height its own arrival reported and the same tenth is in both readings, so
-/// it cancels and what is left is the piece's own top. And the position of the highest
-/// sample is reported and not judged: the rise is the claim, the `down` it was measured
-/// at is the evidence a reader checks it against, and a filter on the position would
-/// only decide where to look for a number the sentence carries anyway.
-///
-/// The baseline is the farthest back and not the highest sample short of the piece's
-/// near face, which is the reading this function shipped with on the first live pair
-/// and the one both servers falsified. An avatar's capsule meets the face before its
-/// centre does, so the samples just short of it are already carrying the climb: the C#
-/// leg's box band opened at 1.4077 m above the platform's top and rose to 1.4274 m, and
-/// the Ferroan leg's opened at 1.3006 m and rose to 1.3530 m. The highest of the samples
-/// short of the face in each was therefore a baseline the rise was then measured out of,
-/// and the two legs reported a rise of 0.0197 m and 0.0524 m against a 0.30 m box and
-/// called the stand a sight of it - while the highest sample in each, 1.3530 m over a
-/// platform the same walker stands 1.0500 m above, is the box's own top to within a
-/// third of a centimetre. The farthest back is the sample the walker walked in on: the
-/// target's own, half a metre short of the face as
-/// `every_leg_starts_short_of_its_piece_and_ends_past_it` holds, and on the platform in
-/// every leg of the six. The second judgment is repaired by the same line, because it
-/// reads its tolerance against the same number and the box leg's walk off the far face
-/// comes back down to the platform and not to the lean.
-///
-/// A control leg whose piece was deleted reaches the same function with the same target
-/// and the same steps and reports a rise of nothing, and that is the control: a
-/// predicate that answered "stood" for any walk would answer it here too. A NaN or an
-/// infinite reading is refused sample by sample and not for the leg, the same reason
-/// [`reach`] refuses one: the watcher's view is a decoded avatar block and so external
-/// input, and a NaN satisfies no comparison.
-fn judge_stood(
-    band: &[(u64, Vec3, f32)],
-    origin: Vec3,
-    forward: Vec3,
-    piece: &Piece,
-    settle: &Settle,
-) -> String {
-    let far = piece.along + piece.size.x * 0.5;
-    let top = piece.above + piece.size.z * 0.5;
-    let mut walked_in: Option<(f32, f32)> = None;
-    let mut peak: Option<(u64, f32, f32)> = None;
-    for (stamp, position, height) in band {
-        let here = down_of(*position, origin, forward);
-        if !here.is_finite() || !height.is_finite() {
-            continue;
-        }
-        // The farthest back down the walk line and not the highest sample short of the
-        // piece's near face: the capsule meets the face before the centre does, so the
-        // samples just short of it are already carrying the climb and the highest of
-        // them is a baseline the rise is then measured out of.
-        let back = match walked_in {
-            Some((_, best)) => here < best,
-            None => true,
-        };
-        if back {
-            walked_in = Some((*height, here));
-        }
-        let better = match peak {
-            Some((_, best, _)) => *height > best,
-            None => true,
-        };
-        if better {
-            peak = Some((*stamp, *height, here));
-        }
-    }
-    // Both halves come out of one loop and one guard, and neither is `None` without the
-    // other: a sample that carries a finite `down` and a finite height fills both.
-    let (Some((at, high, where_at)), Some((walked_in, _))) = (peak, walked_in) else {
-        return format!(
-            "the band carried {} sample{} and none of them a finite height or a finite \
-             distance down the walk line, so the leg reports nothing",
-            band.len(),
-            if band.len() == 1 { "" } else { "s" }
-        );
-    };
-    let rise = high - walked_in;
-    let stood = rise >= top - STOOD_RISE_TOL;
-    let off = band.iter().any(|(stamp, position, height)| {
-        *stamp > at
-            && height.is_finite()
-            && down_of(*position, origin, forward) > far
-            && (*height - walked_in).abs() <= STOOD_RISE_TOL
-    });
-    format!(
-        "the watcher walked in on {walked_in:.4} m above the platform's top and saw the \
-         highest at {high:.4} m ({at} ms, {where_at:.4} m down the walk line): a rise of \
-         {rise:.4} m against the {} own {top:.2} m and a tolerance of \
-         {STOOD_RISE_TOL:.2} m, so it {} on the {}'s top; {} past its far face at \
-         {far:.2} m came back within the tolerance, and the settle was {}",
-        piece.name,
-        if stood {
-            "stood"
-        } else {
-            "was seen but not stood"
-        },
-        piece.name,
-        if off { "a sample" } else { "nothing" },
-        settle_text(settle)
-    )
-}
-
-/// The fall: how far the watcher saw the walker drop, whether that drop is the landing's
-/// own height, and whether any of it went below the ground.
-///
-/// "Never below the ground" is a bound on a **minimum** and not on a difference, so
-/// unlike [`judge_stood`] it reads an absolute height and its tolerance is [`Z_TOL`],
-/// the packet's own rounding on Z and not a settling. The walker stands about
-/// [`ARRIVAL_ABOVE_GROUND`] above the platform's top, so a bound of minus [`Z_TOL`] is
-/// a metre of slack on a quantity that has to fall the landing's 1.4 m and come back:
-/// loose enough that no server's settling trips it and tight enough that a walker which
-/// went through the platform's 0.6 m and onto the terrain under it does.
-///
-/// That bound alone is satisfied by a leg that never fell. Put the walker on the
-/// platform instead of the landing and every sample in the band reads the same height,
-/// the lowest is not below the ground, and the sentence reports a fall of nothing and
-/// calls it a pass. So the drop is a second reading and not only the first: the landing
-/// stands 1.4 m over the platform's top, the drop has to be that within
-/// [`FALL_DROP_TOL`], and the sentence says which of the two it is. The landing is read
-/// off `COURSE` and not written down a second time, for the reason [`judge_control`]
-/// reads the landing's near face off it and [`wall_face`] reads the wall's own off it.
-///
-/// The terrain under the platform is why the fall is off the landing's far face and not
-/// off the platform's edge: the platform's top is the terrain surface under the arrival
-/// and its bottom is 0.6 m under that, so a fall off the far edge lands on a bowl whose
-/// surface nobody measured, and "below the ground" would then be a claim about two
-/// surfaces at once rather than about one.
-fn judge_ground(band: &[(u64, Vec3, f32)], origin: Vec3, forward: Vec3, settle: &Settle) -> String {
-    let mut high: Option<(u64, f32, f32)> = None;
-    let mut low: Option<(u64, f32, f32)> = None;
-    for (stamp, position, height) in band {
-        let here = down_of(*position, origin, forward);
-        if !here.is_finite() || !height.is_finite() {
-            continue;
-        }
-        // Two loops over one band and not a loop over a pair of them: the extremes
-        // are of different comparisons, and a closure cannot be compared with the
-        // closure beside it, so the pair would have to be boxed to sit in an array.
-        let take_high = match high {
-            Some((_, best, _)) => *height > best,
-            None => true,
-        };
-        if take_high {
-            high = Some((*stamp, *height, here));
-        }
-        let take_low = match low {
-            Some((_, best, _)) => *height < best,
-            None => true,
-        };
-        if take_low {
-            low = Some((*stamp, *height, here));
-        }
-    }
-    let Some((from_ms, from, _)) = high else {
-        return format!(
-            "the band carried {} sample{} and none of them a finite height, so the fall \
-             reports nothing",
-            band.len(),
-            if band.len() == 1 { "" } else { "s" }
-        );
-    };
-    let Some((to_ms, to, to_down)) = low else {
-        return format!(
-            "the fall reported a highest sample at {from_ms} ms and {from:.4} m above the \
-             platform's top and no lowest one, so the bound below the ground is unfounded"
-        );
-    };
-    let drop = from - to;
-    let landing = COURSE[4].above + COURSE[4].size.z * 0.5;
-    let fell = (drop - landing).abs() <= FALL_DROP_TOL;
-    format!(
-        "the watcher saw the walker fall from {from:.4} m above the platform's top \
-         ({from_ms} ms) down to {to:.4} m ({to_ms} ms, {to_down:.4} m down the walk \
-         line): a drop of {drop:.4} m against the landing's own {landing:.2} m and a \
-         tolerance of {FALL_DROP_TOL:.2} m, so the drop is {} the landing's height; the \
-         lowest was {} the platform's top by more than the {Z_TOL:.2} m the packet rounds \
-         Z by, so the walker {} below the ground; the settle was {}",
-        if fell { "within" } else { "outside" },
-        if to < -Z_TOL { "below" } else { "not" },
-        if to < -Z_TOL { "went" } else { "never went" },
-        settle_text(settle)
-    )
-}
-
-/// The wall-less control: how far down the walk line the watcher saw the walker, and
-/// whether that is past the face the wall had presented.
-///
-/// The control for "stopped before the wall", and the only one the course had before
-/// this FIX: the same target [`approach_wall`] uses and the same ground, with the wall
-/// deleted before the walker is put down. Nothing then holds it until the landing's near
-/// face at 11.5 m, whose 1.4 m rise the pin refuses, and the distance this reports is
-/// the one [`reach`] would have called [`Reach::Miss`] on the approach's band. A control
-/// that came back short of the wall's own face would mean the hold the approach reported
-/// was not the wall's, and the run would say so.
-///
-/// It walks [`LEG_STEPS`] and not the approach's [`APPROACH_STEPS`], the length every
-/// leg of the FIX 3 set walks, and both faces are **reported** past or short rather than
-/// asserted: short of the wall's face and past the landing's are two different findings,
-/// the second a control that climbed a 1.4 m rise the approach's walker never reached.
-///
-/// The landing's near face is read off [`COURSE`]'s landing box and not written down a
-/// second time, for the reason [`wall_face`] reads the wall's off its own.
-fn judge_control(
-    band: &[(u64, Vec3, f32)],
-    origin: Vec3,
-    forward: Vec3,
-    settle: &Settle,
-) -> String {
-    let (wall_near, _) = wall_face();
-    let landing_near = COURSE[4].along - COURSE[4].size.x * 0.5;
-    let mut farthest: Option<(u64, f32)> = None;
-    for (stamp, position, _) in band {
-        let here = down_of(*position, origin, forward);
-        if !here.is_finite() {
-            continue;
-        }
-        let better = match farthest {
-            Some((_, best)) => here > best,
-            None => true,
-        };
-        if better {
-            farthest = Some((*stamp, here));
-        }
-    }
-    let Some((at, far)) = farthest else {
-        return format!(
-            "the band carried {} sample{} and none of them a finite distance down the \
-             walk line, so the control reports nothing",
-            band.len(),
-            if band.len() == 1 { "" } else { "s" }
-        );
-    };
-    format!(
-        "the watcher saw the walker {} m down the walk line ({at} ms), {} the face the \
-         wall had presented at {wall_near:.2} m - so the control {} - and it came to rest \
-         {} the landing's near face at {landing_near:.2} m; the settle was {}",
-        far,
-        if far > wall_near { "past" } else { "short of" },
-        if far > wall_near {
-            "passed a face the approach's walker never did"
-        } else {
-            "came back short, and the approach's hold was not the wall's"
-        },
-        if far > landing_near {
-            "past"
-        } else {
-            "short of"
-        },
-        settle_text(settle)
-    )
-}
-
-/// The re-review's FIX 3's legs and their controls, in the order they run.
-///
-/// Six legs over eight prims: the box, the box walked with no box, the 0.4 m step, the
-/// step walked with no step, the fall off the landing, and the wall-less approach the
-/// dispatch brief's "the same walk without the wall" asked for. Each is
-/// [`place_and_walk`] to a target of its own and a judge of its own, and the three
-/// controls differ from their case by nothing but the [`delete_piece`] before them.
-///
-/// Returns the sentences and the failures separately and not as one [`Result`], because
-/// the brief asks for facts and not for equal numbers: a leg whose walker a piece
-/// refused decided a fact and the run passed with it in the report, and a leg whose
-/// walker never came to rest made a failure and the run still wrote its file and still
-/// cleaned up whatever it said. `run` pushes the failures into its own problems and
-/// joins the sentences into the report.
-///
-/// The wall-less control runs first of the six. The wall is the piece the approach had
-/// just met, and taking it away after the box and the step legs would leave those two
-/// walking past a hole in a course the earlier legs had already measured.
-async fn course_legs(
-    walker: &mut ObserverSession,
-    watcher: &mut ObserverSession,
-    origin: Vec3,
-    facing: Quat,
-    rezzed: &mut Vec<(&'static str, SeenObject)>,
-) -> (Vec<String>, Vec<String>) {
-    let forward = world::horizontal_forward(facing);
-    let box_piece = COURSE[BOX];
-    let step_piece = COURSE[STEP_04];
-    let landing_top = COURSE[4].above + COURSE[4].size.z * 0.5;
-    let mut on_landing = origin + forward * FALL_ALONG;
-    // The height the region reports a standing avatar at, over the landing's top and
-    // not over the terrain: a target at the arrival's own Z would be 1.4 m *below* the
-    // landing's top, and the region would have to resolve it out of the prim.
-    on_landing.z += landing_top;
-    let mut sentences: Vec<String> = Vec::new();
-    let mut problems: Vec<String> = Vec::new();
-
-    for (label, deleted, target, judge) in [
-        (
-            "the wall-less control",
-            Some(COURSE[3].name),
-            origin + forward * APPROACH_ALONG,
-            Judge::Control,
-        ),
-        ("the box", None, origin + forward * BOX_ALONG, Judge::Box),
-        (
-            "the box control",
-            Some(COURSE[BOX].name),
-            origin + forward * BOX_ALONG,
-            Judge::Box,
-        ),
-        (
-            "the 0.4 m step",
-            None,
-            origin + forward * STEP_ALONG,
-            Judge::Step,
-        ),
-        (
-            "the 0.4 m step control",
-            Some(COURSE[STEP_04].name),
-            origin + forward * STEP_ALONG,
-            Judge::Step,
-        ),
-        ("the fall", None, on_landing, Judge::Fall),
-    ] {
-        let (band, settle) = match place_and_walk(
-            walker, watcher, origin, facing, rezzed, deleted, target, LEG_STEPS,
-        )
-        .await
-        {
-            Ok(leg) => leg,
-            Err(error) => {
-                problems.push(format!("{label}: {error}"));
-                continue;
-            }
-        };
-        let sentence = match judge {
-            Judge::Control => judge_control(&band, origin, forward, &settle),
-            Judge::Box => judge_stood(&band, origin, forward, &box_piece, &settle),
-            Judge::Step => judge_stood(&band, origin, forward, &step_piece, &settle),
-            Judge::Fall => judge_ground(&band, origin, forward, &settle),
-        };
-        sentences.push(format!("{label}: {sentence}"));
-    }
-    (sentences, problems)
-}
-
-/// Which judge reads a leg's band. An enum and not a function pointer, because the
-/// three judges take different arguments and a pointer would have to be one signature
-/// of the three; the six legs are one loop and not six bodies, and this is what keeps
-/// them one loop.
-enum Judge {
-    /// [`judge_control`]: the wall-less approach.
-    Control,
-    /// [`judge_stood`] over [`COURSE`]'s box.
-    Box,
-    /// [`judge_stood`] over [`COURSE`]'s 0.4 m step.
-    Step,
-    /// [`judge_ground`]: the fall off the landing.
-    Fall,
-}
-
 /// One file per side, beside the region's own log. [`Harness::home_ferroan`] is
 /// the only branch on which region ran, and it names the file so the two
 /// evidence files tell each other apart once they are collected.
@@ -2510,11 +1602,7 @@ mod tests {
         // Every wait, the platform's included, lands somewhere distinct, so no two
         // of them match each other.
         let order = rez_order();
-        assert_eq!(
-            order.len(),
-            COURSE.len() + 1,
-            "every piece of the course and the ground under them"
-        );
+        assert_eq!(order.len(), 6, "five pieces and the ground under them");
         let places: Vec<[f32; 3]> = order
             .iter()
             .map(|piece| landed(piece, origin, facing).to_array())
@@ -2527,43 +1615,15 @@ mod tests {
                 );
             }
         }
-        // The seven names and not only the count. The first review's fourth FIX took
+        // The five names and not only the count. The first review's fourth FIX took
         // the wall - 10.5 m, index three - out of this array on a premise the
         // re-review's third FIX refuted, and a count alone would not notice the piece
         // coming back under another name. `approach_wall` and the const block above
-        // read it by that index, so the name is part of the contract with both. The
-        // re-review's FIX 3 appended the box and the 0.4 m step at indices five and
-        // six and moved neither of the first five, which is what `BOX` and `STEP_04`
-        // and this array's order together say.
-        assert_eq!(
-            COURSE.len(),
-            7,
-            "two steps, a ramp, a wall, a landing, a box and a 0.4 m step"
-        );
+        // read it by that index, so the name is part of the contract with both.
+        assert_eq!(COURSE.len(), 5, "two steps, a ramp, a wall and a landing");
         let names: Vec<&str> = COURSE.iter().map(|piece| piece.name).collect();
-        assert_eq!(
-            names,
-            [
-                "step",
-                "ramp",
-                "step-high",
-                "wall",
-                "landing",
-                "box",
-                "step-04"
-            ]
-        );
-        // The two the legs read by index, named at the index they are read at. The
-        // array above fixes the order and this fixes which entry each of `BOX` and
-        // `STEP_04` is: a const moved to the wrong entry would still leave every rise
-        // in the course right and every leg walking at a piece no one deleted.
-        assert_eq!(COURSE[BOX].name, "box");
-        assert_eq!(COURSE[STEP_04].name, "step-04");
+        assert_eq!(names, ["step", "ramp", "step-high", "wall", "landing"]);
         assert_eq!(COURSE[3].name, "wall", "the wall is what `wall_face` reads");
-        assert_eq!(
-            COURSE[4].name, "landing",
-            "the landing is what `judge_control` measures its stop against"
-        );
     }
 
     /// The packet subtracts the rise and the piece lands where the course aims
@@ -2746,11 +1806,11 @@ mod tests {
                 "{} hangs off the platform's side",
                 piece.name
             );
-            // Nothing is buried in the slab either. The pieces that stand on the
+            // Nothing is buried in the slab either. The four pieces that stand on the
             // ground stand on its top and not on the terrain it replaced - which is
             // the claim the platform exists for, and the reason `above` is measured
             // from the platform and not from a sloping surface - and the landing is
-            // raised above it, so either satisfies this.
+            // raised above it, so both satisfy this.
             let top = highest(&PLATFORM, centre, facing);
             assert!(
                 lowest(piece, piece_centre, facing) >= top - Z_TOL,
@@ -2768,9 +1828,9 @@ mod tests {
     /// of half the smallest gap would let one piece's predicate match another.
     #[test]
     fn no_two_pieces_have_boxes_a_wait_could_confuse() {
-        // Over every prim the run rezzes and not over the seven pieces of the course:
-        // the platform is waited for like any other, and a wait that could be
-        // satisfied by a piece would report the platform as rezzed when it was not.
+        // Over every prim the run rezzes and not over the five pieces: the platform
+        // is waited for like any other, and a wait that could be satisfied by a piece
+        // would report the platform as rezzed when it was not.
         let order = rez_order();
         for (index, piece) in order.iter().enumerate() {
             for other in order.iter().skip(index + 1) {
@@ -2802,9 +1862,9 @@ mod tests {
         assert_eq!(
             tilted,
             ["ramp"],
-            "the ramp is the only inclined piece, and it has to be: the others are \
-             the two steps, the 0.4 m step, the box, the wall, the landing and the \
-             platform, and an inclined platform would not be a platform"
+            "the ramp is the only inclined piece, and it has to be: the others are the \
+             two steps, the wall, the landing and the platform, and an inclined \
+             platform would not be a platform"
         );
     }
 
@@ -3606,8 +2666,7 @@ mod tests {
     /// and that keeps the walk's last position out of the band but not a `Held` a
     /// server that climbs the rise leaves at the wall, which the settle would then
     /// judge and report as a hold the approach never measured. The cursor is witnessed
-    /// the way `the_legs_band_is_taken_after_the_landing_and_before_the_walk`
-    /// witnesses `place_and_walk`'s: two reads of the stream and the guard on the index.
+    /// below by the two reads of the stream and by the guard on the index.
     #[test]
     fn the_wall_gate_the_approach_runs_is_the_one_the_tests_drive() {
         let source = include_str!("physics_course.rs");
@@ -3716,8 +2775,8 @@ mod tests {
         }
 
         // Two reads of the pose stream and not three: the cursor and the band's own
-        // drain, the same two [`place_and_walk`] takes. A third is a band fed from
-        // somewhere else, which is how the walk's samples get into it.
+        // drain. A third is a band fed from somewhere else, which is how the walk's
+        // samples get into it.
         assert_eq!(
             approach.matches("peek_pose_samples()").count(),
             2,
@@ -3903,23 +2962,22 @@ mod tests {
         }
     }
 
-    /// Both refusal sentences ask [`band_pair`] for the pair, and the indexed form
-    /// is gone from the production half.
+    /// The refusal sentences ask [`band_pair`] for the pair, and the indexed form is
+    /// gone from the production half.
     ///
     /// [`band_pair`] is pure and the test above drives it, but what has to be
-    /// witnessed is that the two production paths call it. [`approach_wall`] and
-    /// [`place_and_walk`] each need a region, two sessions and a pose circuit, no
-    /// test can call either, and the fault the first-pass review named sits in the
-    /// message and not in the gate: the sentence took the band's last entry by
-    /// index and subtracted the two stamps by hand while [`settle_verdict`] read
-    /// that same pair with a guard, in the round that wrote both. Such a message
-    /// compiles, passes every other test in this module, and panics inside the
-    /// refusal it is writing on a debug build or prints a wrapped span on a release
-    /// one. The counts are of the call in each function and of the absence of the
-    /// form over the whole production half, so a third deadline message cannot join
-    /// without the same read.
+    /// witnessed is that the production path calls it. [`approach_wall`] needs a
+    /// region, two sessions and a pose circuit, no test can call it, and the fault
+    /// the first-pass review named sits in the message and not in the gate: the
+    /// sentence took the band's last entry by index and subtracted the two stamps by
+    /// hand while [`settle_verdict`] read that same pair with a guard, in the round
+    /// that wrote both. Such a message compiles, passes every other test in this
+    /// module, and panics inside the refusal it is writing on a debug build or prints
+    /// a wrapped span on a release one. The counts are of the call in that function
+    /// and of the absence of the form over the whole production half, so a second
+    /// deadline message cannot join without the same read.
     #[test]
-    fn the_two_refusal_sentences_read_the_pair_through_one_function() {
+    fn the_refusal_reads_the_pair_through_one_function() {
         let source = include_str!("physics_course.rs");
         let (production, _) = source
             .split_once("#[cfg(test)]\nmod tests {")
@@ -3930,27 +2988,16 @@ mod tests {
             "async fn approach_wall(",
             "world::teleport_to_looking_at(",
         ));
-        let leg = squashed(function_source(
-            production,
-            "async fn place_and_walk(",
-            "for index in 0..steps",
-        ));
-        for (name, text) in [
-            ("approach_wall", approach.as_str()),
-            ("place_and_walk", leg.as_str()),
-        ] {
-            assert_eq!(
-                text.matches("band_pair(&band)").count(),
-                1,
-                "`{name}` asks for the band's pair {} times and not once, so the \
-                 sentence its deadline reports is not the pair the gate reads",
-                text.matches("band_pair(&band)").count()
-            );
-        }
-        // And the indexed form is gone, not only from the two messages: a third
-        // place reading a band's tail by index is a third read of the stamps, and
-        // the guard that had to justify that index would have to be argued there
-        // again.
+        assert_eq!(
+            approach.matches("band_pair(&band)").count(),
+            1,
+            "`approach_wall` asks for the band's pair {} times and not once, so the \
+             sentence its deadline reports is not the pair the gate reads",
+            approach.matches("band_pair(&band)").count()
+        );
+        // And the indexed form is gone, not only from the message: a third place
+        // reading a band's tail by index is a third read of the stamps, and the guard
+        // that had to justify that index would have to be argued there again.
         assert_eq!(
             half.matches("band[band.len()-1]").count(),
             0,
@@ -4184,8 +3231,8 @@ mod tests {
                  down the walk line"
             );
             // Nothing sideways and nothing vertical. The line is the walk line and the
-            // stride is along it, so the field's z stays at the arrival's for every
-            // update the script holds and a side cannot be walked up or down by it.
+            // stride is along it, so the field's z stays at the arrival's for all
+            // sixty updates and a side cannot be walked up or down by the script.
             assert!(
                 step.dot(left).abs() <= 1.0e-4,
                 "update {index} moves {step:?} sideways by {} m",
@@ -4542,12 +3589,10 @@ mod tests {
         // sentence a run prints says something else.
         let count = rez_order().len();
         let cleanup = format!("{count} of {count} deletes confirmed on both circuits");
-        let no_legs = "";
-        assert_eq!(verdict(Vec::new(), &cleanup, no_legs), Ok(()));
+        assert_eq!(verdict(Vec::new(), &cleanup), Ok(()));
         let one = verdict(
             vec!["the walker did not travel 1 m forward".to_string()],
             &cleanup,
-            no_legs,
         )
         .expect_err("one problem is a failure");
         assert!(
@@ -4561,7 +3606,6 @@ mod tests {
                 "step-high at [4, 5, 6]: timed out".to_string(),
             ],
             &cleanup,
-            no_legs,
         )
         .expect_err("two problems are a failure");
         assert!(
@@ -4575,789 +3619,6 @@ mod tests {
         assert!(
             both.contains("; "),
             "every failure is reported and not only the first: {both}"
-        );
-        // And the legs ride it for the same reason. Their six sentences are facts
-        // and not problems, so nothing else in the failure carries them, and a run
-        // that lost them with the verdict would lose the only place the box, the
-        // 0.4 m step and the fall are read from after the re-review's FIX 3.
-        let legs = ", the box: the watcher stood on it; the fall: a drop of 1.4 m".to_string();
-        let failed = verdict(
-            vec!["the 0.4 m step control: never came to rest".to_string()],
-            &cleanup,
-            &legs,
-        )
-        .expect_err("a leg failure is a failure");
-        assert!(
-            failed.contains("the box: the watcher stood on it"),
-            "the legs ride the failure and are not dropped by it: {failed}"
-        );
-        assert!(
-            failed.contains("a drop of 1.4 m") && failed.contains("never came to rest"),
-            "the leg failure and the legs are both there: {failed}"
-        );
-        assert!(
-            failed.contains(cleanup.as_str()),
-            "all three parts ride it: {failed}"
-        );
-        // The empty case is the one a run whose course never got placed reports, and
-        // it must not leave a bare separator behind.
-        let empty = verdict(
-            vec!["only 3 of the 8 course pieces were seen".to_string()],
-            &cleanup,
-            "",
-        )
-        .expect_err("a placement failure is a failure");
-        assert!(
-            !empty.contains(",)"),
-            "no separator with nothing after it: {empty}"
-        );
-    }
-
-    /// The walk speed the pin declares for a walking avatar, in metres per second:
-    /// `AgentControlMidVel` 0.6 of the engine's 4.096 m/s unit (`ScenePresence.cs`
-    /// 1142) scaled by `AvatarWalkSpeedFactor` 0.78125 (`JoltConfig.cs` 201-204),
-    /// which is 1.92 m/s. Three literals and not the product, so the geometry test
-    /// below carries the pin's own numbers and a reader can check the multiplication.
-    const PIN_WALK_SPEED: f32 = 0.6 * 4.096 * 0.78125;
-    /// The seconds one scripted update costs: two drives of 100 ms each, the pair
-    /// every leg's walk is counted in.
-    const UPDATE_SECS: f32 = 0.2;
-    /// How far one scripted update carries the walker, in metres: the pin's declared
-    /// walk speed over the time an update costs, 0.384 m.
-    ///
-    /// Not [`SCRIPT_STRIDE`], which is 0.25 and is the **camera field** the packet
-    /// carries rather than the avatar's travel - what the viewer is told the walker
-    /// moved, and not how far the walk speed puts it - and the two differ by half.
-    /// [`LEG_STEPS`]'s own doc quotes the travel as 0.38 m and the field as 2.0 m
-    /// separately for that reason, and the geometry test below holds the gaps the
-    /// pieces leave against the travel and not against the field.
-    const LEG_TRAVEL: f32 = PIN_WALK_SPEED * UPDATE_SECS;
-    /// The tolerance the geometry test holds the half-metre gaps to. The targets are
-    /// written to one decimal place and the faces are sums of halves, so a rounding
-    /// of a millimetre is arithmetic and anything above it is a target that moved.
-    const GAP_TOL: f32 = 1e-3;
-    /// The frame the FIX 3 bands are read in: the origin at zero and the walk line
-    /// along X, so [`down_of`] reads each sample's `down` straight back out and a
-    /// test can say the metres it means rather than a position it chose.
-    const BAND_ORIGIN: Vec3 = Vec3::ZERO;
-    const BAND_FORWARD: Vec3 = Vec3::new(1.0, 0.0, 0.0);
-
-    /// A piece's near and far face down the walk line: the pair [`judge_stood`] reads
-    /// its far face off the piece it is handed, `every_leg_starts_short_of_its_piece_and_ends_past_it`
-    /// reads the near one off the targets it holds, and [`wall_face`] reads `COURSE[3]`'s.
-    fn faces(piece: &Piece) -> (f32, f32) {
-        (
-            piece.along - piece.size.x * 0.5,
-            piece.along + piece.size.x * 0.5,
-        )
-    }
-
-    /// A band in the form the three judges read: `(ms, down the walk line, height
-    /// above [`PLATFORM`]'s top)`, in the frame [`BAND_ORIGIN`] and [`BAND_FORWARD`]
-    /// set. The height is carried twice and not derived, because a band is what the
-    /// watcher's view decoded to and the test is the source of it here.
-    fn band(samples: &[(u64, f32, f32)]) -> Vec<(u64, Vec3, f32)> {
-        samples
-            .iter()
-            .map(|(at_ms, down, height)| (*at_ms, Vec3::new(*down, 0.0, *height), *height))
-            .collect()
-    }
-
-    /// The stop every band below is read with. One settle for all three judges and
-    /// not a [`Settle::Still`] as well, because [`settle_text`] has a test of its
-    /// own and the judges' sentences only carry it.
-    fn settled() -> Settle {
-        Settle::Quiet {
-            at_ms: 900,
-            quiet_ms: 400,
-            hold: 0.0021,
-        }
-    }
-
-    /// Every leg starts where its own script can meet the piece and ends past it.
-    ///
-    /// The six targets are numbers of their own and the pieces they are about are
-    /// numbers in [`COURSE`], and nothing but this test holds the two against each
-    /// other: a target moved a metre would still walk, still land inside
-    /// [`LAND_TOL`]'s band and still report a sentence, and would report it about a
-    /// different piece. Three claims per leg, and they are the reason the gaps
-    /// [`LEG_STEPS`]'s doc sets out are what they are - the target is half a metre
-    /// short of the face its leg is about, so the piece is met by the leg's own
-    /// script and not handed to the walker by the landing; the walk ends past that
-    /// face, so "onto and off" is two halves and not a step up from the same place;
-    /// and it ends short of whatever stands east, so the box leg does not walk into
-    /// the 0.4 m step and the box's control is not reporting a rise against it.
-    ///
-    /// [`SCRIPT_STRIDE`] would answer the third claim twice as well - 8 x 0.25 is
-    /// 2.0 m and every end below still lands where it has to - which is why the
-    /// walk is computed from [`LEG_TRAVEL`] and the two are not interchangeable
-    /// here even though the geometry happens to survive the confusion.
-    #[test]
-    fn every_leg_starts_short_of_its_piece_and_ends_past_it() {
-        let walk = LEG_STEPS as f32 * LEG_TRAVEL;
-        assert!(
-            (walk - 3.0).abs() <= 0.1,
-            "`LEG_STEPS` updates carry {walk:.4} m at {} m/s over {} s and not the 3.0 m \
-             the const's own doc says",
-            PIN_WALK_SPEED,
-            UPDATE_SECS
-        );
-
-        // The two legs that walk at a piece from a gap: the box and the 0.4 m step.
-        // The fourth field is what stands east of the piece and the fifth names it,
-        // and the two kinds differ: the box's east is another prim's near face, and
-        // the step's is the platform's far edge, because the step's east is the
-        // ground and not a piece.
-        for (label, target, index, east_near, east) in [
-            (
-                "the box",
-                BOX_ALONG,
-                BOX,
-                faces(&COURSE[STEP_04]).0,
-                COURSE[STEP_04].name,
-            ),
-            (
-                "the 0.4 m step",
-                STEP_ALONG,
-                STEP_04,
-                PLATFORM.along + PLATFORM.size.x * 0.5,
-                "the platform's far edge",
-            ),
-        ] {
-            let piece = COURSE[index];
-            let (near, far) = faces(&piece);
-            let end = target + walk;
-            let gap = near - target;
-            assert!(
-                (gap - 0.5).abs() <= GAP_TOL,
-                "{label}: the target at {target:.2} m stands {gap:.4} m from the {}'s \
-                 near face at {near:.2} m and not half a metre short of it, so the \
-                 piece is met by the landing and not by the leg's own script",
-                piece.name
-            );
-            assert!(
-                end > far,
-                "{label}: {LEG_STEPS} updates of {LEG_TRAVEL:.4} m from {target:.2} m end \
-                 at {end:.4} m, short of the {}'s far face at {far:.2} m, so the leg \
-                 steps up and never comes off",
-                piece.name
-            );
-            assert!(
-                end < east_near,
-                "{label}: the leg ends at {end:.4} m, past {east} at {east_near:.2} m, so \
-                 a control walking the same distance with the piece deleted walks into it \
-                 and reports a rise against it"
-            );
-        }
-
-        // The fall leg starts on the landing and not short of it - `FALL_ALONG` is
-        // the landing's own centre and the one target of the six that is a surface -
-        // so its claims are the two ends: off the far face and onto the platform,
-        // and short of the box standing next.
-        let landing = COURSE[4];
-        let (landing_near, landing_far) = faces(&landing);
-        let (box_near, _) = faces(&COURSE[BOX]);
-        let end = FALL_ALONG + walk;
-        assert!(
-            end > landing_far,
-            "the fall leg ends at {end:.4} m, on the landing's top and short of its far \
-             face at {landing_far:.2} m, so the walker never leaves it and the band carries \
-             no drop at all"
-        );
-        assert!(
-            end < box_near,
-            "the fall leg ends at {end:.4} m, past the box's near face at {box_near:.2} m, \
-             so the walker lands against the box and the drop is measured onto a prim"
-        );
-        // The height the leg is put at is the landing's own top and not a number of
-        // its own: `course_legs` reads it off `COURSE[4]` - the source witness below
-        // requires that expression - and this holds the number it computes, since a
-        // target at the arrival's own Z would be 1.4 m *below* the top and the region
-        // would have to resolve it out of the prim.
-        let top = landing.above + landing.size.z * 0.5;
-        assert!(
-            (top - 1.4).abs() <= GAP_TOL,
-            "the landing's top is {top:.4} m and not the 1.40 m its own doc and \
-             `judge_ground`'s drop are read against"
-        );
-        assert!(
-            landing_near < FALL_ALONG && FALL_ALONG < landing_far,
-            "the fall leg's target at {FALL_ALONG:.2} m is not on the landing's top, which \
-             spans {landing_near:.2} to {landing_far:.2} m"
-        );
-
-        // The control leg's two faces. Its target is the gap [`APPROACH_ALONG`]'s own
-        // doc sets, and its walk has to be long enough to pass both of them: the
-        // wall's face, so the control is not stopped by the script running out, and
-        // the landing's near face, whose 1.4 m rise is what holds it.
-        let (wall_near, _) = wall_face();
-        let (_, step_high_far) = faces(&COURSE[2]);
-        let platform_far = PLATFORM.along + PLATFORM.size.x * 0.5;
-        let end = APPROACH_ALONG + walk;
-        assert!(
-            step_high_far < APPROACH_ALONG && APPROACH_ALONG < wall_near,
-            "the control's target at {APPROACH_ALONG:.2} m is not in the gap between the \
-             high step's far face at {step_high_far:.2} m and the wall's near face at \
-             {wall_near:.2} m"
-        );
-        assert!(
-            end > wall_near,
-            "the control's walk ends at {end:.4} m, short of the wall's face at \
-             {wall_near:.2} m, so it never reaches the face and the control proves nothing \
-             about the hold the approach reported"
-        );
-        assert!(
-            end > landing_near,
-            "the control's walk ends at {end:.4} m, short of the landing's near face at \
-             {landing_near:.2} m, so the landing's rise is never met and `judge_control`'s \
-             past-or-short clause has nothing to report"
-        );
-        assert!(
-            end < platform_far,
-            "the control's walk ends at {end:.4} m, past the platform's far edge at \
-             {platform_far:.2} m, so the control walks off the ground the fall's bound is \
-             read against"
-        );
-    }
-
-    /// [`judge_stood`] reads a **rise** and not a height, and the box leg's two
-    /// bands are the whole claim: the walker stands about 1.06 m above the
-    /// platform's top on the flat ground and about 1.36 m on a 0.30 m box, and a
-    /// judge that compared either number with the box's own top would call the flat
-    /// ground a stand and the box a fall.
-    ///
-    /// The leg's band carries **two** samples short of the near face and not one, and
-    /// the second is 0.24 m above the first, because that is the shape a
-    /// live band has: the capsule meets the box's face before the centre does, so the
-    /// samples just short of it are already carrying the climb. One sample short of the
-    /// face cannot tell the two baselines apart, and the band below is the reason the
-    /// judge reads its baseline off the farthest back sample and not off the highest
-    /// short of the face - which is what it did on the first live pair, and what turned
-    /// a 0.30 m stand into a rise of 0.0524 m on Ferroan and 0.0197 m on the C# server.
-    ///
-    /// The control band is the same walk with the box deleted, and it is the case
-    /// that makes the predicate above a predicate: a judge that answered "stood" for
-    /// any walk would answer it here too. The last band is one the watcher decoded
-    /// badly - a NaN and an infinity - which is external input like the rest of a
-    /// pose, and the sentence has to report nothing rather than measure a rise
-    /// against a reading that satisfies no comparison.
-    #[test]
-    fn the_stood_judge_reads_a_rise_and_not_a_height() {
-        let piece = COURSE[BOX];
-        let (near, far) = faces(&piece);
-        assert_eq!(
-            (near, far),
-            (17.0, 19.0),
-            "the box's own faces, which the bands below are built against"
-        );
-        let settle = settled();
-
-        // The leg: 1.06 m in on the flat, the capsule's own 0.24 m of the climb while
-        // it meets the face at 16.8 m, 1.36 m at the top of the box, and back down past
-        // its far face. Two of the four samples are short of the near face and the
-        // second of them is not the baseline.
-        let leg = band(&[
-            (0, 16.0, 1.06),
-            (1, 16.8, 1.30),
-            (2, 17.5, 1.36),
-            (3, 19.5, 1.00),
-        ]);
-        let lean = leg[1].2 - leg[0].2;
-        assert!(
-            leg[0].1.x < near && leg[1].1.x < near && leg[1].1.x > leg[0].1.x && lean > 0.2,
-            "the band's two samples short of the near face at {near:.2} m have to be the \
-             flat ground and the capsule's lean onto the box, the second further back down \
-             the line and higher by {:.4} m",
-            lean
-        );
-        let stood = judge_stood(&leg, BAND_ORIGIN, BAND_FORWARD, &piece, &settle);
-        assert!(
-            stood.contains("the watcher walked in on 1.0600 m above the platform's top"),
-            "the baseline is the farthest back sample and not the highest one short of \
-             the face, which 1.3000 m would be: {stood}"
-        );
-        assert!(
-            stood.contains("saw the highest at 1.3600 m (2 ms, 17.5000 m down the walk line)"),
-            "the height of the highest sample is reported with the place it was at: {stood}"
-        );
-        assert!(
-            stood.contains("a rise of 0.3000 m against the box own 0.30 m"),
-            "the rise is the difference of the two heights and not either of them, and a \
-             band that measured it from the lean would report 0.0600 m and call the stand \
-             a sight of it: {stood}"
-        );
-        assert!(stood.contains("so it stood on the box's top"), "{stood}");
-        assert!(
-            stood.contains("a sample past its far face at 19.00 m came back within the tolerance"),
-            "{stood}"
-        );
-
-        // The control: every sample reads the flat ground's own height, so the rise
-        // is nothing and the sentence says so.
-        let control = judge_stood(
-            &band(&[(0, 16.0, 1.06), (1, 17.5, 1.06), (2, 19.5, 1.00)]),
-            BAND_ORIGIN,
-            BAND_FORWARD,
-            &piece,
-            &settle,
-        );
-        assert!(
-            control.contains("a rise of 0.0000 m") && control.contains("was seen but not stood"),
-            "the deleted box leaves nothing to rise over: {control}"
-        );
-
-        // And a band with no finite reading in it reports nothing.
-        let refused = judge_stood(
-            &band(&[(0, 16.0, f32::NAN), (1, 17.5, f32::INFINITY)]),
-            BAND_ORIGIN,
-            BAND_FORWARD,
-            &piece,
-            &settle,
-        );
-        assert!(
-            refused.contains("the band carried 2 samples and none of them a finite height or a finite distance down the walk line, so the leg reports nothing"),
-            "{refused}"
-        );
-    }
-
-    /// [`judge_ground`]'s two readings and the case that separates them. "Never
-    /// below the ground" is a bound on a **minimum**, and a minimum is satisfied by
-    /// a leg that never fell: put the walker on the platform and every sample reads
-    /// the same height, the lowest is above the ground, and the sentence reports a
-    /// fall of nothing. So the drop is read against the landing's own height as
-    /// well and the sentence says which of the two it is.
-    #[test]
-    fn the_ground_judge_reads_a_drop_and_a_minimum() {
-        let settle = settled();
-        let judge = |samples: &[(u64, f32, f32)]| {
-            judge_ground(&band(samples), BAND_ORIGIN, BAND_FORWARD, &settle)
-        };
-
-        // The leg: 2.46 m over the platform's top on the landing, 1.00 m on the
-        // platform after the walk off its far face. The drop is 1.46 m against the
-        // landing's own 1.40 m, inside the 0.10 m tolerance, and the lowest sample
-        // is above the ground.
-        let fell = judge(&[
-            (0, 13.0, 2.46),
-            (1, 14.0, 2.36),
-            (2, 15.0, 1.06),
-            (3, 16.0, 1.00),
-        ]);
-        assert!(
-            fell.contains("the watcher saw the walker fall from 2.4600 m above the platform's top (0 ms) down to 1.0000 m (3 ms, 16.0000 m down the walk line)"),
-            "{fell}"
-        );
-        assert!(
-            fell.contains("a drop of 1.4600 m against the landing's own 1.40 m and a tolerance of 0.10 m, so the drop is within the landing's height"),
-            "{fell}"
-        );
-        assert!(
-            fell.contains("the lowest was not the platform's top by more than the 0.05 m the packet rounds Z by, so the walker never went below the ground"),
-            "{fell}"
-        );
-
-        // Through the platform: the walker is 0.30 m under the platform's top, which
-        // is under the arrival's ground, and the drop is 2.76 m. Both readings say
-        // so and neither cancels the other.
-        let through = judge(&[(0, 13.0, 2.46), (1, 14.0, -0.30)]);
-        assert!(
-            through.contains("a drop of 2.7600 m")
-                && through.contains("outside the landing's height"),
-            "{through}"
-        );
-        assert!(
-            through.contains("the lowest was below the platform's top by more than the 0.05 m the packet rounds Z by, so the walker went below the ground"),
-            "{through}"
-        );
-
-        // Never fell: the walker stood on the platform the whole band. The bound is
-        // satisfied and the drop is nothing, which is why the drop is a second
-        // reading and not only the first.
-        let never = judge(&[(0, 13.0, 1.06), (1, 14.0, 1.06)]);
-        assert!(
-            never.contains("a drop of 0.0000 m")
-                && never.contains("outside the landing's height")
-                && never.contains("never went below the ground"),
-            "{never}"
-        );
-
-        // And a band with no finite height reports nothing rather than a drop read
-        // off a minimum that satisfies no comparison.
-        let refused = judge(&[(0, 13.0, f32::NAN)]);
-        assert!(
-            refused.contains("the band carried 1 sample and none of them a finite height, so the fall reports nothing"),
-            "{refused}"
-        );
-    }
-
-    /// [`judge_control`]'s two faces, and the reason both are **reported** past or
-    /// short and not asserted: short of the wall's face means the hold the approach
-    /// reported was not the wall's, and past the landing's near face means the
-    /// control climbed a 1.4 m rise the approach's walker never reached. Two
-    /// findings, and a clause that asserted either would print the other one's word
-    /// for whichever the control made.
-    #[test]
-    fn the_control_judge_reports_past_or_short_of_both_faces() {
-        let (wall_near, _) = wall_face();
-        let (landing_near, _) = faces(&COURSE[4]);
-        // The two faces the three bands below are built against, and the three
-        // distances straddle them: 9.5 m short of the wall's, 10.85 m between the
-        // two faces, 13.5 m past both. A piece moved under either face turns one of
-        // the three sentences below into another's, and this is where that shows.
-        assert!(
-            9.5 < wall_near && wall_near < 10.85 && 10.85 < landing_near && landing_near < 13.5,
-            "the bands are not straddling the two faces: the wall's at {wall_near:.2} m \
-             and the landing's near face at {landing_near:.2} m"
-        );
-        let settle = settled();
-        let judge = |samples: &[(u64, f32, f32)]| {
-            judge_control(&band(samples), BAND_ORIGIN, BAND_FORWARD, &settle)
-        };
-
-        // Held by the landing and past the wall's own face: the reading
-        // `every_leg_starts_short_of_its_piece_and_ends_past_it` says the walk
-        // reaches, and the one the approach's hold is compared against.
-        let held = judge(&[(0, 9.0, 1.06), (1, 10.85, 1.06)]);
-        assert!(
-            held.contains("the watcher saw the walker 10.85 m down the walk line (1 ms), past the face the wall had presented at 10.35 m - so the control passed a face the approach's walker never did - and it came to rest short of the landing's near face at 11.50 m"),
-            "{held}"
-        );
-
-        // Short of the wall's face: the approach's hold was not the wall's, and the
-        // same clause has to say so at the landing's face as well.
-        let short = judge(&[(0, 9.0, 1.06), (1, 9.5, 1.06)]);
-        assert!(
-            short.contains("9.5 m down the walk line (1 ms), short of the face the wall had presented at 10.35 m - so the control came back short, and the approach's hold was not the wall's"),
-            "{short}"
-        );
-
-        // Past the landing's near face as well: the control climbed the rise, which
-        // is a different finding and has to read differently from the one above.
-        let climbed = judge(&[(0, 9.0, 1.06), (1, 13.5, 1.06)]);
-        assert!(
-            climbed.contains(
-                "13.5 m down the walk line (1 ms), past the face the wall had presented at 10.35 m"
-            ) && climbed.contains("it came to rest past the landing's near face at 11.50 m"),
-            "{climbed}"
-        );
-
-        // And a band with no finite distance reports nothing. This one refuses on
-        // the distance alone and not on the height, because the control reads no
-        // height at all.
-        let refused = judge(&[(0, f32::NAN, 1.06)]);
-        assert!(
-            refused.contains("the band carried 1 sample and none of them a finite distance down the walk line, so the control reports nothing"),
-            "{refused}"
-        );
-    }
-
-    /// The stop in words and the projection, both of which every leg's sentence
-    /// carries. [`settle_text`] is the one function that spells the stop, so a leg
-    /// that lost it would print six spellings of one fact or none at all, and
-    /// [`down_of`] is the projection all three judges read their `down` through.
-    #[test]
-    fn the_stop_is_spelled_once_and_the_projection_reads_the_walk_line() {
-        let still = settle_text(&Settle::Still {
-            from_ms: 100,
-            to_ms: 900,
-            step: 0.0021,
-            hold: 0.0312,
-        });
-        assert_eq!(
-            still, "still over 800 ms with the last two samples 0.0021 m apart, at 0.0312 m",
-            "the span is the two stamps and not the last one alone"
-        );
-        let quiet = settle_text(&Settle::Quiet {
-            at_ms: 900,
-            quiet_ms: 400,
-            hold: 0.0021,
-        });
-        assert_eq!(
-            quiet,
-            "quiet 400 ms after the sample at 900 ms, at 0.0021 m"
-        );
-
-        assert_eq!(
-            down_of(Vec3::new(12.0, 4.0, 0.5), BAND_ORIGIN, BAND_FORWARD),
-            12.0
-        );
-        assert_eq!(
-            down_of(
-                Vec3::new(12.0, 4.0, 0.5),
-                Vec3::new(2.0, 0.0, 0.0),
-                BAND_FORWARD
-            ),
-            10.0,
-            "the origin is the arrival's and not the world's, and the two differ by 2 m"
-        );
-        assert_eq!(
-            down_of(
-                Vec3::new(12.0, 4.0, 0.5),
-                BAND_ORIGIN,
-                Vec3::new(0.0, 1.0, 0.0)
-            ),
-            4.0,
-            "the across axis, so a pose off the walk line does not read as down it"
-        );
-        assert_eq!(
-            down_of(
-                Vec3::new(12.0, 4.0, 0.5),
-                BAND_ORIGIN,
-                Vec3::new(0.0, 0.0, 1.0)
-            ),
-            0.0,
-            "the Z term is dropped before the dot product, so a height is never a distance"
-        );
-    }
-
-    /// [`place_and_walk`]'s band is the walk and the settling after it, and nothing
-    /// the delete or the teleport put on the stream.
-    ///
-    /// The function needs a region, two sessions and a pose circuit, so no test can
-    /// call it, and its ordering is witnessed the way `xtask`'s `grid.rs` and
-    /// `ferroan-region`'s `smtp.rs` witness theirs: the file reads its own source,
-    /// splits it at this test module, and counts what the production half carries.
-    /// The ordering is the leg's whole claim. A cursor taken before the delete reads
-    /// the delete's own blocks into the band; one taken after the landing is
-    /// verified but before the teleport reads the teleport's samples; and one taken
-    /// after the walk reads nothing the climb or the fall did, which leaves
-    /// [`judge_stood`] a rise measured out of a height the piece is already holding -
-    /// every sample past its near face, the baseline the farthest back is then - and
-    /// leaves [`judge_ground`] a drop of nothing from a walker that has already landed.
-    /// Both faults compile and both run.
-    #[test]
-    fn the_legs_band_is_taken_after_the_landing_and_before_the_walk() {
-        let source = include_str!("physics_course.rs");
-        let (production, _) = source
-            .split_once("#[cfg(test)]\nmod tests {")
-            .expect("the test module this file is split at");
-        let leg = function_source(
-            production,
-            "async fn place_and_walk(",
-            "for index in 0..steps",
-        );
-        let leg = squashed(leg);
-        let at = |needle: &str| {
-            leg.find(needle)
-                .unwrap_or_else(|| panic!("no `{needle}` in the span this witness reads"))
-        };
-
-        // The order, and every line of it is a fault the witness has to catch on its
-        // own: the delete and the teleport behind the cursor so their samples are not
-        // in the band, the walk and the band's own read in front of it so the climb
-        // and the fall are.
-        let order = [
-            ("the delete", at("delete_piece(")),
-            ("the teleport request", at("world::teleport_to_looking_at(")),
-            ("the landing the region answered", at("walker.seen.landed")),
-            ("the LAND_TOL check", at("horizontal>LAND_TOL")),
-            ("the cursor", at("peek_pose_samples")),
-            ("the walk loop", at("forindexin0..steps")),
-            (
-                "the stop update",
-                at("script_update(walker.session.agent(),target,facing,steps,steps)"),
-            ),
-            ("the band, read from the cursor", at("judged=cursor")),
-        ];
-        for window in order.windows(2) {
-            let (before, at_before) = window[0];
-            let (after, at_after) = window[1];
-            assert!(
-                at_before < at_after,
-                "`{before}` at {at_before} and `{after}` at {at_after} are in the wrong \
-                 order in `place_and_walk`'s span: the cursor has to sit after the landing \
-                 is verified and before the first update, so everything above it is behind \
-                 the band and everything below it is in front of it"
-            );
-        }
-
-        // Two reads of the pose stream and not three: the cursor and the band. A
-        // third is a band taken from somewhere else, which is how the delete's and
-        // the teleport's samples get into it.
-        assert_eq!(
-            leg.matches("peek_pose_samples").count(),
-            2,
-            "`place_and_walk` reads the watcher's pose stream {} times and not twice",
-            leg.matches("peek_pose_samples").count()
-        );
-        // Two updates and not three: the loop's and the stop's, both aimed at the
-        // request's target. A third is an update the watcher never saw sent, and its
-        // samples would be in the band with no input behind them.
-        assert_eq!(
-            leg.matches("script_update(").count(),
-            2,
-            "`place_and_walk` sends {} agent updates and not two",
-            leg.matches("script_update(").count()
-        );
-        // One delete, and it is the leg's own: the cleanup at the end of the run is
-        // `clear_course`'s and is not in this span.
-        assert_eq!(
-            leg.matches("delete_piece(").count(),
-            1,
-            "`place_and_walk` deletes {} pieces and not one, so a control deletes the same \
-             prim twice or deletes two",
-            leg.matches("delete_piece(").count()
-        );
-    }
-
-    /// Six legs, four judges and three controls, all in one loop - the shape the
-    /// dispatch brief asked for, "a case and a control for each verdict", and the
-    /// numbers the brief's four verdicts are read against.
-    ///
-    /// [`course_legs`] needs the same two sessions and region as [`place_and_walk`]
-    /// and reaches the same witness. What it holds is the shape and not the numbers:
-    /// the six labels, that the three controls differ from their case by nothing but
-    /// the [`delete_piece`] in front of them, that every leg walks [`LEG_STEPS`] and
-    /// no other length, and that the landing's top is read off [`COURSE`] and not
-    /// written down a second time - for the reason [`judge_control`] reads the
-    /// landing's near face off it and [`wall_face`] reads the wall's off its own.
-    #[test]
-    fn the_six_legs_are_the_cases_the_brief_named_and_their_controls() {
-        let source = include_str!("physics_course.rs");
-        let (production, _) = source
-            .split_once("#[cfg(test)]\nmod tests {")
-            .expect("the test module this file is split at");
-        let legs = function_source(production, "async fn course_legs(", "Judge::Fall");
-        let legs = squashed(legs);
-
-        // Four judges and the counts are of the calls and not of the enum's
-        // variants: `judge_stood` reads two legs because the box and the 0.4 m step
-        // are both a rise over a top, and the three controls are not a fourth judge
-        // but the same three with a delete in front. A fifth judge - one that
-        // compared two servers' numbers instead of reading a fact - would show here
-        // first.
-        assert_eq!(
-            legs.matches("judge_control(").count(),
-            1,
-            "{}",
-            legs.matches("judge_control(").count()
-        );
-        assert_eq!(
-            legs.matches("judge_stood(").count(),
-            2,
-            "{}",
-            legs.matches("judge_stood(").count()
-        );
-        assert_eq!(
-            legs.matches("judge_ground(").count(),
-            1,
-            "{}",
-            legs.matches("judge_ground(").count()
-        );
-
-        // Three controls, each the name of a piece that stands: the wall, the box and
-        // the 0.4 m step. A fourth `Some(...)` is a case without its control.
-        assert_eq!(
-            legs.matches("Some(COURSE[").count(),
-            3,
-            "{}",
-            legs.matches("Some(COURSE[").count()
-        );
-        assert_eq!(legs.matches("Some(COURSE[3].name)").count(), 1, "the wall");
-        assert_eq!(legs.matches("Some(COURSE[BOX].name)").count(), 1, "the box");
-        assert_eq!(
-            legs.matches("Some(COURSE[STEP_04].name)").count(),
-            1,
-            "the 0.4 m step"
-        );
-
-        // The six labels, the brief's cases and controls and in the order they run:
-        // the wall-less control first, because the wall is the piece the approach had
-        // just met and taking it away later would leave the box and the step legs
-        // walking past a hole in a course the earlier legs had measured.
-        for label in [
-            "the wall-less control",
-            "the box",
-            "the box control",
-            "the 0.4 m step",
-            "the 0.4 m step control",
-            "the fall",
-        ] {
-            // The needle is squashed along with the text, because `squashed` takes
-            // every whitespace character out and the spaces inside a string literal
-            // are whitespace characters. The quotes go with them and still
-            // separate the six: `"the box"` and `"the box control"` squash to
-            // `"thebox"` and `"theboxcontrol"`, and neither contains the other's
-            // closing quote.
-            let needle = format!("\"{}\"", squashed(label));
-            assert_eq!(
-                legs.matches(&needle).count(),
-                1,
-                "the leg `{label}` is not named once in `course_legs`"
-            );
-        }
-
-        // One walk, one length and the four targets the const block sets: the
-        // approach's own gap, one for each piece and one for the surface.
-        assert_eq!(
-            legs.matches("place_and_walk(").count(),
-            1,
-            "{}",
-            legs.matches("place_and_walk(").count()
-        );
-        assert_eq!(
-            legs.matches("LEG_STEPS").count(),
-            1,
-            "{}",
-            legs.matches("LEG_STEPS").count()
-        );
-        assert_eq!(
-            legs.matches("APPROACH_ALONG").count(),
-            1,
-            "{}",
-            legs.matches("APPROACH_ALONG").count()
-        );
-        assert_eq!(
-            legs.matches("BOX_ALONG").count(),
-            2,
-            "{}",
-            legs.matches("BOX_ALONG").count()
-        );
-        assert_eq!(
-            legs.matches("STEP_ALONG").count(),
-            2,
-            "{}",
-            legs.matches("STEP_ALONG").count()
-        );
-        assert_eq!(
-            legs.matches("FALL_ALONG").count(),
-            1,
-            "{}",
-            legs.matches("FALL_ALONG").count()
-        );
-
-        // The landing's top is read off `COURSE` and the fall leg's target is that
-        // top plus the arrival's own height, so a landing moved along the line or
-        // thickened takes its leg with it.
-        assert_eq!(
-            legs.matches("COURSE[4].above+COURSE[4].size.z*0.5").count(),
-            1,
-            "{}",
-            legs.matches("COURSE[4].above+COURSE[4].size.z*0.5").count()
-        );
-        assert_eq!(
-            legs.matches("on_landing.z+=landing_top").count(),
-            1,
-            "the fall leg's target is raised by the landing's own top and not by a number \
-             of its own"
-        );
-
-        // A failure and a sentence are two lists and not one `Result`, which is the
-        // brief's "judge by facts and not by equal numbers": a leg a piece refused
-        // decided a fact and the run passes with it in the report, and a leg that
-        // never came to rest made a failure and the run still wrote its file and
-        // still cleaned up whatever it said.
-        assert_eq!(
-            legs.matches("problems.push(format!(").count(),
-            1,
-            "{}",
-            legs.matches("problems.push(format!(").count()
-        );
-        assert_eq!(
-            legs.matches("sentences.push(format!(").count(),
-            1,
-            "{}",
-            legs.matches("sentences.push(format!(").count()
         );
     }
 }

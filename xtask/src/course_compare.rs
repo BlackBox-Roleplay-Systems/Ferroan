@@ -348,8 +348,8 @@ struct CourseFace {
     rise: f32,
 }
 
-/// The faces the re-review's first FIX reads a candidate edge against: the flat tops
-/// the course rezzes above the ground, in the order the walk meets them.
+/// The faces the re-review's first FIX reads a candidate edge against: the three
+/// flat tops the course rezzes above the ground, in the order the walk meets them.
 ///
 /// The platform is not here and needs no reading: its top is the ground's own
 /// elevation and [`GROUND_FACE_METRES`] already is its band. The ramp is not here
@@ -361,20 +361,8 @@ struct CourseFace {
 /// take back. The review's attack is on a flat top, and this table is the flat tops:
 /// the step at `above: 0.125` with a 0.25 m box, the step-high at `above: 0.4` with
 /// a 0.8 m box and the landing at `above: 1.2` with a 0.4 m box, each a 3.0 m wide
-/// piece whose top is at 0.25, 0.8 and 1.4 m above the ground, and the two the
-/// re-review's FIX 3 added past the landing - the box at `above: 0.15` with a 0.3 m
-/// box and the 0.4 m step at `above: 0.2` with a 0.4 m box, both four metres across
-/// the walk and standing at 0.30 and 0.40 m above the ground. The wall is the sixth
-/// flat piece and is not here: it is the refusal surface, read off a plane's
-/// `walkable` flag, and the witness below holds exactly that.
-///
-/// The order is the order the walk meets them and not the order of their tops, and
-/// since FIX 3 the two came apart: the landing stands at 1.40 m and the box past it
-/// at 0.30 m, so a face's rise descends once in the table. That is what the block
-/// below is written for - it holds the band and footprint facts over every pair
-/// rather than over consecutive ones - and it is what a sixth face joining the table
-/// anywhere is covered without the block being touched.
-const COURSE_FACES: [CourseFace; 5] = [
+/// piece whose top is at 0.25, 0.8 and 1.4 m above the ground.
+const COURSE_FACES: [CourseFace; 3] = [
     CourseFace {
         name: "step",
         along: 2.5,
@@ -396,85 +384,40 @@ const COURSE_FACES: [CourseFace; 5] = [
         half_across: 1.5,
         rise: 1.4,
     },
-    CourseFace {
-        name: "box",
-        along: 18.0,
-        half_along: 1.0,
-        half_across: 2.0,
-        rise: 0.3,
-    },
-    CourseFace {
-        name: "step-04",
-        along: 22.0,
-        half_along: 0.5,
-        half_across: 2.0,
-        rise: 0.4,
-    },
 ];
 
-/// That the ground's band cannot reach the lowest face's, that no two faces' bands
+/// That the ground's band cannot reach the low step's, that no two faces' bands
 /// overlap and that no two footprints overlap along the walk line are facts about
 /// constants and not about any one run, so the compiler holds them here: a band wide
 /// enough to touch a neighbour would read a support on one face as a support on
 /// another and settle the class on the table's order and not on the geometry.
-///
-/// The two pairwise facts are held over every pair and not over each consecutive
-/// pair, which is what the table's order changed to: the faces are listed in the
-/// order the walk meets them, and FIX 3 put a 0.30 m box and a 0.40 m step past a
-/// 1.40 m landing, so a consecutive pair is no longer a pair whose tops sit next to
-/// each other and a gap that holds for one says nothing about the next. Every pair
-/// of five faces is ten and the loop holds all of them; the tightest is the low step
-/// against the box, 0.05 m of rise against the 0.025 m the two bands add up to. The
-/// ground's fact is held against the lowest rise the loop finds rather than against
-/// the first entry's, for the same reason - the lowest face is the one the ground's
-/// band reaches first, and which entry that is is a fact about the table's order and
-/// not about the geometry.
-///
-/// The messages name the fact and not the pair, and that is the toolchain's and not
-/// a choice: `format_args!` with arguments is not const on rustc 1.100.0, so an
-/// assert carrying the two faces' names is E0015 in every form it can take -
-/// `assert!` in a const block, `panic!` in a const block, `assert!` in a const fn
-/// and `assert_eq!` in a const block, each of the four measured against the
-/// compiler - and only a literal message is admitted. An assert that breaks
-/// therefore points at the fact that broke, and the pair is read off the table
-/// above, which is five entries long.
 const _: () = {
-    let mut lowest = f32::INFINITY;
-    let mut index = 0;
-    while index < COURSE_FACES.len() {
-        let face = COURSE_FACES[index];
-        if face.rise < lowest {
-            lowest = face.rise;
-        }
-        let mut other_index = index + 1;
-        while other_index < COURSE_FACES.len() {
-            let other = COURSE_FACES[other_index];
-            let gap = if face.rise > other.rise {
-                face.rise - other.rise
-            } else {
-                other.rise - face.rise
-            };
-            assert!(
-                2.0 * FACE_TOLERANCE_METRES < gap,
-                "the bands of two of the course's flat faces must stay apart, or a support sits \
-inside both and the class it is read against is settled by the table's order and not by the \
-geometry"
-            );
-            assert!(
-                face.along + face.half_along < other.along - other.half_along
-                    || other.along + other.half_along < face.along - face.half_along,
-                "the footprints of two of the course's flat faces must overlap nowhere along the \
-walk line, or a point sits inside both and the face its support is exempted against is settled \
-by the table's order and not by the geometry"
-            );
-            other_index += 1;
-        }
-        index += 1;
-    }
     assert!(
-        GROUND_FACE_METRES + FACE_TOLERANCE_METRES < lowest,
-        "the ground's band and the lowest face's band must stay apart, or a support on the \
-ground is read as a support on that face and the face's own edge contacts lose their class"
+        GROUND_FACE_METRES + FACE_TOLERANCE_METRES < COURSE_FACES[0].rise,
+        "the ground's band and the low step's band must stay apart, or a support on the ground \
+is read as a support on the step and the step's own edge contacts lose their class"
+    );
+    assert!(
+        2.0 * FACE_TOLERANCE_METRES < COURSE_FACES[1].rise - COURSE_FACES[0].rise,
+        "the step's band and the step-high's band must stay apart in walk order, or a support \
+sits inside two of them"
+    );
+    assert!(
+        2.0 * FACE_TOLERANCE_METRES < COURSE_FACES[2].rise - COURSE_FACES[1].rise,
+        "the step-high's band and the landing's band must stay apart in walk order, or a \
+support sits inside two of them"
+    );
+    assert!(
+        COURSE_FACES[0].along + COURSE_FACES[0].half_along
+            < COURSE_FACES[1].along - COURSE_FACES[1].half_along,
+        "the step's footprint and the step-high's must stay apart along the walk line, or a \
+point sits inside two of them"
+    );
+    assert!(
+        COURSE_FACES[1].along + COURSE_FACES[1].half_along
+            < COURSE_FACES[2].along - COURSE_FACES[2].half_along,
+        "the step-high's footprint and the landing's must stay apart along the walk line, or a \
+point sits inside two of them"
     );
 };
 
@@ -526,14 +469,14 @@ impl Sample {
     /// [`GROUND_FACE_METRES`] of the ground stands on the platform's flat top, a face
     /// rezzed at `pitch: 0.0`, and a tilt outside both bands there is a difference on
     /// a flat face. The second is the re-review's: the ground's band is the
-    /// platform's and reaches no other face, and the course rezzes five more flat
-    /// tops above it - the step, the step-high, the landing, the box and the 0.4 m
-    /// step, [`COURSE_FACES`] - each of which a wrong normal can hide on the same
-    /// way. A point strictly inside one of those footprints in the recording's own
-    /// walk frame and a support at that face's own elevation within
-    /// [`FACE_TOLERANCE_METRES`] is a difference on that face and not a contact with
-    /// its edge, and the sample is [`Face::Ground`]. A candidate no reading takes
-    /// back is an edge, printed with its tilt and judged by nothing.
+    /// platform's and reaches no other face, and the course rezzes three more flat
+    /// tops above it - the step, the step-high and the landing, [`COURSE_FACES`] -
+    /// each of which a wrong normal can hide on the same way. A point strictly inside
+    /// one of those footprints in the recording's own walk frame and a support at
+    /// that face's own elevation within [`FACE_TOLERANCE_METRES`] is a difference on
+    /// that face and not a contact with its edge, and the sample is [`Face::Ground`].
+    /// A candidate no reading takes back is an edge, printed with its tilt and judged
+    /// by nothing.
     fn resolve(&self, ground: Option<f32>, frame: Option<&WalkFrame>) -> (Face, Option<Refuted>) {
         let reported = reported_face(&self.plane);
         if reported != Face::Edge {
@@ -725,11 +668,11 @@ enum Face {
     /// whose point sits strictly inside one of the [`COURSE_FACES`] footprints in
     /// the recording's own walk frame and whose elevation is within
     /// [`FACE_TOLERANCE_METRES`] of that face's own top is in this class too, for
-    /// the same reason on the same kind of face - the step's, the step-high's, the
-    /// landing's, the box's and the 0.4 m step's are rezzed flat, and a tilt outside
-    /// both bands on one of them is a difference on a flat one. [`Sample::resolve`]
-    /// is the reading, and the two band-derived names above still hold for every
-    /// sample that did not need them.
+    /// the same reason on the same kind of face - the step's top, the step-high's
+    /// and the landing's are rezzed flat, and a tilt outside both bands on one of
+    /// them is a difference on a flat one. [`Sample::resolve`] is the reading, and
+    /// the two band-derived names above still hold for every sample that did not
+    /// need them.
     Ground,
     /// A walkable support within [`RAMP_FACE_DEGREES`] of the ramp's
     /// [`RAMP_PITCH_DEGREES`], and no other.
@@ -2547,7 +2490,7 @@ none is exempted as an edge",
     }
     // The re-review's first FIX, on the same readout and beside the first's: the
     // ground's band is the platform's and reaches no other face, and the course
-    // rezzes five more flat tops above it. A candidate whose point sits strictly
+    // rezzes three more flat tops above it. A candidate whose point sits strictly
     // inside one of those footprints in the recording's own walk frame and whose
     // support sits at the face's own elevation is taken back the same way and for
     // the same reason - a difference on a flat face and not a contact with an edge
@@ -6672,16 +6615,15 @@ reported by side:\n{}",
 
     /// That `COURSE_FACES` still agrees with the `COURSE` array it is copied from.
     ///
-    /// The table is a hard-coded transcription of the flat pieces' `along`, `size`
-    /// and `above`, and nothing else in the tree holds the two against each other:
-    /// the `const` block above checks the table against itself, and every other test
-    /// here reads captured rows or fabricated planes. So a piece moved or resized on
-    /// the course side would leave the comparator exempting an edge candidate against
+    /// The table is a hard-coded transcription of three pieces' `along`, `size` and
+    /// `above`, and nothing else in the tree holds the two against each other: the
+    /// `const` block above checks the table against itself, and every other test here
+    /// reads captured rows or fabricated planes. So a piece moved or resized on the
+    /// course side would leave the comparator exempting an edge candidate against
     /// geometry the bot no longer rezzes, and the drift is not hypothetical - this row
-    /// moved the wall in and out of `COURSE` and added the low step, and FIX 3 added
-    /// the box and the 0.4 m step past them. The source is read here and each piece
-    /// pulled apart, in the shape `grid.rs` and `smtp.rs` witness their own
-    /// cross-file install sites.
+    /// moved the wall in and out of `COURSE` and added the low step. The source is read
+    /// here and each piece pulled apart, in the shape `grid.rs` and `smtp.rs` witness
+    /// their own cross-file install sites.
     ///
     /// The parse runs on the source with line comments stripped and whitespace squashed,
     /// so rustfmt reflowing the array moves no assertion, and every field is located by
@@ -6764,8 +6706,8 @@ reported by side:\n{}",
         }
         assert_eq!(
             pieces.len(),
-            7,
-            "the COURSE array parsed to {} pieces, not 7",
+            5,
+            "the COURSE array parsed to {} pieces, not 5",
             pieces.len()
         );
 

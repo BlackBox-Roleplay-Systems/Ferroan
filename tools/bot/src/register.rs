@@ -102,12 +102,9 @@ pub enum Bot {
     EditLinkset,
     /// A non-owner refused a move and a take-copy, then the owner allowed both.
     PermDeny,
-    /// Q830: a platform and, standing on it, a low step, a ramp, a high step, a
-    /// wall, a landing, a low box and a 0.4 m step rezzed on the arrival's own
-    /// walk line, the line walked on a fixed input script and then by six legs -
-    /// each onto or off one piece, and each with the same walk and that piece
-    /// deleted as its control - and deleted again, with the watching circuit's
-    /// pose samples written to one file per side.
+    /// Q830: a step, a ramp, a wall and a raised landing rezzed away from the
+    /// arrival, walked on a fixed input script, and deleted again - with the
+    /// watching circuit's pose samples written to one file per side.
     PhysicsCourse,
     /// Two boxes rezzed, both marked temporary through `ObjectFlagUpdate` and
     /// the second's flag taken off again, with a second viewer recording its own
