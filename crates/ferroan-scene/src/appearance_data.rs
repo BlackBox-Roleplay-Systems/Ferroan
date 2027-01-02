@@ -1039,7 +1039,9 @@ mod tests {
     /// does not, because the pin's test is `wears.Count + wears8Count > 0` and
     /// not "the key is there". A row whose `wearables` is an empty array and
     /// whose `wrbls8` is absent therefore keeps the defaults, and a row carrying
-    /// one empty layer answers that one layer and not sixteen.
+    /// one empty layer answers that one layer and not sixteen. Its row carries
+    /// neither float either, so the two the constructor stands in for are read
+    /// back here and not only out of the capture.
     #[test]
     fn a_row_carrying_layers_replaces_the_defaults_and_an_empty_one_does_not() {
         let empty = "<llsd><map><key>wearables</key><array></array></map></llsd>";
@@ -1048,6 +1050,28 @@ mod tests {
             read.outfit.wearables,
             default_wearables(),
             "zero layers across the two keys, so the constructor's stand"
+        );
+        // The two floats the row carries nothing of, and the reason they are
+        // asserted here and not only beside the capture: `Unpack` writes `SetSize`
+        // inside its `TryGetValue` alone (957–958) and `AvatarPreferencesHoverZ`
+        // the same way (955–956), so a row without either leaves the constructor
+        // standing. The height is the one of FIX 6's four defaults no case above
+        // reads back through `unpack`, and the mutation the review of 2 January
+        // drove is the reason: `real_or`'s absent arm answering `0.0` left all
+        // 5705 of this crate's lib tests green. 1.9 is 189's own `SetSize` figure
+        // and the capture's constructor read; the hover has no figure of its own to
+        // keep, 178 declaring the property with no initializer and 250 and 343
+        // setting it to zero beside the size.
+        assert_eq!(
+            read.height, DEFAULT_HEIGHT,
+            "the row carries no `height`, so 957–958's `TryGetValue` leaves the \
+             constructor's 1.9 (189) standing and `unpack` answers it"
+        );
+        assert_eq!(
+            read.hover, 0.0,
+            "and `aphz` is the sibling leg with no constructor figure of its own: \
+             955–956 writes the property only inside its `TryGetValue`, so `real`'s \
+             zero is what the row leaves"
         );
 
         let one = "<llsd><map><key>wearables</key>\

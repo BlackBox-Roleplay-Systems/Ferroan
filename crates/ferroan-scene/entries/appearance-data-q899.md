@@ -33,7 +33,17 @@ starts from the constructor appearance and overwrites what the map holds
 (941–943), so a key the row lacks leaves `SetDefaultWearables`' fifteen slots,
 `SetDefaultTexture`'s entry, `SetDefaultParams`' parameters and the constructor's
 1.9 height behind; `unpack` now answers those four for the absent keys and not an
-empty vector and a zero (FIX 6). The ground that justified the empty answer — this
+empty vector and a zero (FIX 6). The
+height is the one of the four no row in the module's tests carried: every case
+that unpacked a row without the key checked its outfit, its cache or its
+binaries, so `real_or`'s absent arm could answer zero and leave all 5705 of this
+crate's lib tests green. The case that holds it,
+`a_row_carrying_layers_replaces_the_defaults_and_an_empty_one_does_not`, unpacks
+a row carrying neither float and requires 1.9 and the hover's zero, the second
+being `real`'s own and not a constructor's: 955–956 writes
+`AvatarPreferencesHoverZ` inside its `TryGetValue` as 957–958 does `SetSize`,
+and 178 declares the property with no initializer, 250 and 343 setting it to
+zero beside the size. The ground that justified the empty answer — this
 crate's look has no default to fall back to, `crate::bot::empty_appearance`, Q631 —
 holds for a look this crate *builds* and not for a row the pin *wrote*, and a
 valid short row that read back as a resident wearing nothing was the bug. The
