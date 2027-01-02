@@ -52,7 +52,9 @@ own answer to that call and not a conclusion drawn from the call's shape; and
 the two packets production sends and not two the replay builds to match what the recording
 happened to hold. The first recording carried that leg's arguments and not its answer, which
 is what let a hop that stopped sending the tile pass; `position` is now a field on every case
-and null on all 28. What cases 2 and 19 still cannot witness is the reply a **row** would
+and null on all 28. Sharing the helper is not witnessing the call that makes it, and the
+region's own copy of that call is witnessed by the region's tests and not by these five: the
+second control below is that. What cases 2 and 19 still cannot witness is the reply a **row** would
 bring — the directory read and the second live region behind it. **The scene.** `mod frame;`
 is private to the crate, so the
 scene is a stub and `flatten_look` is restated beside it — and that restatement is witnessed
@@ -127,6 +129,25 @@ answer, so the guard exists once and a row that reddens reddens the code product
 on the shared code the same deletion reddens both: the region's own test answers `Found(0)` where
 the pin answers nothing, and the replay's `map-zero-handle` row says "the pin left 0 packet(s)
 and the circuit left 1", the reply a `Low(310)` puts on the wire.
+
+**The second control is the destination leg's and is the same shape one leg over.** The review
+changed only the production hop's call to send the failure and not the tile, and all five replay
+tests passed, including both destination cases, because the replay installs a hop of its own:
+a mutation of the region's call reddens nothing there. Two region tests reddened and the catcher
+was the wrong one, `an_unknown_region_sends_not_found_and_one_offline_map_block` answering "map
+block did not arrive" out of a harness that holds no client and no grid and so never asks
+`GridClient::region_by_position` anything. `source_hop.rs`'s tests now read
+`fixtures/landmark/round.json` whole and drive `perform`'s real leg over a real grid stub for
+each of the two rows whose `GetRegionByPosition` answer is null, `landmark-far` and
+`home-destination-gone`, comparing the failure and the tile it emits against that row's own
+`sent` and `buffers` bytes with the connection's sequence field masked and nothing else masked,
+each row bringing its own agent and session id so the packets compared carry the ids the row
+names. Re-run under the suppression the comparison reddens at "the map blocks are not the
+recording's" beside the region's own packet test, with all five replay tests still green. What
+the two waits teach is that a comparison has to fail at the comparison: waiting for both packets
+and then comparing lets a suppressed tile redden a wait first, and an unbounded wait lets the
+circuit's reliable window resend the failure into the list being compared, so the wait is for
+the failure alone and the tile is given 300 ms, short of `RESEND_AFTER`.
 
 **What no witness here reaches** is the viewer. A landmark teleport that lands in another
 region, a map block that arrives and is drawn, a throwing asset service on a grid whose
