@@ -6756,8 +6756,12 @@ pub(crate) enum Request {
     /// the very row 1033's XOR reads on the next grant, so a batch refused at
     /// [`crate::MAX_AVATAR_PACKETS`] has to leave that row alone or the lost pair
     /// is never sent again. [`Request::ViewerPackets`] is admitted whole by
-    /// `Scene::send_reply` and not one packet at a time by `Scene::send`, for
-    /// the same reason the transfer answer is.
+    /// `Scene::send_batch` and not one packet at a time by `Scene::send`, for the
+    /// same reason the transfer answer is — and `send_batch` is `send_reply`'s
+    /// counterpart with one difference, that a batch it refused is **preserved**
+    /// in the feed's slot and offered back by the next drain that leaves room for
+    /// it, so the pair arrives when the viewer's circuit reads again instead of
+    /// being lost at the moment the bound was full.
     ViewerPackets {
         to: Uuid,
         packets: Vec<AvatarPacket>,
@@ -7957,7 +7961,7 @@ impl TerrainFrame {
     /// only frames them; the one exception is `LLClientView.SendChangeUserRights`
     /// (13438-13452), which stamps the **requester** on both circuits, and the
     /// module writes it that way on both. A recipient with no feed takes none of
-    /// them, which is what `Scene::send_reply` answers `false` for, and the
+    /// them, which is what `Scene::send_batch` answers `false` for, and the
     /// module reads the seat first and posts only for one that is there.
     ///
     /// The answer is whether the frame's thread took the **whole** batch, and it
@@ -7966,11 +7970,16 @@ impl TerrainFrame {
     /// `LocalGrantRights` reads it for one reason — 1047's `UpdateLocalCache`
     /// writes the row 1033's XOR reads on the next grant, so a batch the feed
     /// refused has to leave that row where it was, or 1043's gate turns a repeat
-    /// of the same grant into an empty batch and the lost pair is never sent
-    /// again. The pin reads no answer from any of the three `OutPacket` calls it
-    /// makes there (4173, 3461, 3477, 13452 all return nothing), so this is one
-    /// figure the port has that the pin does not, and a stopped frame refuses
-    /// the question like every other post.
+    /// of the same grant into an empty batch and the pair is never written again.
+    /// `LocalFriendshipTerminated` reads it for the same reason at 1020, whose
+    /// `RecacheFriends` is the friend's list and not the notification. The pin
+    /// reads no answer from any of the three `OutPacket` calls it makes there
+    /// (4173, 3461, 3477, 13452 all return nothing), so this is one figure the
+    /// port has that the pin does not, and a stopped frame refuses the question
+    /// like every other post. A batch the feed refused is not lost with it: the
+    /// arm goes through `Scene::send_batch`, which parks the batch in the feed's
+    /// preserved slot for the next drain that leaves room, so `false` here says
+    /// the viewer has not been handed the batch **yet** and not that it is gone.
     pub fn send_viewer_packets(
         &self,
         to: Uuid,
@@ -19524,10 +19533,12 @@ fn answer(
             // pushed on its own. The pin never writes that half-update because
             // its three `OutPacket` calls each append to a queue with no cap of
             // this kind, so nothing at the pin refuses one of the two and leaves
-            // the other. `Scene::send_reply` is the transfer answer's door and
-            // answers with whether the feed took it, which the region reads to
-            // keep 1047's cache write from standing over a refusal.
-            let sent = scene.send_reply(&to, packets);
+            // the other. `Scene::send_batch` is the door that preserves a refused
+            // batch in the feed's slot for the next drain, and it answers with
+            // whether the batch reached the queues, which the region reads to
+            // keep 1047's cache write from standing over a refusal and 1020's
+            // re-read from standing over one too.
+            let sent = scene.send_batch(&to, packets);
             let _ = reply.send(sent);
         }
         Request::Wake => {}

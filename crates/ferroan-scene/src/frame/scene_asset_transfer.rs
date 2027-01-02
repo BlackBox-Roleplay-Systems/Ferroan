@@ -1017,14 +1017,37 @@ impl Scene {
     ///
     /// The answer is `false` when the feed refused the **whole** batch, which
     /// [`ViewerFeed::send_avatar_reply`] and [`AvatarPackets::push_all`] measure
-    /// under one hold. The transfer family below drops it;
-    /// [`Request::ViewerPackets`]'s arm in `frame.rs` carries it back to the
-    /// region, because a friendship door writes two packets that are one update
-    /// and must not let its own cache write stand over a batch that was refused
-    /// whole.
+    /// under one hold. The transfer family below drops it with `let _` at 983;
+    /// [`Self::send_batch`] is the door [`Request::ViewerPackets`]'s arm in
+    /// `frame.rs` reaches, and that arm carries the answer back to the region.
     pub(crate) fn send_reply(&self, to: &Uuid, packets: Vec<AvatarPacket>) -> bool {
         match self.viewers.get(to) {
             Some(viewer) => viewer.link.feed.send_avatar_reply(packets),
+            None => false,
+        }
+    }
+
+    /// Queue one viewer's **whole batch**, preserving it past a refusal
+    /// ([`Self::send_reply`]'s counterpart, Q972).
+    ///
+    /// Same seat, same measurement, same all-or-nothing and the same `false` for a
+    /// viewer the frame holds no seat for — nothing was queued on either door — and
+    /// the two differ only in what a refusal costs. [`Self::send_reply`] is the
+    /// transfer answer's, whose family has no resend and every refusal of which is
+    /// the pin's own bare `return`; this one is the friendship door's, whose batch
+    /// is a rights update nothing downstream can repeat, so
+    /// [`ViewerFeed::send_avatar_batch`] parks it in the feed's preserved slot and
+    /// the next drain that leaves room for it delivers it.
+    ///
+    /// Two doors and not one with a flag: the flag would put a preserved batch
+    /// inside the transfer answer's measurement too, and an answer preserved past a
+    /// refusal is an answer the asset family would then have to resend, which is
+    /// the family it does not have. The park is reported on
+    /// `region.avatar-preserved` and the refusal that freed the room stays on
+    /// `region.avatar-packets`.
+    pub(crate) fn send_batch(&self, to: &Uuid, packets: Vec<AvatarPacket>) -> bool {
+        match self.viewers.get(to) {
+            Some(viewer) => viewer.link.feed.send_avatar_batch(packets),
             None => false,
         }
     }

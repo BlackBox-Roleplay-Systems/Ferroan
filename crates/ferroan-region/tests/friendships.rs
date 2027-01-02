@@ -2507,6 +2507,20 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
 /// the first one already moved, which is the review's "the flags already match".
 /// Both halves are asserted below, and each is a mutation of the other.
 ///
+/// A third thing the review's second round found is what a refusal **costs**, and
+/// this case now carries it: the pair is admitted whole or preserved whole.
+/// `AvatarPackets::push_batch` parks a batch the bound has no room for in the
+/// feed's one preserved slot, `region.avatar-preserved`, and
+/// `AvatarPackets::offer_preserved` gives it back at the top of the next drain
+/// that leaves room for it — so the pair arrives in 1035-1044's order when the
+/// viewer's circuit reads again, behind whatever the queues took in the meantime,
+/// and 1047's gate is left where it was, because a preserved batch is a batch the
+/// friend's viewer has not been handed. The drain below is that offer, and the
+/// review's own repro of the loss is
+/// `a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it`,
+/// which repeats the revocation after the drain and then reads the original pair
+/// off the feed.
+///
 /// The feed is filled to exactly one slot free, which is the review's own figure.
 /// Two witnesses and not one, because `ViewerFeed::packet_count` is `#[cfg(test)]`
 /// on ferroan-scene and an integration test in another crate cannot reach it:
@@ -2597,6 +2611,31 @@ async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
         .expect("the offerer's list still holds the friend");
     assert_eq!(mine.my_flags, 0, "916 wrote 0 over the row");
 
+    // The drain above emptied the feed, so this one offers the preserved batch
+    // back: the pair 1035-1044 wrote, in that order, and behind the fillers only
+    // in the sense that the fillers went first.
+    let preserved = packets_on(
+        &friend_feed,
+        Instant::now() + Duration::from_secs(5),
+        rights_packet,
+    )
+    .await;
+    assert_eq!(
+        preserved.len(),
+        2,
+        "the refused pair was preserved inside the same bound and the drain that \
+         freed the room delivered it"
+    );
+    assert!(
+        matches!(preserved[0], RightsPacket::Offline(_)),
+        "1035-1041 ran before 1043-1044 when the grant wrote the pair, and the \
+         offer keeps that order"
+    );
+    assert!(
+        matches!(preserved[1], RightsPacket::Change(_)),
+        "1044's (321) after it, carrying the rights the first grant moved to"
+    );
+
     // Every slot free, and the grant that moves the bit back is a full one: 915
     // now reads the 0 916 wrote, so 1033's XOR is 1 again and 1037's question —
     // whether the *new* rights carry CanSeeOnline — now answers yes, so the notice
@@ -2627,6 +2666,340 @@ async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
     assert!(
         offerer_feed.take_avatar_packets(64).is_empty(),
         "919's (321) rides the answer and the frame writes to the friend only"
+    );
+
+    service.stop().await;
+}
+
+/// **A refused pair is preserved, and a repeated revocation still delivers it.**
+/// Q972's second FIX and the review's own repro to the letter: revoke online
+/// visibility with one slot free, drain the feed, then **repeat** the revocation —
+/// and the friend receives zero of the two packets.
+///
+/// The loss is 1033's XOR and not the feed. 915 reads the requester's `MyFlags`
+/// out of the requester's own row and 916 overwrites it with the new rights, both
+/// before 926 runs and ungated by any answer, so the repeat reads 0 back and
+/// `changedRights = newRights ^ oldRights` is 0. 1034's bit gate then sends no
+/// notice and 1043's `changedRights != 0` sends no (321): the batch is empty,
+/// `local_grant_rights` (`friends.rs` 1873) reads an empty batch as sent, and
+/// 1047's `UpdateLocalCache` runs over it and moves the **friend's** row for the
+/// requester. Nothing on the friend's feed ever said the rights moved, and nothing
+/// can say it later.
+///
+/// So the repeat is here and not only the refusal, because the repeat is what
+/// makes the finding: a case that refused a pair and drained once would be
+/// answered by a feed that happened to have room the second time. What the drain
+/// below delivers is the **original** pair — 1040's (323) naming the requester and
+/// 1044's (321) carrying the rights 0 the first grant moved to — and it arrives
+/// after the repeat's empty batch has already moved the friend's row, which is
+/// 1047's figure at the pin and the one figure nothing ported reads back.
+///
+/// The expectations are the pin's: `FriendsModule.LocalGrantRights` (1028-1054 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which writes the notice at
+/// 1040 and then the (321) at 1044 with no answer between them, and 1047's
+/// `UpdateLocalCache` (1096-1109) on the friend's row. The feed is filled to one
+/// slot free for the reason [`a_grant_with_one_slot_free_delivers_both_packets_or_neither`]
+/// gives: the two-packet reply answered `false` proves the queue is at MAX-1 and
+/// not below it. The readout is `REGION_AVATAR_PRESERVED`, which
+/// `docs/limits/region.avatar-preserved.md` carries, and the counter is **not**
+/// asserted here for the same reason that case gives — it is process-global and
+/// these tests run in parallel.
+#[tokio::test]
+async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
+    let module = module(&service, NO_ACCOUNT_SERVICE);
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
+
+    // The friendship, so 904-905 finds a row and 915 reads 1 out of it.
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        FRIEND,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+
+    for _ in 0..MAX_AVATAR_PACKETS - 1 {
+        friend_feed.send_avatar_packet(AvatarPacket::Health(f32::MAX));
+    }
+    assert!(
+        !friend_feed.send_avatar_reply(vec![
+            AvatarPacket::Health(f32::MAX),
+            AvatarPacket::Health(f32::MAX),
+        ]),
+        "one slot free, so the batch of two the grant writes cannot fit"
+    );
+
+    // 1 to 0: 1033's XOR is 1, 1034's bit moved, and the new rights do not carry
+    // CanSeeOnline, so the notice is 1040's (323) and not 1038's (322).
+    let (outcome, asked) = module.grant_rights(&frame, OFFERER, FRIEND, 0).await;
+    assert_eq!(
+        outcome,
+        Outcome::NotHere,
+        "926's leg found the friend and the feed refused the batch whole, so 1049 \
+         was never reached"
+    );
+    assert_eq!(
+        asked,
+        Some((FRIEND, 0)),
+        "919 rides the answer however the friend's leg answered"
+    );
+
+    // The review's drain. The offer is made at the top of it and the queue is
+    // still at MAX-1 while it is made, so the pair stays in the slot and the
+    // fillers are what come back.
+    assert_eq!(
+        friend_feed.take_avatar_packets(usize::MAX).len(),
+        MAX_AVATAR_PACKETS - 1,
+        "the fillers left, and the pair is behind them in the preserved slot rather \
+         than lost with them"
+    );
+
+    // The repeat, which is the review's third step. 915 reads the 0 that 916
+    // already wrote, so 1033's XOR is 0, 1043's gate holds the (321) back, the
+    // batch is empty, and an empty batch reads as sent.
+    let (outcome, asked) = module.grant_rights(&frame, OFFERER, FRIEND, 0).await;
+    assert_eq!(
+        outcome,
+        Outcome::DeliveredLocally,
+        "an empty batch is not a refusal and 1049 returns true with it"
+    );
+    assert_eq!(asked, Some((FRIEND, 0)));
+    let theirs = module
+        .cached_friends(FRIEND)
+        .into_iter()
+        .find(|row| row.friend == OFFERER.to_string())
+        .expect("the friend's list still holds the requester");
+    assert_eq!(
+        theirs.their_flags, 0,
+        "1047 ran over the empty batch, which is 1043-1049's behaviour at the pin \
+         and the figure the lost pair was hiding behind"
+    );
+
+    // The drain that follows has room, so it offers the slot back and the
+    // **original** pair arrives: 1040's (323) and then 1044's (321).
+    let sent = packets_on(
+        &friend_feed,
+        Instant::now() + Duration::from_secs(5),
+        rights_packet,
+    )
+    .await;
+    assert_eq!(
+        sent.len(),
+        2,
+        "the friend received the two packets the first grant wrote and the repeat \
+         lost — pre-fix it received zero of them"
+    );
+    match &sent[0] {
+        RightsPacket::Offline(notice) => assert_eq!(
+            notice.agent_block.first().map(|block| block.agent_id),
+            Some(OFFERER),
+            "1037-1040's question answered no for rights 0, so the notice is the \
+             (323) and it names the requester"
+        ),
+        other => panic!(
+            "the first packet was {other:?}, not 1040's (323): the pair arrived in \
+             the order 1035-1044 wrote it"
+        ),
+    }
+    match &sent[1] {
+        RightsPacket::Change(rights) => {
+            assert_eq!(
+                rights.agent_data.agent_id, OFFERER,
+                "13442 stamps the requester as AgentData.AgentID on the friend's \
+                 circuit too"
+            );
+            assert_eq!(
+                rights
+                    .rights
+                    .first()
+                    .map(|entry| (entry.agent_related, entry.related_rights)),
+                Some((FRIEND, 0)),
+                "1044 carries the counterparty and the rights the first grant moved to"
+            );
+        }
+        other => panic!("the second packet was {other:?}, not 1044's (321)"),
+    }
+
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "919's (321) rides the answer and the frame writes to the friend only"
+    );
+
+    service.stop().await;
+}
+
+/// **A full recipient feed does not let an ex-friend recreate the deleted row.**
+/// Q972's first FIX and the review's own repro: fill the friend's feed, end the
+/// friendship, verify the service holds no rows, drain the feed, then grant rights
+/// from the ex-friend back to the requester — and the stale cache passes 904's
+/// `GetFriend` at `friends.rs` 1643 and 908's `StoreRights` writes the deleted
+/// relation back at rights 7.
+///
+/// `LocalFriendshipTerminated` (`FriendsModule.cs` 1012-1026 at Pin10) puts
+/// 1018's `SendTerminateFriend` and 1020's `RecacheFriends(friendClient)` inside
+/// the one `if (friendClient is not null)` at 1017, and `SendTerminateFriend`
+/// (4173) answers nothing. So a C# friend who was found has already had their (300)
+/// written onto an outbox that refuses nothing, and 1020 runs whatever happened to
+/// the send. Ferroan's `post_viewer_packets` **can** answer `false`, and gating
+/// the re-read on it left the friend's cached list holding the ex-requester after
+/// 806's `DeleteFriendship` had removed both directions — a list 810 re-read for
+/// the asker and nothing re-read for the friend.
+///
+/// The grant back is the consequence the review measured, and it needs a second
+/// party: [`STRANGER`], seeded straight into the table, so that the refreshed list
+/// is **non-empty** and [`Outcome::NoFriend`] is a claim about the row for the
+/// ex-requester and not about an empty list. Pre-fix the stale row answers 904's
+/// `GetFriend`, 915 reads 1 out of it, 916 writes 7 and the row comes back; the
+/// outcome then reads `DeliveredLocally` and 926's leg finds the requester seated
+/// and writes a (321) to a feed that is empty.
+///
+/// The (300) itself is preserved behind the refusal like any other batch, and this
+/// case does not read it back — `a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it`
+/// and the three in `crates/ferroan-scene/src/avatars.rs` hold that. What is asserted
+/// here is the friend's list and the table.
+#[tokio::test]
+async fn a_refused_termination_still_refreshes_the_cache_and_the_row_stays_deleted() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
+    let module = module(&service, NO_ACCOUNT_SERVICE);
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
+    // The ex-friend's other friend, through the pool and not the endpoint, so the
+    // method log is untouched.
+    service.seed(FRIEND, STRANGER, 1).await;
+
+    // The friendship: 742 stores both directions, 748 re-reads the offerer's list
+    // and 987 re-reads the friend's, which now holds two rows.
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        FRIEND,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+    assert_eq!(
+        service.rows().await.len(),
+        3,
+        "742's two directions and the seeded stranger"
+    );
+    let held: Vec<String> = module
+        .cached_friends(FRIEND)
+        .into_iter()
+        .map(|row| row.friend)
+        .collect();
+    assert_eq!(
+        held.len(),
+        2,
+        "987's re-read left the friend's list holding the offerer and the stranger"
+    );
+
+    // The whole feed, and not one slot free: a (300) is one packet and one slot
+    // is enough for it. `push` refuses at `queued() >= MAX_AVATAR_PACKETS`, so
+    // this loop lands on exactly MAX, and the one-packet reply answered `false`
+    // below says so — `push_all` measures `owed + len > MAX`, which is past the
+    // bound at MAX and not at MAX-1.
+    for _ in 0..MAX_AVATAR_PACKETS {
+        friend_feed.send_avatar_packet(AvatarPacket::Health(f32::MAX));
+    }
+    assert!(
+        !friend_feed.send_avatar_reply(vec![AvatarPacket::Health(f32::MAX)]),
+        "the feed is at the bound, so 1018's packet cannot fit"
+    );
+
+    // 804-832. 806 deletes both directions, 810 re-reads the asker's list, 812's
+    // (300) rides the answer, and 819 looks for the friend — who is here, and
+    // whose feed has no room.
+    let friend = terminate_datagram(FRIEND);
+    let echoed = terminated(friendship_terminate(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        friend,
+    ))
+    .await;
+    assert_eq!(echoed, FRIEND, "812's payload rides the answer either way");
+
+    assert_eq!(
+        service.rows().await.len(),
+        1,
+        "806's DeleteFriendship (1150-1155) removed both directions and the seeded \
+         stranger is the row left"
+    );
+
+    let held: Vec<String> = module
+        .cached_friends(FRIEND)
+        .into_iter()
+        .map(|row| row.friend)
+        .collect();
+    assert_eq!(
+        held.len(),
+        1,
+        "1020's RecacheFriends ran over a feed that took nothing, so the friend's \
+         list holds the service's one row and not the row for the ex-requester: \
+         {held:?}"
+    );
+
+    // The grant back, from the ex-friend to the requester, at rights 7 — the
+    // review's own figures. 899 reads the ex-friend's list, which is non-empty and
+    // holds no row for the requester, so 904-905 answers null and 943-946 returns.
+    let (outcome, asked) = module.grant_rights(&frame, FRIEND, OFFERER, 7).await;
+    assert_eq!(
+        outcome,
+        Outcome::NoFriend,
+        "904-905's GetFriend found no row, so 908's StoreRights never ran and 926's \
+         leg was never reached; pre-fix the stale row answered here and the grant \
+         came back DeliveredLocally"
+    );
+    assert_eq!(
+        asked, None,
+        "919's (321) rides no answer the module never produced"
+    );
+    let rows = service.rows().await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "908's StoreRights recreated no row for the deleted relation: {rows:#?}"
+    );
+    assert_eq!(
+        rows[0].0,
+        FRIEND.to_string(),
+        "the one row left names the ex-friend as its principal"
+    );
+    assert_eq!(
+        rows[0].1,
+        STRANGER.to_string(),
+        "and the stranger as its friend: the seeded row, and not a row 908's \
+         StoreRights recreated for the ex-requester"
+    );
+
+    assert!(
+        offerer_feed.take_avatar_packets(64).is_empty(),
+        "919 never ran, and the frame wrote the (300) to the friend only"
     );
 
     service.stop().await;
@@ -3588,7 +3961,12 @@ const ROLE_OTHER: &str = "other";
 
 /// The stranger [`grant-nofriend`] seeds, and not [`AWAY`]: `AWAY` is the viewer
 /// the region holds no presence for, which is the fixture's `shape: absent`, and
-/// a case needs both shapes at once.
+/// a case needs both shapes at once. Also the ex-friend's **other** friend in
+/// `a_refused_termination_still_refreshes_the_cache_and_the_row_stays_deleted`,
+/// which is the same shape under another name — a row the table holds for an agent
+/// the region has no presence for and no feed of — and there it is what makes a
+/// refreshed list non-empty, so a `NoFriend` answer below is a claim about the row
+/// for the ex-requester and not about an empty list.
 const STRANGER: Uuid = Uuid::from_u128(0x914_0004);
 
 /// The recording, parsed once: the eight ids `env.ids` names and the sixteen

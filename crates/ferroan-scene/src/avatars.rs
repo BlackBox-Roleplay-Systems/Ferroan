@@ -88,7 +88,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use ferroan_diag::{Kind, REGION_AVATAR_PACKETS, refuse};
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_AVATAR_PACKETS, REGION_AVATAR_PRESERVED, hit, refuse,
+};
 use uuid::Uuid;
 
 use crate::animation::Anim;
@@ -101,6 +103,11 @@ use crate::coarse::CoarseLocations;
 ///
 /// The figure counts all three of [`PacketCategory`]'s queues together: the
 /// split is the pin's service order and not three bounds of three times this.
+///
+/// It counts the whole of what waits for one viewer and not only what the queues
+/// hold: a batch [`AvatarPackets::push_batch`] preserved past a refusal is still
+/// packets owed to that viewer, so it is measured against this same figure
+/// ([`AvatarPackets::fits`]) and the bound does not move for it.
 pub const MAX_AVATAR_PACKETS: usize = 4096;
 
 /// The throttle category one waiting avatar packet is written on, named in
@@ -1138,6 +1145,17 @@ pub(crate) struct AvatarPackets {
     /// what has left, and a figure held where the drain cannot be seen is a
     /// figure that never comes down.
     transfer_bytes: usize,
+    /// The one batch a refusal preserved for this viewer, or `None`.
+    ///
+    /// [`Self::push_batch`] parks a batch here instead of losing it when the
+    /// bound has no room for it, and [`Self::offer_preserved`] gives it back to
+    /// the queues the first drain that leaves room for it. One batch and not a
+    /// queue of them, and not a permit per caller: a second batch preserved while
+    /// one stands replaces it, which is the right replacement for the door that
+    /// writes here, because a later rights grant states a later fact and the
+    /// viewer wants the later one. See
+    /// [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md).
+    preserved: Option<Vec<AvatarPacket>>,
 }
 
 impl AvatarPackets {
@@ -1145,6 +1163,29 @@ impl AvatarPackets {
     /// [`MAX_AVATAR_PACKETS`] counts.
     pub(crate) fn queued(&self) -> usize {
         self.queues.iter().map(VecDeque::len).sum()
+    }
+
+    /// Whether `len` more packets fit [`MAX_AVATAR_PACKETS`], counting what this
+    /// viewer is already owed in both places the bound counts.
+    ///
+    /// The preserved batch is counted here and not in [`Self::queued`]: that
+    /// figure is the queues' own and [`AvatarPacket::push`] refuses against it,
+    /// while this one is the figure a **batch** door measures against, and a
+    /// batch already preserved is packets this viewer is owed exactly as much as
+    /// a queued packet is. Counting it is what keeps the bound one bound — the
+    /// viewer holds at most [`MAX_AVATAR_PACKETS`] packets across both — and it
+    /// costs nothing while the slot is empty, which is every case but a viewer
+    /// whose circuit has stopped draining.
+    fn fits(&self, len: usize) -> bool {
+        self.owed().saturating_add(len) <= MAX_AVATAR_PACKETS
+    }
+
+    /// What this viewer is owed: the packets the queues hold and the batch the
+    /// preserved slot holds. Every batch door measures [`MAX_AVATAR_PACKETS`]
+    /// against this figure, and only this figure.
+    fn owed(&self) -> usize {
+        self.queued()
+            .saturating_add(self.preserved.as_ref().map_or(0, Vec::len))
     }
 
     /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] the packet is refused.
@@ -1205,12 +1246,18 @@ impl AvatarPackets {
     /// reaches `push` from here has already been measured, and a chunk that gets
     /// there any other way has not.
     ///
+    /// The figure measured against is what the viewer is **owed** — [`Self::owed`]
+    /// — and not only what the queues hold, so a batch this viewer's friendship
+    /// door preserved ([`Self::push_batch`]) is counted here too. The two doors
+    /// share one bound and neither can be served by spending the other's room;
+    /// while the slot is empty the two figures are the same and nothing moves.
+    ///
     /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) is not measured
     /// here. The frame measures the answer's bytes ahead of the cut that turns it
     /// into chunks (`scene_asset_transfer.rs` 943), and this counts entries; the
     /// two doors are independent and neither leaks into the other.
     pub(crate) fn push_all(&mut self, packets: Vec<AvatarPacket>) -> bool {
-        let total = self.queued().saturating_add(packets.len());
+        let total = self.owed().saturating_add(packets.len());
         if total > MAX_AVATAR_PACKETS {
             refuse(
                 REGION_AVATAR_PACKETS,
@@ -1232,6 +1279,102 @@ impl AvatarPackets {
         true
     }
 
+    /// Queue a whole batch, or **preserve** it whole.
+    ///
+    /// [`Self::push_all`] is the transfer answer's door and a refusal there loses
+    /// the reply for good, which is right for it: the pin writes a header and its
+    /// chunks straight onto an outbox that refuses nothing, so a refusal is
+    /// already a divergence and the family's own bare `return` is what the viewer
+    /// gets. This is the friendship door's (`Request::ViewerPackets`'s arm, via
+    /// `Scene::send_batch`), and there the two packets 1028-1054 writes are **one**
+    /// update that nothing downstream can repeat: 916 wrote the new rights into
+    /// the requester's row before 926 ran and ungated by any answer, so a repeat
+    /// of the same grant reads them back and 1033's `changedRights` is 0, which
+    /// makes 1043's gate an empty batch. A batch refused there is a rights update
+    /// the friend's viewer never hears and no later call resends.
+    ///
+    /// So a refusal parks the batch in [`Self::preserved`] instead, and
+    /// [`Self::offer_preserved`] puts it back at the head of the next drain that
+    /// leaves room for it — the drain the circuit runs when its window opens
+    /// again, which is the only thing that can free a slot. The park is measured
+    /// against the same [`MAX_AVATAR_PACKETS`] as the queues, so the bound does not
+    /// move and a viewer never holds more than it across both; the park is reported
+    /// on [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md)
+    /// with the slot's own figures, and `region.avatar-packets` is **not** fired,
+    /// because nothing was refused out of the bound — the batch was kept inside it.
+    ///
+    /// One batch, and a second one replaces the first. A queue of batches would be
+    /// an unbounded hold on the one viewer whose circuit is stalled, and a permit
+    /// would be a task or a reservation per call; replacing is also what the door
+    /// wants, because a later grant states a later fact about the same pair and the
+    /// viewer that finally reads the slot should read the later one. What that loses
+    /// is the earlier pair, which no viewer at the pin could lose either — the pin's
+    /// outbox refuses nothing — so it is a divergence of Ferroan's and
+    /// [docs/found/Q972.md](../../../docs/found/Q972.md) records it.
+    ///
+    /// An empty batch is admitted and preserved neither: 1043's gate leaves nothing
+    /// to write when the XOR moved nothing, and [`ViewerFeed::send_avatar_reply`]
+    /// documents the same empty post. The park goes behind whatever the queues
+    /// already hold rather than in front of it, which is the pin's own order — the
+    /// packets written before the refusal were written first — at the cost of
+    /// arriving after traffic the viewer received no earlier than the park did.
+    pub(crate) fn push_batch(&mut self, packets: Vec<AvatarPacket>) -> bool {
+        if packets.is_empty() {
+            return true;
+        }
+        if self.fits(packets.len()) {
+            for packet in packets {
+                // Cannot refuse, for the reason `push_all` gives: the room above
+                // was measured for the whole batch under this one hold, and a
+                // `Coarse` replacement in `push` gives a slot back rather than
+                // taking one. A friendship door writes neither.
+                let _ = self.push(packet);
+            }
+            return true;
+        }
+        // The slot is full, so the batch waits here and the viewer is told on the
+        // id that holds the slot. `observed` reads 2 only when a batch was already
+        // standing and is being replaced, which is the same figures
+        // `region.lifecycle-pending` gives for its own one slot.
+        let observed = u64::from(self.preserved.is_some()) + 1;
+        self.preserved = Some(packets);
+        hit(&Hit {
+            id: REGION_AVATAR_PRESERVED,
+            kind: Kind::Soft,
+            configured: 1,
+            observed,
+            action: Action::Delay,
+            route: "avatar-preserved",
+            agent_id: None,
+        });
+        false
+    }
+
+    /// Give the preserved batch back to the queues, if this drain left room for it.
+    ///
+    /// Called at the top of [`Self::take`] and [`Self::take_on`], so the offer is
+    /// made **before** the packets are counted out: the drain that frees the room
+    /// and the offer of what waited behind it are one step, and a batch offered
+    /// after the drain would have to wait for the next one. When the room is still
+    /// short the batch goes back untouched and the drain takes what the queues
+    /// hold, so a feed at the bound with a batch preserved serves the bound first
+    /// and the batch on the next drain — the batch is behind the traffic the pin
+    /// wrote before it too, and the circuit reaches it in that order.
+    fn offer_preserved(&mut self) {
+        let Some(packets) = self.preserved.take() else {
+            return;
+        };
+        if !self.fits(packets.len()) {
+            self.preserved = Some(packets);
+            return;
+        }
+        for packet in packets {
+            // Cannot refuse: the room was measured for the whole batch a moment
+            // ago and nothing between here and the loop takes a slot.
+            let _ = self.push(packet);
+        }
+    }
+
     /// Up to `max` packets, the task category's oldest first, then the land
     /// category's, then the asset's: [`PacketCategory::ALL`]'s order, which is
     /// the order `LLUDPServer.DequeueOutgoing` (528-540) inspects the pin's own
@@ -1246,8 +1389,12 @@ impl AvatarPackets {
     /// Every transfer chunk this gives back releases its own data from
     /// [`Self::transfer_bytes`], which is what lets an ordinary session keep
     /// opening items: the room a run took is the room the circuit taking it
-    /// frees.
+    /// frees. The room this frees is also the only room a preserved batch waits
+    /// for, so the drain offers it back first ([`Self::offer_preserved`]) and a
+    /// batch that did not fit the queues before the drain can be among what the
+    /// drain gives back.
     pub(crate) fn take(&mut self, max: usize) -> Vec<AvatarPacket> {
+        self.offer_preserved();
         let mut taken = Vec::new();
         for queue in &mut self.queues {
             let room = max.saturating_sub(taken.len());
@@ -1268,7 +1415,13 @@ impl AvatarPackets {
     /// door that lets a circuit serve a category the feed's head cannot reach:
     /// a transfer answer's chunks fill the asset queue and a health update
     /// waiting behind them is still the task queue's head (Q939).
+    ///
+    /// A preserved batch is offered here too, and it lands in the queues of its
+    /// own categories rather than in `category`'s: the door is called once per
+    /// category per pass, so a rights pair preserved behind a full task queue is
+    /// in the task queue by the time this pass reaches it.
     pub(crate) fn take_on(&mut self, category: PacketCategory, max: usize) -> Vec<AvatarPacket> {
+        self.offer_preserved();
         let queue = &mut self.queues[category.slot()];
         let count = max.min(queue.len());
         let taken: Vec<AvatarPacket> = queue.drain(..count).collect();
@@ -1343,6 +1496,88 @@ mod tests {
         assert_eq!(
             taken[MAX_AVATAR_PACKETS - 2],
             AvatarPacket::Kill(vec![MAX_AVATAR_PACKETS as u32 - 1])
+        );
+        assert!(packets.is_empty());
+    }
+
+    #[test]
+    fn a_preserved_batch_waits_for_the_drain_that_frees_room_for_it() {
+        // Same lock as the test above, and for the same reason: the park below
+        // fires `region.avatar-preserved`, and a counter is process-global while
+        // these tests run in parallel.
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // One slot free, which is the review's own figure, and the pair a rights
+        // grant writes does not fit it.
+        assert!(!packets.push_batch(vec![
+            AvatarPacket::Kill(vec![u32::MAX - 1]),
+            AvatarPacket::Kill(vec![u32::MAX]),
+        ]));
+        // The bound's own drain, which leaves the room the batch waits for and is
+        // itself the offer's first look: MAX-1, and the pair is not among them.
+        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS - 1);
+        // The next drain offers it back, in the order 1035-1044 writes it.
+        assert_eq!(
+            packets.take(usize::MAX),
+            [
+                AvatarPacket::Kill(vec![u32::MAX - 1]),
+                AvatarPacket::Kill(vec![u32::MAX]),
+            ]
+        );
+        assert!(packets.is_empty());
+    }
+
+    #[test]
+    fn a_second_preserved_batch_replaces_the_first() {
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for _ in 0..MAX_AVATAR_PACKETS {
+            assert!(packets.push(AvatarPacket::Kill(vec![1])));
+        }
+        assert!(!packets.push_batch(vec![AvatarPacket::Kill(vec![2])]));
+        // A later grant states a later fact about the same pair, so the slot holds
+        // the later batch and the earlier one is the divergence `push_batch` names.
+        assert!(!packets.push_batch(vec![AvatarPacket::Kill(vec![3])]));
+        // The bound's drain runs first: the slot is still counted against it.
+        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS);
+        assert_eq!(
+            packets.take(usize::MAX),
+            [AvatarPacket::Kill(vec![3])],
+            "the replaced batch is gone and the replacing one is delivered"
+        );
+    }
+
+    #[test]
+    fn a_preserved_slot_is_counted_inside_the_bound_and_not_beside_it() {
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        assert!(!packets.push_batch(vec![
+            AvatarPacket::Kill(vec![u32::MAX - 1]),
+            AvatarPacket::Kill(vec![u32::MAX]),
+        ]));
+        // The transfer door's answer, one packet, arriving behind the park. Measured
+        // against the queues alone this **fits** — MAX-1 waiting and one slot free —
+        // and is admitted, so the viewer ends up holding MAX + 1 and the bound has
+        // moved by the width of the slot. Measured against what the viewer is owed
+        // it does not fit, and the answer is refused the way every refused answer in
+        // that family is.
+        assert!(!packets.push_all(vec![AvatarPacket::Kill(vec![u32::MAX - 2])]));
+        // The drain leaves MAX-1 waiting and not MAX, which is the figure that says
+        // the slot was counted inside the bound.
+        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS - 1);
+        assert_eq!(
+            packets.take(usize::MAX),
+            [
+                AvatarPacket::Kill(vec![u32::MAX - 1]),
+                AvatarPacket::Kill(vec![u32::MAX]),
+            ],
+            "the preserved pair is delivered and the refused answer is not"
         );
         assert!(packets.is_empty());
     }

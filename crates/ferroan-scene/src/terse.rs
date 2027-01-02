@@ -1162,17 +1162,48 @@ impl ViewerFeed {
     /// one-packet door first.
     ///
     /// The answer is for a caller that has something to do with a refusal, and
-    /// the frame's `Request::ViewerPackets` door is the first one that does: a
-    /// friendship grant writes two packets that are **one** update
-    /// (`FriendsModule.LocalGrantRights` 1028-1054 at Pin10), and its
-    /// `UpdateLocalCache` at 1047 writes the row the next grant's XOR at 1033
-    /// reads, so a batch the feed refused has to leave that row where it was or
-    /// the lost pair is never sent again — 1043's gate makes a repeat of the
-    /// same grant an empty batch. The transfer family drops it: every refusal
-    /// there is the pin's own bare `return`, and a refusal is reported by
+    /// the transfer family is not that caller — every refusal there is the pin's
+    /// own bare `return` — so `scene_asset_transfer.rs` 983 drops it with
+    /// `let _`. [`Request::ViewerPackets`]'s arm is the caller that does, and it
+    /// goes to [`Self::send_avatar_batch`] and not here: a friendship grant writes
+    /// two packets that are **one** update
+    /// (`FriendsModule.LocalGrantRights` 1028-1054 at Pin10), and 1047's
+    /// `UpdateLocalCache` writes the row the next grant's XOR at 1033 reads, so a
+    /// batch the feed refused has to leave that row where it was **and** the pair
+    /// has to come back when room does — 1043's gate makes a repeat of the same
+    /// grant an empty batch, so nothing else resends it. A refusal is reported by
     /// `region.avatar-packets` with the observed figure either way.
     pub fn send_avatar_reply(&self, packets: Vec<AvatarPacket>) -> bool {
         if self.packets().push_all(packets) {
+            self.wake.notify_one();
+            return true;
+        }
+        false
+    }
+
+    /// Queue a whole batch for one viewer, preserving it past a refusal rather
+    /// than losing it, and answer with whether it reached the queues (Q972).
+    ///
+    /// The same measurement as [`Self::send_avatar_reply`] under the same one hold
+    /// of the feed, and the same all-or-nothing: [`AvatarPackets::push_batch`]
+    /// measures the room for the whole batch against
+    /// [`crate::MAX_AVATAR_PACKETS`] and either queues all of it or none. What
+    /// differs is the refusal. Here the batch goes into the feed's one preserved
+    /// slot and is offered back by the next drain that leaves room for it,
+    /// because the caller is a friendship door and the two packets 1035-1044
+    /// writes are one update: 916 wrote the new rights into the requester's row
+    /// before 926 ran, so a repeat of the grant reads them back and 1033's XOR is
+    /// 0, which makes 1043's gate an empty batch and leaves the friend's viewer
+    /// holding the rights the friend already had.
+    ///
+    /// The wake is given only when the batch reached the queues. A parked batch
+    /// waits for the circuit's next drain and the drain is what offers it back,
+    /// so waking the circuit here would have it take and find the slot still
+    /// counted against the bound — the slot is measured by
+    /// [`AvatarPackets::fits`] beside the queues, so the two never exceed
+    /// [`crate::MAX_AVATAR_PACKETS`] together.
+    pub fn send_avatar_batch(&self, packets: Vec<AvatarPacket>) -> bool {
+        if self.packets().push_batch(packets) {
             self.wake.notify_one();
             return true;
         }

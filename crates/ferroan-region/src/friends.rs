@@ -1786,19 +1786,33 @@ impl Friendships {
     /// it took at `UseCircuitCode`.
     ///
     /// 1020's `RecacheFriends(friendClient)` runs after the send and only when
-    /// 1015 found them, which is why the re-read is inside the `sent` branch and
-    /// not beside the one 810 already made for the asker.
+    /// 1015 found them, so the re-read is **beside** the send and not inside an
+    /// answer to it: 1017's `if (friendClient is not null)` is the one gate the
+    /// pin puts on both statements, and `sent` is not a second gate. The pin reads
+    /// no answer from `SendTerminateFriend` — `OutPacket` (4173) returns nothing —
+    /// so at the pin a `LocateClientObject` that found the friend has already
+    /// written the (300) onto an outbox that refuses nothing and reaches 1020 with
+    /// the friend's list still holding the asker.
     ///
-    /// The pin reads no answer from `SendTerminateFriend` — `OutPacket` (4173)
-    /// returns nothing — so `sent` is [`post_viewer_packets`]'s reading of the
-    /// feed and not the delivery: `true` means the frame thread queued the whole
-    /// packet onto the friend's feed, and the two ways it answers `false` are a
-    /// stopped frame and a feed with no room. The door then answers `NotHere` for
-    /// a friend who is very much here; that is the one place this port can say
-    /// something the pin cannot. A termination carries **one** packet, so there
-    /// is no half-batch to lose and nothing to preserve behind the refusal: 1020's
-    /// re-read is the only thing the answer gates, and it runs on the same branch
-    /// it runs at the pin.
+    /// Gating the re-read on the feed's answer is what a port that has an answer
+    /// is tempted to read it for, and it is wrong here. [`post_viewer_packets`]
+    /// answers `false` for a feed with no room, and by then [`Self::terminate_asker`]
+    /// has run 806's `DeleteFriendship` and 810's `RecacheFriends` for the asker,
+    /// so the service holds neither row while the **friend's** cached list still
+    /// holds the ex-requester. A later `GrantRights` from that ex-friend then
+    /// passes 904-905's `GetFriend` against the stale row and 908's `StoreRights`
+    /// writes the deleted relation back with the rights just granted — the review
+    /// found it that way, filling the friend's feed, ending the friendship,
+    /// draining the feed and granting back, and the row came back at rights 7.
+    /// 810's re-read is why the asker's own list is not the one that lies: the
+    /// friend's is.
+    ///
+    /// So `sent` gates nothing on this side but the figure it answers with. The
+    /// door still answers `NotHere` for a friend who is very much here, which is
+    /// the one place this port can say something the pin cannot, and the (300)
+    /// itself is preserved behind the refusal like any other batch
+    /// (`AvatarPackets::push_batch`), so the friend's viewer hears it when the
+    /// circuit reads again rather than never.
     async fn local_terminated(&self, frame: &TerrainFrame, friend: Uuid, asker: Uuid) -> bool {
         if !self.locate(frame, friend).await {
             return false;
@@ -1816,10 +1830,9 @@ impl Friendships {
             vec![AvatarPacket::TerminateFriendship(packet)],
         )
         .await;
-        if sent {
-            // 1020: RecacheFriends(friendClient).
-            self.recache(friend).await;
-        }
+        // 1020: RecacheFriends(friendClient). Inside 1015's branch and not inside
+        // any answer to 1018's send, which is the branch 1017 opens.
+        self.recache(friend).await;
         sent
     }
 
@@ -1866,6 +1879,26 @@ impl Friendships {
     /// the new rights in the **friend's** row for the requester, so a batch that
     /// took the notice and lost the (321) left the friend's cache current and the
     /// friend's viewer stale, where a batch refused whole leaves both stale.
+    ///
+    /// A refusal is not the end of the pair either. The frame's
+    /// `Request::ViewerPackets` arm goes through `Scene::send_batch`, so a batch
+    /// the bound has no room for is **preserved** in the feed's one slot and
+    /// offered back by the next drain that leaves room for it: the original notice
+    /// and the original (321) arrive in 1035-1044's order when the viewer's
+    /// circuit reads again, behind whatever the queues took in the meantime. The
+    /// bound does not move for it — the slot is counted against
+    /// [ferroan_scene::MAX_AVATAR_PACKETS] beside the queues, and
+    /// `region.avatar-preserved` holds the readout.
+    ///
+    /// 1047 stays gated on the answer and not on the park. The pin runs it over a
+    /// send that answered nothing and this port has an answer, and a batch
+    /// preserved is a batch the friend's viewer has not been handed, so the
+    /// friend's row for the requester stays where it was until a grant that **is**
+    /// taken writes it. What that leaves is one stale figure and no wrong one:
+    /// 915 reads the requester's own row's `MyFlags` and 904's `GetFriend` reads
+    /// the same list, so nothing ported reads the friend's `TheirFlags` back, and
+    /// the review's own repeat of the revocation then runs 1047 over an empty
+    /// batch — which is 1043-1049's behaviour at the pin exactly.
     ///
     /// An empty batch is not a refusal and is not posted: 1043's gate leaves
     /// nothing to post when the XOR moved nothing, and it reads as sent so that
@@ -2171,6 +2204,14 @@ impl Friendships {
 /// see and `true` means the frame thread queued the whole batch onto it, in the
 /// order the module wrote it; what leaves the feed afterwards is the circuit's
 /// own outbox, which the pin's `OutPacket` calls also write past.
+///
+/// Nor is `false` the loss, since Q972's second FIX: the arm this post reaches
+/// goes through `Scene::send_batch`, which preserves a batch the bound had no
+/// room for in the feed's one slot and offers it back on the next drain that
+/// leaves room. So `false` says the viewer has not been handed the batch **yet**.
+/// What the two callers do with the figure is one thing and one absence: 1047's
+/// cache write waits for a batch the feed took, and 1020's re-read does not wait
+/// for anything, which is the first of Q972's two FIXes.
 async fn post_viewer_packets(frame: &TerrainFrame, to: Uuid, packets: Vec<AvatarPacket>) -> bool {
     match frame.send_viewer_packets(to, packets) {
         Ok(pending) => matches!(pending.wait().await, Ok(true)),

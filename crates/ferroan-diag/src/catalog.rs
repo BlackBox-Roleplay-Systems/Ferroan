@@ -2079,6 +2079,22 @@ pub const REGION_END_DELAY: &str = "region.end-delay";
 pub const REGION_LIFECYCLE_PENDING: &str = "region.lifecycle-pending";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
+/// The batches one viewer's feed preserved past a refusal
+/// (`region.avatar-preserved`, Q972). One, held by
+/// `ferroan_scene::AvatarPackets::push_batch` and reported with `configured` 1,
+/// the slot, and `observed` 2 only when a second batch arrived and replaced one
+/// already standing. The action is a delay and not a refusal: the batch is still
+/// owed to that viewer and the next drain of the feed offers it back, so the
+/// packets never leave the bound — [`REGION_AVATAR_PACKETS`] counts the preserved
+/// slot beside the queues and the figure does not move. The pin parks nothing,
+/// because it writes each packet straight onto a viewer's outbox
+/// (`LLClientView.SendAgentOffline` 3464-3478, `SendChangeUserRights`
+/// 13438-13452 at Pin10 `7dbaf74dd6`) and that outbox refuses nothing, so the
+/// park exists to keep the two packets `FriendsModule.LocalGrantRights`
+/// (1028-1054) writes as one update from being lost at a moment the bound happened
+/// to be full.
+/// [docs/limits/region.avatar-preserved.md](../../../docs/limits/region.avatar-preserved.md).
+pub const REGION_AVATAR_PRESERVED: &str = "region.avatar-preserved";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
