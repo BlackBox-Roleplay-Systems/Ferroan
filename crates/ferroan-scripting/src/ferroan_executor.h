@@ -1875,6 +1875,24 @@ int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *
  * ferroan_executor_conformance above.
  */
 void ferroan_executor_conformance_coroutine_finally(int set);
+
+/*
+ * Packs one fixed-width lane argument through the shim's production encoder
+ * (Q450f), so a test can hold the bytes the packer emits for the lane's
+ * vector and rotation kinds against the wire the scheduler parses. No
+ * function registered on the lane takes either kind until the two rez calls
+ * are bound, so no script can drive that arm and this entry calls it instead.
+ *
+ * `leg` selects the kind: 0 packs a vector, 1 packs a rotation, and any
+ * other value is refused. `components` holds `count` floats, at least one
+ * and at most four; `out` receives the wire and `out_len` its length. A
+ * refusal writes nothing to `out`, leaves `*out_len` at 0 and answers 1.
+ *
+ * This entry exists only under the crate's `conformance` feature, like
+ * ferroan_executor_conformance above.
+ */
+int ferroan_lane_wire_probe(int leg, const float *components, size_t count, uint8_t *out,
+                            size_t out_cap, size_t *out_len);
 #endif
 
 #ifdef __cplusplus

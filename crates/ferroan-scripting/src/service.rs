@@ -1626,9 +1626,56 @@ mod tests {
         found
     }
 
-    /// The three calls the scan generates are the three a session registers: by
-    /// name, on both tables, at the lane each marker declares, and with the
-    /// short name the hand-written lane lines use.
+    /// One item's own marker block: the ids the queue's rule gives it, its number
+    /// times 100 up to +99 (Q370's email family is 37000 to 37002).
+    ///
+    /// The two tests below compare a marker against a **registration**, and a
+    /// registration only exists where a body is installed under the generated
+    /// name. [`email_registrations`] installs the email family's and nothing
+    /// else; Q450f's two rez calls are installed by `ferroan_scene`'s
+    /// `rez_lane_factory`, which this crate cannot name. Comparing the whole
+    /// directory against one family's registrations was true while the directory
+    /// held three markers and all three were the email family's, and Q450f's two
+    /// make it red on a tree where every name is registered correctly — a false
+    /// claim and not a guard. Both tests are therefore scoped to this block, and
+    /// the cross-family claim they keep is the one that holds for every name: the
+    /// scan generates exactly the names the directory's markers declare, on both
+    /// tables, under the LSL name less its `ll`.
+    const fn marker_block(item: i64) -> std::ops::RangeInclusive<i64> {
+        item * 100..=item * 100 + 99
+    }
+
+    /// The shipped lane markers of one item's block, in id order.
+    fn markers_of(item: i64) -> Vec<(i64, String, String, String)> {
+        let block = marker_block(item);
+        shipped_lane_markers()
+            .into_iter()
+            .filter(|(id, ..)| block.contains(id))
+            .collect()
+    }
+
+    /// The `ll`-prefixed names the markers of one item's block declare, which is
+    /// the form the generator writes, [`Lane::defer`] looks a body up by and
+    /// [`email_registrations`] installs it under.
+    fn names_of(item: i64) -> Vec<String> {
+        markers_of(item)
+            .iter()
+            .map(|(_, lsl, _, _)| format!("ll{lsl}"))
+            .collect()
+    }
+
+    /// Q370's item number, whose marker block the registration comparison below
+    /// is scoped to. The rule that gives it 37000 to 37099 is the queue's: an
+    /// item takes its ids from its own number times 100 up to +99.
+    const EMAIL_ITEM: i64 = 370;
+
+    /// Q450f's item number, the block whose two names are the reason the
+    /// comparison above is scoped and the reason the second control below exists.
+    const REZ_ITEM: i64 = 450;
+
+    /// The email family's markers generate exactly the names a session registers
+    /// through [`email_registrations`], and the whole directory generates exactly
+    /// the names its markers declare.
     ///
     /// The two sides are written in two languages and meet in one string. A
     /// marker's `lsl` gains an `ll` in the generator and becomes the closure's
@@ -1640,6 +1687,17 @@ mod tests {
     /// registered" — as would a key renamed here, a `lane=` moved off the shim
     /// the registration's kind cites, or a short name that no longer matches the
     /// table field the script calls.
+    ///
+    /// The first comparison is scoped to [`EMAIL_ITEM`]'s block and the second is
+    /// not, and the split is a finding rather than a convenience. A registration
+    /// exists only where a body is installed under the generated name, and this
+    /// crate installs the email family's alone: Q450f's two rez calls are
+    /// installed by `ferroan_scene`'s `rez_lane_factory`, which it cannot name.
+    /// The whole directory against one family's registrations was therefore a
+    /// false claim from the moment a second family shipped, and was red on a tree
+    /// where every name is registered correctly. What holds across families is the
+    /// other comparison: the scan generates the directory's markers and nothing
+    /// else, on both tables, under the LSL name less its `ll`.
     #[test]
     fn the_generated_lane_entries_are_the_names_and_kinds_the_registrations_use() {
         let generated = generated_lane_entries();
@@ -1651,18 +1709,44 @@ mod tests {
         names.sort();
         names.dedup();
 
+        // The whole directory, and the claim that holds for every family: every
+        // marker's name and every generated name, and nothing on either side the
+        // other does not have.
+        let markers = shipped_lane_markers();
+        let mut declared: Vec<String> = markers
+            .iter()
+            .map(|(_, lsl, _, _)| format!("ll{lsl}"))
+            .collect();
+        declared.sort();
+        declared.dedup();
+        let declared: Vec<&str> = declared.iter().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            declared,
+            "the scan generates {} and the directory's {} markers declare {}, so a generated \
+             name has no marker behind it or a marker's name is not generated",
+            names.join(", "),
+            markers.len(),
+            declared.join(", ")
+        );
+
+        // [`EMAIL_ITEM`]'s block against the registrations this crate installs.
         let registrations = email_registrations(
             SendDoor::new(true) as Arc<dyn ServiceDoor>,
             Some(Arc::new(FixedAsk(Some(facts()))) as Arc<dyn PartFactsAsk>),
         );
         let mut keys: Vec<&str> = registrations.iter().map(|(key, _)| key.as_str()).collect();
         keys.sort();
+        let mut owned: Vec<String> = names_of(EMAIL_ITEM);
+        owned.sort();
+        owned.dedup();
+        let email: Vec<&str> = owned.iter().map(String::as_str).collect();
         assert_eq!(
-            names,
+            email,
             keys,
-            "the scan generates {} and a session registers {}, so a call to the difference \
-             resolves no body",
-            names.join(", "),
+            "Q370's markers generate {} and a session registers {}, so a call to the \
+             difference resolves no body",
+            email.join(", "),
             keys.join(", ")
         );
 
@@ -1694,22 +1778,16 @@ mod tests {
             );
         }
 
-        // The markers behind them: the generator's `ll` prefix rule, and the lane
-        // each marker declares against the kind each registration carries.
-        let markers = shipped_lane_markers();
+        // The directory's size, and the lane each registration carries against the
+        // marker behind it.
         assert_eq!(
             markers.len(),
-            3,
-            "the bindings directory ships {} lane markers and this row adds three",
+            5,
+            "the bindings directory ships {} lane markers: Q370's three email ones and \
+             Q450f's two rez ones. A sixth block needs a registration this crate can \
+             name, or a family of its own here, and the count is what says so",
             markers.len()
         );
-        for (id, lsl, _, _) in &markers {
-            let generated_name = format!("ll{lsl}");
-            assert!(
-                names.contains(&generated_name.as_str()),
-                "marker {id} declares lsl={lsl} and the scan generated no {generated_name}"
-            );
-        }
         for (key, registration) in &registrations {
             let (_, _, lane, _) = markers
                 .iter()
@@ -1727,16 +1805,30 @@ mod tests {
         }
     }
 
-    /// The wire one marker's `args` spelling declares. The lane's alphabet
-    /// carries text and integer for these three and nothing else, and the values
-    /// are the ones the recording's sending sections use: 2 is the target and
-    /// the type that mails, and the texts are only ever counted and carried.
+    /// The wire one marker's `args` spelling declares, for the markers the test
+    /// below drives. The lane's alphabet carries six kinds and Q370's three
+    /// markers declare two of them, text and integer, so the values are the ones
+    /// the recording's sending sections use: 2 is the target and the type that
+    /// mails, and the texts are only ever counted and carried.
+    ///
+    /// A letter outside those two is a marker this function does not serve and
+    /// not a kind the wire lacks. Q450f's two rez markers declare `svvri`, whose
+    /// vector and rotation arms the bindings' own tests and `ferroan_scene`'s
+    /// replay drive, and whose bodies a factory in another crate installs. The
+    /// panic names that, because the old text — "`v` is not an argument of a lane
+    /// call's wire" — is false, and sent the reader who met it looking for a
+    /// defect in the wire rather than at the scope of the test.
     fn wire_for(args: &str) -> Vec<LaneArg> {
         args.chars()
             .map(|letter| match letter {
                 'i' => LaneArg::Int(2),
                 's' => LaneArg::String(b"Q370 text".to_vec()),
-                other => panic!("`{other}` is not an argument of a lane call's wire"),
+                other => panic!(
+                    "`{other}` is not an argument Q370's markers declare, and this test's \
+                     registrations serve that block alone: the lane's wire carries float, \
+                     vector and rotation as well, and a marker spelling one belongs to a \
+                     family with a registration of its own"
+                ),
             })
             .collect()
     }
@@ -1766,12 +1858,24 @@ mod tests {
     /// one registration serves both and the body reads the arity off the wire.
     /// The last defer is the control: a name the scan did not generate faults
     /// with the lane's own message, so the answers above are the lookup and not
-    /// something else installed under a name that happens to match.
+    /// something else installed under a name that happens to match. The one after
+    /// it is Q450f's: a name the scan **did** generate, from another item's
+    /// block, faults here too, because the body that seats it lives in a crate
+    /// this one cannot name.
+    ///
+    /// The markers driven are [`EMAIL_ITEM`]'s block and no other, for the reason
+    /// the test above gives. The bodies installed here are the email family's, and
+    /// a defer of another family's name answers the lane's "no service body is
+    /// registered" — which is the correct answer for a body nobody seated and a
+    /// false one for a tree where the body is seated in another crate. Driving
+    /// the whole directory would have made Q450f's two markers red on a wire they
+    /// cross correctly, and the second control is what keeps that scoping from
+    /// being read as hiding a name nobody registered.
     #[test]
     fn the_lane_resolves_the_generated_names_on_the_wire_their_markers_declare() {
         let item = Uuid::from_u128(0x370_0009);
         let generated = generated_lane_entries();
-        let markers = shipped_lane_markers();
+        let markers = markers_of(EMAIL_ITEM);
         for (id, lsl, lane, args) in &markers {
             let door = SendDoor::new(true);
             let mut lane_handle = Lane::new(
@@ -1873,6 +1977,26 @@ mod tests {
                 fault.message
             ),
             Ok(_) => panic!("the lane resolved a name no session registered"),
+        }
+        // The second control, and the one a second family makes worth having:
+        // Q450f's two names are generated by the scan, are on the wire the markers
+        // declare, and still fault here, because the factory that seats their
+        // bodies is `ferroan_scene`'s and this crate cannot name it. The fault is
+        // the lane's own answer for a body no session seated, which is what it is
+        // and not a defect in either marker.
+        for rez in names_of(REZ_ITEM) {
+            assert!(
+                generated.iter().any(|(_, found, _)| *found == rez),
+                "the scan generated no {rez}, so this control compares nothing"
+            );
+            match lane_handle.defer(item, &rez, vec![LaneArg::String(b"box".to_vec())]) {
+                Err(fault) => assert!(
+                    fault.message.contains("no service body is registered"),
+                    "the {rez} control faulted with something else: {}",
+                    fault.message
+                ),
+                Ok(_) => panic!("the lane resolved a name this crate seats no body for"),
+            }
         }
         assert!(door.taken().is_empty());
     }

@@ -91,7 +91,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use ferroan_diag::{Action, Hit, Kind, SCRIPT_TEXT_BOX_CHARS, hit};
-use ferroan_scripting::{ListValue, strict_utf8_text};
+use ferroan_scripting::{ListValue, strict_utf8_text_with_unpaired};
 use uuid::Uuid;
 
 /// The characters `llTextBox`'s message may carry: the pin's own cut at
@@ -148,9 +148,47 @@ pub(crate) fn split_owner_name(name: &str) -> (String, String) {
 /// The engine's text crossed to the .NET string the pin holds: Q364's rule
 /// (`strict_utf8_text` — the lone-surrogate form becomes U+FFFD, matching
 /// .NET's UTF-8 decoder), then read as text. The dialog family's text
-/// arguments and button labels all cross this way.
+/// arguments and button labels cross it, and so do the parcel-media and
+/// SIP media arguments, the prim parameters' rule text, Q364's text-box
+/// message and URL caps, and — Q450f's — the inventory name `llRezObject` and
+/// `llRezAtRoot` look up, which is compared ordinally against a stored
+/// `TaskInventoryItem.Name` and so cannot be read lossily without losing a
+/// code point the engine had already split.
+///
+/// That list is the family the rule was widened for and not a claim about the
+/// crate's other text arguments. Several read a name argument with
+/// `String::from_utf8_lossy` alone and then compare it ordinally against a
+/// stored item name, so a name a script *built* one UTF-16 unit at a time
+/// misses there exactly as it did at `llRezObject` before this row: Q447's six
+/// inventory getters, the seven linkset inventory handlers, and the notecard,
+/// GLTF, animation, terrain and inventory-edit lookups beside them — with
+/// `prim_params.rs`'s own `element_to_string` sitting next to `rule_text`'s
+/// strict read of the same value. `docs/found/Q450f.md` carries the census
+/// with every site named and the three that are strict already; the fix at
+/// each is this same read.
+///
+/// [`strict_text_and_unpaired`] below is the same read and the one figure the
+/// bytes cannot carry beside it, which the two bound rez calls need and no other
+/// consumer of this family does: every other argument here is compared, stored or
+/// shouted, and not looked up against a name a script can cut in half.
 pub(crate) fn strict_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(&strict_utf8_text(bytes)).into_owned()
+    strict_text_and_unpaired(bytes).0
+}
+
+/// [`strict_text`], and whether any of the replacement characters it answered
+/// came from an **unpaired** UTF-16 unit and not from a genuine U+FFFD
+/// ([`ferroan_scripting::strict_utf8_text_with_unpaired`], whose walk is the
+/// whole of it and whose doc carries the reason). The flag belongs to the caller
+/// that compares the text ordinally against a stored name: a Rust `String` holds
+/// no unpaired unit, so a name whose replacements came from one matches no row,
+/// and `script_rez.rs`'s `find_inventory_item` answers `None` on it and takes
+/// `RezChecked` 6472-6477's miss, its shout and its 100 ms with it. Q450f's
+/// tenth and eleventh script-oracle sections, `lone` and `genuine`, are the two
+/// witnesses, and `docs/found/Q450f.md` records the clause the read alone
+/// falsified: that what is left lossy matches no stored name either.
+pub(crate) fn strict_text_and_unpaired(bytes: &[u8]) -> (String, bool) {
+    let (text, unpaired) = strict_utf8_text_with_unpaired(bytes);
+    (String::from_utf8_lossy(&text).into_owned(), unpaired)
 }
 
 /// The pin's button bound (`LSLSystemAPI.cs` 1731): a list over twelve

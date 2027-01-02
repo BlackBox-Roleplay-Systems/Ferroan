@@ -274,6 +274,21 @@ pub enum LaneArg {
     /// narrows to — the same widening the VM stores, so the bits crossing are
     /// the VM's own. NaN and the infinities cross as their bit patterns.
     Float(f32),
+    /// An LSL vector, three components (Q450f): the f32s the engine's
+    /// `LST_VECTOR` value holds, read by the same `luaL_checkvector` the
+    /// scene block's vector slot reads (`executor.cpp` `scene_vector`), so the
+    /// components crossing are the VM's own and in the VM's own order. NaN and
+    /// the infinities cross as their bit patterns, which is what the pin's
+    /// `RezRotationIsNaN` test needs of a rotation and what a script's own
+    /// `NaN` vector needs of this one.
+    Vector([f32; 3]),
+    /// An LSL rotation, four components (Q450f), read by
+    /// `luaSL_checkquaternion` the way the scene block's rotation slot reads
+    /// it (`executor.cpp` `scene_rotation`): x, y, z and w, the engine's own
+    /// order. A NaN component crosses as its bit pattern, because the pin's
+    /// first gate on a rez is `RezRotationIsNaN` (6530-6535) and a port that
+    /// turned a NaN into a number would answer the success branch.
+    Rotation([f32; 4]),
 }
 
 /// The value a lane call answers with, which the host function's continuation
@@ -1122,15 +1137,23 @@ const WIRE_ARG_STRING: u8 = 0;
 const WIRE_ARG_KEY: u8 = 1;
 const WIRE_ARG_INT: u8 = 2;
 const WIRE_ARG_FLOAT: u8 = 3;
+/// A vector's three f32 bit patterns, little endian, in the engine's own
+/// order (Q450f).
+const WIRE_ARG_VECTOR: u8 = 4;
+/// A rotation's four f32 bit patterns, little endian, x y z w (Q450f).
+const WIRE_ARG_ROTATION: u8 = 5;
 
 /// Parses the request wire the host function packed
 /// (`[u32 fn_len][fn bytes][u32 count][args...]`, each argument
-/// `[u8 kind][u32 len][bytes]`, `[u8 kind][i64 value]` or
-/// `[u8 kind][u32 float bits]`, little endian).
+/// `[u8 kind][u32 len][bytes]`, `[u8 kind][i64 value]`,
+/// `[u8 kind][u32 float bits]`, `[u8 kind][3 × u32 float bits]` or
+/// `[u8 kind][4 × u32 float bits]`, little endian).
 /// Every length is checked against the wire before it is copied, so a wire the
 /// shim could not have produced is a clean fault, not an out-of-bounds read.
 /// The wire is the script's own strings and keys, bounded by the engine's
-/// memory account before the shim copied it.
+/// memory account before the shim copied it; a vector and a rotation are
+/// fixed-width, so their bound is the kind's own byte count and not a length
+/// the wire states.
 pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneFault> {
     let truncated = || LaneFault {
         message: "lane request is truncated".to_owned(),
@@ -1144,6 +1167,10 @@ pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneF
         *at += 4;
         Ok(value)
     };
+    // One f32's four little-endian bytes (Q474's float arm and Q450f's two
+    // fixed-width arms): NaN and the infinities cross as their bit patterns,
+    // and a component the wire does not carry faults on its own bound.
+    let read_f32 = |at: &mut usize| -> Result<f32, LaneFault> { Ok(f32::from_bits(read_u32(at)?)) };
     let fn_len = usize::try_from(read_u32(&mut at)?).map_err(|_| truncated())?;
     if fn_len > MAX_LANE_FUNCTION_BYTES {
         return Err(LaneFault {
@@ -1197,12 +1224,26 @@ pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneF
                 args.push(LaneArg::Int(value));
             }
             WIRE_ARG_FLOAT => {
-                if wire.len().saturating_sub(at) < 4 {
-                    return Err(truncated());
+                args.push(LaneArg::Float(read_f32(&mut at)?));
+            }
+            // The two fixed-width kinds Q450f adds for the rez calls: a vector
+            // is three components and a rotation four, so each arm's bound is
+            // its own byte count and every component checks the wire before it
+            // copies. The loop's own bound still holds, because each argument
+            // consumes at least its kind byte plus four.
+            WIRE_ARG_VECTOR => {
+                let mut components = [0.0f32; 3];
+                for slot in components.iter_mut() {
+                    *slot = read_f32(&mut at)?;
                 }
-                let bits = u32::from_le_bytes([wire[at], wire[at + 1], wire[at + 2], wire[at + 3]]);
-                at += 4;
-                args.push(LaneArg::Float(f32::from_bits(bits)));
+                args.push(LaneArg::Vector(components));
+            }
+            WIRE_ARG_ROTATION => {
+                let mut components = [0.0f32; 4];
+                for slot in components.iter_mut() {
+                    *slot = read_f32(&mut at)?;
+                }
+                args.push(LaneArg::Rotation(components));
             }
             _ => {
                 return Err(LaneFault {
@@ -1929,5 +1970,330 @@ mod tests {
             lane.per_item.contains_key(&item),
             "a reset is not a derez: the item's bodies stay registered"
         );
+    }
+
+    /// One f32's four little-endian bytes. `to_bits` is the language's own
+    /// statement of a value's bits and not a re-implementation of the packer's,
+    /// so the byte order asserted below is the order the wire's doc states.
+    fn wire_f32(value: f32) -> [u8; 4] {
+        value.to_bits().to_le_bytes()
+    }
+
+    /// One argument's wire bytes: the kind byte and then its payload.
+    fn wire_arg(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![kind];
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// A whole request wire: the function's length and bytes, the argument
+    /// count and then the arguments, the shape `ferroan_lane_call` leaves in
+    /// the session record.
+    fn request_wire(function: &str, args: &[Vec<u8>]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        let length = u32::try_from(function.len()).expect("a test function name");
+        wire.extend_from_slice(&length.to_le_bytes());
+        wire.extend_from_slice(function.as_bytes());
+        let count = u32::try_from(args.len()).expect("a test argument count");
+        wire.extend_from_slice(&count.to_le_bytes());
+        for arg in args {
+            wire.extend_from_slice(arg);
+        }
+        wire
+    }
+
+    // The three tests below write their kind bytes as literals quoted from
+    // `executor.cpp`'s `LaneArgKind` — string 0, integer 2, vector 4, rotation
+    // 5 — and not from this module's `WIRE_ARG_*` constants. A test that took
+    // its own constants could agree with a renumbering on this side and still
+    // disagree with the packer's, and the kind byte is the one part of the wire
+    // the two sides cannot check against each other at run time.
+
+    /// Q450f: the two fixed-width kinds the rez calls cross on, read back into
+    /// the two variants at the widths and in the orders the packer states.
+    ///
+    /// What this proves is the parser's half of the contract. The kind bytes
+    /// are written as literals and not read from this module's `WIRE_ARG_*`
+    /// constants, so those constants are pinned against the numbers published
+    /// in `executor.cpp`'s `LaneArgKind`: a renumbering on **this** side alone
+    /// fails here, because the wire then carries a kind the parser no longer
+    /// reads. Every component is four little-endian bytes, so a width that was
+    /// not three and four fails; and a rotation's components come back x, y, z
+    /// and w, so an order that was not the engine's fails.
+    ///
+    /// What it does **not** prove is that `lane_wire_arg_components` emits
+    /// these bytes. This test reads `parse_request` and nothing in it reaches
+    /// `executor.cpp`, so a renumbering on the **packer's** side alone cannot
+    /// fail it. Two tests below cover that side:
+    /// `the_packers_two_kind_numbers_match_the_parsers` holds the packer's
+    /// enum and its two call-site arms against this module, and
+    /// `the_packer_emits_the_bytes_the_parser_reads` reads the bytes back out
+    /// of the shim itself. Neither is end to end — no function registered on
+    /// the lane takes a vector or a rotation until Q450f's second part binds
+    /// the two rez calls, so no LSL script can yet drive the arm and there is
+    /// no recording to capture it from — and that witness arrives with the
+    /// bound functions.
+    #[test]
+    fn the_request_wire_carries_a_vector_and_a_rotation() {
+        let mut vector = Vec::new();
+        for component in [1.5f32, -2.25, 3.0] {
+            vector.extend_from_slice(&wire_f32(component));
+        }
+        let mut zero = Vec::new();
+        for _ in 0..3 {
+            zero.extend_from_slice(&wire_f32(0.0));
+        }
+        let mut rotation = Vec::new();
+        for component in [0.0f32, 0.3826834, -0.6123724, 0.6903456] {
+            rotation.extend_from_slice(&wire_f32(component));
+        }
+        let mut name = Vec::new();
+        let len = u32::try_from(b"box".len()).expect("a test length");
+        name.extend_from_slice(&len.to_le_bytes());
+        name.extend_from_slice(b"box");
+        let mut param = Vec::new();
+        param.extend_from_slice(&7i64.to_le_bytes());
+
+        let wire = request_wire(
+            "llRezObject",
+            &[
+                wire_arg(0, &name),
+                wire_arg(4, &vector),
+                wire_arg(4, &zero),
+                wire_arg(5, &rotation),
+                wire_arg(2, &param),
+            ],
+        );
+        let (function, args) = parse_request(&wire).expect("the wire the shim packs");
+        assert_eq!(function, "llRezObject");
+        assert_eq!(
+            args,
+            vec![
+                LaneArg::String(b"box".to_vec()),
+                LaneArg::Vector([1.5, -2.25, 3.0]),
+                LaneArg::Vector([0.0; 3]),
+                LaneArg::Rotation([0.0, 0.3826834, -0.6123724, 0.6903456]),
+                LaneArg::Int(7),
+            ]
+        );
+    }
+
+    /// A rotation's NaN component has to survive the wire as its bit pattern:
+    /// the pin's first gate on a rez is `RezRotationIsNaN` (6530-6535), and a
+    /// port that turned a NaN into a number would answer the success branch
+    /// and rez the object the pin refuses.
+    #[test]
+    fn a_nan_rotation_component_crosses_as_its_bits() {
+        let mut rotation = Vec::new();
+        rotation.extend_from_slice(&wire_f32(f32::NAN));
+        for component in [0.0f32, 0.0, 1.0] {
+            rotation.extend_from_slice(&wire_f32(component));
+        }
+        let wire = request_wire("llRezAtRoot", &[wire_arg(5, &rotation)]);
+        let (_, args) = parse_request(&wire).expect("the wire the shim packs");
+        assert_eq!(args.len(), 1);
+        let LaneArg::Rotation(components) = args[0] else {
+            panic!("the kind did not read back as a rotation");
+        };
+        assert!(components[0].is_nan(), "the NaN became a number");
+        assert_eq!(&components[1..], &[0.0, 0.0, 1.0]);
+    }
+
+    /// Both fixed-width kinds bound themselves: a rotation the wire cuts short
+    /// faults on the component that is missing and not on a read past the end,
+    /// and a kind byte neither side names is the same clean fault the four
+    /// older kinds answer.
+    #[test]
+    fn a_short_fixed_width_argument_and_an_unknown_kind_fault() {
+        let mut short = Vec::new();
+        short.extend_from_slice(&wire_f32(0.0));
+        short.extend_from_slice(&wire_f32(0.0));
+        let wire = request_wire("llRezObject", &[wire_arg(5, &short)]);
+        let problem = parse_request(&wire).expect_err("a two-component rotation is not one");
+        assert_eq!(problem.message, "lane request is truncated");
+
+        let wire = request_wire("llRezObject", &[wire_arg(6, &short)]);
+        let problem = parse_request(&wire).expect_err("kind 6 is past the two sides");
+        assert_eq!(problem.message, "lane request has an unknown argument kind");
+    }
+
+    /// The shim's text as the build reads it. The two holds below want different
+    /// views of it: one matches a whole call and so wants every run of
+    /// whitespace collapsed, and one reads a declaration's number and so wants
+    /// the file's own lines.
+    fn shim_source() -> String {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/executor.cpp");
+        std::fs::read_to_string(path).expect("the shim reads")
+    }
+
+    /// Q450f: the packer's two kind numbers and its two compound arms, held
+    /// against this module.
+    ///
+    /// This is the hold the three tests above cannot be. They read
+    /// `parse_request` and nothing in them reaches `executor.cpp`, so a
+    /// renumbering of `LaneArgKind`, a swap of the two readers, or a change to
+    /// either arm's count fails none of them. It reads the source the build
+    /// compiles, the way `tests/bindings_generated.rs` already reads it for the
+    /// generated registrations, and holds three things: each of the six kind
+    /// numbers against this module's `WIRE_ARG_*`; each arm's whole call, so
+    /// the kind, the engine's reader and the count are pinned together and
+    /// each occurs exactly once; and the parser's own width for each kind,
+    /// measured through `parse_request` rather than asserted, so the count the
+    /// arm passes is the count the parser reads and not two numbers that
+    /// happen to agree.
+    #[test]
+    fn the_packers_two_kind_numbers_match_the_parsers() {
+        let source = shim_source();
+        let spine = source.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        for (name, expected) in [
+            ("LANE_ARG_STRING", WIRE_ARG_STRING),
+            ("LANE_ARG_KEY", WIRE_ARG_KEY),
+            ("LANE_ARG_INT", WIRE_ARG_INT),
+            ("LANE_ARG_FLOAT", WIRE_ARG_FLOAT),
+            ("LANE_ARG_VECTOR", WIRE_ARG_VECTOR),
+            ("LANE_ARG_ROTATION", WIRE_ARG_ROTATION),
+        ] {
+            let published = source
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with(&format!("{name} = ")))
+                .unwrap_or_else(|| panic!("executor.cpp's LaneArgKind names no {name}"));
+            let number: u8 = published
+                .trim_end_matches(',')
+                .split('=')
+                .nth(1)
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or_else(|| panic!("executor.cpp publishes {name} as `{published}`"));
+            assert_eq!(number, expected, "the two sides number {name} differently");
+        }
+
+        // The two arms, each whole and each exactly once: a third call site, a
+        // second arm for one kind, or an arm moved out of the loop's compound
+        // branch all change these counts.
+        for arm in [
+            "lane_wire_arg_components(&wire, LANE_ARG_VECTOR, luaL_checkvector(L, i), 3);",
+            "lane_wire_arg_components(&wire, LANE_ARG_ROTATION, luaSL_checkquaternion(L, i), 4);",
+        ] {
+            let sites = spine.matches(arm).count();
+            assert_eq!(
+                sites, 1,
+                "executor.cpp carries this arm {sites} times and the lane's loop must carry it \
+                 once: {arm}"
+            );
+        }
+
+        // The parser's width for each kind, measured: the smallest number of
+        // components a wire carrying that kind survives, which is the width the
+        // arm's count has to be.
+        let width_of = |kind: u8| -> Option<usize> {
+            (1..=6usize).find(|count| {
+                let mut payload = Vec::new();
+                for _ in 0..*count {
+                    payload.extend_from_slice(&wire_f32(1.0));
+                }
+                parse_request(&request_wire("llRezObject", &[wire_arg(kind, &payload)])).is_ok()
+            })
+        };
+        assert_eq!(
+            width_of(WIRE_ARG_VECTOR),
+            Some(3),
+            "the parser reads a vector at a width other than the arm's three"
+        );
+        assert_eq!(
+            width_of(WIRE_ARG_ROTATION),
+            Some(4),
+            "the parser reads a rotation at a width other than the arm's four"
+        );
+    }
+
+    /// Q450f: the bytes `lane_wire_arg_components` emits, read back out of the
+    /// shim through its test-only entry, and the same bytes handed to
+    /// [`parse_request`].
+    ///
+    /// This is the witness the review asked for and that no script can give
+    /// yet: the probe calls the encoder the compound arm calls, with the kind
+    /// constants that arm passes, so a renumbering of `LaneArgKind` on the
+    /// packer's side changes the kind byte below and reds here, and a change to
+    /// the encoder's width, byte order or component order reds the literals.
+    /// The expected bytes are written out as hex and not produced by Rust's own
+    /// `to_le_bytes`, so what is compared is the shim's output against a
+    /// statement of the wire's format and not one Ferroan encoder against
+    /// another.
+    ///
+    /// What it does not witness is the two readers: the probe is handed the
+    /// components directly, so the component order it asserts is the order the
+    /// arm's readers hand over, which the pinned engine's own test tree states
+    /// (`tests/LSL.test.cpp` 744-747) and `the_packers_two_kind_numbers_match_the_parsers`
+    /// holds by name. The end-to-end witness — a script driving the arm and a
+    /// recording of it — arrives with Q450f's second part.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn the_packer_emits_the_bytes_the_parser_reads() {
+        // A vector: kind 4, then 1.5, -2.25 and 3.0 as three little-endian
+        // f32 bit patterns (0x3fc00000, 0xc0100000, 0x40400000).
+        let vector = crate::executor::lane_wire_probe(0, &[1.5, -2.25, 3.0])
+            .expect("the shim packs a vector");
+        assert_eq!(
+            vector,
+            vec![
+                0x04, 0x00, 0x00, 0xc0, 0x3f, 0x00, 0x00, 0x10, 0xc0, 0x00, 0x00, 0x40, 0x40,
+            ],
+            "the vector's bytes are not the kind and three little-endian components"
+        );
+
+        // A rotation: kind 5, then 0.0, 1.0, -2.0 and 0.5 — the engine's own
+        // order, x y z w, in that memory order.
+        let rotation = crate::executor::lane_wire_probe(1, &[0.0, 1.0, -2.0, 0.5])
+            .expect("the shim packs a rotation");
+        assert_eq!(
+            rotation,
+            vec![
+                0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0xc0, 0x00,
+                0x00, 0x00, 0x3f,
+            ],
+            "the rotation's bytes are not the kind and four little-endian components"
+        );
+
+        // The pin's first rez gate reads a NaN's bits (`RezRotationIsNaN`,
+        // 6527-6535), so a quiet NaN has to cross as the pattern the caller
+        // wrote and not as a number.
+        let nan = f32::from_bits(0x7fc0_0000);
+        let carried = crate::executor::lane_wire_probe(1, &[nan, 0.0, 0.0, 1.0])
+            .expect("the shim packs a rotation carrying a NaN");
+        assert_eq!(
+            &carried[1..5],
+            &[0x00, 0x00, 0xc0, 0x7f],
+            "the NaN crossed as something other than its own bits"
+        );
+
+        // Both wires, handed to the parser the lane runs, each carrying the
+        // kind byte the shim itself wrote: the bytes the packer emits are the
+        // bytes the scheduler reads, at the widths and in the orders the
+        // variants state.
+        let wire = request_wire(
+            "llRezObject",
+            &[
+                wire_arg(vector[0], &vector[1..]),
+                wire_arg(rotation[0], &rotation[1..]),
+            ],
+        );
+        let (function, args) = parse_request(&wire).expect("the wire the shim packed");
+        assert_eq!(function, "llRezObject");
+        assert_eq!(
+            args,
+            vec![
+                LaneArg::Vector([1.5, -2.25, 3.0]),
+                LaneArg::Rotation([0.0, 1.0, -2.0, 0.5]),
+            ]
+        );
+
+        // The entry's own bounds, and all three of them refused inside it: a leg
+        // neither kind names, and a component count of zero or past the widest
+        // kind, are refusals and not wires. The Rust wrapper adds no count bound
+        // of its own, so nothing below is caught on this side of the call.
+        assert!(crate::executor::lane_wire_probe(2, &[1.0, 2.0, 3.0]).is_none());
+        assert!(crate::executor::lane_wire_probe(0, &[]).is_none());
+        assert!(crate::executor::lane_wire_probe(0, &[1.0, 2.0, 3.0, 4.0, 5.0]).is_none());
     }
 }

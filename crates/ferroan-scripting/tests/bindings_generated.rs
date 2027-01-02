@@ -1446,10 +1446,10 @@ fn the_parser_refuses_a_malformed_lane_marker() {
 }
 
 // The argument list a lane marker's `args` spelling names, in the scene
-// alphabet's three lane letters. Panicking on any other letter is the point: the
-// lane's wire parses text, key and integer and nothing else, so a spelling
-// carrying a float or a list is a test-authoring error and not a marker to
-// compare.
+// alphabet's six lane letters. Panicking on any other letter is the point: the
+// lane's wire parses text, key, integer, float, vector and rotation and nothing
+// else, so a spelling carrying a list is a test-authoring error and not a marker
+// to compare.
 fn lane_args(spelling: &str) -> Vec<SceneArg> {
     spelling
         .chars()
@@ -1457,6 +1457,9 @@ fn lane_args(spelling: &str) -> Vec<SceneArg> {
             's' => SceneArg::Text,
             'k' => SceneArg::Key,
             'i' => SceneArg::Int,
+            'f' => SceneArg::Float,
+            'v' => SceneArg::Vector,
+            'r' => SceneArg::Rotation,
             other => panic!("`{other}` is not a lane argument"),
         })
         .collect()
@@ -1464,14 +1467,17 @@ fn lane_args(spelling: &str) -> Vec<SceneArg> {
 
 #[test]
 fn the_shipped_lane_markers_match_the_signatures_they_name() {
-    // The three shipped markers read off the disk and held against the
+    // The five shipped markers read off the disk and held against the
     // signatures the pin declares. Nothing generated reads a lane marker's
     // `args` — a lane call has no dispatch arm to check a count in — so a marker
     // whose `args` did not match the signature it names would ship as a lie and
     // fail nowhere; this is the check that catches one. The signatures are the
     // engine's `builtins.txt` 75 and 502 and the pin's `Defaults.cs`
-    // 4617-4622, quoted in each binding file's own comment.
-    let expected: [(i64, &str, &str, &str, LaneMark, SceneResult); 3] = [
+    // 4617-4622 for the three email markers, and the pin's `LSLSystemAPI.cs`
+    // 6403-6407 with the shim order at `SyscallShim.cs` 2198-2204 and 3869-3875
+    // for the two rez markers of Q450f, quoted in each binding file's own
+    // comment.
+    let expected: [(i64, &str, &str, &str, LaneMark, SceneResult); 5] = [
         // `void llEmail( string address, string subject, string msg )`
         (
             37000,
@@ -1498,6 +1504,28 @@ fn the_shipped_lane_markers_match_the_signatures_they_name() {
             "TargetedEmail",
             "isss",
             LaneMark::Service,
+            SceneResult::Void,
+        ),
+        // `public void llRezObject(string inventory, Vector3 pos, Vector3 vel,
+        //  Quaternion rot, int param)` (Q450f).
+        (
+            45000,
+            "REZ_OBJECT",
+            "RezObject",
+            "svvri",
+            LaneMark::Async,
+            SceneResult::Void,
+        ),
+        // `public void llRezAtRoot(string inventory, Vector3 pos, Vector3 vel,
+        //  Quaternion rot, int param)` — the same five parameters, and the wire
+        //  order both shims pop last-argument-first gives (`SyscallShim.cs`
+        //  2198-2204, 3869-3875), which is why the two spellings are alike.
+        (
+            45001,
+            "REZ_AT_ROOT",
+            "RezAtRoot",
+            "svvri",
+            LaneMark::Async,
             SceneResult::Void,
         ),
     ];
@@ -1561,8 +1589,6 @@ fn the_lane_grammar_refuses_what_the_scene_grammar_admits() {
         ("the `iw` table", base.replace("{tables}", "iw").replace("{args}", "s")),
         ("the `bot` table", base.replace("{tables}", "bot").replace("{args}", "s")),
         ("a list argument", base.replace("{tables}", "ll").replace("{args}", "sl")),
-        ("a float argument", base.replace("{tables}", "ll").replace("{args}", "sf")),
-        ("a vector argument", base.replace("{tables}", "ll").replace("{args}", "sv")),
         (
             "a float answer",
             "// ferroan-binding id=37000 name=EMAIL args=s result=float lsl=Email tables=ll lane=async"
@@ -1587,13 +1613,26 @@ fn the_lane_grammar_refuses_what_the_scene_grammar_admits() {
             "the refusal for {what} does not name the lane kind: {error}"
         );
     }
-    // The bounds each one is over, admitted: both tables, text key and integer,
-    // and void int text and key.
+    // The bounds each one is over, admitted: both tables, the six kinds the
+    // lane's wire carries — text, key, integer, and since Q474 and Q450f float,
+    // vector and rotation — and void int text and key. The argument kinds are
+    // admitted at both ends of the range and refused past it: `sl` above is the
+    // one kind `LaneArg` does not hold.
+    //
+    // Every admitted kind appears here, including the two Q474 added and the
+    // two Q450f adds, because a kind the guard admits and no admitted line
+    // carries is a kind the guard could drop and nothing would notice: the float
+    // below is the Q474 `llDamage` shape (`key target, float damage`), which is
+    // hand-registered and so ships no marker of its own, and the id is the next
+    // free one in that family's range rather than a real binding's.
     let admitted = [
         "// ferroan-binding id=37000 name=EMAIL args=s result=void lsl=Email tables=ll lane=async",
         "// ferroan-binding id=37001 name=TARGETED_EMAIL args=kis result=int lsl=TargetedEmail tables=ll,llcompat lane=service",
         "// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=ssss result=text lsl=TargetedEmail tables=ll,llcompat lane=service",
         "// ferroan-binding id=37003 name=KEYED args=k result=key lsl=Keyed tables=llcompat lane=async",
+        "// ferroan-binding id=37004 name=DAMAGE args=kf result=void lsl=Damage tables=ll,llcompat lane=async",
+        "// ferroan-binding id=45000 name=REZ_OBJECT args=svvri result=void lsl=RezObject tables=ll,llcompat lane=async",
+        "// ferroan-binding id=45001 name=REZ_AT_ROOT args=svvri result=void lsl=RezAtRoot tables=ll,llcompat lane=async",
     ];
     for line in admitted {
         bindings_gen::parse_marker_line(line, 1).unwrap_or_else(|error| {

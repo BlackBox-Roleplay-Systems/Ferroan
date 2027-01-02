@@ -890,6 +890,17 @@ pub type DamageLaneFactory =
 pub type TransferLaneFactory =
     Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
 
+/// Q450f's rez-call registration factory, on the damage factory's shape: the
+/// region frame installs it at startup, and every region start builds
+/// `llRezObject`'s and `llRezAtRoot`'s bodies from it per session — both pin
+/// shims hand their body to `RunAsync` (`SyscallShim.cs` 2207-2211 and
+/// 3878-3882 at Pin10 `7dbaf74dd6`), so the call leaves the script thread and
+/// the body carries the host the pin reads `m_host` off (`LSLSystemAPI.cs`
+/// 6403-6407). `None` for a name the factory does not build: the call then
+/// faults with the lane's own message, as a thread with no body registered for
+/// it does.
+pub type RezLaneFactory = Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
+
 /// One restore's body, as the caller's queue hands it to the loop: the source
 /// the pin compiled, the payload the engine saved, the saved lifecycle the row
 /// was written with (Q799) and the wake's remainder that row saved beside it
@@ -1711,6 +1722,15 @@ enum Command {
     /// order.
     TransferLaneFactory {
         factory: TransferLaneFactory,
+        reply: Sender<bool>,
+    },
+    /// The two rez calls' registration factory (Q450f): the region frame
+    /// installs it at startup, and every region start after this one builds
+    /// `llRezObject`'s and `llRezAtRoot`'s bodies from it per session. The
+    /// damage factory's own shape, for the same reason: it must be in place
+    /// before the first script runs, and commands run in order.
+    RezLaneFactory {
+        factory: RezLaneFactory,
         reply: Sender<bool>,
     },
     /// The seat the region frame installs for the email family's lane bodies
@@ -9417,6 +9437,24 @@ impl ScriptThread {
         Ok(())
     }
 
+    /// Installs the registration factory the two rez calls' lane bodies ask
+    /// through (Q450f), the damage factory's own shape: commands run in order,
+    /// so every region start after this one builds `llRezObject`'s and
+    /// `llRezAtRoot`'s bodies from it per session, over the frame's request
+    /// channel the factory captured. A thread that never gets one registers no
+    /// body for either call, and a script calling one faults with the lane's own
+    /// message.
+    pub fn set_rez_lane_factory(&self, factory: RezLaneFactory) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::RezLaneFactory { factory, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        rx.recv().map_err(|_| ScheduleError::Closed)?;
+        Ok(())
+    }
+
     /// Installs the seat the email family's lane bodies ask the frame for their
     /// prim facts through (Q370), the service source's own shape: commands run
     /// in order, so every region start after this boxes its email bodies over
@@ -9670,18 +9708,18 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
 }
 
 /// Seat the service bodies one held session's lane runs on (Q273a, Q474,
-/// Q451, Q370, Q445): the email family's `llGetNextEmail`, the damage row's
-/// two `RunAsync` bodies, the transfer row's deferred three-argument call,
-/// the mail family's three calls and the six experience key-value bodies,
-/// over one per-session [`ServiceHost`] and door. A fresh start and a
-/// region's restart seat the same bodies (Q802): the pin's restored script
-/// keeps its host for its life — the scheduler's `m_Apis` entry stays beside
-/// the interpreter — so its email family resolves the same door and its
-/// key-value bodies the same experience. A thread the region handed no
-/// services boxes the no-services door, which answers the pin's
+/// Q451, Q450f, Q370, Q445): the email family's `llGetNextEmail`, the damage
+/// row's two `RunAsync` bodies, the transfer row's deferred three-argument
+/// call, the two rez calls, the mail family's three calls and the six
+/// experience key-value bodies, over one per-session [`ServiceHost`] and door.
+/// A fresh start and a region's restart seat the same bodies (Q802): the pin's
+/// restored script keeps its host for its life — the scheduler's `m_Apis`
+/// entry stays beside the interpreter — so its email family resolves the same
+/// door and its key-value bodies the same experience. A thread the region handed
+/// no services boxes the no-services door, which answers the pin's
 /// missing-module returns; a thread the region frame did not wire registers
-/// neither damage body nor the transfer body, and a script calling one
-/// faults with the lane's own message.
+/// neither damage body, the transfer body nor the two rez bodies, and a script
+/// calling one faults with the lane's own message.
 #[allow(clippy::too_many_arguments)]
 fn seat_service_bodies(
     lane: &mut Lane,
@@ -9691,6 +9729,7 @@ fn seat_service_bodies(
     service_source: &Option<Arc<dyn ServiceDoorSource>>,
     damage_lane_factory: &Option<DamageLaneFactory>,
     transfer_lane_factory: &Option<TransferLaneFactory>,
+    rez_lane_factory: &Option<RezLaneFactory>,
     part_facts_ask: &Option<Arc<dyn PartFactsAsk>>,
 ) {
     // The service wiring's per-session body (Q273a), registered before the
@@ -9743,6 +9782,21 @@ fn seat_service_bodies(
         let name = "llTransferOwnership";
         if let Some(registration) = factory(name, &host) {
             lane.register_for(item, (*name).to_owned(), registration);
+        }
+    }
+    // Q450f's two rez calls (`SyscallShim.cs` 2207-2211 and 3878-3882's
+    // `RunAsync`): the region frame's factory builds each body over the frame's
+    // request channel, per session, because each carries the host the script
+    // runs on — the pin's two bodies read `m_host` off the per-script
+    // `LSLSystemAPI` (`LSLSystemAPI.cs` 6403-6407 at Pin10). The two differ in
+    // nothing but the `atRoot` flag, which the factory bakes into the body it
+    // builds. A thread the region frame did not wire registers neither, and a
+    // script calling one faults with the lane's own message.
+    if let Some(factory) = rez_lane_factory.as_ref() {
+        for name in ["llRezObject", "llRezAtRoot"] {
+            if let Some(registration) = factory(name, &host) {
+                lane.register_for(item, (*name).to_owned(), registration);
+            }
         }
     }
     // Q370's three calls, over the same door and the frame's part-facts
@@ -9838,6 +9892,11 @@ fn script_main(
     // body for `llTransferOwnership`'s three-argument form, and a script
     // calling it faults with the lane's own message.
     let mut transfer_lane_factory: Option<TransferLaneFactory> = None;
+    // The two rez calls' registration factory (Q450f). `None` is a thread the
+    // region frame did not wire: every start then registers no body for
+    // `llRezObject` or `llRezAtRoot`, and a script calling either faults with
+    // the lane's own message.
+    let mut rez_lane_factory: Option<RezLaneFactory> = None;
     // The seat the region frame installed for the email family's lane bodies
     // (Q370): the part-facts ask over the frame's own request channel. `None`
     // is a region that installed none, and every start then boxes the email
@@ -10124,6 +10183,7 @@ fn script_main(
                                 &service_source,
                                 &damage_lane_factory,
                                 &transfer_lane_factory,
+                                &rez_lane_factory,
                                 &part_facts_ask,
                             );
                             // The run-time mark goes in before the first
@@ -11346,6 +11406,7 @@ fn script_main(
                                             &service_source,
                                             &damage_lane_factory,
                                             &transfer_lane_factory,
+                                            &rez_lane_factory,
                                             &part_facts_ask,
                                         );
                                     }
@@ -12667,6 +12728,11 @@ fn script_main(
             Command::TransferLaneFactory { factory, reply } => {
                 note(&ran);
                 transfer_lane_factory = Some(factory);
+                let _ = reply.send(true);
+            }
+            Command::RezLaneFactory { factory, reply } => {
+                note(&ran);
+                rez_lane_factory = Some(factory);
                 let _ = reply.send(true);
             }
             Command::PartFactsAsk { ask, reply } => {

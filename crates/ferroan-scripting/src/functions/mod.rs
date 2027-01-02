@@ -298,7 +298,11 @@ pub use strings::ordinal_index_of;
 // its four UTF-8 bytes. The scene's chat path reaches it for `llWhisper` and
 // `llShout`, the two calls whose message the frame reads as text; the shim's
 // own `strict_utf8_text` is the same rule on the say's side of the boundary.
-pub use strings::strict_utf8_text;
+// `strict_utf8_text_with_unpaired` is the same walk and the one figure the bytes
+// cannot carry, which Q450f's two bound rez calls need because the name they
+// look up ordinally against a stored one can hold a lone half and a genuine
+// U+FFFD alike, and the two render to the same bytes.
+pub use strings::{strict_utf8_text, strict_utf8_text_with_unpaired};
 
 // The pin's `iwMatchString` (P4.F1.13, Q347) is public for the region frame's
 // scene handler, the reason Q546's two long-date renderings and Q537's notecard

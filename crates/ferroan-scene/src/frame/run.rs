@@ -1400,6 +1400,24 @@ pub(super) fn run(
                     "ferroan-scene: the transfer-ownership lane body did not reach the script thread: {error}"
                 );
             }
+            // Q450f's two rez calls (P4.G6.4 part (b)): the frame's factory
+            // builds `llRezObject`'s and `llRezAtRoot`'s bodies per session
+            // over the same request channel, because each carries the host the
+            // script runs on and the frame thread owns the scene state (D39).
+            // Both pin shims hand their body to `RunAsync`
+            // (`SyscallShim.cs` 2207-2211 and 3878-3882), so the body blocks on
+            // the answer the frame thread produces and the frame thread is what
+            // produces it — which is why the call is a request and not a scene
+            // call. Installed before the first request, as the above are. A
+            // thread that never gets one registers neither, and a script
+            // calling one faults with the lane's own message.
+            if let Err(error) = thread
+                .set_rez_lane_factory(super::scene_rez_object::rez_lane_factory(facts_tx.clone()))
+            {
+                log::error!(
+                    "ferroan-scene: the rez lane bodies did not reach the script thread: {error}"
+                );
+            }
             // The `llRequestSimulatorData` service body (Q460): the first
             // production lane body, installed before the first request as
             // the gate and the bridge are. The body runs on a lane worker

@@ -11388,6 +11388,12 @@ enum LaneArgKind : uint8_t {
     LANE_ARG_KEY = 1,
     LANE_ARG_INT = 2,
     LANE_ARG_FLOAT = 3,
+    // Q450f: the two fixed-width kinds the rez calls need. Both are
+    // length-less on the wire — a vector is three components and a rotation
+    // four — so each kind's byte count is its own bound and the scheduler
+    // parses no length for either.
+    LANE_ARG_VECTOR = 4,
+    LANE_ARG_ROTATION = 5,
 };
 enum LaneValueKind : uint8_t {
     LANE_VALUE_NONE = 0,
@@ -11424,7 +11430,7 @@ void lane_wire_arg_int(std::vector<uint8_t> *wire, uint8_t kind, int64_t value) 
 }
 
 // The float argument's wire form (Q474): the kind byte and the f32's four
-// bits, little endian, so the Rust side reads the VM's own value — the same
+// bytes, little endian, so the Rust side reads the VM's own value — the same
 // four bytes the JSON getter's float arm copies out of a narrowed
 // `LST_FLOATINGPOINT`. NaN and the infinities cross as their bit patterns.
 void lane_wire_arg_float(std::vector<uint8_t> *wire, uint8_t kind, float value) {
@@ -11435,6 +11441,28 @@ void lane_wire_arg_float(std::vector<uint8_t> *wire, uint8_t kind, float value) 
     std::memcpy(&bits, &value, sizeof(bits));
     for (int i = 0; i < 4; i += 1) {
         (*wire)[at + 1 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xff);
+    }
+}
+
+// A fixed-width numeric argument's wire form (Q450f): the kind byte and then
+// each component's four bytes, little endian, in the engine's own order. The
+// fixed-width sibling of `lane_wire_arg_float` above: it carries three or four
+// components instead of one, and states no length, so the count is the kind's
+// own and both sides know it. NaN and the infinities cross as their bit
+// patterns, which is what the pin's `RezRotationIsNaN` gate (6530-6535) needs
+// of a rotation — a port that turned a NaN into a number would answer the
+// success branch and rez the object the pin refuses.
+void lane_wire_arg_components(std::vector<uint8_t> *wire, uint8_t kind, const float *components,
+                              size_t count) {
+    size_t at = wire->size();
+    wire->resize(at + 1 + count * 4);
+    (*wire)[at] = kind;
+    for (size_t k = 0; k < count; k += 1) {
+        uint32_t bits;
+        std::memcpy(&bits, &components[k], sizeof(bits));
+        for (int i = 0; i < 4; i += 1) {
+            (*wire)[at + 1 + k * 4 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xff);
+        }
     }
 }
 
@@ -14507,9 +14535,11 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 // session. The argument bytes are the script's own strings and keys, bounded
 // by the engine's memory account before the wire copies them; the wire
 // carries each length exactly as stored and the scheduler parses every length
-// before it copies. `lua_break` is allowed here because a host call runs at
-// the call's base (LOP_CALL does not raise nCcalls for a C function), the same
-// basis the engine's own `lsl_change_state` yields on.
+// before it copies. The two fixed-width kinds Q450f adds carry no length at
+// all: three or four components the engine's own readers hand over, copied
+// past no width the kind does not state. `lua_break` is allowed here because a
+// host call runs at the call's base (LOP_CALL does not raise nCcalls for a C
+// function), the same basis the engine's own `lsl_change_state` yields on.
 static int ferroan_lane_park(lua_State *L, const char *fn, size_t fn_len) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
@@ -14597,7 +14627,7 @@ static int ferroan_lane_park(lua_State *L, const char *fn, size_t fn_len) {
         } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
             // The VM stores an LSL float as one f32 widened to a lua_Number, so
             // narrowing back is exact for every value the VM itself produces and
-            // the wire carries those four bits (Q474). The cast is still taken
+            // the wire carries those four bytes (Q474). The cast is still taken
             // through `narrow_to_float`, the same helper `ll_adjust_damage`'s
             // float arm and the bridge's two number readers take: a plain
             // `static_cast<float>` of a double outside f32 range is undefined,
@@ -14606,6 +14636,29 @@ static int ferroan_lane_park(lua_State *L, const char *fn, size_t fn_len) {
             // recording carries do not move.
             double value = lua_tonumberx(L, i, nullptr);
             lane_wire_arg_float(&wire, LANE_ARG_FLOAT, narrow_to_float(value));
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_VECTOR) ||
+                   type == static_cast<uint8_t>(LSLIType::LST_QUATERNION)) {
+            // Q450f: the two compound kinds the rez calls carry. Both are read
+            // through the engine's own type checks — the same two the scene
+            // block's two readers take (`scene_vector`, `scene_rotation`) and
+            // the same two the JSON marshalling reads list elements with — so
+            // the components crossing are the VM's own and in the VM's own
+            // order, x y z w for a rotation, and no double narrowing sits
+            // between the stack and the wire. The type test above has already
+            // said the value is one of the two, so neither check can raise.
+            //
+            // Neither reader's result is copied past its own width: three
+            // components and four, the counts `lane_wire_arg_components` takes
+            // and the scheduler's two arms read. The wire's bound is unchanged
+            // by the two kinds — each argument still consumes at least its
+            // kind byte plus four — so the arity bound the loop's comment
+            // above states still holds.
+            const bool is_vector = type == static_cast<uint8_t>(LSLIType::LST_VECTOR);
+            if (is_vector) {
+                lane_wire_arg_components(&wire, LANE_ARG_VECTOR, luaL_checkvector(L, i), 3);
+            } else {
+                lane_wire_arg_components(&wire, LANE_ARG_ROTATION, luaSL_checkquaternion(L, i), 4);
+            }
         } else {
             // The declared signature types the argument; a kind the wire does
             // not carry is the wiring's bug, not the script's.
@@ -20938,6 +20991,70 @@ LUAU_FASTFLAG(LuauCoroutineFinally)
 
 extern "C" void ferroan_executor_conformance_coroutine_finally(int set) {
     FFlag::LuauCoroutineFinally.value = set != 0;
+}
+
+// The widest argument the lane's wire carries as a fixed-width compound: a
+// rotation is four components (Q450f). The probe below refuses a count past
+// it rather than copying one.
+constexpr size_t kLaneWireProbeMaxComponents = 4;
+
+/*
+ * The test-only wire probe for the lane's two fixed-width argument kinds
+ * (Q450f). The two calls that carry them are bound — `llRezObject` and
+ * `llRezAtRoot`, the two `svvri` markers of
+ * `crates/ferroan-scripting/src/bindings/rez_object.cpp` — and a running
+ * script drives the compound arm end to end through the region frame's own
+ * replay, so the arm no longer waits on a probe to be reachable. What the
+ * replay cannot hold is the encoder's output: it never sees the lane's bytes,
+ * and a renumbering of `LaneArgKind` on this side would travel through the
+ * packer, the wire and the parser alike and leave every call working. This
+ * entry calls the encoder that arm calls, with the kind constants that arm
+ * passes, so a test can hold those bytes against the wire the scheduler parses
+ * — written out as hex rather than produced by Rust's own `to_le_bytes`, so
+ * what is compared is the shim's output and not one Ferroan encoder against
+ * another.
+ *
+ * What it does **not** witness is the two readers and the two counts the arm
+ * passes to it. Those come from `luaL_checkvector` and
+ * `luaSL_checkquaternion`, whose component order the pinned engine's own test
+ * tree states (`tests/LSL.test.cpp` 744-747 pushes 1, 2, 3, 4 through
+ * `luaSL_pushquaternion` and compares `luaSL_checkquaternion`'s four floats
+ * against `{1, 2, 3, 4}` in that order), and the arm's counts are held
+ * against the encoder by `the_packers_two_kind_numbers_match_the_parsers` in
+ * `lane.rs`, which reads this file and holds each arm's whole call.
+ *
+ * `leg` selects the kind: 0 packs a vector, 1 packs a rotation, and any other
+ * value is refused. `components` holds `count` floats, at least one and at
+ * most `kLaneWireProbeMaxComponents`. The wire is written into `out` and its
+ * length into `out_len`; a refusal writes nothing to `out` and leaves
+ * `*out_len` at 0.
+ *
+ * This entry exists only under the crate's `conformance` feature, like
+ * ferroan_executor_conformance above.
+ */
+extern "C" int ferroan_lane_wire_probe(int leg, const float *components, size_t count, uint8_t *out,
+                                       size_t out_cap, size_t *out_len) {
+    if (out_len == nullptr || (out == nullptr && out_cap > 0)) {
+        return 1;
+    }
+    *out_len = 0;
+    if (count == 0 || count > kLaneWireProbeMaxComponents) {
+        return 1;
+    }
+    std::vector<uint8_t> wire;
+    if (leg == 0) {
+        lane_wire_arg_components(&wire, static_cast<uint8_t>(LANE_ARG_VECTOR), components, count);
+    } else if (leg == 1) {
+        lane_wire_arg_components(&wire, static_cast<uint8_t>(LANE_ARG_ROTATION), components, count);
+    } else {
+        return 1;
+    }
+    if (wire.size() > out_cap) {
+        return 1;
+    }
+    std::memcpy(out, wire.data(), wire.size());
+    *out_len = wire.size();
+    return 0;
 }
 
 extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name,

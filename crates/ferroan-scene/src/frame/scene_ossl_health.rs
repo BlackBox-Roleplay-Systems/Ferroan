@@ -120,11 +120,13 @@
 //! still lands, but it lands **after** the batch it was meant to rewrite. The
 //! faithful route needs two things this row cannot add without another item: a
 //! lane marker on the `ossl` table carrying a float argument, which
-//! `crates/ferroan-scripting/bindings_gen.rs` refuses twice over (`LANE_TABLES`
-//! names `ll` and `llcompat` and derives the LSL name by prefixing `ll`, and
-//! `validate_lane` admits text, key and integer only — both stale since Q474
-//! added [`ferroan_scripting::LaneArg::Float`] for the hand-registered
-//! `llDamage`), and a gate a lane worker can read: the region's gate is a
+//! `crates/ferroan-scripting/bindings_gen.rs` refuses over its table half
+//! (`LANE_TABLES` names `ll` and `llcompat` and derives the LSL name by
+//! prefixing `ll`, stale since Q474 added [`ferroan_scripting::LaneArg::Float`]
+//! for the hand-registered `llDamage`) — its argument-kind half was stale the
+//! same way and Q450f repaired it, `validate_lane` now admitting the six kinds
+//! the wire carries and refusing a list alone — and a gate a lane worker can
+//! read: the region's gate is a
 //! thread-local (`crates/ferroan-scripting/src/executor.rs` 1833) the script
 //! thread's `Command::Ossl` stores (`thread.rs` 1162, its handler 8385-8400),
 //! and a drain worker never receives one — where the engine's own `ossl_check`
