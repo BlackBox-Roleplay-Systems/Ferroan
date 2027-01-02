@@ -10,6 +10,11 @@ pub(super) enum Seed {
     Lone,
     Legacy,
     Hide,
+    /// Q893. A west parcel banning the chat account and a free east neighbour.
+    BanNeighbour,
+    /// Q893. One parcel over every cell, banning the chat account, so no
+    /// neighbour is left.
+    BanAll,
 }
 
 impl Seed {
@@ -20,9 +25,17 @@ impl Seed {
             Some(ferroan_bot::register::Seed::Lone) => Some(Self::Lone),
             Some(ferroan_bot::register::Seed::Legacy) => Some(Self::Legacy),
             Some(ferroan_bot::register::Seed::Hide) => Some(Self::Hide),
+            Some(ferroan_bot::register::Seed::BanNeighbour) => Some(Self::BanNeighbour),
+            Some(ferroan_bot::register::Seed::BanAll) => Some(Self::BanAll),
             None => None,
         }
     }
+    /// The number of `ParcelOverlay` packets [`Seed::install`] seeds are
+    /// expected to produce, which is what the `parcel_overlays` arm of the grid
+    /// dispatch asserts. The two Q893 seeds never reach that arm -- the row
+    /// carrying them dispatches on `Bot::LocalTeleport` ahead of it, in
+    /// `xtask/src/grid.rs` -- and the count below is the non-`Legacy` default
+    /// rather than a measurement of either, so it says nothing about them.
     pub(super) fn packets(self) -> usize {
         if self == Self::Legacy { 16 } else { 4 }
     }
@@ -42,6 +55,21 @@ impl Seed {
             // (`ParcelMap::fill_unclaimed`). hide.sql covers both halves.
             Self::Hide => {
                 scripts.push(fixtures.join("regionstore/hide.sql"));
+                scripts.push(capture.join("home-region.sql"));
+            }
+            // Q893: the ban seeds. Each covers every cell of the region with
+            // stored parcels, so -- as the hide seed does and for the same
+            // reason -- none is left for `ParcelMap::fill_unclaimed` to give the
+            // region a second parcel of its own, and each is followed by the
+            // same overlay that rewrites the region id and drops the repeated
+            // (LandUUID, AccessUUID) pairs Pin8's startup save aborts on (TB128).
+            Self::BanNeighbour | Self::BanAll => {
+                let seed = if self == Self::BanNeighbour {
+                    fixtures.join("regionstore/ban-neighbour.sql")
+                } else {
+                    fixtures.join("regionstore/ban-all.sql")
+                };
+                scripts.push(seed);
                 scripts.push(capture.join("home-region.sql"));
             }
             Self::Multi | Self::Lone | Self::Legacy => {
