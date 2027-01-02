@@ -2490,14 +2490,14 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
 /// `LocalGrantRights` (`FriendsModule.cs` 1028-1054) pushes the notice at 1038 or
 /// 1040 and the (321) at 1044, and Ferroan's frame enqueued them **one at a time**
 /// while `friends.rs` counted posting to the frame as delivery.
-/// `AvatarPackets::push` (`avatars.rs` 1211) refuses at `owed() >=
+/// `AvatarPackets::push` (`avatars.rs` 1394) refuses at `queued() >=
 /// MAX_AVATAR_PACKETS` with `REGION_AVATAR_PACKETS`, so with one slot free the
 /// first packet landed and the second was refused — and the caller had already
-/// counted success. `AvatarPackets::push_all` (1272) measures
-/// `owed().saturating_add(packets.len()) > MAX_AVATAR_PACKETS` under **one** lock
+/// counted success. `AvatarPackets::push_all` (1456) measures
+/// `queued().saturating_add(packets.len()) > MAX_AVATAR_PACKETS` under **one** lock
 /// hold and refuses the batch whole, which is what the feed answers through
 /// `TerrainFrame::send_viewer_packets`'s `bool` and what `local_grant_rights`
-/// (`friends.rs` 1873) now gates on.
+/// (`friends.rs` 1909) now gates on.
 ///
 /// The second half of the repair is 1047. A refused batch leaves the friend's
 /// `TheirFlags` for the requester where it was, and that matters because a repeat
@@ -2508,15 +2508,15 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
 /// Both halves are asserted below, and each is a mutation of the other.
 ///
 /// A third thing the review's second round found is what a refusal **costs**, and
-/// this case now carries it: the pair is admitted whole or preserved whole.
-/// `AvatarPackets::push_batch` parks a batch the bound has no room for in the
-/// feed's one preserved slot, `region.avatar-preserved`, and
-/// `AvatarPackets::offer_preserved` gives it back at the top of the next drain
-/// that leaves room for it — so the pair arrives in 1035-1044's order when the
-/// viewer's circuit reads again, behind whatever the queues took in the meantime,
-/// and 1047's gate is left where it was, because a preserved batch is a batch the
-/// friend's viewer has not been handed. The drain below is that offer, and the
-/// review's own repro of the loss is
+/// this case now carries it: the pair is admitted whole or stood whole.
+/// `AvatarPackets::push_owed` stands a record the bound has no room to build in
+/// the feed's records, one per other agent, `region.avatar-preserved`, and
+/// `AvatarPackets::offer_owed` builds it at the top of the next drain that leaves
+/// room for it — so the pair arrives in 1035-1044's order when the viewer's
+/// circuit reads again, behind whatever the queues took in the meantime, and 1047's
+/// gate is left where it was, because a record standing is a record the friend's
+/// viewer has not been handed. The drain below is that offer, and the review's own
+/// repro of the loss is
 /// `a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it`,
 /// which repeats the revocation after the drain and then reads the original pair
 /// off the feed.
@@ -2577,8 +2577,8 @@ async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
     assert_eq!(
         outcome,
         Outcome::NotHere,
-        "926's leg found the friend and the feed refused the batch whole, so 1049 \
-         was never reached"
+        "926's leg found the friend and the feed had no room for the record, so \
+         1049 was never reached"
     );
     assert_eq!(
         asked,
@@ -2611,7 +2611,7 @@ async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
         .expect("the offerer's list still holds the friend");
     assert_eq!(mine.my_flags, 0, "916 wrote 0 over the row");
 
-    // The drain above emptied the feed, so this one offers the preserved batch
+    // The drain above emptied the feed, so this one offers the standing record
     // back: the pair 1035-1044 wrote, in that order, and behind the fillers only
     // in the sense that the fillers went first.
     let preserved = packets_on(
@@ -2623,8 +2623,8 @@ async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
     assert_eq!(
         preserved.len(),
         2,
-        "the refused pair was preserved inside the same bound and the drain that \
-         freed the room delivered it"
+        "the refused pair stood inside the same bound and the drain that freed \
+         the room delivered it"
     );
     assert!(
         matches!(preserved[0], RightsPacket::Offline(_)),
@@ -2681,7 +2681,7 @@ async fn a_grant_with_one_slot_free_delivers_both_packets_or_neither() {
 /// before 926 runs and ungated by any answer, so the repeat reads 0 back and
 /// `changedRights = newRights ^ oldRights` is 0. 1034's bit gate then sends no
 /// notice and 1043's `changedRights != 0` sends no (321): the batch is empty,
-/// `local_grant_rights` (`friends.rs` 1873) reads an empty batch as sent, and
+/// `local_grant_rights` (`friends.rs` 1909) reads an empty batch as sent, and
 /// 1047's `UpdateLocalCache` runs over it and moves the **friend's** row for the
 /// requester. Nothing on the friend's feed ever said the rights moved, and nothing
 /// can say it later.
@@ -2749,8 +2749,8 @@ async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it
     assert_eq!(
         outcome,
         Outcome::NotHere,
-        "926's leg found the friend and the feed refused the batch whole, so 1049 \
-         was never reached"
+        "926's leg found the friend and the feed had no room for the record, so \
+         1049 was never reached"
     );
     assert_eq!(
         asked,
@@ -2758,14 +2758,14 @@ async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it
         "919 rides the answer however the friend's leg answered"
     );
 
-    // The review's drain. The offer is made at the top of it and the queue is
-    // still at MAX-1 while it is made, so the pair stays in the slot and the
-    // fillers are what come back.
+    // The review's drain. The offer is made at the top of it and the queues are
+    // still at MAX-1 while it is made, so the record stands and the fillers are
+    // what come back.
     assert_eq!(
         friend_feed.take_avatar_packets(usize::MAX).len(),
         MAX_AVATAR_PACKETS - 1,
-        "the fillers left, and the pair is behind them in the preserved slot rather \
-         than lost with them"
+        "the fillers left, and the pair is behind them in the record that stood \
+         rather than lost with them"
     );
 
     // The repeat, which is the review's third step. 915 reads the 0 that 916
@@ -2789,7 +2789,7 @@ async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it
          and the figure the lost pair was hiding behind"
     );
 
-    // The drain that follows has room, so it offers the slot back and the
+    // The drain that follows has room, so it offers the record back and the
     // **original** pair arrives: 1040's (323) and then 1044's (321).
     let sent = packets_on(
         &friend_feed,
@@ -2842,11 +2842,161 @@ async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it
     service.stop().await;
 }
 
+/// **A second rights change keeps the offline notice the first grant owed.**
+/// Q972's review, FIX 1, as the review writes it: "I filled 4,095 of the 4,096
+/// slots, revoked online visibility (rights 1 → 0), then changed rights from
+/// 0 → 2 before draining. The recipient received only the rights change to 2."
+///
+/// At Pin10 the two grants are two calls to `LocalGrantRights`
+/// (`FriendsModule.cs` 1028-1054 at Pin10) and each writes what its own 1033
+/// XOR moved. 1 → 0 moves CanSeeOnline down, so 1037-1040 answer the online
+/// question no and write 1040's (323), then 1044's (321) at rights 0. 0 → 2
+/// moves no notice bit, so that call writes 1044's (321) alone, at rights 2.
+/// Three packets in the pin's order, and the viewer ends offline at rights 2.
+///
+/// Ferroan's refused pair stood as the packets it was, in the feed's one slot,
+/// and a second batch replaced the slot whole, so the (323) was gone and the
+/// viewer went on showing the requester online — the divergence the review names.
+/// The checked-in repeat above did not see it because repeating 0 leaves 1033's
+/// XOR at 0 and an empty batch returned at the door before the slot was reached.
+///
+/// What stands in the feed now is a **record** of what that viewer is owed by
+/// that other agent (`AvatarPackets::push_owed`, `avatars.rs` 1523), and a later
+/// change merges into it: it overwrites the rights and it never removes an owed
+/// notice unless a newer notice replaces it. So the
+/// drain hands back 1040's (323) naming the requester and then 1044's (321) at
+/// rights 2 — the notice the first grant owed and the last rights the second
+/// moved to, in the order 1035-1044 writes them. Pre-fix it hands back **one**
+/// packet, the (321) at 2, and the (323) the first grant wrote is the packet the
+/// second replaced.
+#[tokio::test]
+async fn a_second_rights_change_keeps_the_offline_notice_the_first_grant_owed() {
+    let service = Service::start().await;
+    let frame = region().await;
+    let offerer_feed = frame.new_feed();
+    let friend_feed = frame.new_feed();
+    seat(&frame, OFFERER, &offerer_feed, OFFERER_FIRST).await;
+    seat(&frame, FRIEND, &friend_feed, "Frida").await;
+
+    drop_seeding(&[&offerer_feed, &friend_feed]);
+
+    let module = module(&service, NO_ACCOUNT_SERVICE);
+    module
+        .cache_friends(OFFERER, OFFERER_FIRST, OFFERER_LAST)
+        .await;
+    module.cache_friends(FRIEND, "Frida", VIEWER_LAST).await;
+
+    // The friendship, so 904-905 finds a row and 915 reads 1 out of it.
+    let (online, _) = notices(friendship_accept(
+        module.clone(),
+        Arc::clone(&frame),
+        OFFERER,
+        FRIEND,
+    ))
+    .await;
+    assert_eq!(online, vec![FRIEND]);
+    let _ = message(&friend_feed, Instant::now() + Duration::from_millis(500)).await;
+
+    // The review's figure: 4,095 of the 4,096 slots filled, one free, and the
+    // two packets 1035-1044 writes do not fit it.
+    for _ in 0..MAX_AVATAR_PACKETS - 1 {
+        friend_feed.send_avatar_packet(AvatarPacket::Health(f32::MAX));
+    }
+
+    // 1 to 0: 1033's XOR is 1, 1034's bit moved down, and the new rights do not
+    // carry CanSeeOnline, so the notice is 1040's (323) and not 1038's (322).
+    let (outcome, asked) = module.grant_rights(&frame, OFFERER, FRIEND, 0).await;
+    assert_eq!(
+        outcome,
+        Outcome::NotHere,
+        "926's leg found the friend and the feed had no room for the record"
+    );
+    assert_eq!(
+        asked,
+        Some((FRIEND, 0)),
+        "919 rides the answer however the friend's leg answered"
+    );
+
+    // 0 to 2: 1033's XOR is 2 and no notice bit moved, so this call writes the
+    // (321) alone. One slot is free and the record now standing needs two, so
+    // the second change merges into it and not over it.
+    let (outcome, asked) = module.grant_rights(&frame, OFFERER, FRIEND, 2).await;
+    assert_eq!(
+        outcome,
+        Outcome::NotHere,
+        "the second grant merges into the standing record, which is still not \
+         delivered, so 1049 is never reached for it either"
+    );
+    assert_eq!(asked, Some((FRIEND, 2)));
+
+    let theirs = module
+        .cached_friends(FRIEND)
+        .into_iter()
+        .find(|row| row.friend == OFFERER.to_string())
+        .expect("the friend's list still holds the requester");
+    assert_eq!(
+        theirs.their_flags, 1,
+        "1047 stayed gated on the answer for both grants, so the friend's row for \
+         the requester is still what the accept wrote"
+    );
+
+    // The review's drain, read through [`packets_on`] and not through a
+    // `take_avatar_packets` figure. The drain offers the record at the top while
+    // the queues are still at MAX-1, so the fillers come out first and the record
+    // follows the drain that leaves room for it. Pre-fix the same drain hands back
+    // **MAX** packets and not MAX-1, because the second grant's one-packet batch
+    // fits the slot's own counted width — 4,095 waiting plus 1 is 4,096 — and rides
+    // out with the fillers, which is the review's second figure beside its first.
+    let sent = packets_on(
+        &friend_feed,
+        Instant::now() + Duration::from_secs(5),
+        rights_packet,
+    )
+    .await;
+    assert_eq!(
+        sent.len(),
+        2,
+        "the viewer is owed 1040's notice and the last rights the second grant \
+         moved to; pre-fix it was owed one packet, the (321) at 2, and the notice \
+         the first grant wrote was replaced by it"
+    );
+    match &sent[0] {
+        RightsPacket::Offline(notice) => assert_eq!(
+            notice.agent_block.first().map(|block| block.agent_id),
+            Some(OFFERER),
+            "1040's (323) names the requester, so the viewer stops showing them \
+             online — the figure the review says the loss leaves wrong"
+        ),
+        other => panic!("the first packet was {other:?}, not 1040's (323) the first grant owed"),
+    }
+    match &sent[1] {
+        RightsPacket::Change(rights) => {
+            assert_eq!(
+                rights.agent_data.agent_id, OFFERER,
+                "13442 stamps the requester as AgentData.AgentID on the friend's \
+                 circuit too"
+            );
+            assert_eq!(
+                rights
+                    .rights
+                    .first()
+                    .map(|entry| (entry.agent_related, entry.related_rights)),
+                Some((FRIEND, 2)),
+                "the rights are the last value the second grant moved to, merged \
+                 over the 0 the first one owed"
+            );
+        }
+        other => panic!("the second packet was {other:?}, not 1044's (321)"),
+    }
+
+    service.stop().await;
+}
+
 /// **A full recipient feed does not let an ex-friend recreate the deleted row.**
 /// Q972's first FIX and the review's own repro: fill the friend's feed, end the
 /// friendship, verify the service holds no rows, drain the feed, then grant rights
 /// from the ex-friend back to the requester — and the stale cache passes 904's
-/// `GetFriend` at `friends.rs` 1643 and 908's `StoreRights` writes the deleted
+/// `GetFriend` at `friends.rs` 1640 and 908's `StoreRights` writes the deleted
 /// relation back at rights 7.
 ///
 /// `LocalFriendshipTerminated` (`FriendsModule.cs` 1012-1026 at Pin10) puts
@@ -2867,10 +3017,11 @@ async fn a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it
 /// outcome then reads `DeliveredLocally` and 926's leg finds the requester seated
 /// and writes a (321) to a feed that is empty.
 ///
-/// The (300) itself is preserved behind the refusal like any other batch, and this
-/// case does not read it back — `a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it`
-/// and the three in `crates/ferroan-scene/src/avatars.rs` hold that. What is asserted
-/// here is the friend's list and the table.
+/// The (300) itself stands behind the refusal in a record like any other owed fact,
+/// and this case does not read it back —
+/// `a_refused_pair_is_preserved_and_a_repeated_revocation_still_delivers_it` and
+/// the record cases in `crates/ferroan-scene/src/avatars.rs` hold that. What is
+/// asserted here is the friend's list and the table.
 #[tokio::test]
 async fn a_refused_termination_still_refreshes_the_cache_and_the_row_stays_deleted() {
     let service = Service::start().await;
@@ -4344,7 +4495,7 @@ enum Compare {
     /// [`grant-alert`] alone, and for one reason. 911's `return` sits **above**
     /// 919's echo and 926's leg, so the recording's door stopped at the (134)
     /// and wrote nothing else; the Rust door cannot reach 910, because
-    /// `StoreRights` (1133-1137)'s counterpart at `friends.rs` 1744
+    /// `StoreRights` (1133-1137)'s counterpart at `friends.rs` 1741
     /// answers its own `true` and `grant_asker` discards it, and so carries on
     /// to both. The two agree on the store — the base's `StoreFriend` ran inside
     /// the override in both — and on nothing below it.
