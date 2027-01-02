@@ -1762,6 +1762,75 @@ mod tests {
         );
     }
 
+    /// The waits [`budget`] carries, held against the waits the slowest door can spend,
+    /// counted off this file's own source.
+    ///
+    /// A door's chunk runs from its declaration to the next one, and a wait is a line
+    /// that names `first_hour::STEP_WAIT` and does not begin with a slash: the module's
+    /// prose names the constant often and only an argument spends it. The offer door is
+    /// `offer` and the [`take_offer`] it awaits, because the walk awaits one inside the
+    /// other, and the way back is no door of its own -- [`back`] spends
+    /// [`super::people_travel::RETURN_WAIT`], which [`budget`] carries once for every
+    /// door and not once per wait.
+    ///
+    /// The count is a text and not a run because the overshoot it holds is unreachable on
+    /// every shape the driven tests hand a region: a leg that ran out returns without
+    /// spending the rest and a leg whose answer never came is not spent at all, so only
+    /// one of the three can be long and no door reaches the budget. A region answering
+    /// all three legs late does reach it -- that is how the two-wait budget was found --
+    /// and holding it with a run would put 39 s of sleeps into every run of this suite
+    /// against a 12 s margin on a loaded host.
+    ///
+    /// What the count does not see is [`fetch_witness`]'s own wait, which the relogin
+    /// door spends inside a function of [`super`]'s and not of this file: the relogin is
+    /// measured at one and spends two, and neither is the slowest.
+    #[test]
+    fn the_budget_carries_the_waits_the_slowest_door_can_spend() {
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/scenario/first_hour_teleports.rs"
+        ));
+        let waits_in = |name: &str| -> usize {
+            let needle = format!("async fn {name}(");
+            let at = source
+                .find(&needle)
+                .unwrap_or_else(|| panic!("the module's own source declares no `{needle}`"));
+            let body = &source[at..];
+            let end = body.find("\nasync fn ").unwrap_or(body.len());
+            body[..end]
+                .lines()
+                .filter(|line| {
+                    let text = line.trim_start();
+                    !text.starts_with("//") && text.contains("first_hour::STEP_WAIT")
+                })
+                .count()
+        };
+
+        let slowest = [
+            ("the landmark door", waits_in("landmark")),
+            ("the home door", waits_in("home")),
+            (
+                "the offer door and the take_offer it awaits",
+                waits_in("offer") + waits_in("take_offer"),
+            ),
+            ("the people search", waits_in("find_person")),
+            ("the relogin", waits_in("relogin")),
+        ]
+        .into_iter()
+        .max_by_key(|(_, waits)| *waits)
+        .expect("five doors were measured");
+
+        let slack = super::people_travel::SETTLE + super::people_travel::RETURN_WAIT + SLACK;
+        let carried = budget().saturating_sub(slack).as_secs() / first_hour::STEP_WAIT.as_secs();
+        assert!(
+            carried >= slowest.1 as u64,
+            "{}: {} waits of STEP_WAIT, and the region's budget carries {}",
+            slowest.0,
+            slowest.1,
+            carried,
+        );
+    }
+
     // -- the readers -----------------------------------------------------------------
 
     /// A (267) naming `who`'s item `item` under `callback`, stored in `folder` and
