@@ -1693,6 +1693,16 @@ mod tests {
             ["edit-shirt-save"],
             "a knocked step behind the relogin changed something the relogin has to find"
         );
+        // And the one knocked step behind it is the last the list carries, which is
+        // what the comment above claims and what makes "the session the relogin
+        // opened" a session no other step runs in. Appending a step behind it would
+        // not break `behind`, so it is held here and not inferred from there.
+        assert_eq!(
+            order[order.len() - 1],
+            "edit-shirt-save",
+            "a step was appended behind the relogin's one knocked neighbour, so that \
+             step is no longer the last one the list carries"
+        );
     }
 
     #[test]
