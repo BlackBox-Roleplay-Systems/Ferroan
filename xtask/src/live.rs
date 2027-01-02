@@ -5871,9 +5871,9 @@ fn main() {
         /// rule does not try to tell apart.
         fn in_comment(text: &str, at: usize) -> bool {
             let line = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
-            text[line..at].chars().all(|c| {
-                c.is_whitespace() || matches!(c, '/' | '*' | '`')
-            })
+            text[line..at]
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '/' | '*' | '`'))
         }
 
         /// Every naming of the program in `text`: the offset it starts at, which
