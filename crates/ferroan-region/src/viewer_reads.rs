@@ -41,18 +41,26 @@
 //   Source/OpenSim.Framework/AssetLandmark.cs (InternData 64-113, reached
 //       through ferroan-scene's `decode_asset_landmark` and not re-read here)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The two sources below are the region's half of Q916's two viewer doors, and
-// each keeps the pin's own answer for the case the pin has: a null asset is
-// [`LandmarkAssetOutcome::Missing`] because 10719 tests `lma is null` and nothing
-// else, a body `AssetLandmark` refuses is [`LandmarkAssetOutcome::Unreadable`]
-// because 10735-10745 catches the exception that walk throws, and a row
-// that is absent or whose `RegionHandle` is zero is [`RegionHandleOutcome::NotFound`]
-// because 112-128 sends nothing for either. The two answers the pin has no case
-// for are named on the variants themselves: a transport failure is
-// [`LandmarkAssetOutcome::Failed`] and [`RegionHandleOutcome::Failed`], which
-// the pin's connectors collapse into the null above, and a body past
-// [`LANDMARK_TEXT_BYTES`] is [`LandmarkAssetOutcome::Oversize`], which the pin
-// parses whatever its length.
+// The two sources below are the region's half of Q916's two viewer doors. Each
+// makes the pin's read and hands the answer to the reduction of the same name in
+// `ferroan-client`'s `server_teleport` — `landmark_asset_outcome` and
+// `region_handle_outcome` — which is where the four reductions live: the
+// dependency runs region to client, and `lookup_outcome_replay` feeds the
+// recording's answers through those same functions, so a guard written on both
+// sides lets the replay stay green while production answers something else.
+// Q949's review is what moved them, with the zero handle at 127 as its control:
+// deleted from this file it reddened the region's own test and not one of the
+// four replay tests. What each reduction keeps is the pin's own answer for the
+// case the pin has: a null asset is [`LandmarkAssetOutcome::Missing`] because
+// 10719 tests `lma is null` and nothing else, a body `AssetLandmark` refuses is
+// [`LandmarkAssetOutcome::Unreadable`] because 10735-10745 catches the exception
+// that walk throws, and a row that is absent or whose `RegionHandle` is zero is
+// [`RegionHandleOutcome::NotFound`] because 112-128 sends nothing for either. The
+// two answers the pin has no case for are named on the variants themselves: a
+// transport failure is [`LandmarkAssetOutcome::Failed`] and
+// [`RegionHandleOutcome::Failed`], which the pin's connectors collapse into the
+// null above, and a body past [`LANDMARK_TEXT_BYTES`] is
+// [`LandmarkAssetOutcome::Oversize`], which the pin parses whatever its length.
 //
 // The asset client follows a service's redirects and stops at the tenth hop, the
 // ceiling `WebUtil`'s shared handler sets (`WebUtil.cs` 213-214) and the one the
@@ -83,24 +91,26 @@
 //! nothing else, and sharing a trait would tie the two doors' in-flight limits
 //! together.
 //!
-//! [`LANDMARK_TEXT_BYTES`]'s ceiling is the one bound here that the pin has no
-//! counterpart for, and it is Ferroan's: the decode runs on the circuit's task
-//! and sixteen of those may run at once, so a body the transport already capped
-//! at `asset.remote-body` (16 MiB) would otherwise be walked sixteen times over.
-//! The ceiling is the script route's own number and reports under its own limit
-//! id, `region.landmark-asset-text-bytes`, so the two doors' readouts stay
-//! apart.
+//! [`ferroan_scene::inventory_edits::LANDMARK_TEXT_BYTES`]'s ceiling is the one
+//! bound on these two reads that
+//! the pin has no counterpart for, and it is Ferroan's: the decode runs on the
+//! circuit's task and sixteen of those may run at once, so a body the transport
+//! already capped at `asset.remote-body` (16 MiB) would otherwise be walked
+//! sixteen times over. The reduction that applies it is `ferroan-client`'s and
+//! not this file's, like the other three; the ceiling is the script route's own
+//! number and reports under its own limit id,
+//! `region.landmark-asset-text-bytes`, so the two doors' readouts stay apart.
 
 use std::future::Future;
 use std::pin::Pin;
 
 use ferroan_client::LandmarkAssetOutcome;
 use ferroan_client::LandmarkAssetSource;
+use ferroan_client::Read;
 use ferroan_client::RegionHandleOutcome;
 use ferroan_client::RegionHandleSource;
-use ferroan_diag::{Kind, REGION_LANDMARK_ASSET_TEXT_BYTES, refuse};
-use ferroan_scene::inventory_edits::LANDMARK_TEXT_BYTES;
-use ferroan_scene::landmark_asset::{LandmarkDecode, decode_asset_landmark};
+use ferroan_client::landmark_asset_outcome;
+use ferroan_client::region_handle_outcome;
 use uuid::Uuid;
 
 use crate::config::RegionConfig;
@@ -178,97 +188,16 @@ impl LandmarkAssetSource for GridLandmarkAssetSource {
                 );
                 return LandmarkAssetOutcome::Failed;
             };
-            // `c.m_assetService.Get(lmid.ToString())` (10717). `AssetClient::
-            // get_asset` keeps the service's null out of the asset's own empty
-            // body — `Ok(None)` is the null answer and `Ok(Some(data))` an asset
-            // whose `Data` may be null or empty — which is the split this door
-            // needs, because the pin's null test (10719) is `lma is null` alone
-            // and an empty body reaches `AssetLandmark` and throws there
-            // (`AssetLandmark.cs` 66-68 decodes a null `Data` as the empty text,
-            // so the walk finds no `region_id` and throws at 109-110). The
-            // viewer's route reaches no type test, unlike `llTeleportAgent`'s
-            // landmark leg (`LSLSystemAPI.cs` 4622), so the asset's own type is
-            // not read here either.
-            let data = match assets.get_asset(landmark_id).await {
-                Ok(Some(data)) => data,
-                // The service answered and the asset is not there. At the pin
-                // this null carries two causes and the wire cannot tell them
-                // apart: `AssetServicesConnector.Get` (127-140) reaches the
-                // asset through `WebUtil.MakeGetRequest`, whose three catches
-                // (1635-1659) leave `deserial` at the `default` 1586 gave it and
-                // return it at 1666, so an outage is the same null as an absent
-                // row. Ferroan splits them — the `Err` arm below is the outage —
-                // and the circuit sends 10730's sentence for both, so what tells
-                // them apart for an operator is this line and that one, and the
-                // pin's own `LogWarning` at 10729 names the identifier the same
-                // way.
-                Ok(None) => {
-                    tracing::warn!(
-                        landmark_id = %landmark_id,
-                        "grid landmark asset not found"
-                    );
-                    return LandmarkAssetOutcome::Missing;
-                }
-                // The connector's own answer for an outage, an invalid document
-                // or a body past `asset.remote-body`, collapsed as
-                // `SynchronousRestObjectRequester.MakeGetRequest` collapses them
-                // (`InventoryAccessModule.cs` 953-975 at Pin10 records the same
-                // reading). [`LandmarkAssetOutcome::Failed`] keeps an outage apart
-                // from an absent asset for this log and not for the wire: the pin
-                // collapses both into the null at 10719 and sends 10730's
-                // sentence for either.
-                Err(error) => {
-                    tracing::warn!(
-                        landmark_id = %landmark_id,
-                        "grid landmark asset read failed: {error}"
-                    );
-                    return LandmarkAssetOutcome::Failed;
-                }
-            };
-            // Ferroan's own ceiling, and the only bound on this leg the pin has
-            // no counterpart for: the transport caps the body at
-            // `asset.remote-body` (16 MiB) and this caps the work the read's own
-            // task then does with it, because sixteen of those tasks may run at
-            // once (`client.server-teleport-landmark-asset-reads`). The script
-            // route carries the same ceiling under `region.landmark-text-bytes`
-            // and for the same reason, on the frame thread.
-            if data.len() > LANDMARK_TEXT_BYTES {
-                refuse(
-                    REGION_LANDMARK_ASSET_TEXT_BYTES,
-                    Kind::Hard,
-                    LANDMARK_TEXT_BYTES as u64,
-                    data.len() as u64,
-                    "landmark asset",
-                );
-                return LandmarkAssetOutcome::Oversize;
-            }
-            // `new AssetLandmark(lma)` (10737) and the `FormatException` its
-            // constructor's walk throws (10739-10745), through the same decode
-            // Q482e's script route uses. Both refusals are the pin's one
-            // `catch`, so the viewer hears one sentence for either and the
-            // variant names which for the log the pin writes at 10742.
-            let decoded = decode_asset_landmark(&data);
-            match decoded {
-                LandmarkDecode::Parsed(landmark) => LandmarkAssetOutcome::Parsed(landmark),
-                LandmarkDecode::NoRegionId | LandmarkDecode::NoLocalPos => {
-                    // A body that is an asset and not a landmark: empty, cut
-                    // short or of another format. The pin's `LogWarning` at
-                    // 10742 carries the exception's message; the walk's two
-                    // refusals name which field was missing instead, which is
-                    // what an operator can act on.
-                    tracing::warn!(
-                        landmark_id = %landmark_id,
-                        bytes = data.len(),
-                        reason = if matches!(decoded, LandmarkDecode::NoRegionId) {
-                            "no region id"
-                        } else {
-                            "no local position"
-                        },
-                        "grid landmark asset could not be read"
-                    );
-                    LandmarkAssetOutcome::Unreadable
-                }
-            }
+            // `c.m_assetService.Get(lmid.ToString())` (10717), and the reduction
+            // of what it answers is `landmark_asset_outcome`'s in
+            // `ferroan-client`: the pin's four tests between the read and the
+            // outcome, the region's own ceiling with them, and the same three log
+            // lines this file used to write. `AssetClient::get_asset` keeps the
+            // service's null out of the asset's own empty body — `Ok(None)` is
+            // the null answer and `Ok(Some(data))` an asset whose `Data` may be
+            // null or empty — and `Read::from` is the shape that split arrives
+            // in.
+            landmark_asset_outcome(landmark_id, Read::from(assets.get_asset(landmark_id).await))
         })
     }
 }
@@ -300,30 +229,17 @@ impl RegionHandleSource for GridRegionHandleSource {
         region_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = RegionHandleOutcome> + Send + '_>> {
         Box::pin(async move {
-            match self.grid.region_handle_by_uuid(scope, region_id).await {
-                Err(error) => {
-                    tracing::warn!(
-                        region_id = %region_id,
-                        "grid region handle read failed: {error}"
-                    );
-                    RegionHandleOutcome::Failed
-                }
-                // The connector's null for a region the grid does not know, an
-                // empty reply or a cell that throws (`GridServicesConnector.cs`
-                // 229-248), which the module reads as `r == null` at 127 and
-                // sends nothing for.
-                Ok(None) => RegionHandleOutcome::NotFound,
-                // The pin's second half of the same test (127):
-                // `r.RegionHandle != 0`. A row that answered with a zero handle
-                // is silence too, and [`GridClient::region_handle_by_uuid`]
-                // packs `locX`/`locY` into
-                // it, so a region the grid answers at world location (0, 0) is
-                // this case and not a destination — unlike the landmark leg,
-                // whose module tests the null row and not the handle
-                // (`EntityTransferModule.cs` 1653).
-                Ok(Some(0)) => RegionHandleOutcome::NotFound,
-                Ok(Some(region_handle)) => RegionHandleOutcome::Found(region_handle),
-            }
+            // `m_scenes[0].GridService.GetRegionByUUID(UUID.Zero, regionID)`
+            // (125), and `region_handle_outcome`'s reduction of it holds the
+            // module's own test at 127 — `r != null` and `r.RegionHandle != 0`
+            // — with the zero half's reason: a handle is derived from the row's
+            // world location, so a region the grid answers at (0, 0) is silence
+            // and not a destination, unlike the landmark leg whose module tests
+            // the null row and not the handle (`EntityTransferModule.cs` 1653).
+            region_handle_outcome(
+                region_id,
+                Read::from(self.grid.region_handle_by_uuid(scope, region_id).await),
+            )
         })
     }
 }
@@ -335,7 +251,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use ferroan_http::{Field, FieldMap};
-    use ferroan_scene::inventory_edits::ASSET_TYPE_LANDMARK;
+    use ferroan_scene::inventory_edits::{ASSET_TYPE_LANDMARK, LANDMARK_TEXT_BYTES};
 
     /// The identifier the asset read is asked for, and the region the body it
     /// answers names.

@@ -107,14 +107,16 @@ pub use private_message::{
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
-    HomeFailedRead, HomeInfo, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
-    LandmarkRegionOutcome, LandmarkRegionSource, RegionHandleOutcome, RegionHandleSource,
-    SERVER_TELEPORT_QUEUE, ServerTeleportCommand, ServerTeleportHub, TeleportLandmarkDestination,
-    TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
+    GridRow, HomeFailedRead, HomeInfo, HomeOutcome, HomeSource, HomeUser, LandmarkAssetOutcome,
+    LandmarkAssetSource, LandmarkRegionOutcome, LandmarkRegionSource, Read, RegionHandleOutcome,
+    RegionHandleSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand, ServerTeleportHub,
+    TeleportLandmarkDestination, TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
+    home_outcome, landmark_asset_outcome, landmark_region_outcome, region_handle_outcome,
 };
 pub use source_hop::{
-    CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,
-    SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
+    CONNECT_INNER, DestinationCorner, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL,
+    NOT_FOUND, RESOLVE_FAILED, SourceHop, caps_seed, connect_reason, destination_corner,
+    offline_map_block, report_unknown_region, teleport_finish_event,
 };
 pub use teleport::{IS_FLYING, TeleportRegion, VIA_LOCATION, compare_region_handles};
 pub use throttle::{
