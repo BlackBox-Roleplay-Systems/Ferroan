@@ -1162,7 +1162,7 @@ pub(super) struct Scene {
     /// retracts, the bodies having gone with its thread — and, since the eighth
     /// round, the same worker's refused chunk, whose entries leave with it
     /// because its thread cannot answer anything, and a set naming them would
-    /// spend a frame, a chunk, a read and a probe per handoff for the life of
+    /// spend a frame, a chunk and an error line per handoff for the life of
     /// the region. The worker's own confirmation of the write: a chunk answered
     /// whole, or a per-part probe answering `1`. And a read answering nothing
     /// for a local the scene holds neither as a part nor as a welded child: the

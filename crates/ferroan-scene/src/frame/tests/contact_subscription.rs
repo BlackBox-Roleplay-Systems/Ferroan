@@ -2001,6 +2001,15 @@ fn four_gates_over_three_body_slots_reach_the_worker_as_chunks() {
 /// exists for: a root held back keeps the bodies' claim, because the sit route
 /// reads this record as the pin reads `PhysActor != null` and only the gate is
 /// the worker's to answer for.
+///
+/// The last assertion is the eighth round's and not FIX 2's. This case is the only
+/// one that reaches the chunk's gone arm, so it is the case that witnesses the exit
+/// that arm took, and both directions of it are measured: lifted to
+/// `gate_became_unconfirmed` the batch's four locals stay in the set and the
+/// assertion below is the one that reddens, and drained the case still passes, the
+/// rig reaching the arm with an empty set. What the assertion witnesses is the
+/// branch and not the drain, and the drain over a set that is not empty is claimed
+/// by no case.
 #[test]
 fn a_gate_the_worker_did_not_answer_is_not_recorded_as_answered() {
     let config = Config::parse(CS_TIGHT_INI).expect("the region ini parses");
@@ -2070,6 +2079,27 @@ fn a_gate_the_worker_did_not_answer_is_not_recorded_as_answered() {
         "the refused pass took the bodies' claim with it: the record the sit route reads \
          as the pin reads `PhysActor != null` must still hold every placed part, and only \
          the gate is the worker's to answer for"
+    );
+    // And the set, on the eighth round's exit and not on FIX 2's: the chunk came
+    // back refused before its first setter and the worker is gone, so the arm
+    // takes its exit branch and not its door in. The case is the only one that
+    // reaches the branch, which is why the witness is an assertion here and not a
+    // case of its own. Both directions are measured and not argued: the branch
+    // lifted to `gate_became_unconfirmed` puts the batch's four locals in the set
+    // and this is the line that reddens them, and the drain removed leaves the
+    // case passing, the set having been empty before the arm ran.
+    assert!(
+        scene.physics_gate_uncertain.is_empty(),
+        "the gone worker's refused chunk left a local in the uncertain set, so a \
+         thread that cannot answer anything is asked again every handoff for the \
+         life of the region, each asking one frame and one chunk and logging a \
+         refusal that cannot be answered: the set still holds {}",
+        scene
+            .physics_gate_uncertain
+            .iter()
+            .map(|local| local.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
     );
 }
 
