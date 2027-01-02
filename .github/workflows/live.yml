@@ -565,7 +565,25 @@ jobs:
     # this item now sizes every live job by, that none runs within 20% of its
     # limit, moves it to 60 (39.05 x 1.5 = 58.57, rounded up to the
     # 5-minute increment). Its table is in docs/found/Q591c.md.
-    timeout-minutes: 60
+    #
+    # Q993 raises it to 75, and the raise is for the first run after this one
+    # merges rather than for the runs it speeds up. The 2 January run was
+    # cancelled at the 60 above with no test failed, so 60 was reached inside
+    # an unfinished job and is a floor rather than a maximum; that run was a
+    # slow runner on an empty cache, and Q993's own change is one that empties
+    # both of this job's caches, because `xtask/src/live.rs` is inside
+    # `hashFiles('xtask/**')` in rust-key and inside the tranquillity-key's own
+    # list, so the run after it loses the workspace and the published
+    # Tranquillity tree together. 75 is the 5-minute increment above 1.25 of
+    # the floor that was reached. What Q993 removes is the other cost: every
+    # one of the 16 `live run` steps compiled the same 17 crates twice, once in
+    # the nested build the task spawns and once in the `cargo run` that started
+    # the task, 73-93 s each on this box (docs/found/Q993.md). Q591c's x 1.5
+    # rule would ask for more if the 2 January job's true cost were known; as
+    # in Q591c, the first run of the split's successor is the correction input,
+    # and no limit anywhere in this file is lowered here -- the grid job's 90
+    # and the paragraphs above it stand.
+    timeout-minutes: 75
     env:
       FERROAN_LIVE_PORT_BASE: "24832"
     steps:
