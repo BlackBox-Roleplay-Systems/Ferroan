@@ -260,7 +260,10 @@ mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use arrival::{IncomingCreate, IncomingCreateOutcome};
-pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS, PacketCategory};
+pub use avatars::{
+    AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS, OwedNotice, PacketCategory,
+    ViewerOwed,
+};
 pub use buy::{
     AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
     ITEM_NO_TRANSFER, SALE_TYPE_CONTENTS, SALE_TYPE_COPY, SALE_TYPE_NOT, SALE_TYPE_ORIGINAL,

@@ -235,7 +235,7 @@ use crate::animation::{
 };
 use crate::avatars::{
     AttachedSound, AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, PreloadSound,
-    TriggeredSound, block_rotation,
+    TriggeredSound, ViewerOwed, block_rotation,
 };
 use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart};
@@ -6736,36 +6736,39 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<i32>>,
     },
-    /// The packets a region module wrote for one viewer, in the order it wrote
-    /// them (Q972). [`Self::ViewerAlert`] carries one alert and
+    /// The facts a region module wrote for one viewer about one other agent, as a
+    /// **record** (Q972). [`Self::ViewerAlert`] carries one alert and
     /// [`Self::AvatarProfileSend`] one pair; a friendship door writes up to
     /// two packets for the friend it reached, and the order among them is the
     /// observable — `FriendsModule.LocalGrantRights` (1028-1054 at Pin10) raises
-    /// the (322) or (323) first and then the (321) — so the batch is one post
+    /// the (322) or (323) first and then the (321) — so the post is one post
     /// and not one per packet, for the reason [`Request::OfferDelivered`] gives.
     ///
-    /// Every packet in the batch is built for `to`: the region builds them and
-    /// the circuit only frames them. A viewer the scene holds no feed for takes
-    /// none of them, and the module reads the seat first, 1014's and 1030's
-    /// `LocateClientObject`, then reads this answer back after the post to
-    /// decide whether 1047's cache write runs beside it; 1020's re-read runs
-    /// whenever the locate found the friend and gates on no answer.
+    /// [`ViewerOwed`] and not a `Vec<AvatarPacket>`, because the packets cannot be
+    /// built here: the feed is the only place that knows the room, and a record
+    /// has to outlive the call that wrote it. `to` is the recipient and its own
+    /// agent id is the figure the record stamps on the packets it builds. A viewer
+    /// the scene holds no feed for takes none of them, and the module reads the
+    /// seat first, 1014's and 1030's `LocateClientObject`, then reads this answer
+    /// back after the post to decide whether 1047's cache write runs beside it;
+    /// 1020's re-read runs whenever the locate found the friend and gates on no
+    /// answer.
     ///
-    /// The answer is whether the feed took the **whole** batch, and Q972's FIX 3
-    /// is the first reason a caller wants it: the two packets of a rights grant
-    /// are one update, and `LocalGrantRights` 1047's `UpdateLocalCache` writes
-    /// the very row 1033's XOR reads on the next grant, so a batch refused at
-    /// [`crate::MAX_AVATAR_PACKETS`] has to leave that row alone or the lost pair
-    /// is never sent again. [`Request::ViewerPackets`] is admitted whole by
-    /// `Scene::send_batch` and not one packet at a time by `Scene::send`, for the
-    /// same reason the transfer answer is — and `send_batch` is `send_reply`'s
-    /// counterpart with one difference, that a batch it refused is **preserved**
-    /// in the feed's slot and offered back by the next drain that leaves room for
-    /// it, so the pair arrives when the viewer's circuit reads again instead of
-    /// being lost at the moment the bound was full.
+    /// The answer is whether the feed took the record's packets **whole**, and
+    /// Q972's FIX 3 is the first reason a caller wants it: the two packets of a
+    /// rights grant are one update, and `LocalGrantRights` 1047's
+    /// `UpdateLocalCache` writes the very row 1033's XOR reads on the next grant,
+    /// so a record the bound had no room to build has to leave that row alone or
+    /// the lost pair is never sent again. [`Request::ViewerPackets`] goes through
+    /// `Scene::send_owed` and not one packet at a time through `Scene::send`, for
+    /// the same reason the transfer answer is — and `send_owed` is `send_reply`'s
+    /// counterpart with one difference, that a record it could not build **stands**
+    /// in the feed and is built by the next drain that leaves room for all of it,
+    /// so the pair arrives when the viewer's circuit reads again instead of being
+    /// lost at the moment the bound was full.
     ViewerPackets {
         to: Uuid,
-        packets: Vec<AvatarPacket>,
+        owed: ViewerOwed,
         reply: oneshot::Sender<bool>,
     },
     Wake,
@@ -7943,7 +7946,8 @@ impl TerrainFrame {
         self.request(Request::ViewerAlert { agent, alert })
     }
 
-    /// The packets one module wrote for one viewer, as a single post (Q972).
+    /// The facts one module wrote for one viewer about one other agent, as a
+    /// single post (Q972).
     ///
     /// [`Self::viewer_alert`] carries one alert and [`Self::send_avatar_profile`]
     /// one pair, and each of those writes to the one viewer it names. A
@@ -7952,45 +7956,48 @@ impl TerrainFrame {
     /// bit and then the (321), and `RemoveFriendship` (804-832) and `GrantRights`
     /// (891-946) each write to the friend as well as to the caller. One post and
     /// not one per packet because the frame's request channel is one unbounded
-    /// ordered channel, so a batch applied on the frame thread is the order the
+    /// ordered channel, so a post applied on the frame thread is the order the
     /// pin's `OutPacket` calls ran in, where three posts from the module would
     /// race each other — the reason Q907's [`Self::offer_delivered`] writes its
     /// bulk update and its message from one.
     ///
-    /// Every packet is built for `to`, its `AgentData.AgentID` that viewer's own
-    /// id where it carries one, because the region builds them and the circuit
-    /// only frames them; the one exception is `LLClientView.SendChangeUserRights`
-    /// (13438-13452), which stamps the **requester** on both circuits, and the
-    /// module writes it that way on both. A recipient with no feed takes none of
-    /// them, which is what `Scene::send_batch` answers `false` for, and the
-    /// module reads the seat first and posts only for one that is there.
+    /// What is posted is a [`ViewerOwed`] and not the packets, because the feed is
+    /// the only place that knows the room and the packets are built out of the
+    /// record when it does. Every packet the record builds is for `to`: the region
+    /// decides what is owed and the circuit only frames it; the one exception is
+    /// `LLClientView.SendChangeUserRights` (13438-13452), which stamps the
+    /// **requester** on both circuits, and the module writes it that way on both.
+    /// A recipient with no feed takes none of them, which is what
+    /// `Scene::send_owed` answers `false` for, and the module reads the seat first
+    /// and posts only for one that is there.
     ///
-    /// The answer is whether the frame's thread took the **whole** batch, and it
-    /// is not the delivery: the feed is the last stop the region can see, and
-    /// what leaves it afterwards is the circuit's own outbox. Q972's
+    /// The answer is whether the frame's thread took the record's packets **whole**,
+    /// and it is not the delivery: the feed is the last stop the region can see,
+    /// and what leaves it afterwards is the circuit's own outbox. Q972's
     /// `LocalGrantRights` reads it for one reason — 1047's `UpdateLocalCache`
-    /// writes the row 1033's XOR reads on the next grant, so a batch the feed
-    /// refused has to leave that row where it was, or 1043's gate turns a repeat
-    /// of the same grant into an empty batch and the pair is never written again.
-    /// `LocalFriendshipTerminated` answers with the figure and gates nothing on
-    /// it: 1020's `RecacheFriends` is the friend's list and not the
+    /// writes the row 1033's XOR reads on the next grant, so a record the feed had
+    /// no room to build has to leave that row where it was, or 1043's gate turns a
+    /// repeat of the same grant into an empty post and the pair is never written
+    /// again. `LocalFriendshipTerminated` answers with the figure and gates nothing
+    /// on it: 1020's `RecacheFriends` is the friend's list and not the
     /// notification, and it runs whenever 1017's locate found the friend, so a
     /// termination over a full feed still re-reads the list and still answers
     /// `NotHere` for a friend who is here. The pin reads no answer from any of
     /// the three `OutPacket` calls it makes there
     /// (4173, 3461, 3477, 13452 all return nothing), so this is one figure the
     /// port has that the pin does not, and a stopped frame refuses the question
-    /// like every other post. A batch the feed refused is not lost with it: the
-    /// arm goes through `Scene::send_batch`, which parks the batch in the feed's
-    /// preserved slot for the next drain that leaves room, so `false` here says
-    /// the viewer has not been handed the batch **yet** and not that it is gone.
+    /// like every other post. A record the feed could not build is not lost with
+    /// it: the arm goes through `Scene::send_owed`, which stands the record in the
+    /// feed for the next drain that leaves room for all of it, so `false` here says
+    /// the viewer has not been handed the packets **yet** and not that they are
+    /// gone.
     pub fn send_viewer_packets(
         &self,
         to: Uuid,
-        packets: Vec<AvatarPacket>,
+        owed: ViewerOwed,
     ) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::ViewerPackets { to, packets, reply })?;
+        self.request(Request::ViewerPackets { to, owed, reply })?;
         Ok(answer)
     }
 
@@ -19524,25 +19531,25 @@ fn answer(
                     .map(|viewer| viewer.link.god.user_level()),
             );
         }
-        Request::ViewerPackets { to, packets, reply } => {
-            // Q972: the batch a friendship door wrote for one viewer, in the
-            // order it wrote it. One post and not one per packet, for the reason
+        Request::ViewerPackets { to, owed, reply } => {
+            // Q972: the facts a friendship door wrote for one viewer about one
+            // other agent. One post and not one per packet, for the reason
             // `Request::OfferDelivered`'s comment gives — the channel is one
-            // unbounded ordered channel, so a batch applied here is the order the
+            // unbounded ordered channel, so a post applied here is the order the
             // pin's `OutPacket` calls ran in.
             //
             // And one **door** and not the one-packet door per packet: the room
-            // is measured for the whole batch, so a feed with one slot free takes
+            // is measured for the whole record, so a feed with one slot free takes
             // the notice at 1038-1040 and loses the (321) at 1044 when each is
-            // pushed on its own. The pin never writes that half-update because
-            // its three `OutPacket` calls each append to a queue with no cap of
-            // this kind, so nothing at the pin refuses one of the two and leaves
-            // the other. `Scene::send_batch` is the door that preserves a refused
-            // batch in the feed's slot for the next drain, and it answers with
-            // whether the batch reached the queues, which the region reads to
-            // keep 1047's cache write from standing over a refusal and 1020's
-            // re-read from standing over one too.
-            let sent = scene.send_batch(&to, packets);
+            // built on its own. The pin never writes that half-update because its
+            // three `OutPacket` calls each append to a queue with no cap of this
+            // kind, so nothing at the pin refuses one of the two and leaves the
+            // other. `Scene::send_owed` is the door that stands a record the feed
+            // could not build for the next drain, and it answers with whether the
+            // record's packets reached the queues, which the region reads to keep
+            // 1047's cache write from standing over a refusal and 1020's re-read
+            // from standing over one too.
+            let sent = scene.send_owed(&to, owed);
             let _ = reply.send(sent);
         }
         Request::Wake => {}

@@ -85,11 +85,15 @@
 //! with the subject's parcel, a differing viewer parcel, and the receiver's own
 //! god exception.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use ferroan_diag::{
     Action, Hit, Kind, REGION_AVATAR_PACKETS, REGION_AVATAR_PRESERVED, hit, refuse,
+};
+use ferroan_protocol::msgs::{
+    ChangeUserRights, OfflineNotification, OnlineNotification, TerminateFriendship,
+    change_user_rights, offline_notification, online_notification, terminate_friendship,
 };
 use uuid::Uuid;
 
@@ -104,16 +108,27 @@ use crate::coarse::CoarseLocations;
 /// The figure counts all three of [`PacketCategory`]'s queues together: the
 /// split is the pin's service order and not three bounds of three times this.
 ///
-/// It counts the whole of what waits for one viewer and not only what the queues
-/// hold: a batch [`AvatarPackets::push_batch`] preserved past a refusal is still
-/// packets owed to that viewer, so **every** door that adds one is measured
-/// against this same figure ([`AvatarPackets::fits`]) — [`AvatarPackets::push`]
-/// one packet at a time and the two whole-batch doors a reply at once — and the
-/// bound does not move for the slot. What a viewer holds past the figure is the
-/// batch the slot itself holds and nothing added beside it: a batch parks only
-/// when the owed figure plus its own width is over the bound, and once one
-/// stands no door adds a packet.
+/// It counts what the three queues hold and not what a viewer's feed additionally
+/// owes: a friendship door that finds no room builds nothing and leaves the
+/// record **standing** ([`AvatarPackets::push_owed`]), and a record holds no
+/// packets, so the figure every door that adds one is measured against
+/// ([`AvatarPackets::fits`]) is the queues' own and a viewer holds no packet past
+/// it. Q972's review measured the other shape — the refused batch retained as
+/// packets and counted beside the queues — under which a viewer whose circuit
+/// never drained owed 4,097 out of a bound of 4,096.
 pub const MAX_AVATAR_PACKETS: usize = 4096;
+
+/// The records one viewer's feed holds, at most one per other agent
+/// ([`AvatarPackets::push_owed`], `region.avatar-preserved`).
+///
+/// A record is state and not packets, so this bounds the records and not the
+/// queues beside them, and the figure is `friends.rows`'s own: one `Friends`
+/// read answers at most 4,096 rows, so a viewer's own list cannot hold more
+/// counterparties than this and the cap never refuses a record for a friend the
+/// viewer has. What it bounds is the circuit that never drains again, which is
+/// the one case a record stands for the life of the feed
+/// ([docs/limits/region.avatar-preserved.md](../../../docs/limits/region.avatar-preserved.md)).
+pub(crate) const MAX_OWED_AGENTS: usize = 4096;
 
 /// The throttle category one waiting avatar packet is written on, named in
 /// [`Self::ALL`] in the order `DequeueOutgoing` inspects the categories.
@@ -1130,6 +1145,180 @@ fn camera_normal(normal: [f32; 3], squared: f32) -> [f32; 3] {
     normal.map(|x| x * reciprocal)
 }
 
+/// Which of 1037-1040's two notices a record holds.
+///
+/// Two variants and not a flag, because what a record holds is the **fact** and
+/// not the packet: the notice is built out of it when the feed has room for it
+/// ([`OwedSlot::packet`]), and `SendAgentOnline` (3446-3462) and
+/// `SendAgentOffline` (3464-3478) differ in the id they write and in nothing
+/// else, so one variant per fact would carry the same information as a bool and
+/// read as neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwedNotice {
+    /// 1037-1038: the rights the requester just granted carry CanSeeOnline.
+    Online,
+    /// 1039-1040: they do not.
+    Offline,
+}
+
+/// What one friendship door leaves a viewer's feed owing about one other agent,
+/// as the post [`AvatarPackets::push_owed`] takes.
+///
+/// The door's payload and not a [`Vec<AvatarPacket>`], because the packets
+/// cannot be built at the door: the feed is the only place that knows the room,
+/// and a record has to outlive the call that wrote it. The region keeps the
+/// decisions — 1033's XOR, 1034's bit gate and 1043's gate all run there — and
+/// this says **what** is owed; the feed turns it into packets when a drain has
+/// room for all of them.
+///
+/// The viewer is not here. `to` on the frame's arm is the recipient's own agent
+/// id, which is the same figure, and [`AvatarPackets::push_owed`] takes it from
+/// the caller rather than from a field the region would have to fill in twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewerOwed {
+    /// The other agent: the requester on a rights door and the asker on a
+    /// termination. It is the key the record stands under, so a later grant from
+    /// the same agent merges into the record that stands.
+    pub other: Uuid,
+    /// 1037-1040's notice, when 1034's `onlineBitChanged` is set.
+    pub notice: Option<OwedNotice>,
+    /// 1044's (321) value, when 1043's `changedRights` is not zero.
+    pub rights: Option<i32>,
+    /// 1018's (300): the friendship ended. A slot of its own and not a notice,
+    /// because `LocalFriendshipTerminated` (1012-1026) writes no notice at all.
+    pub terminated: bool,
+}
+
+impl ViewerOwed {
+    /// Whether the door owed nothing, which is 1043's gate answering: the XOR
+    /// moved nothing, so there is no notice and no (321) and the post merges no
+    /// slot, takes no room and is not a refusal.
+    pub fn is_empty(&self) -> bool {
+        self.notice.is_none() && self.rights.is_none() && !self.terminated
+    }
+
+    /// The facts in the order the pin's `OutPacket` calls wrote them.
+    ///
+    /// Terminate first because 1018 is the earlier line, then the notice at
+    /// 1037-1040, then the (321) at 1044. No door carries more than one of the
+    /// three families — `local_terminated` writes (300) alone and
+    /// `local_grant_rights` writes the notice and the (321) together — so the
+    /// order among the families is a figure nothing reads today, and within a
+    /// record it is 1035-1044's own.
+    fn slots(&self) -> Vec<OwedSlot> {
+        let mut slots = Vec::new();
+        if self.terminated {
+            slots.push(OwedSlot::Terminate);
+        }
+        if let Some(notice) = self.notice {
+            slots.push(OwedSlot::Notice(notice));
+        }
+        if let Some(rights) = self.rights {
+            slots.push(OwedSlot::Rights(rights));
+        }
+        slots
+    }
+}
+
+/// One owed fact about one other agent, in the order the door first wrote it.
+///
+/// A slot carries the **value** and not a built packet, which is what makes a
+/// record small and what lets a later grant overwrite an earlier one without
+/// touching the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwedSlot {
+    /// `SendTerminateFriend` (300), from 1018.
+    Terminate,
+    /// `SendAgentOnline` (322) or `SendAgentOffline` (323), from 1037-1040.
+    Notice(OwedNotice),
+    /// `SendChangeUserRights` (321), from 1044.
+    Rights(i32),
+}
+
+impl OwedSlot {
+    /// Whether this and `other` are the same fact, which is the merge rule's
+    /// whole question: a later grant **overwrites** a slot of the same fact and
+    /// **joins** one of another, in place rather than at the back, so a record's
+    /// slot order stays the order the facts were first owed.
+    fn same_fact(a: Self, other: Self) -> bool {
+        matches!(
+            (a, other),
+            (Self::Terminate, Self::Terminate)
+                | (Self::Notice(_), Self::Notice(_))
+                | (Self::Rights(_), Self::Rights(_))
+        )
+    }
+
+    /// The packet this slot is, built for `owner`'s circuit against `other`.
+    ///
+    /// The two ids swap roles between the families, and each is the pin's own:
+    /// (300) stamps the **friend** as `AgentData.AgentID` and the ex-requester as
+    /// `ExBlock.OtherID` (1018-1019, read to `friend`'s circuit), while the
+    /// notice and the (321) stamp the **requester** — `agent_block[0].agent_id`
+    /// at 1038-1040 and `agent_data.agent_id` at 1044, which 13442 does on both
+    /// circuits — and carry the friend as `rights[0].agent_related`.
+    fn packet(self, owner: Uuid, other: Uuid) -> AvatarPacket {
+        match self {
+            Self::Terminate => AvatarPacket::TerminateFriendship(TerminateFriendship {
+                agent_data: terminate_friendship::AgentData {
+                    agent_id: owner,
+                    session_id: Uuid::nil(),
+                },
+                ex_block: terminate_friendship::ExBlock { other_id: other },
+            }),
+            Self::Notice(OwedNotice::Online) => {
+                AvatarPacket::OnlineNotification(OnlineNotification {
+                    agent_block: vec![online_notification::AgentBlock { agent_id: other }],
+                    omitted_trailing_blocks: 0,
+                })
+            }
+            Self::Notice(OwedNotice::Offline) => {
+                AvatarPacket::OfflineNotification(OfflineNotification {
+                    agent_block: vec![offline_notification::AgentBlock { agent_id: other }],
+                    omitted_trailing_blocks: 0,
+                })
+            }
+            Self::Rights(rights) => AvatarPacket::ChangeUserRights(ChangeUserRights {
+                agent_data: change_user_rights::AgentData { agent_id: other },
+                rights: vec![change_user_rights::Rights {
+                    agent_related: owner,
+                    related_rights: rights,
+                }],
+                omitted_trailing_blocks: 0,
+            }),
+        }
+    }
+}
+
+/// What one viewer's feed owes about one other agent: the record
+/// [`AvatarPackets::push_owed`] stands beside the queues and merges a later
+/// change into, one record per other agent and not per fact.
+///
+/// One record per pair and not per fact, so the bound on the number of records
+/// is the bound on the number of pairs a viewer's circuit can be behind on, and
+/// [`MAX_OWED_AGENTS`] is that bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwedAgent {
+    /// The viewer whose circuit the record's packets are built for. Held per
+    /// record and not once per feed because `take` and `take_on` build the
+    /// packets and neither is told whose feed it is draining.
+    viewer: Uuid,
+    /// The other agent, which is also the key this record stands under.
+    other: Uuid,
+    /// The facts owed, in the order they were first owed.
+    slots: Vec<OwedSlot>,
+}
+
+impl OwedAgent {
+    /// The packets this record is, in its own slot order.
+    fn packets(&self) -> Vec<AvatarPacket> {
+        self.slots
+            .iter()
+            .map(|slot| slot.packet(self.viewer, self.other))
+            .collect()
+    }
+}
+
 /// The packets waiting for one viewer's circuit, one queue per
 /// [`PacketCategory`].
 #[derive(Debug, Default)]
@@ -1150,17 +1339,20 @@ pub(crate) struct AvatarPackets {
     /// what has left, and a figure held where the drain cannot be seen is a
     /// figure that never comes down.
     transfer_bytes: usize,
-    /// The one batch a refusal preserved for this viewer, or `None`.
+    /// The records this viewer's feed owes about other agents, keyed by that
+    /// agent, at most [`MAX_OWED_AGENTS`] of them.
     ///
-    /// [`Self::push_batch`] parks a batch here instead of losing it when the
-    /// bound has no room for it, and [`Self::offer_preserved`] gives it back to
-    /// the queues the first drain that leaves room for it. One batch and not a
-    /// queue of them, and not a permit per caller: a second batch preserved while
-    /// one stands replaces it, which is the right replacement for the door that
-    /// writes here, because a later rights grant states a later fact and the
-    /// viewer wants the later one. See
+    /// [`Self::push_owed`] merges what a friendship door wrote into the record
+    /// for the other agent it names — overwriting a slot of the same fact and
+    /// joining one of another — and the packets are built from the record only
+    /// when a drain has room for all of them ([`Self::offer_owed`]). A record is
+    /// **state** and not packets, which is what Q972's review measured the other
+    /// shape against: the first one retained the refused batch as packets
+    /// counted beside the queues, so a batch parked with one slot free left the
+    /// viewer owing 4,097 out of a bound of 4,096 and a second rights grant
+    /// replaced the notice the first one owed. See
     /// [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md).
-    preserved: Option<Vec<AvatarPacket>>,
+    owed: BTreeMap<Uuid, OwedAgent>,
 }
 
 impl AvatarPackets {
@@ -1170,33 +1362,24 @@ impl AvatarPackets {
         self.queues.iter().map(VecDeque::len).sum()
     }
 
-    /// Whether `len` more packets fit [`MAX_AVATAR_PACKETS`], counting what this
-    /// viewer is already owed in both places the bound counts.
+    /// Whether `len` more packets fit [`MAX_AVATAR_PACKETS`].
     ///
-    /// The preserved batch is counted here and not in [`Self::queued`]: that
-    /// figure is the queues' own, while this one is the figure **every** door
-    /// that adds a packet measures against — [`AvatarPackets::push`] one at a
-    /// time and the two whole-batch doors a reply at once — and a batch already
-    /// preserved is packets this viewer is owed exactly as much as a queued
-    /// packet is. Counting it is what keeps the bound one bound: a preserved
-    /// batch takes that much room out of the queues' share, so what the viewer
-    /// holds across both is [`MAX_AVATAR_PACKETS`] plus the batch the slot holds
-    /// and nothing added beside it. It costs nothing while the slot is empty,
-    /// which is every case but a viewer whose circuit has stopped draining.
+    /// The figure is the queues' own and not a figure that grows with what the
+    /// records hold: a record is state and not packets, so a feed holds
+    /// `queued()` packets and nothing else, plus however many a drain builds out
+    /// of the records when it has room for all of them
+    /// ([`Self::offer_owed`]). Every door that adds a packet measures against
+    /// this one figure — [`AvatarPackets::push`] one at a time,
+    /// [`AvatarPackets::push_all`] a whole reply and [`AvatarPackets::push_owed`]
+    /// a record's packets — so a viewer holds no packet past the bound however
+    /// many records stand. Q972's review measured the shape this replaced: the
+    /// refused batch retained as packets and counted here beside the queues, under
+    /// which a viewer whose circuit never drained owed 4,097 out of 4,096.
     fn fits(&self, len: usize) -> bool {
-        self.owed().saturating_add(len) <= MAX_AVATAR_PACKETS
+        self.queued().saturating_add(len) <= MAX_AVATAR_PACKETS
     }
 
-    /// What this viewer is owed: the packets the queues hold and the batch the
-    /// preserved slot holds. Every door that adds a packet measures
-    /// [`MAX_AVATAR_PACKETS`] against this figure, and only this figure.
-    fn owed(&self) -> usize {
-        self.queued()
-            .saturating_add(self.preserved.as_ref().map_or(0, Vec::len))
-    }
-
-    /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] of what this viewer is owed
-    /// ([`Self::owed`], the queues plus any preserved batch) the packet is
+    /// Queue one packet. Past [`MAX_AVATAR_PACKETS`] in the queues the packet is
     /// refused.
     /// A minimap update replaces one still waiting at the back: the circuit
     /// has not taken the older list, and the viewer keeps only the newest.
@@ -1216,15 +1399,15 @@ impl AvatarPackets {
             *last = packet;
             return true;
         }
-        // One packet against the one figure every door measures, so a preserved
-        // batch takes its width out of the queues' share instead of standing
-        // beside them at the bound; the reason `fits` gives.
+        // One packet against the one figure every door measures, so a record
+        // standing behind a stalled circuit takes no room out of the queues'
+        // share and the queues take none of a record's; the reason `fits` gives.
         if !self.fits(1) {
             refuse(
                 REGION_AVATAR_PACKETS,
                 Kind::Hard,
                 MAX_AVATAR_PACKETS as u64,
-                self.owed() as u64 + 1,
+                self.queued() as u64 + 1,
                 "avatar-packets",
             );
             return false;
@@ -1259,18 +1442,19 @@ impl AvatarPackets {
     /// measured under this one hold, and a chunk that gets there any other way
     /// has not.
     ///
-    /// The figure measured against is what the viewer is **owed** — [`Self::owed`]
-    /// — and not only what the queues hold, so a batch this viewer's friendship
-    /// door preserved ([`Self::push_batch`]) is counted here too. The two doors
-    /// share one bound and neither can be served by spending the other's room;
-    /// while the slot is empty the two figures are the same and nothing moves.
+    /// The figure measured against is what the queues hold and nothing beside
+    /// them ([`Self::fits`]), so a record standing for a friend this viewer's
+    /// friendship door has not been served takes no room out of this reply's
+    /// share and this reply takes none of the record's. The two doors share one
+    /// bound and neither is served by spending the other's room; what a record
+    /// leaves is packets like any other, counted here by the drain that builds it.
     ///
     /// [`transfer.bytes`](../../../docs/limits/transfer.bytes.md) is not measured
     /// here. The frame measures the answer's bytes ahead of the cut that turns it
     /// into chunks (`scene_asset_transfer.rs` 943), and this counts entries; the
     /// two doors are independent and neither leaks into the other.
     pub(crate) fn push_all(&mut self, packets: Vec<AvatarPacket>) -> bool {
-        let total = self.owed().saturating_add(packets.len());
+        let total = self.queued().saturating_add(packets.len());
         if total > MAX_AVATAR_PACKETS {
             refuse(
                 REGION_AVATAR_PACKETS,
@@ -1292,102 +1476,155 @@ impl AvatarPackets {
         true
     }
 
-    /// Queue a whole batch, or **preserve** it whole.
+    /// Leave a friendship door's facts with this viewer's feed, as a **record**
+    /// ([`ViewerOwed`], Q972's second FIX).
     ///
     /// [`Self::push_all`] is the transfer answer's door and a refusal there loses
     /// the reply for good, which is right for it: the pin writes a header and its
     /// chunks straight onto an outbox that refuses nothing, so a refusal is
     /// already a divergence and the family's own bare `return` is what the viewer
     /// gets. This is the friendship door's (`Request::ViewerPackets`'s arm, via
-    /// `Scene::send_batch`), and there the two packets 1028-1054 writes are **one**
+    /// `Scene::send_owed`), and there the two packets 1028-1054 writes are **one**
     /// update that nothing downstream can repeat: 916 wrote the new rights into
     /// the requester's row before 926 ran and ungated by any answer, so a repeat
     /// of the same grant reads them back and 1033's `changedRights` is 0, which
-    /// makes 1043's gate an empty batch. A batch refused there is a rights update
+    /// makes 1043's gate an empty post. A post refused there is a rights update
     /// the friend's viewer never hears and no later call resends.
     ///
-    /// So a refusal parks the batch in [`Self::preserved`] instead, and
-    /// [`Self::offer_preserved`] puts it back at the head of the next drain that
-    /// leaves room for it — the drain the circuit runs when its window opens
-    /// again, which is the only thing that can free a slot. The park is measured
-    /// against the same [`MAX_AVATAR_PACKETS`] as the queues, and every door that
-    /// adds a packet is measured against it too, so the bound does not move for
-    /// the slot: a preserved batch takes its width out of the queues' share and
-    /// the one figure a viewer holds past the bound is the batch the slot holds
-    /// itself. The park is reported on
-    /// [`region.avatar-preserved`](../../../docs/limits/region.avatar-preserved.md)
-    /// with the slot's own figures, and `region.avatar-packets` is **not** fired,
-    /// because nothing was refused out of the bound — the batch was kept inside it.
+    /// So the facts go into [`Self::owed`] as a record and [`Self::offer_owed`]
+    /// builds the packets out of it when a drain has room for all of them — the
+    /// drain the circuit runs when its window opens again, which is the only thing
+    /// that can free a slot. The record is not packets, and that is the whole of
+    /// the second shape: the first retained the refused batch **as packets** and
+    /// counted them against [`MAX_AVATAR_PACKETS`] beside the queues, so a viewer
+    /// whose circuit never drained owed 4,097 out of a bound of 4,096 and a
+    /// checked-in assertion expected the figure. A record holds three slots at
+    /// most and no packet, and the bound it answers to is [`MAX_OWED_AGENTS`]'s
+    /// and not the packet bound's.
     ///
-    /// One batch, and a second one replaces the first. A queue of batches would be
-    /// an unbounded hold on the one viewer whose circuit is stalled, and a permit
-    /// would be a task or a reservation per call; replacing is also what the door
-    /// wants, because a later grant states a later fact about the same pair and the
-    /// viewer that finally reads the slot should read the later one. What that loses
-    /// is the earlier pair, which no viewer at the pin could lose either — the pin's
-    /// outbox refuses nothing — so it is a divergence of Ferroan's and
-    /// [docs/found/Q972.md](../../../docs/found/Q972.md) records it.
+    /// One record per pair, and a second post about the same pair **merges** into
+    /// it rather than replacing it. A later grant states a later fact, so a slot
+    /// of the same fact is overwritten in place and one of another fact joins it
+    /// behind: a revocation the bound refused and a later grant both stand, the
+    /// notice first and the (321) at the value the later grant moved to, which is
+    /// what 1037-1044 writes at the pin when nothing refuses. What the review
+    /// found is the shape this replaces — the second grant's batch **replaced**
+    /// the first's, the owed offline notice was erased and the viewer was left
+    /// showing the requester online
+    /// ([docs/found/Q972.md](../../../docs/found/Q972.md)).
     ///
-    /// An empty batch is admitted and preserved neither: 1043's gate leaves nothing
-    /// to write when the XOR moved nothing, and [`ViewerFeed::send_avatar_reply`]
-    /// documents the same empty post. The park goes behind whatever the queues
-    /// already hold rather than in front of it, which is the pin's own order — the
-    /// packets written before the refusal were written first — at the cost of
-    /// arriving after traffic the viewer received no earlier than the park did.
-    pub(crate) fn push_batch(&mut self, packets: Vec<AvatarPacket>) -> bool {
-        if packets.is_empty() {
+    /// An empty post is admitted and merges nothing: 1043's gate leaves nothing to
+    /// write when the XOR moved nothing, and
+    /// [`ViewerFeed::send_avatar_reply`] documents the same empty post. What a
+    /// record leaves is behind whatever the queues already hold rather than in
+    /// front of it, which is the pin's own order — the packets written before the
+    /// refusal were written first — at the cost of arriving after traffic the
+    /// viewer received no earlier than the record did.
+    pub(crate) fn push_owed(&mut self, viewer: Uuid, owed: ViewerOwed) -> bool {
+        if owed.is_empty() {
             return true;
         }
-        if self.fits(packets.len()) {
-            for packet in packets {
-                // Cannot refuse, for the reason `push_all` gives: the room above
-                // was measured for the whole batch under this one hold, and a
-                // `Coarse` replacement in `push` gives a slot back rather than
-                // taking one. A friendship door writes neither.
-                let _ = self.push(packet);
-            }
-            return true;
+        // The cap bounds the records and not the packets beside them, and only a
+        // record that does not stand yet takes one: a fact about a pair the feed
+        // is already owed merges into the record that stands and costs nothing.
+        if !self.owed.contains_key(&owed.other) && self.owed.len() >= MAX_OWED_AGENTS {
+            refuse(
+                REGION_AVATAR_PRESERVED,
+                Kind::Soft,
+                MAX_OWED_AGENTS as u64,
+                self.owed.len() as u64 + 1,
+                "avatar-preserved",
+            );
+            return false;
         }
-        // The slot is full, so the batch waits here and the viewer is told on the
-        // id that holds the slot. `observed` reads 2 only when a batch was already
-        // standing and is being replaced, which is the same figures
-        // `region.lifecycle-pending` gives for its own one slot.
-        let observed = u64::from(self.preserved.is_some()) + 1;
-        self.preserved = Some(packets);
-        hit(&Hit {
-            id: REGION_AVATAR_PRESERVED,
-            kind: Kind::Soft,
-            configured: 1,
-            observed,
-            action: Action::Delay,
-            route: "avatar-preserved",
-            agent_id: None,
+        let mut record = self.owed.remove(&owed.other).unwrap_or(OwedAgent {
+            viewer,
+            other: owed.other,
+            slots: Vec::new(),
         });
-        false
+        for slot in owed.slots() {
+            // Overwrite in place, or join behind. The record's slot order is
+            // the order the facts were first owed, which is 1037-1044's own
+            // order for a post carrying both families and the arrival order
+            // for one carrying neither.
+            match record
+                .slots
+                .iter()
+                .position(|held| OwedSlot::same_fact(*held, slot))
+            {
+                Some(at) => record.slots[at] = slot,
+                None => record.slots.push(slot),
+            }
+        }
+        // The record left the map above and stays out while its packets are built
+        // and pushed, because `push` takes `&mut self` and the map is part of
+        // `self`. `packets` is owned, so the borrow ends at this line.
+        let packets = record.packets();
+        if !self.fits(packets.len()) {
+            // No room, so the record stands and the next drain that leaves room
+            // builds it. Reported on the id that holds the records, and
+            // `region.avatar-preserved` is **not** fired, because nothing was
+            // refused out of the bound — the packets were never built.
+            self.owed.insert(record.other, record);
+            hit(&Hit {
+                id: REGION_AVATAR_PRESERVED,
+                kind: Kind::Soft,
+                configured: MAX_OWED_AGENTS as u64,
+                observed: self.owed.len() as u64,
+                action: Action::Delay,
+                route: "avatar-preserved",
+                agent_id: None,
+            });
+            return false;
+        }
+        for packet in packets {
+            // Cannot refuse, for the reason `push_all` gives: the room above was
+            // measured for the whole record a moment ago, and a `Coarse`
+            // replacement in `push` gives a slot back rather than taking one. A
+            // friendship door writes neither.
+            let _ = self.push(packet);
+        }
+        true
     }
 
-    /// Give the preserved batch back to the queues, if this drain left room for it.
+    /// Build the records' packets into the queues, for as many as fit.
     ///
     /// Called at the top of [`Self::take`] and [`Self::take_on`], so the offer is
     /// made **before** the packets are counted out: the drain that frees the room
-    /// and the offer of what waited behind it are one step, and a batch offered
+    /// and the build of what waited behind it are one step, and a record offered
     /// after the drain would have to wait for the next one. When the room is still
-    /// short the batch goes back untouched and the drain takes what the queues
-    /// hold, so a feed at the bound with a batch preserved serves the bound first
-    /// and the batch on the next drain — the batch is behind the traffic the pin
-    /// wrote before it too, and the circuit reaches it in that order.
-    fn offer_preserved(&mut self) {
-        let Some(packets) = self.preserved.take() else {
-            return;
-        };
-        if !self.fits(packets.len()) {
-            self.preserved = Some(packets);
-            return;
-        }
-        for packet in packets {
-            // Cannot refuse: the room was measured for the whole batch a moment
-            // ago and nothing between here and the loop takes a slot.
-            let _ = self.push(packet);
+    /// short the record goes back untouched and the drain takes what the queues
+    /// hold, so a feed at the bound serves the bound first and the records on the
+    /// next drain — they are behind the traffic the pin wrote before them too, and
+    /// the circuit reaches them in that order.
+    ///
+    /// Each record is tried **whole**: a record is all of its slots or none, which
+    /// is the pin's own order inside a record and the reason a drain cannot hand
+    /// back 1040's notice with 1044's (321) left standing behind it. The records
+    /// are tried in key order and not in the order the doors wrote them, and the
+    /// pass goes on past a record it leaves, because a smaller one behind it can
+    /// still fit.
+    fn offer_owed(&mut self) {
+        let keys: Vec<Uuid> = self.owed.keys().copied().collect();
+        for key in keys {
+            // The record leaves the map while its packets are built and pushed,
+            // because `push` takes `&mut self` and the map is part of `self`. A
+            // record whose packets reached the queues does not go back: the queue
+            // holds the fact from here on, and a record standing beside it would
+            // build the same packets again on the next drain.
+            let Some(record) = self.owed.remove(&key) else {
+                continue;
+            };
+            let packets = record.packets();
+            if !self.fits(packets.len()) {
+                self.owed.insert(key, record);
+                continue;
+            }
+            for packet in packets {
+                // Cannot refuse: the room was measured for the whole record a
+                // moment ago and nothing between here and the loop takes a slot.
+                let _ = self.push(packet);
+            }
         }
     }
 
@@ -1405,12 +1642,12 @@ impl AvatarPackets {
     /// Every transfer chunk this gives back releases its own data from
     /// [`Self::transfer_bytes`], which is what lets an ordinary session keep
     /// opening items: the room a run took is the room the circuit taking it
-    /// frees. The room this frees is also the only room a preserved batch waits
-    /// for, so the drain offers it back first ([`Self::offer_preserved`]) and a
-    /// batch that did not fit the queues before the drain can be among what the
-    /// drain gives back.
+    /// frees. The room this frees is also the only room a standing record waits
+    /// for, so the drain builds them first ([`Self::offer_owed`]) and a record
+    /// that did not fit the queues before the drain can be among what the drain
+    /// gives back.
     pub(crate) fn take(&mut self, max: usize) -> Vec<AvatarPacket> {
-        self.offer_preserved();
+        self.offer_owed();
         let mut taken = Vec::new();
         for queue in &mut self.queues {
             let room = max.saturating_sub(taken.len());
@@ -1432,12 +1669,14 @@ impl AvatarPackets {
     /// a transfer answer's chunks fill the asset queue and a health update
     /// waiting behind them is still the task queue's head (Q939).
     ///
-    /// A preserved batch is offered here too, and it lands in the queues of its
-    /// own categories rather than in `category`'s: the door is called once per
-    /// category per pass, so a rights pair preserved behind a full task queue is
-    /// in the task queue by the time this pass reaches it.
+    /// Standing records are offered here too, and every packet a record builds
+    /// lands in the **task** queue whatever `category` is: all four friendship
+    /// packets are [`PacketCategory::Task`] ([`PacketCategory::of`]), and the
+    /// door is called once per category per pass, so a rights pair standing behind
+    /// a full task queue is in the task queue by the time this pass reaches it and
+    /// a land or asset ask hands it back with the backlog it was behind.
     pub(crate) fn take_on(&mut self, category: PacketCategory, max: usize) -> Vec<AvatarPacket> {
-        self.offer_preserved();
+        self.offer_owed();
         let queue = &mut self.queues[category.slot()];
         let count = max.min(queue.len());
         let taken: Vec<AvatarPacket> = queue.drain(..count).collect();
@@ -1470,6 +1709,15 @@ impl AvatarPackets {
     pub(crate) fn is_empty(&self) -> bool {
         self.queued() == 0
     }
+
+    /// Records this feed stands, which is the figure [`MAX_OWED_AGENTS`] bounds
+    /// and the only one a test can read: a record holds no packet, so the queues'
+    /// own figure cannot see one, and the two figures are the whole of what a
+    /// stalled circuit holds.
+    #[cfg(test)]
+    pub(crate) fn owed_records(&self) -> usize {
+        self.owed.len()
+    }
 }
 
 /// The rotation `CreateAvatarUpdateBlock` writes: X and Y are zeroed when the
@@ -1485,7 +1733,57 @@ pub(crate) fn block_rotation(rotation: [f32; 4], full: bool) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The two ids a record is built from: the viewer whose feed holds it, which
+    /// the frame's arm has as `to`, and the other agent it owes something about,
+    /// which is the requester on a rights door and the asker on a termination.
+    const VIEWER: Uuid = Uuid::from_u128(0x972_0000_0000_0000_0000_0000_0000_0001);
+    const OTHER: Uuid = Uuid::from_u128(0x972_0000_0000_0000_0000_0000_0000_0002);
 
+    /// One rights door's post about [`OTHER`]: the notice 1037-1040 writes when
+    /// 1034's bit moved, and the value 1044's (321) carries when 1043's gate did
+    /// not close it.
+    fn owed(notice: Option<OwedNotice>, rights: Option<i32>) -> ViewerOwed {
+        ViewerOwed {
+            other: OTHER,
+            notice,
+            rights,
+            terminated: false,
+        }
+    }
+
+    /// The packets that post builds, spelled out from the pin and not read off the
+    /// record: the requester on the notice's one `AgentBlock` (1038-1040) and on
+    /// the (321)'s `AgentData` (1044, which 13442 stamps on both circuits), and the
+    /// friend on `Rights.AgentRelated` (1045).
+    fn owed_packets(notice: Option<OwedNotice>, rights: Option<i32>) -> Vec<AvatarPacket> {
+        let block = match notice {
+            Some(OwedNotice::Online) => {
+                Some(AvatarPacket::OnlineNotification(OnlineNotification {
+                    agent_block: vec![online_notification::AgentBlock { agent_id: OTHER }],
+                    omitted_trailing_blocks: 0,
+                }))
+            }
+            Some(OwedNotice::Offline) => {
+                Some(AvatarPacket::OfflineNotification(OfflineNotification {
+                    agent_block: vec![offline_notification::AgentBlock { agent_id: OTHER }],
+                    omitted_trailing_blocks: 0,
+                }))
+            }
+            None => None,
+        };
+        let mut packets: Vec<AvatarPacket> = block.into_iter().collect();
+        if let Some(rights) = rights {
+            packets.push(AvatarPacket::ChangeUserRights(ChangeUserRights {
+                agent_data: change_user_rights::AgentData { agent_id: OTHER },
+                rights: vec![change_user_rights::Rights {
+                    agent_related: VIEWER,
+                    related_rights: rights,
+                }],
+                omitted_trailing_blocks: 0,
+            }));
+        }
+        packets
+    }
     #[test]
     fn a_standing_block_keeps_only_the_yaw() {
         let tilted = [0.1, 0.2, 0.3, 0.9];
@@ -1517,8 +1815,8 @@ mod tests {
     }
 
     #[test]
-    fn a_preserved_batch_waits_for_the_drain_that_frees_room_for_it() {
-        // Same lock as the test above, and for the same reason: the park below
+    fn a_standing_record_waits_for_the_drain_that_frees_room_for_it() {
+        // Same lock as the case above, and for the same reason: the record below
         // fires `region.avatar-preserved`, and a counter is process-global while
         // these tests run in parallel.
         let _lock = crate::parcels::limits_lock();
@@ -1526,115 +1824,234 @@ mod tests {
         for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
             assert!(packets.push(AvatarPacket::Kill(vec![id])));
         }
-        // One slot free, which is the review's own figure, and the pair a rights
-        // grant writes does not fit it.
-        assert!(!packets.push_batch(vec![
-            AvatarPacket::Kill(vec![u32::MAX - 1]),
-            AvatarPacket::Kill(vec![u32::MAX]),
-        ]));
-        // The bound's own drain, which leaves the room the batch waits for and is
-        // itself the offer's first look: MAX-1, and the pair is not among them.
+        // One slot free, which is the review's own figure, and the notice and the
+        // (321) a rights grant writes are two packets, so they do not fit it.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(2))));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
+        assert_eq!(packets.owed_records(), 1);
+        // The bound's own drain, which leaves the room the record waits for and is
+        // itself the build's first look: MAX-1, and the record's two packets are
+        // not among them.
         assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS - 1);
-        // The next drain offers it back, in the order 1035-1044 writes it.
+        // The next drain builds the record, in the order 1035-1044 writes it.
         assert_eq!(
             packets.take(usize::MAX),
-            [
-                AvatarPacket::Kill(vec![u32::MAX - 1]),
-                AvatarPacket::Kill(vec![u32::MAX]),
-            ]
+            owed_packets(Some(OwedNotice::Offline), Some(2))
         );
         assert!(packets.is_empty());
     }
 
+    /// **A second rights change merges into the record the first grant stood.**
+    /// The review's first FIX, read at the feed. The shape it replaced kept the
+    /// refused batch as packets and a second batch replaced the first, so the
+    /// (323) a revocation owed was erased by the grant that came after it and the
+    /// viewer was left holding the requester online. A record overwrites a slot of
+    /// the same fact and joins one of another, so the notice the revocation owed
+    /// stands beside the (321) the grant moved to, and the pair the viewer is owed
+    /// is the pin's own order rather than the last grant's alone.
     #[test]
-    fn a_second_preserved_batch_replaces_the_first() {
+    fn a_second_rights_change_merges_into_the_record_the_first_grant_stood() {
         let _lock = crate::parcels::limits_lock();
         let mut packets = AvatarPackets::default();
         for _ in 0..MAX_AVATAR_PACKETS {
             assert!(packets.push(AvatarPacket::Kill(vec![1])));
         }
-        assert!(!packets.push_batch(vec![AvatarPacket::Kill(vec![2])]));
-        // A later grant states a later fact about the same pair, so the slot holds
-        // the later batch and the earlier one is the divergence `push_batch` names.
-        assert!(!packets.push_batch(vec![AvatarPacket::Kill(vec![3])]));
-        // The bound's drain runs first: the slot is still counted against it.
+        // 1 -> 0: CanSeeOnline moved and the new rights do not carry it, so
+        // 1037-1040 writes the (323) and 1044's (321) carries 0. The queues are at
+        // the bound, so the record stands.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(0))));
+        // 0 -> 2: bit 2 moved and bit 1 did not, so 1034's gate sends **no** notice
+        // and only 1044's (321) carries 2. This is the review's own pair, and the
+        // shape the review found **replaced** the whole refused batch here: the
+        // (323) and the (321) at 0 both gone, and the viewer handed the (321) at 2
+        // alone, which is how the recipient came to receive only the rights change.
+        assert!(!packets.push_owed(VIEWER, owed(None, Some(2))));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
+        assert_eq!(packets.owed_records(), 1);
+        // The bound's drain runs first: the queues are at the bound and the record
+        // stands beside them holding no packet.
         assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS);
+        // Then the record: the (323) the first grant owed and the (321) at the
+        // value the second one moved to, in the pin's order.
         assert_eq!(
             packets.take(usize::MAX),
-            [AvatarPacket::Kill(vec![3])],
-            "the replaced batch is gone and the replacing one is delivered"
-        );
-    }
-
-    #[test]
-    fn a_preserved_slot_is_counted_inside_the_bound_and_not_beside_it() {
-        let _lock = crate::parcels::limits_lock();
-        let mut packets = AvatarPackets::default();
-        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
-            assert!(packets.push(AvatarPacket::Kill(vec![id])));
-        }
-        assert!(!packets.push_batch(vec![
-            AvatarPacket::Kill(vec![u32::MAX - 1]),
-            AvatarPacket::Kill(vec![u32::MAX]),
-        ]));
-        // The transfer door's answer, one packet, arriving behind the park. Measured
-        // against the queues alone this **fits** — MAX-1 waiting and one slot free —
-        // and is admitted, so the viewer ends up holding MAX + 1 and the bound has
-        // moved by the width of the slot. Measured against what the viewer is owed
-        // it does not fit, and the answer is refused the way every refused answer in
-        // that family is.
-        assert!(!packets.push_all(vec![AvatarPacket::Kill(vec![u32::MAX - 2])]));
-        // The drain leaves MAX-1 waiting and not MAX, which is the figure that says
-        // the slot was counted inside the bound.
-        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS - 1);
-        assert_eq!(
-            packets.take(usize::MAX),
-            [
-                AvatarPacket::Kill(vec![u32::MAX - 1]),
-                AvatarPacket::Kill(vec![u32::MAX]),
-            ],
-            "the preserved pair is delivered and the refused answer is not"
+            owed_packets(Some(OwedNotice::Offline), Some(2)),
+            "the notice the revocation owed survived the grant that came after it"
         );
         assert!(packets.is_empty());
     }
 
+    /// **A standing record takes no room out of the queues' share.** The bound's
+    /// other direction, and the figure Q972's second FIX turned: the shape it
+    /// replaced counted the refused batch beside the queues, so one slot free plus
+    /// a two-packet record left the viewer owing 4,097 packets out of a bound of
+    /// 4,096, and a one-packet answer arriving behind the record was measured
+    /// against that figure and refused. A record holds no packet, so the answer is
+    /// admitted, the queues reach the bound exactly, and the record stands.
     #[test]
-    fn the_one_packet_door_is_measured_against_the_park_and_not_the_queues() {
-        // The same lock as the three above, and for the same reason: the refused
-        // push below fires `region.avatar-packets` while a counter is
-        // process-global and these tests run in parallel.
+    fn a_standing_record_takes_no_room_out_of_the_queues_share() {
         let _lock = crate::parcels::limits_lock();
         let mut packets = AvatarPackets::default();
         for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
             assert!(packets.push(AvatarPacket::Kill(vec![id])));
         }
-        // MAX-1 waiting and one slot free, and the pair a rights grant writes is
-        // two packets, so it does not fit the slot and parks in it.
-        assert!(!packets.push_batch(vec![
-            AvatarPacket::Kill(vec![u32::MAX - 1]),
-            AvatarPacket::Kill(vec![u32::MAX]),
-        ]));
-        // Now the door every frame push, kill, coarse list and terse packet goes
-        // through, arriving behind the park. The queues hold MAX-1 and a slot
-        // looks free, so measured against `queued()` this is admitted, the queues
-        // reach the bound and the viewer ends up holding MAX + 2 packets across
-        // both. Measured against what the viewer is owed it does not fit, and the
-        // refusal reports the owed figure the way `push_all` already does.
-        assert!(!packets.push(AvatarPacket::Kill(vec![u32::MAX - 2])));
+        // One slot free and two packets, which is the figure the review's repro
+        // refused on.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(2))));
+        // The transfer door's answer, one packet, arriving behind the record.
+        // Measured against the queues alone it fits -- MAX-1 waiting and one slot
+        // free -- and it is admitted, which is the figure that says the record
+        // stands beside the bound and not inside it.
+        assert!(packets.push_all(vec![AvatarPacket::Kill(vec![u32::MAX - 2])]));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
+        // The bound's own drain: MAX, and the record's two packets not among them.
+        let taken = packets.take(usize::MAX);
+        assert_eq!(taken.len(), MAX_AVATAR_PACKETS);
+        assert_eq!(
+            taken[MAX_AVATAR_PACKETS - 1],
+            AvatarPacket::Kill(vec![u32::MAX - 2]),
+            "the answer rode the drain the record did not block"
+        );
+        // The next drain builds the record.
+        assert_eq!(
+            packets.take(usize::MAX),
+            owed_packets(Some(OwedNotice::Offline), Some(2))
+        );
+        assert!(packets.is_empty());
+    }
+
+    /// **The one-packet door is measured against the queues and not against the
+    /// records.** The door every frame push, kill, coarse list and terse packet
+    /// goes through, arriving behind a record the bound had no room to build. The
+    /// shape Q972's second FIX replaced measured this door against what the viewer
+    /// was owed in both places, so the record's two packets took their width out of
+    /// the queues' share and the packet was refused at MAX-1 waiting; measured
+    /// against the queues alone it is admitted and the queues reach the bound
+    /// exactly. The refusal at the bound is the record's own next problem and not
+    /// this door's.
+    #[test]
+    fn the_one_packet_door_is_measured_against_the_queues_and_not_the_records() {
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // MAX-1 waiting and one slot free, and the notice and the (321) a rights
+        // grant writes are two packets, so the record stands.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(2))));
+        // Now the one-packet door, arriving behind the record. It takes the slot
+        // the record could not have: MAX waiting and no packet past it.
+        assert!(packets.push(AvatarPacket::Kill(vec![u32::MAX - 2])));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
+        assert_eq!(packets.owed_records(), 1);
+        // The bound's own drain: MAX, and the record's two packets not among them.
+        assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS);
+        // The next drain builds the record, so a record behind a full queue is
+        // served by the drain that empties it and not lost with it.
+        assert_eq!(
+            packets.take(usize::MAX),
+            owed_packets(Some(OwedNotice::Offline), Some(2))
+        );
+        assert!(packets.is_empty());
+    }
+
+    /// **A feed that never drains holds the bound.** The review's second FIX, read
+    /// against the bound instead of against the divergence the cases above name: a
+    /// record the bound has no room to build **stands**, and the shape it replaced
+    /// retained the refused batch as packets and counted them beside the queues, so
+    /// a viewer whose circuit never read owed 4,097 packets out of a bound of 4,096
+    /// and a checked-in assertion expected the figure. A record holds no packet, so
+    /// what such a viewer holds is the queues' own figure and nothing added beside
+    /// it -- and the record is not lost with it.
+    #[test]
+    fn a_feed_that_never_drains_holds_the_bound() {
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // One slot free, which is the review's own figure, and the notice and the
+        // (321) a rights grant writes do not fit it.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(2))));
+        // Nothing has drained, so nothing has been built: the queues hold their own
+        // figure and the record stands beside them holding no packet.
+        assert_eq!(packets.owed_records(), 1);
+        assert!(
+            packets.queued() <= MAX_AVATAR_PACKETS,
+            "4,096 is the bound and a viewer who never drains holds {} of them",
+            packets.queued()
+        );
         assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
-        assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
-        // The bound's own drain: MAX-1 waiting, the pair after it and neither of
-        // the two refused packets among them.
+        // And the record is not lost with it: the circuit reads at last, gets the
+        // MAX-1 the queues held and then the record's two packets, once.
         assert_eq!(packets.take(usize::MAX).len(), MAX_AVATAR_PACKETS - 1);
         assert_eq!(
             packets.take(usize::MAX),
-            [
-                AvatarPacket::Kill(vec![u32::MAX - 1]),
-                AvatarPacket::Kill(vec![u32::MAX]),
-            ],
-            "the preserved pair is delivered and neither refused packet is"
+            owed_packets(Some(OwedNotice::Offline), Some(2))
         );
         assert!(packets.is_empty());
+    }
+
+    /// **The records' own cap.** A record is state and not packets, so the bound on
+    /// the number of them is a bound of its own -- `MAX_OWED_AGENTS`, which is
+    /// `friends.rows`'s own figure -- and the only case that reaches it is a circuit
+    /// that never drains again: every record stands and the queues beside them stay
+    /// full. The 4,097th post about a pair the feed is not already owed is refused
+    /// on `region.avatar-preserved`, and a fact about a pair a record **does** stand
+    /// for merges into it and costs no record.
+    #[test]
+    fn the_records_own_cap_refuses_the_record_past_it() {
+        let _lock = crate::parcels::limits_lock();
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // 4,096 pairs, each a termination and nothing else, so each record is one
+        // slot and none of them fits the bound's queues: every one stands.
+        for index in 0..MAX_OWED_AGENTS {
+            assert!(
+                !packets.push_owed(
+                    VIEWER,
+                    ViewerOwed {
+                        other: Uuid::from_u128(u128::from(index as u32) + 1),
+                        notice: None,
+                        rights: None,
+                        terminated: true,
+                    }
+                ),
+                "record {index} of {MAX_OWED_AGENTS} stands rather than fitting the bound"
+            );
+        }
+        assert_eq!(packets.owed_records(), MAX_OWED_AGENTS);
+        // The 4,097th pair takes a record the cap does not have.
+        assert!(!packets.push_owed(
+            VIEWER,
+            ViewerOwed {
+                other: Uuid::from_u128(MAX_OWED_AGENTS as u128 + 1),
+                notice: None,
+                rights: None,
+                terminated: true,
+            }
+        ));
+        // A fact about a pair the feed **is** already owed merges into the record
+        // that stands and costs none, which is the case the cap exists not to
+        // refuse: the notice 1040 writes joins behind the (300) 1018 wrote.
+        assert!(!packets.push_owed(
+            VIEWER,
+            ViewerOwed {
+                other: Uuid::from_u128(7),
+                notice: Some(OwedNotice::Offline),
+                rights: None,
+                terminated: true,
+            }
+        ));
+        assert_eq!(
+            packets.owed_records(),
+            MAX_OWED_AGENTS,
+            "the cap refused the 4,097th record, the merge took none, and the 4,096 \
+             that stand are the 4,096"
+        );
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS);
     }
 
     fn coarse(you: i16) -> AvatarPacket {
@@ -1706,83 +2123,80 @@ mod tests {
         assert!(packets.is_empty());
     }
 
-    /// **The category door offers the park, and the batch lands in the queue of
-    /// its own category.** The circuit asks the feed one category at a time, so
-    /// `take_on` is the drain the park waits for in production and not only
-    /// `take`'s: the four cases above read the feed through `take`, and deleting
-    /// the offer from `take_on` alone would leave all of them green while the
-    /// claim in that method's own header -- a rights pair preserved behind a full
-    /// task queue is in the task queue by the time this pass reaches it -- went
-    /// unwitnessed.
+    /// **The category door offers the records, and a record's packets land on the
+    /// task queue whatever category was asked.** The circuit asks the feed one
+    /// category at a time, so `take_on` is the drain a standing record waits for in
+    /// production and not only `take`'s: the cases above read the feed through
+    /// `take`, and deleting the offer from `take_on` alone would leave all of them
+    /// green while the claim in that method's own header went unwitnessed.
     ///
-    /// The park spans two categories on purpose. `PacketCategory::of` puts a
-    /// transfer answer's chunks on asset and everything else on task, so one park
-    /// holds a packet in each and the two asks reach one queue each: the asset ask
-    /// has to answer the parked chunk and not the parked task packet, and the task
-    /// ask has to answer the parked packet **behind** the task queue's own
-    /// backlog, which is the order the pin wrote them in. A park of one category
-    /// would witness the offer and not where it lands.
+    /// Every packet a record builds is on task, because all four friendship packets
+    /// are (`PacketCategory::of`), so the legs below are an **asset** ask and a
+    /// **land** ask that answer empty with the record standing, and a task ask that
+    /// answers the record **behind** the task queue's own backlog, which is the
+    /// order the pin wrote them in.
     #[test]
-    fn the_category_door_offers_the_park_into_the_queue_of_its_own_category() {
-        // The refused `push_batch` below fires `region.avatar-preserved` with
-        // `observed` 1, and a counter is process-global while these tests run in
-        // parallel, so the case takes the same lock the four above do.
+    fn the_category_door_offers_the_records_into_the_task_queue_whatever_it_asks() {
+        // The refused `push_owed` below fires `region.avatar-preserved`, and a
+        // counter is process-global while these tests run in parallel, so the case
+        // takes the same lock the five above do.
         let _lock = crate::parcels::limits_lock();
-        let mut chunk = ferroan_protocol::msgs::TransferPacket::default();
-        chunk.transfer_data.data = vec![7; 600];
-        let chunk = AvatarPacket::TransferPacket(Box::new(chunk));
-
         let mut packets = AvatarPackets::default();
         for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
             assert!(packets.push(AvatarPacket::Kill(vec![id])));
         }
         // One slot free and two packets, which is the figure the review's repro
-        // refused on. The park holds one task packet and the asset chunk.
-        assert!(!packets.push_batch(vec![AvatarPacket::Health(3.0), chunk.clone(),]));
+        // refused on.
+        assert!(!packets.push_owed(VIEWER, owed(Some(OwedNotice::Offline), Some(2))));
         assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
-        assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
+        assert_eq!(packets.owed_records(), 1);
 
-        // Still short, so the offer looks and puts the batch back untouched: the
-        // asset ask answers empty and neither figure moves. A `take_on` with no
-        // offer at its top answers this leg the same way, which is why the two
-        // legs below are the ones that witness it.
+        // Still short on both asks, so the offer looks and leaves the record
+        // standing: neither ask answers a packet and neither figure moves. A
+        // `take_on` with no offer at its top answers this leg the same way, which is
+        // why the legs below are the ones that witness it.
         assert!(
             packets
                 .take_on(PacketCategory::Asset, usize::MAX)
                 .is_empty(),
-            "a still-short room leaves the batch standing"
+            "a still-short room leaves the record standing"
         );
-        assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
+        assert!(
+            packets.take_on(PacketCategory::Land, usize::MAX).is_empty(),
+            "a record holds no packet on the queue being asked"
+        );
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
+        assert_eq!(packets.owed_records(), 1);
 
-        // The task ask, which is the drain that frees the room: MAX-2 of the
-        // MAX-1 waiting, leaving one packet and the two owed beside it.
+        // The task ask, which is the drain that frees the room: MAX-2 of the MAX-1
+        // waiting, leaving one packet and the record beside it.
         assert_eq!(
             packets
                 .take_on(PacketCategory::Task, MAX_AVATAR_PACKETS - 2)
                 .len(),
             MAX_AVATAR_PACKETS - 2,
-            "the ask reaches its own queue and not the chunk or the park"
+            "the ask reaches its own queue and not the record"
         );
         assert_eq!(packets.queued(), 1);
-        assert_eq!(packets.owed(), 3);
+        assert_eq!(packets.owed_records(), 1);
 
-        // Room for the park now, so the offer runs. The chunk lands on the asset
-        // queue, which is what this ask reaches, and the task packet lands on the
-        // task queue **behind** the packet still waiting there and not on the
-        // queue being asked.
-        assert_eq!(
-            packets.take_on(PacketCategory::Asset, usize::MAX),
-            [chunk],
-            "the parked chunk is answered by the asset ask"
+        // Room for the record now, so the offer runs on the **asset** ask and its
+        // packets land on the task queue behind the packet still waiting there and
+        // not on the queue being asked: this ask answers empty and the task ask
+        // below answers all three.
+        assert!(
+            packets
+                .take_on(PacketCategory::Asset, usize::MAX)
+                .is_empty(),
+            "the offer ran on the asset ask and the record's packets are not on asset"
         );
-        assert_eq!(packets.queued(), 2);
+        assert_eq!(packets.queued(), 3);
+        let mut expected = vec![AvatarPacket::Kill(vec![MAX_AVATAR_PACKETS as u32 - 2])];
+        expected.extend(owed_packets(Some(OwedNotice::Offline), Some(2)));
         assert_eq!(
             packets.take_on(PacketCategory::Task, usize::MAX),
-            [
-                AvatarPacket::Kill(vec![MAX_AVATAR_PACKETS as u32 - 2]),
-                AvatarPacket::Health(3.0),
-            ],
-            "the parked task packet is behind the backlog the offer put it into"
+            expected,
+            "the record is behind the backlog the offer put it into"
         );
         assert!(packets.is_empty());
     }
