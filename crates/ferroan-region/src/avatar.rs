@@ -221,11 +221,24 @@ pub fn login_outfit(
 /// The rows are the first chance and the admitted appearance the second, for
 /// the reason [`login_outfit`] gives: this region's read is the one that can
 /// fail, and a login the service answered nothing for still has the appearance
-/// its circuit carried. A read that answered *and carried no rows* is not an
-/// answer either, so the admitted appearance stands in for it as it does for
-/// the layers, and an admission that carried none leaves the empty vector —
-/// which is what `new AvatarAppearance()` holds, its parameterless constructor
-/// building an empty dictionary (190) and filling no attachment.
+/// its circuit carried. The two chances are told apart by the [`Option`] and not
+/// by the length of what it holds, and that is the pin's line:
+/// `ToAvatarAppearance` builds a fresh `new AvatarAppearance()` (276), returns it
+/// untouched only when the row's `Data` is empty (278), and otherwise clears the
+/// wearables (281) and adds an attachment for every `_ap_` key it finds
+/// (397–413), so a valid record whose last attachment was removed answers no rows
+/// and the appearance the circuit carried is not in the answer.
+/// `fixtures/avatar/appearance.json` records that for the thirteen reads whose
+/// fields carry no `_ap_` key, every one of them `attachments: []`. An admission
+/// that carried none, and a read that answered none over no admission, leave the
+/// empty vector — which is what `new AvatarAppearance()` holds, its
+/// parameterless constructor building an empty dictionary (190) and filling no
+/// attachment.
+///
+/// The layers are the one half that keeps no such line, [`login_outfit`] taking a
+/// slice and not an [`Option`]. The records cannot collapse the same way: the
+/// frame's drain reads this same `Option` to decide whether the presence was ever
+/// told, so the two halves of one answer have to name the same leg.
 ///
 /// The admitted records are projected through `AppendAttachment` and not
 /// through the `_ap_` row's clear rule, because that is the routine the pin's
@@ -253,8 +266,11 @@ pub fn login_attachments(
     stored: Option<&[StoredAttachment]>,
     admitted: Option<&crate::simulation_client::Appearance>,
 ) -> Vec<ferroan_scene::AttachmentRecord> {
-    let rows: &[StoredAttachment] = stored.unwrap_or(&[]);
-    if !rows.is_empty() {
+    // A read that answered is the whole answer, and an answer that carries no rows
+    // carries none: `worn_attachments` over the empty slice is the empty vector,
+    // which is what the pin's fresh appearance holds when no `_ap_` key matched
+    // one of its rows. Only the `None` below falls through to the admission.
+    if let Some(rows) = stored {
         return ferroan_scene::worn_attachments(rows);
     }
     let Some(appearance) = admitted else {
@@ -654,16 +670,23 @@ mod tests {
         );
     }
 
-    /// Q899 FIX 1's attachment half, the same three chances in the same order
-    /// [`the_login_outfit_takes_the_stored_row_then_the_admission`] gives the
-    /// layers: the row's own records when the read answered, the admitted
-    /// appearance's when it did not, and the empty vector the pin's
-    /// parameterless constructor leaves its dictionary with (190) when neither
-    /// did.
+    /// Q899 FIX 1's attachment half, and the review's FIX on it: the row's own
+    /// records when the read answered with rows, **nothing** when it answered and
+    /// carried none, and the admitted appearance's records only when no read
+    /// answered at all.
     ///
-    /// `None` is the failed read and Q917 FIX 6's stale leg alike, and both
-    /// take the admission: the rows the stale leg drops belong to the session
-    /// before it, and the appearance the circuit carried is this session's own.
+    /// The empty `Some` and the `None` are told apart by the `Option` and not by
+    /// the length of what it holds, and the difference is a valid avatar record
+    /// whose last attachment was removed. `ToAvatarAppearance` builds a fresh
+    /// `AvatarAppearance` (`IAvatarService.cs` 276) and adds an attachment only
+    /// for a `_ap_` key it finds (398), so the answer carries nothing the circuit
+    /// carried. `fixtures/avatar/appearance.json` records that answer for the
+    /// thirteen reads whose fields carry no `_ap_` key, "tied layers across 48
+    /// rows" among them.
+    ///
+    /// `None` is the failed read and Q917 FIX 6's stale leg alike, and both take
+    /// the admission: the rows the stale leg drops belong to the session before
+    /// it, and the appearance the circuit carried is this session's own.
     #[test]
     fn the_login_attachments_take_the_stored_rows_then_the_admission() {
         let rows = vec![
@@ -697,8 +720,11 @@ mod tests {
         );
         assert_eq!(
             login_attachments(Some(&[]), Some(&admitted)),
-            vec![admitted_record],
-            "a read that carried no rows is no answer, so the admission stands in for it"
+            Vec::new(),
+            "the read answered and carried no rows, which is an answer and not a \
+             silence: a fresh appearance the pin builds at 276 takes an attachment \
+             only from a `_ap_` key it finds at 398, so the admission does not \
+             stand in for it and the resident wears nothing"
         );
         assert_eq!(
             login_attachments(None, Some(&admitted)),
