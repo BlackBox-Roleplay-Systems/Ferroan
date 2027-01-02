@@ -1182,6 +1182,68 @@ fn band_pair(band: &[(u64, Vec3, f32)]) -> Option<(u64, f32)> {
     ))
 }
 
+/// One drain of the watcher's stream over the band and the clock beside it.
+///
+/// `tail` is the un-judged rest of the stream, `from` the stream index of its first
+/// entry and `cursor` the band's cursor. Returns the first [`Reach::Miss`] in the
+/// tail with both of its numbers, and otherwise leaves `band` holding every pose at
+/// or after the cursor that the wall held and `quiet_from` set to the instant the
+/// last of them arrived.
+///
+/// One function and not the loop's three match arms, because the re-review's first
+/// FIX is in the arms and not in the gate: `Held` pushed a sample and restarted the
+/// timer, `Miss` returned, and `Short` did nothing at all. A pose that left the band
+/// after in-band ones therefore left both of them standing, and [`settle_verdict`]
+/// was handed a pair the later pose had already walked away from. The review
+/// exercised that branch with 10.05 m and 10.05 m down the walk line at 100 and
+/// 350 ms and then 9.85 m at 600 ms: the first two are inside the band at a hold of
+/// 0.30 m and the third is [`Reach::Short`], 9.85 being under the band's near edge
+/// of [`REACH_BAND`] metres short of the face. The gate reported a hold at 10.05 m
+/// with the last pose the watcher had seen 0.20 m back from it, and with one
+/// in-band pose instead of two the same stream answered the quiet form off that one
+/// sample. A pose short of the band is neither a hold nor silence: the walker moved
+/// away from the face, so the hold is cancelled and the timer starts again from
+/// nothing.
+///
+/// `Short` cancels only at or after the cursor, the same scoping and the same read
+/// the `Held` arm carries, because [`reach`] calls a pre-approach view
+/// [`Reach::Short`] while the refusal holds the walker at 7.5 m. It cannot in fact
+/// empty a band the approach had not yet filled - no `Held` before the cursor is
+/// ever pushed, and the stream is read from its head with the index only moving
+/// forward - and the guard is here so that a pre-approach `Short` cannot restart
+/// the timer either. `Miss` is **not** scoped and is not: the fail-fast reads the
+/// whole stream, because a pose the wall missed is a finding wherever it happened.
+///
+/// Pure but for the clock, and the retreat is driven through it below: the loop that
+/// calls this needs a region, two sessions and a pose circuit.
+fn drain_band(
+    band: &mut Vec<(u64, Vec3, f32)>,
+    quiet_from: &mut Instant,
+    tail: &[PoseSample],
+    from: usize,
+    cursor: usize,
+    judge: &impl Fn(Vec3) -> Reach,
+) -> Option<(f32, f32)> {
+    for (index, sample) in tail.iter().enumerate() {
+        match judge(sample.position) {
+            Reach::Held(hold) => {
+                if from + index >= cursor {
+                    band.push((sample.at_ms, sample.position, hold));
+                    *quiet_from = Instant::now();
+                }
+            }
+            Reach::Miss(down, side) => return Some((down, side)),
+            Reach::Short => {
+                if from + index >= cursor {
+                    band.clear();
+                    *quiet_from = Instant::now();
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The wall's approach, the re-review's third FIX verbatim: "use the same short
 /// approach from beyond the high step on both servers, and record that each
 /// walker reaches it."
@@ -1227,6 +1289,15 @@ fn band_pair(band: &[(u64, Vec3, f32)]) -> Option<(u64, f32)> {
 /// [`SETTLE_SPAN_MS`], or for a stream silent [`SETTLE_SILENCE_MS`] after the last
 /// one the band held. A walker that reaches the band and never stops fails the run
 /// with how far it moved, and that sentence is the moving control.
+///
+/// And a hold is a hold only while the watcher keeps seeing the walker at the face.
+/// That is the re-review's first FIX and the case FIX 4 left open: the gate kept
+/// sampling, and a pose arriving *after* the in-band ones and falling back short of
+/// the band did nothing at all, so the pair [`settle_verdict`] was handed still
+/// carried a hold the walker had walked away from - 10.05 m, 10.05 m and then
+/// 9.85 m down the line reported a hold at 10.05 m. [`drain_band`] holds the drain
+/// now, and a pose short of the band cancels the hold and restarts the quiet timer,
+/// because updates that go on short of the wall are not silence.
 async fn approach_wall(
     walker: &mut ObserverSession,
     watcher: &mut ObserverSession,
@@ -1342,22 +1413,20 @@ async fn approach_wall(
         // Every sample the circuit has kept, in the order it arrived, from the start
         // of the stream and not from this loop's entry: the approach's own walk left
         // blocks in the file already, and a `Miss` anywhere in them is a finding
-        // wherever it happened. The `Held` arm alone is scoped by the cursor, so the
-        // band is the approach's own poses while the fail-fast still reads the whole
-        // stream, and `judged` stays the drain cursor over all of it.
+        // wherever it happened. [`drain_band`] holds the drain and the cursor's
+        // scoping over all three pieces of gate state - the band, the timer and the
+        // index - and `judged` stays the drain cursor over the whole stream.
         if let Some(samples) = watcher.seen.peek_pose_samples() {
             let head = judged.min(samples.len());
-            for (index, sample) in samples[head..].iter().enumerate() {
-                match judge(sample.position) {
-                    Reach::Held(hold) => {
-                        if head + index >= cursor {
-                            band.push((sample.at_ms, sample.position, hold));
-                            last_change = Instant::now();
-                        }
-                    }
-                    Reach::Miss(down, side) => return Err(miss(down, side)),
-                    Reach::Short => {}
-                }
+            if let Some((down, side)) = drain_band(
+                &mut band,
+                &mut last_change,
+                &samples[head..],
+                head,
+                cursor,
+                &judge,
+            ) {
+                return Err(miss(down, side));
             }
             judged = samples.len();
         }
@@ -2640,7 +2709,175 @@ mod tests {
         }
     }
 
-    /// The gate the two tests above drive is the gate [`approach_wall`] runs, and
+    /// The re-review's first FIX: a pose the approach's own left short of the band
+    /// cancels the hold and the quiet timer beside it.
+    ///
+    /// [`approach_wall`] cannot be driven - it needs a region, two sessions and a pose
+    /// circuit - so [`drain_band`] is what the retreat is exercised through, and the
+    /// retreat is the review's own: 10.05 m down the walk line at 100 ms, 10.05 m
+    /// again at 350 ms, and 9.85 m at 600 ms. The face is 10.35 m and the band's near
+    /// edge [`REACH_BAND`] metres short of it, so the first two are [`Reach::Held`]
+    /// and the third is [`Reach::Short`], and every number below is read off the gate
+    /// and not written down beside it.
+    ///
+    /// Against the unfixed drain the third pose did nothing at all. The band kept both
+    /// earlier samples and [`settle_verdict`] read them as a still pair - 250 ms apart
+    /// and no displacement - so the run reported a walker held 0.30 m short of the
+    /// face when the last pose the watcher had seen was 9.85 m, half a metre back from
+    /// it. The control is the first half of that sentence: the same two poses with the
+    /// retreat left out do report that hold, so what cancels it is the retreat and not
+    /// a band that was never filled.
+    #[test]
+    fn a_pose_short_of_the_band_cancels_the_hold_and_its_quiet_timer() {
+        let origin = Vec3::ZERO;
+        let forward = Vec3::X;
+        let judge = |position: Vec3| reach(position, origin, forward);
+        let at = |at_ms: u64, down: f32| PoseSample {
+            at_ms,
+            position: Vec3::new(down, 0.0, 0.0),
+            plane: [0u8; 16],
+        };
+        let retreat = [at(100, 10.05), at(350, 10.05), at(600, 9.85)];
+
+        // The gate's own reading of the three poses, and the hold the first two
+        // measure. A face that moved would redden the third assertion below with the
+        // band's near edge named in it, which is the number the review's 9.85 m sits
+        // against.
+        let (wall_near, _) = wall_face();
+        assert_eq!(judge(retreat[0].position), Reach::Held(wall_near - 10.05));
+        assert_eq!(judge(retreat[1].position), Reach::Held(wall_near - 10.05));
+        assert_eq!(
+            judge(retreat[2].position),
+            Reach::Short,
+            "9.85 m down the line is not short of the band's near edge at {} m, so \
+             the review's third pose is not the retreat this test names",
+            wall_near - REACH_BAND
+        );
+        let hold = wall_near - 10.05;
+        assert!(
+            hold > SETTLE_TOL,
+            "the hold the retreat leaves, {hold} m, is inside the {SETTLE_TOL} m \
+             tolerance, so a still pair would not have reported it"
+        );
+
+        // The control: the two in-band poses on their own, which is the hold the
+        // unfixed drain reported at the deadline.
+        let mut held = Vec::new();
+        let mut quiet_from = Instant::now();
+        assert_eq!(
+            drain_band(&mut held, &mut quiet_from, &retreat[..2], 0, 0, &judge),
+            None,
+            "two poses inside the band reported a miss"
+        );
+        assert_eq!(held.len(), 2, "the band did not take both in-band poses");
+        match settle_verdict(&held, Duration::from_millis(SETTLE_SPAN_MS)) {
+            Some(Settle::Still {
+                from_ms,
+                to_ms,
+                step,
+                hold: measured,
+            }) => {
+                assert_eq!((from_ms, to_ms), (100, 350));
+                assert_eq!(
+                    step, 0.0,
+                    "the pair is no longer the two identical poses, so the control is \
+                     not the hold the retreat cancels"
+                );
+                assert!(
+                    (measured - hold).abs() < 1.0e-6,
+                    "the control carried hold {measured} m and not the {hold} m the \
+                     gate measures"
+                );
+            }
+            other => panic!(
+                "the two in-band poses read {other:?} and not a still pair, so the \
+                 control is not witnessing the hold the retreat cancels"
+            ),
+        }
+
+        // And the retreat, on the timer aged by hand rather than slept for: four times
+        // the silence bound is what a stream that went quiet after the last in-band
+        // pose looks like when the third one is judged.
+        let mut band = held.clone();
+        let mut quiet_from = Instant::now()
+            .checked_sub(Duration::from_millis(SETTLE_SILENCE_MS * 4))
+            .expect("the monotonic clock is at least four seconds into the boot");
+        assert_eq!(
+            drain_band(&mut band, &mut quiet_from, &retreat[2..], 2, 0, &judge),
+            None,
+            "the retreat reported a miss: 9.85 m is short of the band and not past \
+             the face"
+        );
+        assert!(
+            band.is_empty(),
+            "the band kept {} entries past a pose outside it, so the pair the settle \
+             judges is one the walker had already walked away from",
+            band.len()
+        );
+        assert!(
+            quiet_from.elapsed() < Duration::from_millis(SETTLE_SILENCE_MS),
+            "the drain left the quiet timer {} ms old and not restarted at the \
+             retreat, so updates that go on short of the wall still count as silence",
+            quiet_from.elapsed().as_millis()
+        );
+        assert_eq!(
+            settle_verdict(&band, Duration::from_millis(SETTLE_SILENCE_MS * 4)),
+            None,
+            "a band the retreat emptied still answered the quiet form"
+        );
+
+        // The review's second sentence and the shape it needs: one in-band pose and
+        // then updates short of the wall. No still pair was ever available here, so
+        // the only form the unfixed drain could report was the quiet one, off the
+        // single sample the band held.
+        let mut one = Vec::new();
+        let mut quiet_from = Instant::now()
+            .checked_sub(Duration::from_millis(SETTLE_SILENCE_MS * 4))
+            .expect("the monotonic clock is at least four seconds into the boot");
+        let late = [at(100, 10.05), at(350, 9.85), at(600, 9.85)];
+        assert_eq!(
+            drain_band(&mut one, &mut quiet_from, &late, 0, 0, &judge),
+            None,
+            "one in-band pose and two short of the band reported a miss"
+        );
+        assert!(
+            one.is_empty(),
+            "a band of one survived a pose outside it, so the quiet form still had a \
+             sample to answer off and continuing updates counted as silence"
+        );
+        assert_eq!(
+            settle_verdict(&one, Duration::from_millis(SETTLE_SILENCE_MS * 4)),
+            None,
+            "continuing updates short of the wall counted as silence"
+        );
+
+        // And the one thing the drain returns: a pose past the face, which is a miss
+        // and not a cancel. It sits ahead of the cursor here, because the fail-fast is
+        // not scoped and a pose the wall missed is a finding wherever it happened; the
+        // second entry is never judged, which is the early return and not the loop.
+        let mut missed = Vec::new();
+        let mut quiet_from = Instant::now();
+        let miss = drain_band(
+            &mut missed,
+            &mut quiet_from,
+            &[at(700, 10.40), at(750, 9.85)],
+            0,
+            4,
+            &judge,
+        );
+        match miss {
+            Some((down, side)) => assert!(
+                (down - 10.40).abs() < 1.0e-6 && side.abs() < 1.0e-6,
+                "the miss carried {down} m down the walk line and {side} m across it"
+            ),
+            None => panic!(
+                "a pose 0.05 m past the face read None, so a walker through the wall \
+                 runs the clock out and reports a hold"
+            ),
+        }
+    }
+
+    /// The gate the tests above drive is the gate [`approach_wall`] runs, and
     /// the wall's face is read in one place.
     ///
     /// Driving [`reach`] proves the predicate. It cannot prove that the run calls
@@ -2653,7 +2890,7 @@ mod tests {
     /// wall's index is read.
     ///
     /// The re-review's FIX 4 adds the settle to the same claim, and in the same
-    /// direction: [`settle_verdict`] is pure and the two tests above drive it, so
+    /// direction: [`settle_verdict`] is pure and the tests above drive it, so
     /// what has to be witnessed is that the run feeds it and then believes it. The
     /// old gate's whole fault was one `break` on the first [`Reach::Held`], and the
     /// counts below are of the exits: the function breaks twice, once for the
@@ -2667,6 +2904,13 @@ mod tests {
     /// server that climbs the rise leaves at the wall, which the settle would then
     /// judge and report as a hold the approach never measured. The cursor is witnessed
     /// below by the two reads of the stream and by the guard on the index.
+    ///
+    /// The re-review's first FIX moved the drain out of the loop and into
+    /// [`drain_band`], and the counts follow it: the band's feed, the cancel and the
+    /// guard on the index are witnessed on that span and the call on the approach's.
+    /// The fault was an arm of the loop's own match that did nothing, and a count over
+    /// the loop alone cannot tell that arm from the two that work - which is the whole
+    /// reason the drain is a function and not three arms in a loop nobody can call.
     #[test]
     fn the_wall_gate_the_approach_runs_is_the_one_the_tests_drive() {
         let source = include_str!("physics_course.rs");
@@ -2683,6 +2927,8 @@ mod tests {
         let face = squashed(face);
         let settle = function_source(production, "fn settle_verdict(", "SETTLE_SILENCE_MS");
         let settle = squashed(settle);
+        let drain = function_source(production, "fn drain_band(", "Reach::Short");
+        let drain = squashed(drain);
 
         // The call, once, and the face read once.
         assert_eq!(
@@ -2751,11 +2997,6 @@ mod tests {
                              reports is not the verdict these tests drive",
             ),
             (
-                "band.push(",
-                "the band is fed from {} places and not one, so a sample \
-                             can enter it twice or not at all",
-            ),
-            (
                 "Settle::Still",
                 "the report matches the still form {} times and not \
                                once, so the two verdicts are not both carried",
@@ -2784,26 +3025,61 @@ mod tests {
              the cursor and the band",
             approach.matches("peek_pose_samples()").count()
         );
+        // The drain itself, called once and carrying the band's one feed. Both moved
+        // out of the loop with the re-review's first FIX, which is why the feed is
+        // witnessed here and not above: the loop that used to hold `band.push` held
+        // an arm that did nothing, and a count over the loop alone could not tell
+        // that arm from the two that worked.
+        assert_eq!(
+            approach.matches("drain_band(").count(),
+            1,
+            "`approach_wall` calls the drain {} times and not once, so a second feed \
+             joined the band beside it",
+            approach.matches("drain_band(").count()
+        );
+        assert_eq!(
+            drain.matches("band.push(").count(),
+            1,
+            "`drain_band` feeds the band from {} places and not one, so a sample can \
+             enter it twice or not at all",
+            drain.matches("band.push(").count()
+        );
+        assert_eq!(
+            drain.matches("band.clear()").count(),
+            1,
+            "`drain_band` cancels the hold from {} places and not one, so a pose short \
+             of the band leaves the earlier pair standing",
+            drain.matches("band.clear()").count()
+        );
         // And the band is scoped by that cursor, with the scope on the index and not
         // on a count of what was pushed: the drain starts at the head of the stream so
-        // a `Miss` ahead of the cursor still fails the run, and the guard sits on the
-        // [`Reach::Held`] arm alone. A cursor read inside the loop instead of at the top
-        // of the function carries the same two tokens and leaves the walk's `Held` in
-        // front of it, so the second needle is the form the top of the function takes.
-        for text in [
-            "letcursor=watcher.seen.peek_pose_samples().map_or(0,|kept|kept.len())",
-            "ifhead+index>=cursor{",
-        ] {
-            assert_eq!(
-                approach.matches(text).count(),
-                1,
-                "`approach_wall` carries {text:?} {} time(s), so its band is not the \
-                 approach's own poses and a `Held` the walk left before the request went \
-                 out is the pair the settle judges and reports as a hold the approach \
-                 never measured",
-                approach.matches(text).count()
-            );
-        }
+        // a `Miss` ahead of the cursor still fails the run. The guard sits in
+        // [`drain_band`] on the [`Reach::Held`] and the [`Reach::Short`] arms alike -
+        // two and not one since the short arm was given something to do, and a pose
+        // the walk left in front of the request must cancel neither the band nor the
+        // timer. A cursor read inside the loop instead of at the top of the function
+        // carries the same tokens and leaves the walk's `Held` in front of it.
+        assert_eq!(
+            approach
+                .matches("letcursor=watcher.seen.peek_pose_samples().map_or(0,|kept|kept.len())")
+                .count(),
+            1,
+            "`approach_wall` carries the cursor read {} time(s) and not once, so its \
+             band is not the approach's own poses and a `Held` the walk left before the \
+             request went out is the pair the settle judges and reports as a hold the \
+             approach never measured",
+            approach
+                .matches("letcursor=watcher.seen.peek_pose_samples().map_or(0,|kept|kept.len())")
+                .count()
+        );
+        assert_eq!(
+            drain.matches("iffrom+index>=cursor{").count(),
+            2,
+            "`drain_band` scopes its guard on the index {} times and not twice, once \
+             on each arm that writes the band, so one of them takes a pre-approach \
+             pose for the approach's own",
+            drain.matches("iffrom+index>=cursor{").count()
+        );
 
         // The three bounds are the constants and not numbers written in the loop,
         // and each is read in the one function the tests above drive. The span is
