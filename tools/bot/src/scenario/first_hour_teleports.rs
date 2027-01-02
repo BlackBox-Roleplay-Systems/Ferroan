@@ -42,18 +42,22 @@
 //!   223, calling `GenerateLandmark(presence, ...)` (207, defined 304-313) for the
 //!   text, `CreateAsset(name, description, assetType, data, remoteClient.AgentId)`
 //!   (214) with the **request's** asset type, and `CreateNewInventoryItem` (216-222)
-//!   with the **request's** folder and the new `asset.FullID`. So the door is four
+//!   with the **request's** folder and the new `asset.FullID`. So the door is five
 //!   legs and not one: the walker walks out to [`super::people_travel::AWAY`], plants
-//!   the landmark **where it stands**, asks for the asset id it made, and is landed
-//!   there. `GenerateLandmark` builds the text from `presence.AbsolutePosition` (308)
+//!   the landmark **where it stands**, walks off to [`super::HERE`] and is confirmed
+//!   there, asks for the asset id it made, and has to be landed back at the planted
+//!   place. `GenerateLandmark` builds the text from `presence.AbsolutePosition` (308)
 //!   and its `prefix` and `suffix` are both empty in the base class (306-307; only
-//!   `HGInventoryAccessModule.cs` 270 overrides them), so the place the walker stands
-//!   when it plants is the place the row witnesses -- and a region that built the text
-//!   from [`super::HERE`] instead would land the walker 16.97 m off the place asked
-//!   for, which [`super::people_travel::LANDING_TOLERANCE`] refuses. [`AWAY`] is
-//!   spent for the reason [`AWAY`] is spent by the map step and not for a new one:
-//!   both of the pin's position substitutions land on [`super::HERE`]'s (128, 128)
-//!   column.
+//!   `HGInventoryAccessModule.cs` 270 overrides them), and `RequestTeleportLandmark`
+//!   teleports to `lm.Position`, the position stored in that asset
+//!   (`EntityTransferModule.cs` 1660 and 1666), so the place the walker stands when it
+//!   plants is the place the row witnesses. The third leg is what makes that witness
+//!   worth reading: with the walker standing at the planted place, a region that
+//!   answered the (65) out of the avatar's **presence** rather than out of the asset's
+//!   stored position would land it where it already is and pass, and 16.97 m of
+//!   confirmed walk is the least that tells the two apart. [`AWAY`] is spent for the
+//!   reason [`AWAY`] is spent by the map step and not for a new one: both of the pin's
+//!   position substitutions land on [`super::HERE`]'s (128, 128) column.
 //! * **`teleport-home`.** `HandleSetStartLocationRequest` (9570-9594) substitutes the
 //!   avatar's own X and Y for the 255.5 sentinel (9577-9590) and then hands
 //!   `LocationPos`, `LocationLookAt` and `LocationID` to `OnSetStartLocationRequest`
@@ -146,8 +150,9 @@
 //! reports. The waits this module writes itself spend `first_hour::STEP_WAIT` and no
 //! more. The three doors that travel, and `find-person` which moves nobody and so owes
 //! no way back either, spend at most [`super::people_travel::SETTLE`]'s half second plus
-//! three of them plus [`super::people_travel::RETURN_WAIT`]'s five: three and not two
-//! because the landmark has a landing leg of its own and the offer awaits [`take_offer`]
+//! four of them plus [`super::people_travel::RETURN_WAIT`]'s five: four and not two
+//! because the landmark walks off the place it planted the landmark at before it asks
+//! for it and has a landing leg of its own besides, and the offer awaits [`take_offer`]
 //! inside itself. [`relogin`] is the fifth and the one that figure does not cover. It
 //! owes no way back and spends two of them, and what it spends besides is
 //! [`super::enter`]'s HTTP login, bounded by `login.rs`'s `REQUEST_TIMEOUT` of 90 s and
@@ -406,32 +411,41 @@ pub(super) async fn knock(
     }
 }
 
-/// The landmark step: walk out, plant, ask for the asset, land there, walk back.
+/// The landmark step: walk out, plant, walk off, ask for the asset, land there, walk
+/// back.
 ///
-/// Four legs. The first is [`people_travel::map`]'s outbound leg over
-/// [`people_travel::AWAY`] and the last is [`back`], its return; the two between them
-/// are the row. Leg two answers with the create the inventory family already reads,
-/// through [`landmark_answer`] over [`first_hour_inventory::create_read`], and leg
-/// three is a (65) naming that create's asset, answered with a (64) landing at
-/// [`people_travel::AWAY`] -- where the region built the landmark text from, so the
-/// landmark carries the walker back to the place it stood in when the item was made.
+/// Five legs. The first is [`people_travel::map`]'s outbound leg over
+/// [`people_travel::AWAY`] and the last is [`back`], its return; the three between them
+/// are the row and the move that makes the row mean something. Leg two answers with the
+/// create the inventory family already reads, through [`landmark_answer`] over
+/// [`first_hour_inventory::create_read`], and it plants the landmark **where the walker
+/// stands**: `GenerateLandmark` builds its text from `presence.AbsolutePosition`
+/// (`InventoryAccessModule.cs` 308 at Pin10) and `RequestTeleportLandmark` teleports to
+/// `lm.Position`, the position stored in that asset (`EntityTransferModule.cs` 1660 and
+/// 1666). Leg three walks the walker off to [`super::HERE`] and is confirmed before leg
+/// four is sent. Leg four is a (65) naming that create's asset, answered with a (64)
+/// landing at [`people_travel::AWAY`] -- 16.97 m from where the walker now stands, which
+/// is the whole of what leg three bought.
 ///
-/// A nil asset refuses leg three rather than being sent: a nil `LandmarkID` is the
+/// A nil asset refuses leg four rather than being sent: a nil `LandmarkID` is the
 /// **home** request at `LLClientView.cs` 10750, so sending one would ask a different
 /// question and answer it, and [`landmark_answer`] makes that refusal the leg's own
-/// wrong answer. Leg three is skipped when leg two never answered, and [`back`] is
-/// spent whether or not it was, because leg one left the walker at [`AWAY`] and only
-/// leg three's landing is the row's.
+/// wrong answer. Legs three and four are both skipped when leg two never answered --
+/// nothing was planted, so there is no planted place to walk off and no asset to ask
+/// for -- and [`back`] is spent whether they were or not, because leg one left the
+/// walker at [`AWAY`] and only leg four's landing is the row's.
 ///
-/// **A hole is named here and not closed.** The legs prove the step asked for the
-/// asset and not the item, that a nil asset is refused, and that the landing is
-/// measured at [`AWAY`] and not at [`HERE`]. What they do not prove is that the
-/// landmark points *somewhere*: a region that answered leg three with a landing at
-/// [`AWAY`] -- where the walker already stands -- would pass, because the landing is
-/// compared against the place asked for and the two are equal. Closing it costs a
-/// fifth leg, five seconds and a fifth answer shape in every test region here, and the
-/// mutations it would catch are region-side rather than step-side. Recorded in
-/// `docs/found/Q970.md`.
+/// **Why leg three exists, and the hole it closes.** The other legs prove the step asked
+/// for the asset and not the item, that a nil asset is refused, and that the landing is
+/// measured at [`AWAY`] and not at [`HERE`]. What they did not prove is that the
+/// landmark points *somewhere*: the walker planted the item where it stood and stayed
+/// there until it asked, so a region that answered leg four with a landing at the
+/// avatar's **current** position landed it at [`AWAY`] where it already stood, and the
+/// landing is compared against the place asked for and the two were equal. Moving off
+/// the planted place and confirming it is what makes a current-position reply a landing
+/// [`people_travel::LANDING_TOLERANCE`] refuses. The defect it catches is region-side,
+/// so the loopback region grows a shape that answers out of the presence
+/// ([`Landmark::WhereItStands`]) and a test that fails on it.
 async fn landmark(
     owner: &mut Session,
     chat: &mut Session,
@@ -535,12 +549,48 @@ async fn landmark(
     };
     heard.error = heard.error.or(created.error);
     heard.wrong = heard.wrong.or(created.wrong);
+    let mut moved = Heard::default();
     let mut landed = Heard::default();
     if created.answer.is_some() {
         built.landmark = Some(first_hour_inventory::Created {
             item: item.get(),
             asset: asset.get(),
         });
+        // Leg three: walk off the place the landmark was planted at, and confirm it.
+        // The walk is the row's precondition and not its scenery. A leg that did not
+        // answer leaves the planted place unmeasured, so leg four is not sent behind
+        // it: the (65) would be a question about a walk that never happened, and a
+        // region answering out of the presence would answer it at the planted place
+        // the walker never left.
+        if let Err(error) = owner
+            .send(&world::teleport_to(agent, handle, HERE), true)
+            .await
+        {
+            moved.wrong.get_or_insert_with(|| {
+                format!("the region refused the walk off the planted place: {error}")
+            });
+        } else {
+            moved = people_travel::wait(
+                owner,
+                chat,
+                built,
+                first_hour::STEP_WAIT,
+                |packet, arrived| {
+                    people_travel::teleport_read(
+                        packet,
+                        arrived,
+                        Where::Owner,
+                        agent.agent_id,
+                        HERE,
+                    )
+                },
+            )
+            .await;
+        }
+        heard.error = heard.error.or(moved.error);
+        heard.wrong = heard.wrong.or(moved.wrong);
+    }
+    if moved.answer.is_some() {
         if let Err(error) = owner
             .send(&landmark_request(agent, asset.get()), true)
             .await
@@ -561,12 +611,15 @@ async fn landmark(
         heard.error = heard.error.or(landed.error);
         heard.wrong = heard.wrong.or(landed.wrong);
     }
-    // Leg one put the walker at [`people_travel::AWAY`] and nothing between here and
-    // there brings it back, so [`back`] is owed whatever happens to the two legs of
-    // the row: a create the region never numbered, a create it refused, a create the
-    // circuit would not write, a landmark request it refused, a landmark request the
-    // circuit would not write. Only `row` changes, and `row` is leg three -- a landing
-    // the region sent for the way back is not the landmark's answer.
+    // Leg one put the walker at [`people_travel::AWAY`] and leg three at [`super::HERE`],
+    // so where [`back`] finds it depends on which legs answered: a create the region
+    // never numbered, one it refused or one the circuit would not write leaves the
+    // walker at [`AWAY`] with legs three and four unspent; a confirmed leg three behind
+    // a landmark request the region refused, or one the circuit would not write, leaves
+    // it at [`HERE`] and the walk home is a second request for the place it is already
+    // at; and a leg four that answered leaves it at the planted place. [`back`] is spent
+    // for all three. Only `row` changes, and `row` is leg four -- a landing the region
+    // sent for the way back is not the landmark's answer.
     back(
         owner,
         chat,
@@ -1118,7 +1171,11 @@ fn relogin_row(
 /// request would teleport an avatar that is where it already is; here leg one is
 /// the way out and each door's own leg is a second teleport from the same place, so
 /// the avatar is standing at [`people_travel::AWAY`] either way and the walk owes
-/// it a way back either way.
+/// it a way back either way. [`landmark`] is the one door with a leg of its own
+/// between the two: a confirmed leg three leaves the avatar at [`super::HERE`] when
+/// its landing leg goes unanswered, so the way back there is a second request for the
+/// place it is already at. It is spent regardless, because `row` is false in that
+/// shape and only the error and the wrong answer fold in.
 ///
 /// `row` says what the way back is the answer **for**, and it is the step's own
 /// leg's answer that decides it. True: the landmark or the home request carried the
@@ -1206,9 +1263,12 @@ fn landmark_request(agent: Agent, landmark_id: Uuid) -> TeleportLandmarkRequest 
 /// and read the (64) back on the walker's own circuit through
 /// [`people_travel::teleport_read`]; what they expect is not the same, because
 /// `GenerateLandmark` builds its text from `presence.AbsolutePosition` (`LureModule`-
-/// side `InventoryAccessModule.cs` 308 at Pin10) and so the asset's landmark lands the
-/// walker back at [`people_travel::AWAY`] where it stood, while home lands it at
-/// [`HOME`], the position the set-home leg asked the region to write.
+/// side `InventoryAccessModule.cs` 308 at Pin10) and `RequestTeleportLandmark` reads
+/// that position back out of the asset (`EntityTransferModule.cs` 1660 and 1666), so
+/// the asset's landmark lands the walker at [`people_travel::AWAY`] -- the place it
+/// planted from and **not** the place it stands at when the request is sent, which is
+/// what [`landmark`]'s leg three is for -- while home lands it at [`HOME`], the
+/// position the set-home leg asked the region to write.
 ///
 /// A function and not two inline closures for the reason [`Offer`] is a struct: the
 /// closure is ten lines and the two copies would differ in one argument, and an
@@ -1620,9 +1680,21 @@ mod tests {
     /// What the loopback region answers a non-nil `TeleportLandmarkRequest` with.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Landmark {
-        /// A (64) at the place `GenerateLandmark` planted, which is where the region
-        /// last landed that avatar.
+        /// A (64) at the place the **asset** names, which is where the region planted
+        /// the landmark and has not moved since. `RequestTeleportLandmark` compares the
+        /// asset's handle against the request's at `EntityTransferModule.cs` 1660 and
+        /// then teleports to `lm.Position` at 1666, or to a handle the compare found at
+        /// 1662 -- either way the destination comes out of the asset and not out of the
+        /// presence, which is what makes it the pin's own shape.
         Land,
+        /// A (64) at the place the avatar **stands at** when the request arrives: a
+        /// region answering the request out of the presence instead of out of the asset,
+        /// or one that ignores the destination and reports the current position. Leg
+        /// three of [`landmark`] moves the avatar [`LANDING_TOLERANCE`] metres' worth --
+        /// 16.97 m -- off the planted place before the request is sent, so the two differ
+        /// by more than the tolerance and [`landmark`] fails rather than reading a
+        /// loopback as a teleport.
+        WhereItStands,
         /// A (74) carrying "Could not find the landmark asset data", the sentence 10730
         /// sends when neither the asset service nor the user's own asset server holds
         /// the id.
@@ -1949,9 +2021,9 @@ mod tests {
     /// The count is a text and not a run because the overshoot it holds is unreachable on
     /// every shape the driven tests hand a region: a leg that ran out returns without
     /// spending the rest and a leg whose answer never came is not spent at all, so only
-    /// one of the three can be long and no door reaches the budget. A region answering
-    /// all three legs late does reach it -- that is how the two-wait budget was found --
-    /// and holding it with a run would put 39 s of sleeps into every run of this suite
+    /// one of the four can be long and no door reaches the budget. A region answering
+    /// all four legs late does reach it -- that is how the two-wait budget was found --
+    /// and holding it with a run would put 54 s of sleeps into every run of this suite
     /// against a 12 s margin on a loaded host.
     ///
     /// What the count does not see is the relogin's spend that is not a wait of this
@@ -2829,20 +2901,21 @@ mod tests {
     /// How long a loopback region keeps answering.
     ///
     /// The figure is the one this module's header states for the four doors that travel:
-    /// [`super::people_travel::SETTLE`]'s half second, three waits of
-    /// [`first_hour::STEP_WAIT`] and [`super::people_travel::RETURN_WAIT`]'s five. Three
-    /// and not two: the landmark door spends one on the way out, one on the create and
-    /// one on its landing leg, and the offer door one on the way out, one on the (254)
-    /// and one inside [`super::take_offer`], while a door whose first leg ran out returns
-    /// without spending the rest and the wait after the three is the way back. The
-    /// relogin is inside the figure and not covered by it: it spends two waits, the
-    /// logout's and [`super::super::fetch_witness`]'s, and the login between them is an
-    /// HTTP one the region has no part in, failing at once in every shape here because
-    /// the harness names no endpoint. A wall clock of its own and not a fixed one, for
-    /// the reason [`super::people_travel::tests`] gives.
+    /// [`super::people_travel::SETTLE`]'s half second, four waits of
+    /// [`first_hour::STEP_WAIT`] and [`super::people_travel::RETURN_WAIT`]'s five. Four
+    /// and not two: the landmark door spends one on the way out, one on the walk off the
+    /// place the landmark was planted at, one on the create and one on its landing leg,
+    /// and the offer door one on the way out, one on the (254) and one inside
+    /// [`super::take_offer`], while a door whose first leg ran out returns without
+    /// spending the rest and the wait after the four is the way back. The relogin is
+    /// inside the figure and not covered by it: it spends two waits, the logout's and
+    /// [`super::super::fetch_witness`]'s, and the login between them is an HTTP one the
+    /// region has no part in, failing at once in every shape here because the harness
+    /// names no endpoint. A wall clock of its own and not a fixed one, for the reason
+    /// [`super::people_travel::tests`] gives.
     fn budget() -> Duration {
         super::people_travel::SETTLE
-            + 3 * first_hour::STEP_WAIT
+            + 4 * first_hour::STEP_WAIT
             + super::people_travel::RETURN_WAIT
             + SLACK
     }
@@ -3072,6 +3145,17 @@ mod tests {
         // offer step's wrong-position case send no (254) at all and be witnessed as
         // silence rather than as the gap it is there to witness.
         let mut landed: BTreeMap<Uuid, Vec3> = peers.keys().map(|agent| (*agent, HERE)).collect();
+        // Where each avatar **stood when its create arrived**, which is what
+        // `GenerateLandmark` writes into the asset's text and so what a non-nil landmark
+        // request has to send it back to -- `RequestTeleportLandmark` reads `lm.Position`
+        // out of the asset at `EntityTransferModule.cs` 1666 and never looks at the
+        // presence again. Held apart from `landed` because `landed` keeps moving: leg
+        // three of [`landmark`] walks the avatar off the planted place before the (65) is
+        // sent, and a region that read `landed` here would answer that request with the
+        // place it stands at, which is the loopback a landmark step used to pass without
+        // ever leaving. Empty rather than seeded, because an avatar with no create has no
+        // planted landmark and the region has nothing to answer from.
+        let mut planted: BTreeMap<Uuid, Vec3> = BTreeMap::new();
         // The position the last set-home request wrote, which is what `TeleportHome`
         // reads back out of `uinfo.HomePosition` (1753-1754).
         let mut home: Option<Vec3> = None;
@@ -3136,6 +3220,12 @@ mod tests {
                 };
                 let callback = request.inventory_block.callback_id;
                 saw.record(packet.id, Uuid::from_u128(u128::from(callback)));
+                // `GenerateLandmark` writes `presence.AbsolutePosition` into the text it
+                // stores, and the presence is wherever the region last landed this
+                // avatar, so the planted place is recorded here and not at the (65).
+                if let Some(at) = landed.get(&agent).copied() {
+                    planted.insert(agent, at);
+                }
                 let asset = match shapes.create {
                     Create::Numbered => ASSET,
                     Create::NoAsset => Uuid::nil(),
@@ -3184,11 +3274,16 @@ mod tests {
                             )
                             .await;
                         }
-                        Landmark::Land => {
-                            // The place `GenerateLandmark` planted the landmark at, which
-                            // is where the region last landed this avatar and not a place
-                            // of this test's own.
-                            if let Some(at) = landed.get(&agent).copied() {
+                        Landmark::Land | Landmark::WhereItStands => {
+                            // The place the **asset** names, or the place the avatar
+                            // stands at now. `Land` is the pin's: `GenerateLandmark`
+                            // planted it and nothing has moved it since, so it is read out
+                            // of `planted` and not out of the table that keeps moving.
+                            let table = match shapes.landmark {
+                                Landmark::WhereItStands => &landed,
+                                _ => &planted,
+                            };
+                            if let Some(at) = table.get(&agent).copied() {
                                 land(&region, shapes, from, &mut seq, &mut landed, agent, at).await;
                             }
                         }
@@ -3455,8 +3550,68 @@ mod tests {
             vec![Uuid::from_u128(u128::from(LANDMARK_CALLBACK))],
             "the create did not carry the callback this step alone uses"
         );
-        // Out, create, ask, back.
-        assert_eq!(stage.saw.count(), 4, "the four legs were not four requests");
+        // Out, walk off, create, ask, back.
+        assert_eq!(stage.saw.count(), 5, "the five legs were not five requests");
+        let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
+        stage
+            .region
+            .stopped(&mut stage.owner, &stage.saw, &request)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_region_that_answers_the_landmark_request_where_it_stands_is_a_wrong_landing() {
+        // Leg three and [`Landmark::WhereItStands`] together, and the reason both exist.
+        //
+        // `RequestTeleportLandmark` reads the destination out of the **asset** at
+        // `EntityTransferModule.cs` 1666 and never looks at the presence again, so a
+        // region answering out of the presence -- or one that ignores the destination and
+        // reports the avatar's current position, which is what this module's own region
+        // did before leg three was spent -- lands the walker where it already stands. The
+        // step asks from [`HERE`] and expects to be back at [`people_travel::AWAY`], and
+        // [`LANDING_TOLERANCE`] refuses the two 16.97 m apart.
+        //
+        // Without leg three the shape is invisible: the walker plants the landmark at
+        // wherever it stands and then asks for it from there, and a loopback reads as a
+        // teleport that worked. The passing loopback case above is the witness of that,
+        // and it passes for the reason it always did.
+        let harness = harness_with_neighbour();
+        let mut stage = stage(
+            &harness,
+            Shapes {
+                landmark: Landmark::WhereItStands,
+                ..Shapes::default()
+            },
+        )
+        .await;
+        let mut built = foldered();
+        let heard = run(
+            &mut stage,
+            &harness,
+            &context(),
+            "teleport-landmark",
+            &mut built,
+        )
+        .await;
+        let (verdict, note) = resolve(&heard);
+        assert!(
+            matches!(verdict, first_hour::Verdict::Fail),
+            "the landmark step recorded {verdict:?} ({note}) against a region that answered \
+             the request at the place the walker already stood"
+        );
+        assert!(
+            note.contains(&format!(
+                "landed the walker {:.1} m from the place this step asked for",
+                super::people_travel::horizontal_gap(HERE, AWAY)
+            )),
+            "the note does not carry the gap the landing missed by: {note}"
+        );
+        assert!(
+            built.landmark.is_some(),
+            "the create was refused too, and the two faults are told apart by this one"
+        );
+        // Out, walk off, create, ask, back.
+        assert_eq!(stage.saw.count(), 5, "the five legs were not five requests");
         let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
         stage
             .region
@@ -3467,8 +3622,10 @@ mod tests {
     #[tokio::test]
     async fn a_region_that_numbers_no_asset_for_the_landmark_does_not_answer_the_step() {
         // A nil `LandmarkID` is the **home** request at 10750, so a create that
-        // numbered no asset has to refuse leg three rather than send the nil and ask a
-        // different step's question with it. The region then answers no (65) at all.
+        // numbered no asset has to refuse leg four rather than send the nil and ask a
+        // different step's question with it. The region then answers no (65) at all, and
+        // leg three is never spent either: nothing was planted, so there is no planted
+        // place to walk off.
         let harness = harness_with_neighbour();
         let mut stage = stage(
             &harness,
@@ -3555,7 +3712,8 @@ mod tests {
             note.contains("Could not find the landmark asset data"),
             "the note does not carry the region's own reason: {note}"
         );
-        assert_eq!(stage.saw.count(), 4, "the four legs were not four requests");
+        // Out, walk off, create, ask, back.
+        assert_eq!(stage.saw.count(), 5, "the five legs were not five requests");
         let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
         stage
             .region
