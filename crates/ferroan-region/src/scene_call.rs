@@ -794,6 +794,18 @@ pub(super) fn scene_call_with_address(
             // own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
+        SceneCall::GroupNoticeAttachment(_) => {
+            // Q771: the same routing a third time. The accept and decline arms
+            // (`GroupsModule.cs` 535-587 and 589-648) are read by the groups
+            // module over the groups connector and carry no reply of their own;
+            // the two things they do send the viewer — the create-update at 586
+            // or 647 and the refusal alert at 582 — travel this client's feed
+            // from the region's worker. Reaching the frame means no connector was
+            // installed, which is the pin's own silence at 537 and 591 when
+            // notices are off, so the answer is the post's own: accepted, nothing
+            // to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
         // Q758's four group requests, and Q762's (366), take the same routing as
         // the 386 above: the login-scene closure answers them from the groups
         // bridge, which is where the pin's `GroupsModule` does it too, and the

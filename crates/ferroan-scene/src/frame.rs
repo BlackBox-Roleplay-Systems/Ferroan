@@ -298,7 +298,7 @@ use crate::chat::{
 };
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
-    Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
+    ActorSerials, Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
 };
 use crate::name_requests::{ACCOUNT_JOBS, AccountAnswer, AccountInbox, AccountJob, AccountNames};
 use crate::notecard::{
@@ -3579,6 +3579,29 @@ pub(crate) enum ParcelDecision {
     ReadHere,
 }
 
+/// Where a copied item's `UpdateCreateInventoryItem` reply goes. The packet's
+/// `AgentData.AgentID` and the circuit it rides are this id, and the row's
+/// `OwnerID` is the item's own whether or not the two agree:
+/// [`crate::create_update::create_update_packet`] takes the recipient and the
+/// item as two arguments, and only the resolution below ties them together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CreateUpdateTo {
+    /// The client the poster was handed and names it, because the pin's call
+    /// site is `remoteClient.SendInventoryItemCreateUpdate` and the client is
+    /// not always the row's owner. `GroupsModule.cs` 586 and 647 are both of
+    /// this shape, and case 15c records the two differing: the move's principal
+    /// at `fixtures/group-notices/group-notices.txt` 1214 is the owner, its
+    /// destination at 1231 is the decliner, and the packet still names the owner
+    /// at 1257. An absent recipient is the pin's own swallowed send, as
+    /// [`Scene::send`] swallows an absent viewer.
+    Named(Uuid),
+    /// Resolved off the row by [`Scene::deliver_create_update`]: the deleter
+    /// when it owns the item, the item owner's presence otherwise.
+    /// `InventoryAccessModule.cs` 623-640's `notifyUser?.` is the shape, and
+    /// the poster there does not hold the client.
+    Resolved { deleter: Uuid },
+}
+
 pub(crate) enum Request {
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
@@ -4783,12 +4806,13 @@ pub(crate) enum Request {
     },
     /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
     /// region's copy worker after the item was added
-    /// (`InventoryAccessModule.cs` 623–640). The frame resolves the recipient
-    /// — the deleter when it owns the item, the item owner's presence
-    /// otherwise — and seats the packet. No answer: the worker does not wait
-    /// on the delivery.
+    /// (`InventoryAccessModule.cs` 623–640). The frame seats the packet at
+    /// [`CreateUpdateTo`]'s address, resolving the recipient off the row when
+    /// the poster named none — the deleter when it owns the item, the item
+    /// owner's presence otherwise. No answer: the worker does not wait on the
+    /// delivery.
     InventoryCreateUpdate {
-        deleter: Uuid,
+        to: CreateUpdateTo,
         item: crate::create_update::CreateUpdateItem,
     },
     /// One of the three viewer inventory edits the circuit posted (Q912, P5.118),
@@ -8171,7 +8195,31 @@ impl TerrainFrame {
         deleter: Uuid,
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
-        self.request(Request::InventoryCreateUpdate { deleter, item })
+        self.request(Request::InventoryCreateUpdate {
+            to: CreateUpdateTo::Resolved { deleter },
+            item,
+        })
+    }
+
+    /// The same reply addressed to the client the poster was handed rather than
+    /// resolved off the row: [`CreateUpdateTo::Named`]. The two doors differ
+    /// where the pin's two call sites differ. `InventoryAccessModule.cs`
+    /// 623-640 reaches `notifyUser?.SendInventoryItemCreateUpdate`, a client the
+    /// module resolves for itself and does not carry out, so its poster names
+    /// none and the frame picks; `GroupsModule.cs` 586 and 647 both reach
+    /// `remoteClient.SendInventoryItemCreateUpdate`, a client the handler holds,
+    /// and the row's owner can be another agent — the decliner's moved copy in
+    /// case 15c. A poster that knows the client must not hand that client to a
+    /// rule that can answer a different one.
+    pub fn inventory_create_update_to(
+        &self,
+        recipient: Uuid,
+        item: crate::create_update::CreateUpdateItem,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InventoryCreateUpdate {
+            to: CreateUpdateTo::Named(recipient),
+            item,
+        })
     }
 
     /// The copy worker's verdict on one admitted derez job (Q451), which the
@@ -15512,6 +15560,10 @@ fn answer(
 ) -> bool {
     let fly_slow = scene.fly_slow;
     let culling_on = scene.interest.enabled;
+    // Q981's fix round: the region's actor counter, read out here so the six
+    // arms below that build a presence can hand it to `Avatar::new` without a
+    // closure capturing `scene` alongside the `&mut` borrow of `presences`.
+    let serials = Arc::clone(&scene.actor_serials);
     #[cfg(not(test))]
     let _ = physics_pose;
     let said = match &request {
@@ -15572,7 +15624,7 @@ fn answer(
                 // The cap is the module's gate on the create that drives this
                 // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
                 // no owner, group, appearance or attachments until then.
-                let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
+                let mut avatar = Avatar::new(agent, pose, scene.fly_slow, Arc::clone(&serials));
                 avatar.set_presence(crate::npc::PresenceType::Npc);
                 // `AddNewAgent` creates the presence through
                 // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
@@ -15843,7 +15895,7 @@ fn answer(
             // witnesses.
             let avatar = presences
                 .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+                .or_insert_with(|| Avatar::new(agent, pose, fly_slow, Arc::clone(&serials)));
             // Q451's review FIX A: the pin names the group inside the presence's
             // constructor (`ScenePresence.cs` 1253) and publishes the presence
             // only after it (`SceneGraph.cs` 732), so the group is written here,
@@ -16454,9 +16506,14 @@ fn answer(
         }
         Request::Complete { agent, hop, reply } => {
             let landed = hop.position;
-            let avatar = presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(landed, culling_on), fly_slow));
+            let avatar = presences.entry(agent).or_insert_with(|| {
+                Avatar::new(
+                    agent,
+                    fresh(landed, culling_on),
+                    fly_slow,
+                    Arc::clone(&serials),
+                )
+            });
             avatar.pose.position = hop.position;
             // `CopyFrom` sets `DrawDistance = cAgent.Far` through the setter,
             // which floors at 32 (`ScenePresence.cs` 5323 and 721).
@@ -17270,10 +17327,10 @@ fn answer(
         } => {
             let _ = reply.send(scene.inventory_create_facts(agent, sub_type));
         }
-        Request::InventoryCreateUpdate { deleter, item } => {
+        Request::InventoryCreateUpdate { to, item } => {
             // The packet first, as the pin sends it: 623–640's reply goes out
             // inside the wear's own copy, before any drop can run.
-            scene.deliver_create_update(deleter, &item);
+            scene.deliver_create_update(to, &item);
             // Q512: the row is in now, so a ground drop this frame held behind
             // the wear's copy posts its 891–892 here — the delete to the service
             // and the viewer's packet behind it, the pin's own order. An id the
@@ -17891,7 +17948,7 @@ fn answer(
                 if culling_on {
                     pose.draw_distance = crate::culling::DEFAULT_CULLING_DRAW_DISTANCE;
                 }
-                let mut avatar = Avatar::new(agent, pose, fly_slow);
+                let mut avatar = Avatar::new(agent, pose, fly_slow, Arc::clone(&serials));
                 // Chat can read this pose immediately. The actor waits until
                 // the arrival packet samples it, or a tick would change the
                 // position that packet and GridUser still report.
@@ -19315,10 +19372,14 @@ fn answer(
             {
                 scene.clear_seat(agent);
             }
-            let avatar = scene
-                .presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
+            let avatar = scene.presences.entry(agent).or_insert_with(|| {
+                Avatar::new(
+                    agent,
+                    fresh(position, culling_on),
+                    fly_slow,
+                    Arc::clone(&serials),
+                )
+            });
             avatar.pose.position = position;
             avatar
                 .body
@@ -19335,6 +19396,15 @@ fn answer(
             // character takes the same velocity through the carry door below.
             avatar.body.set_step_velocity(velocity);
             avatar.body.clear_contact();
+            // `TeleportWithMomentum`'s own round trip: `StandUp(false)` at 1877
+            // adds no actor, `RemoveFromPhysicalScene()` at 1885 takes it and
+            // `AddToPhysicalScene(isFlying)` at 1888 builds a fresh one, so the
+            // latch a press belonged to died at 1885 and the carry below writes a
+            // new actor's momentum (Q981). `clear_contact` above cannot carry it:
+            // `frame/scene_local_teleport.rs` 604 calls the same method for the
+            // stand-in arm of `LocalTeleport`, and the pin's `LocalTeleport`
+            // (1909-2000) round trips nothing, so the latch survives there.
+            avatar.body.drop_jump_press();
             if let (Some(physics), Some(handle)) = (physics, carry) {
                 // `SetCharacterCarry` (`JoltPhysicsBackend.cs` 3963-3975 at
                 // Pin10), the door the pin's `PhysicsActor?.SetMomentum` (1995)
@@ -19475,7 +19545,7 @@ fn answer(
             if culling_on {
                 pose.draw_distance = crate::culling::kept_far(pose.draw_distance);
             }
-            let mut avatar = Avatar::new(agent, pose, fly_slow);
+            let mut avatar = Avatar::new(agent, pose, fly_slow, Arc::clone(&serials));
             avatar.body.set_draw_distance(pose.draw_distance);
             avatar.body.set_child(true);
             avatar.body.set_actor(false);
@@ -22517,6 +22587,7 @@ impl Scene {
             agent_id,
             fresh(position, self.interest.enabled),
             self.fly_slow,
+            Arc::clone(&self.actor_serials),
         );
         avatar.set_presence(crate::npc::PresenceType::Npc);
         avatar.body.set_actor(false);
@@ -25343,18 +25414,40 @@ impl Scene {
         self.queue_save(agent);
     }
 
-    /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
-    /// the item owner is the deleter — every Take and TakeCopy, and a delete
-    /// of the deleter's own object — and the item owner's presence otherwise,
-    /// the god delete of another's object. C#'s `notifyUser?.` swallows the
-    /// absent presence the same way [`Self::send`] swallows the absent viewer.
-    fn deliver_create_update(&self, deleter: Uuid, item: &crate::create_update::CreateUpdateItem) {
-        let to = if item.owner_id == deleter {
-            deleter
-        } else if self.presences.contains_key(&item.owner_id) {
-            item.owner_id
-        } else {
-            return;
+    /// A copied item's `UpdateCreateInventoryItem` reply, seated at the address
+    /// [`CreateUpdateTo`] carries. [`CreateUpdateTo::Named`] is the client the
+    /// poster was handed, and it is sent to without a presence test because the
+    /// pin does not make one: `remoteClient.SendInventoryItemCreateUpdate`
+    /// reaches a client the handler holds, and a closed one is the pin's own
+    /// swallowed send. [`CreateUpdateTo::Resolved`] is
+    /// `CopyBundleToInventory` 623–640's rule — the deleter's own client when
+    /// the item owner is the deleter, every Take and TakeCopy and a delete of
+    /// the deleter's own object, and the item owner's presence otherwise, the
+    /// god delete of another's object. C#'s `notifyUser?.` swallows the absent
+    /// presence the same way [`Self::send`] swallows the absent viewer, and that
+    /// swallow is the whole of the resolved arm's `else`.
+    ///
+    /// The row's `OwnerID` is the item's own on both arms and is not the
+    /// address: [`crate::create_update::create_update_packet`] writes the
+    /// recipient into `AgentData.AgentID` and the item's owner into
+    /// `InventoryData.OwnerID`, so a decliner addressed by name still reads a
+    /// row owned by whoever the service says owns it.
+    fn deliver_create_update(
+        &self,
+        address: CreateUpdateTo,
+        item: &crate::create_update::CreateUpdateItem,
+    ) {
+        let to = match address {
+            CreateUpdateTo::Named(recipient) => recipient,
+            CreateUpdateTo::Resolved { deleter } => {
+                if item.owner_id == deleter {
+                    deleter
+                } else if self.presences.contains_key(&item.owner_id) {
+                    item.owner_id
+                } else {
+                    return;
+                }
+            }
         };
         self.send(
             &to,
@@ -25412,6 +25505,16 @@ impl Scene {
             }
             inventory_transfer::GiveOutcome::Given(copy) => {
                 self.deliver_given_offer(job, copy);
+            }
+            inventory_transfer::GiveOutcome::AddThrew => {
+                // 1431's throw escapes `GiveInventoryItem` and with it 227's
+                // call inside `OnOffered`, which carries no `try` of its own, so
+                // the alert at 232-236, the bulk update at 238-239 and the
+                // message at 245-257 are all skipped and nothing is posted to
+                // anyone. This is the one outcome that spends the job and posts
+                // nothing, and it is a state the pin reaches rather than one
+                // Ferroan invented: a boolean refusal answers 1431's discarded
+                // `false` and still goes out as `Given`.
             }
             inventory_transfer::GiveOutcome::FolderGiven(given) => {
                 self.deliver_folder_given(job, given);
@@ -46708,6 +46811,7 @@ mod tests {
     mod viewer_time_replay;
     mod wind_replay;
     mod xfer_wiring;
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use super::*;
@@ -46736,6 +46840,19 @@ mod tests {
             control_flags: 0,
             draw_distance: 255.0,
         }
+    }
+
+    /// The region's actor counter for a test's presences (Q981's fix round), and
+    /// the one every scene built by hand below holds: one counter for the whole
+    /// module, because a test builds two presences into one scene far more often
+    /// than it builds one, and two bodies that each counted from zero would carry
+    /// the same number — the shape the fix removes. The promise itself, that no
+    /// number repeats in a region while presences come and go, is measured where
+    /// one rig's scene hands one counter to every presence it seats, in
+    /// `frame::tests::character`.
+    fn serials() -> Arc<ActorSerials> {
+        static SERIALS: OnceLock<Arc<ActorSerials>> = OnceLock::new();
+        Arc::clone(SERIALS.get_or_init(|| Arc::new(ActorSerials::default())))
     }
 
     fn object_scene(
@@ -46826,6 +46943,7 @@ mod tests {
             now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
+            actor_serials: serials(),
             watch: Arc::new(ChildWatch::new()),
             parcels: None,
             parcel_out: None,
@@ -72359,6 +72477,7 @@ mod tests {
             now_wearing: crate::outfit_window::OutfitWindow::new(),
             board: AvatarBoard::default(),
             local_ids: Arc::default(),
+            actor_serials: serials(),
             watch: Arc::new(ChildWatch::new()),
             parcels: None,
             parcel_out: None,
@@ -82510,7 +82629,7 @@ mod tests {
         for agent in [on, elsewhere, child] {
             scene.presences.insert(
                 agent,
-                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
             );
         }
         scene.presences.get_mut(&on).unwrap().parcel = Some(parcel);
@@ -82581,7 +82700,7 @@ mod tests {
             feeds.push(feed);
             scene.presences.insert(
                 agent,
-                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
             );
             scene.presences.get_mut(&agent).unwrap().parcel = Some(parcel);
         }
@@ -82625,7 +82744,7 @@ mod tests {
         let (feed, _circuit_open) = open_viewer(&mut scene, quiet, true);
         scene.presences.insert(
             quiet,
-            Avatar::new(quiet, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(quiet, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         // Seated, but stamped on no parcel: the pin's filter compares the
         // stamp, and a root over no land has none.
@@ -87960,11 +88079,15 @@ mod tests {
         assert!(!queued.finish);
     }
 
-    /// The `UpdateCreateInventoryItem` reply's recipient
-    /// (`CopyBundleToInventory` 623–640): the deleter's own client when the
-    /// item owner is the deleter, the item owner's presence otherwise, and
-    /// nobody when that presence is gone — C#'s `notifyUser?.` swallows the
-    /// absent presence the way the frame swallows an absent viewer.
+    /// The `UpdateCreateInventoryItem` reply's recipient, through both doors. The
+    /// resolving one (`CopyBundleToInventory` 623–640) gives the deleter's own
+    /// client when the item owner is the deleter, the item owner's presence
+    /// otherwise, and nobody when that presence is gone — C#'s `notifyUser?.`
+    /// swallows the absent presence the way the frame swallows an absent viewer.
+    /// The named one (`GroupsModule.cs` 586 and 647, both `remoteClient.`) seats
+    /// the packet on the client the poster holds whatever the row says, so a
+    /// decline of a notice whose moved copy is owned by another agent tells that
+    /// other agent nothing.
     #[test]
     fn the_create_update_reply_reaches_the_resolved_recipient() {
         let owner = Uuid::from_u128(1);
@@ -88038,6 +88161,20 @@ mod tests {
         let _ = frames(&frame);
         assert!(replies(&feeds[0]).is_empty());
         assert!(replies(&feeds[1]).is_empty());
+        // The named door, on the same three seats: 647's `remoteClient` is the
+        // decliner and not the row's owner, so the packet rides the client the
+        // poster names while `inventory_data` keeps the owner the service holds.
+        // Case 15c records the three apart — the move's principal is the owner,
+        // the destination the decliner, and the packet still names the owner.
+        frame
+            .inventory_create_update_to(stranger, item(owner))
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(replies(&feeds[0]).is_empty());
+        assert_eq!(
+            replies(&feeds[1]),
+            vec![(stranger, owner, Uuid::from_u128(0x100))]
+        );
     }
 
     /// The return tests' agents and groups (Q657): the parcel owner, a
@@ -92859,6 +92996,7 @@ mod tests {
             creator_id: creator.to_string(),
             creator_data: String::new(),
             owner: sender,
+            experience_id: Uuid::nil(),
         };
         let copy = copy_item(
             &source,
@@ -93314,6 +93452,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_456,
+            experience_id: Uuid::nil(),
         };
         let updates = vec![
             row(first_item, first_folder, "First"),
@@ -93884,6 +94023,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_600_000_000,
+            experience_id: Uuid::nil(),
         };
         let answered = [row(item, "Renamed"), row(second_item, "Second")];
         // Each element holds the job's place, cloned in as the region's worker
@@ -94903,6 +95043,122 @@ mod tests {
         );
     }
 
+    /// Q771 FIX 2's third exit on the offer path, read off the feeds. The
+    /// worker's store **threw** rather than answered, so 1431's throw left
+    /// `GiveInventoryItem` ahead of 1433-1440's removal and the job answers
+    /// `AddThrew`; 227's call inside `OnOffered` carries no `try` of its own, so
+    /// 232-236's alert, 238-239's bulk update and 245-257's message are all
+    /// skipped and the job spends itself without posting to anyone. Before the
+    /// round the add folded a transport error into a false, the job still
+    /// answered `Given` and all three went out for a copy the service never
+    /// stored.
+    ///
+    /// A refusal is offered behind the throw so the wait has something to wait
+    /// for: the frame runs the requests in the order they were posted, so the
+    /// giver's alert says the throw's job had already run, and both feeds then
+    /// carry nothing but what the refusal posted. `InventoryTransferModule.cs`
+    /// 227, 232-239 and 245-257.
+    #[test]
+    fn an_admitted_offer_whose_store_threw_posts_nothing_to_either_viewer() {
+        use crate::inventory_transfer::{GiveOutcome, OfferPacket};
+
+        let sender = Uuid::from_u128(0x627_0001);
+        let recipient = Uuid::from_u128(0x627_0002);
+        let threw_item = Uuid::from_u128(0x627_0040);
+        let refused_item = Uuid::from_u128(0x627_0041);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(sender)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_sender_id, sender_feed, _) = attach(&frame, sender);
+        let (_recipient_id, recipient_feed, _) = attach(&frame, recipient);
+        login(&frame, sender, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, recipient, pose_at([130.0, 128.0, 25.0]));
+        // A login queues its own packets; both feeds start empty.
+        sender_feed.take_avatar_packets(64);
+        recipient_feed.take_avatar_packets(64);
+
+        let bucket = |item: Uuid| {
+            // The 17-byte bucket: the asset type byte and the item id.
+            let mut bytes = vec![0u8; 17];
+            bytes[0] = 6; // AssetType.Object
+            bytes[1..].copy_from_slice(item.as_bytes());
+            bytes
+        };
+        let offer = |item: Uuid| OfferPacket {
+            recipient,
+            from_name: "Giver Resident".into(),
+            message: "here you go".into(),
+            position: [120.0, 130.0, 25.0],
+            from_group: false,
+            bucket: bucket(item),
+        };
+
+        let mut inbox = frame.give_inbox().unwrap();
+        frame
+            .offer_item(sender, offer(threw_item))
+            .expect("the first offer is admitted");
+        let threw = inbox
+            .try_recv()
+            .expect("the first admitted offer is queued");
+        frame
+            .offer_item(sender, offer(refused_item))
+            .expect("the second offer is admitted");
+        let refused = inbox
+            .try_recv()
+            .expect("the second admitted offer is queued");
+        assert_eq!(
+            threw.target,
+            crate::inventory_transfer::GiveTarget::Item(threw_item),
+            "the first job carries the first bucket's item"
+        );
+        assert_eq!(
+            refused.target,
+            crate::inventory_transfer::GiveTarget::Item(refused_item),
+            "the second carries the second's, so the two jobs are not one another"
+        );
+
+        frame
+            .give_done(threw, GiveOutcome::AddThrew)
+            .expect("the frame takes the throw's answer");
+        frame
+            .give_done(
+                refused,
+                GiveOutcome::Refused(
+                    "Item not found: deadbeef-dead-beef-dead-beefdeadbeef.".into(),
+                ),
+            )
+            .expect("the frame takes the refusal's answer");
+
+        let alerts = wait_for_give("the refusal that follows the throw", || {
+            let mut seen: Vec<String> = Vec::new();
+            for packet in sender_feed.take_avatar_packets(64) {
+                if let AvatarPacket::AgentAlert(text) = packet {
+                    seen.push(text);
+                }
+            }
+            (!seen.is_empty()).then_some(seen)
+        });
+        assert_eq!(
+            alerts,
+            ["Item not found: deadbeef-dead-beef-dead-beefdeadbeef."],
+            "234's alert is the one on the giver's feed, and the throw's job posted no alert of its own"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            recipient_feed.take_avatar_packets(64).is_empty(),
+            "238-239's bulk update and 245-257's message are the throw's job's to skip, and a refusal posts to the giver alone"
+        );
+    }
+
     /// Q666: how a door answers, which is the whole of what the frame can observe
     /// about the region's side. The pin's send returns `void` —
     /// `SendInstantMessage(GridInstantMessage im, MessageResultNotification
@@ -95117,6 +95373,7 @@ mod tests {
             creator_id: creator.to_string(),
             creator_data: String::new(),
             owner: sender,
+            experience_id: Uuid::nil(),
         };
         copy_item(
             &source,
@@ -108289,7 +108546,7 @@ mod tests {
         );
         scene.presences.insert(
             agent,
-            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         assert_eq!(
             scene.server_teleport(agent, spec()),
@@ -108396,7 +108653,7 @@ mod tests {
         let agent = Uuid::from_u128(7);
         scene.presences.insert(
             agent,
-            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         (scene, agent)
     }
@@ -108562,7 +108819,7 @@ mod tests {
         let other = Uuid::from_u128(8);
         scene.presences.insert(
             other,
-            Avatar::new(other, pose_at([128.0, 128.0, 25.0]), false),
+            Avatar::new(other, pose_at([128.0, 128.0, 25.0]), false, serials()),
         );
         scene.add_attachment(agent, root_id, 4).unwrap();
         assert!(

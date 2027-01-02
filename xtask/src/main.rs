@@ -848,6 +848,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask xfer generate|verify          (the Xfer download machine, Q735)
        cargo xtask presence-module generate|verify
+       cargo xtask friends-module generate|verify  (the three friendship doors, Q950)
        cargo xtask friends-rights generate|verify   (Q972 FIX 4: the two friendship doors that end or move a friendship, both viewers real)
        cargo xtask estate-delta generate|verify
        cargo xtask live build
@@ -1242,6 +1243,12 @@ fn main() -> ExitCode {
         }
         ["presence-module", "verify"] => {
             access_oracle::run("presence-module", "PresenceModuleOracle", false)
+        }
+        ["friends-module", "generate"] => {
+            access_oracle::run("friends-module", "FriendsModuleOracle", true)
+        }
+        ["friends-module", "verify"] => {
+            access_oracle::run("friends-module", "FriendsModuleOracle", false)
         }
         // Q972 FIX 4 (P5.122): `RemoveFriendship` and `GrantRights` at Pin10,
         // each driven from a real `LLClientView` through `ProcessInPacket`, with

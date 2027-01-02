@@ -1163,6 +1163,19 @@ pub enum SceneCall {
     /// nothing — or the notice the group now holds, which reaches it through the
     /// fan-out at 513-531 like every other member's.
     GroupNoticeSend(crate::group_notice_send::Packet),
+    /// `ImprovedInstantMessage` whose dialog is `GroupNoticeInventoryAccepted`, 33,
+    /// or `GroupNoticeInventoryDeclined`, 34 (Q771). One post carrying the dialog
+    /// byte, as [`SceneCall::GroupChat`] carries its four: the pin reads the two in
+    /// one `if`/`else if` chain (`GroupsModule.cs` 535 and 589) inside the one
+    /// handler 342 is, and the region's port branches on the byte the same way.
+    ///
+    /// The post is not answered by a scene reply and is not silent to the viewer:
+    /// 586 and 647 each send the viewer an inventory create-update for the copy, and
+    /// 582 sends a refusal alert when the give answered null. Both travel the way
+    /// every other viewer packet does — the frame's feed, from the region's worker —
+    /// and not as this call's answer, so the answer is the post's own and the
+    /// evidence is the datagrams.
+    GroupNoticeAttachment(crate::group_notice_attachment::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -9313,6 +9326,41 @@ impl State {
                             bucket: block.binary_bucket.clone(),
                         },
                     )?;
+                } else if dialog
+                    == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED
+                    || dialog
+                        == crate::group_notice_attachment::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED
+                {
+                    // Q771: the viewer answering a notice it was sent. The pin reads
+                    // these two dialogs in the `if` at 535 and the `else if` at 589
+                    // of the one handler 342 is, inside the same
+                    // `HandlerImprovedInstantMessage` (9126-9149) that raises
+                    // `OnInstantMessage` for the create path above, so the four
+                    // fields below are the same block read by the same switch and
+                    // the post rides the same one group worker (Q942's FIX 1).
+                    //
+                    // The dialog is carried rather than split into two posts because
+                    // the pin's two arms are one chain over one byte: 537 and 591
+                    // each test `m_groupNoticesEnabled` and nothing else differs
+                    // between the two entries, and [`SceneCall::GroupChat`] already
+                    // carries four dialogs on one post for the same reason.
+                    //
+                    // `block.binary_bucket` is cut to the sixteen bytes 551-552 can
+                    // decide from and not carried whole as the create path's is:
+                    // that one rides into an LLSD decode whose own budget bounds it,
+                    // and this one has no decode behind it. The byte order 552 reads
+                    // is the region's to decode and the region's port to record.
+                    self.request_group_notice_attachment(
+                        expect,
+                        crate::group_notice_attachment::Packet {
+                            dialog,
+                            from_agent: expect.agent_id,
+                            notice: block.id,
+                            bucket: crate::group_notice_attachment::first_sixteen(
+                                &block.binary_bucket,
+                            ),
+                        },
+                    )?;
                 } else if dialog == circuit_groups::DIALOG_GROUP_INVITATION_ACCEPT
                     || dialog == circuit_groups::DIALOG_GROUP_INVITATION_DECLINE
                 {
@@ -17057,6 +17105,12 @@ mod tests {
                 // (`GroupsModule.cs` 436, 442, 482, 491 and the three silent
                 // returns at 430, 448 and 475), never a reply to this packet.
                 | SceneCall::GroupNoticeSend(_)
+                // Q771's accept and decline are the same kind of post: the two
+                // arms at `GroupsModule.cs` 535-587 and 589-648 return void,
+                // and what the viewer reads back is the create-update at 586 or
+                // 647 and the refusal alert at 582, all three put on this
+                // client's feed by the frame rather than answered here.
+                | SceneCall::GroupNoticeAttachment(_)
                 | SceneCall::EstateChangeInfo(_)
                 // Q726's estate commands answer Applied too: the restart is the
                 // pin's void delegate, and the home and kick raises answer

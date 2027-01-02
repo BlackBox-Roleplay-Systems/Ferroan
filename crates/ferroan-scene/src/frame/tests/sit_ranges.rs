@@ -177,7 +177,7 @@ fn lone_scene() -> Scene {
 /// the same leg reads the presence and returns when it is absent.
 fn with_stander(scene: Scene, at: [f32; 3]) -> Scene {
     let mut scene = scene;
-    let avatar = Avatar::new(agent(), pose_at(at), false);
+    let avatar = Avatar::new(agent(), pose_at(at), false, serials());
     scene.presences.insert(agent(), avatar);
     scene
 }

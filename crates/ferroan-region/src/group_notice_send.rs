@@ -37,10 +37,12 @@
 // Ferroan changes: 527-531's away queue is not ported, `m_noticeSender` being
 //   P5.28b (Q768) and dependent on P4.30, so a member who passes 518 and holds
 //   no root in this process is dropped and logged instead of queued;
-//   `HoldNoticeAttachment` (685-719) is not ported either, Q771 owning the
-//   group's copy, and the notice carries the sender's item, which is what the
-//   pin's own `?? item` at 501 answers when the hold returns null and what
-//   case 6 of `fixtures/group-notices/group-notices.txt` records
+//   501's `HoldNoticeAttachment` (685-719) is ported in
+//   `crates/ferroan-region/src/group_notice_attachment.rs`, which Q771 (P5.29)
+//   owns with the two dialogs that read the copy back, so what the notice
+//   carries is the group's copy and not the sender's item; the pin's own `?? item`
+//   at 501 is that file's fallback and case 6 of
+//   `fixtures/group-notices/group-notices.txt` records it
 //   (`stored_item_is_the_sender_item=1`) because the rig's inventory answers
 //   `AddItem` false; 515's member list is cut at 1024 under
 //   `region.group-notice-fanout` and the create paths at eight per region under
@@ -58,8 +60,9 @@
 //   prefix being fifteen ASCII bytes; the stored attachment name is `null` in the
 //   pin when no item is attached and a `&str` here, so an empty string is stored,
 //   the read answering the same empty name either way; and 508's
-//   `attached.Owner.ToString()` is the owner's text, which for the sender's own
-//   item is the id 480 compared and not a second field.
+//   `attached.Owner.ToString()` is the owner's text, which is the id 480
+//   compared when 501's hold answered null and the group's when it answered the
+//   copy, the two not being a second field of each other.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -112,22 +115,20 @@
 //! (`every_filter_passing_member_has_a_root_presence=1`), so no recorded case
 //! turns on the queue.
 //!
-//! `HoldNoticeAttachment` (685-719), the group's own copy of the attachment in a
-//! folder whose id is the group's. Q771 (P5.29) owns the copy and the two dialogs
-//! that accept or decline it, 33 and 34, which are the next arm after this one at
-//! 535. Without it the notice carries the sender's item, which is the pin's own
-//! fallback at 501 — `HoldNoticeAttachment(scene, GroupID, item) ?? item` — and
-//! the branch its comment at 682-684 describes as "Null when the inventory
-//! service would not take it; the notice then carries the sender's item, as
-//! before." Case 6 is that branch: the rig's inventory answers `AddItem` false,
-//! so the pin stored the sender's item and so does this, field for field
-//! (`stored_attachment_item_id` the rig's item, `stored_attachment_owner_id` the
-//! sender, `stored_attachment_name` and `stored_attachment_type` the item's own).
-//! The divergence is the three calls the hold would have made — `GetFolder`,
-//! `AddFolder` and `AddItem`, which case 6 records and which nothing here asks —
-//! and a member who opens the notice after the sender has deleted or changed their
-//! item gets the change, which is what 499-500's comment says the copy exists to
-//! prevent.
+//! `HoldNoticeAttachment` (685-719) and the two dialogs after this arm, 535's
+//! accept and 589's decline. All three are Q771 (P5.29) and all three live in
+//! [`super::group_notice_attachment`], which is why 501 reaches out of this file:
+//! the group's copy is held there and the `?? item` beside it is that file's
+//! answer when the inventory service would not take the copy, the branch 682-684's
+//! comment describes as "Null when the inventory service would not take it; the
+//! notice then carries the sender's item, as before." Case 6 is that branch and it
+//! is the whole of the recorded evidence for the hold's failure road — the rig's
+//! inventory answers `AddItem` false, so the pin stored the sender's item and so
+//! does this, field for field (`stored_attachment_item_id` the rig's item,
+//! `stored_attachment_owner_id` the sender, `stored_attachment_name` and
+//! `stored_attachment_type` the item's own) — and the three calls the hold makes
+//! to get there, `GetFolder`, `AddFolder` and `AddItem`, are case 6's
+//! `inventory_calls`, which this port asks and Q942 did not.
 //!
 //! The bounds. 515's answer is cut at [`MAX_NOTICE_FANOUT`] before the walk and
 //! the create paths at [`MAX_NOTICE_POSTS`] per region, each reporting under its
@@ -154,7 +155,7 @@ use tokio::sync::OwnedSemaphorePermit;
 const ROUTE_FANOUT: &str = "group-notice-fanout";
 
 /// The route name [`ferroan_diag::REGION_GROUP_NOTICE_POSTS`] reports under.
-const ROUTE_POSTS: &str = "group-notice-posts";
+pub(super) const ROUTE_POSTS: &str = "group-notice-posts";
 
 /// Members one fan-out walks (Q942). The figure is Q754's
 /// [`ferroan_region::group_chat::MAX_FANOUT`] and for the same reason: 515's
@@ -168,14 +169,17 @@ const ROUTE_POSTS: &str = "group-notice-posts";
 /// the row.
 const MAX_NOTICE_FANOUT: usize = 1024;
 
-/// Group notice create paths one region holds in flight (Q942), the same eight
+/// Group notice posts one region holds in flight (Q942), the same eight
 /// and for the same reason as `MAX_GROUP_CHAT_POSTS` in `main.rs`: both hold one
 /// viewer packet against a walk of the group's members, and the pin runs both
-/// handlers on the client's one async job queue. A notice's work is heavier than a
-/// session packet's — one membership read, one write and one read per delivered
-/// member against the session's two — which is a reason for the same figure and
-/// not against it, because the pin's own queue bound is one count of jobs and not
-/// a weight. `docs/limits/region.group-notice-posts.md` holds the row.
+/// handlers on the client's one async job queue. Q771's accept and decline take
+/// their places from the same figure rather than from a counter of their own,
+/// because the pin runs 32, 33 and 34 inside this one handler. A notice's work
+/// is heavier than a session packet's — one membership read, one write and one
+/// read per delivered member against the session's two — which is a reason for
+/// the same figure and not against it, because the pin's own queue bound is one
+/// count of jobs and not a weight. `docs/limits/region.group-notice-posts.md`
+/// holds the row.
 ///
 /// `pub(super)` and not private because the semaphore is built in
 /// `circuit_dispatch.rs` beside the group chat session's, where the login-scene
@@ -264,8 +268,9 @@ enum Bucket {
     /// No attachment is claimed: 458's test failed, or 477's two identifiers are
     /// not both set. Neither is an error, and the notice is stored without one.
     None,
-    /// An attachment is claimed — 495 ran — with the item 485 answered or with
-    /// none. The two differ in what 503-508 stores, not in whether the arm goes on.
+    /// An attachment is claimed — 495 ran — with what 501 resolved to, or with
+    /// none, 485 having answered null. The two differ in what 503-508 stores, not
+    /// in whether the arm goes on.
     Item(Option<InvItem>),
     /// 475, 483 or 492 returned. The alert, where there is one, has gone out and
     /// the arm stores nothing.
@@ -273,8 +278,8 @@ enum Bucket {
 }
 
 /// The row 503-508 stores: 495's `hasAttachment` and the four fields that come
-/// from `attached`, which 501 resolves to the sender's own item because the hold
-/// is not ported.
+/// from `attached`, which 501 resolves to the group's own copy when the hold took
+/// it and to the sender's item when it did not.
 struct Attachment {
     /// 495's `hasAttachment`, which 477's two non-zero identifiers set and which
     /// stays false when either is zero — and which 485's null item does **not**
@@ -298,9 +303,11 @@ struct Attachment {
     name: String,
     /// 507's `attached == null ? UUID.Zero : attached.ID`.
     item: Uuid,
-    /// 508's `attached == null ? UUID.Zero.ToString() : attached.Owner.ToString()`,
-    /// whose two branches are the same text here because the item is the sender's
-    /// and 480 has just proved its owner is the sender.
+    /// 508's `attached == null ? UUID.Zero.ToString() : attached.Owner.ToString()`.
+    /// The two branches stop being the same text once 501's hold has run: the held
+    /// copy's `Owner` is the group, 685-719 building it with the group as owner, so
+    /// a notice carrying a copy stores the group's id and one carrying the sender's
+    /// own item stores the id 480 compared.
     owner: String,
 }
 
@@ -543,13 +550,14 @@ impl GroupNoticeSend {
         let notice_id = Uuid::new_v4();
         // 458-497: the bucket, the sender's own item, and the two tests either side
         // of the read.
-        let attachment = match self.attachment(agent, &packet.bucket).await {
+        let attachment = match self.attachment(agent, group, &packet.bucket).await {
             Bucket::None => Attachment::none(),
             Bucket::Item(item) => Attachment::of(item),
             Bucket::Returned(outcome) => return outcome,
         };
-        // 501's `?? item` with the hold un-ported is the sender's item itself, so
-        // the four fields above already carry it and 503-508 need nothing else.
+        // The four fields above are 501's `attached` already, the hold having run
+        // inside `attachment` where the service it asks is in scope, so 503-508
+        // reads them and needs nothing else.
         let stored = self
             .groups
             .add_group_notice(
@@ -592,8 +600,13 @@ impl GroupNoticeSend {
         Outcome::Stored { delivered }
     }
 
-    /// 458-497: the bucket's attachment block, whole.
-    async fn attachment(&self, agent: Uuid, bucket: &[u8]) -> Bucket {
+    /// 458-501: the bucket's attachment block, whole, and the hold 501 runs on
+    /// whatever 485 answered.
+    ///
+    /// The hold is [`super::group_notice_attachment`]'s and not this file's, but
+    /// the call is made here because the service 485 asked is in scope on this
+    /// stack and the pin's 501 is one statement after 497's close.
+    async fn attachment(&self, agent: Uuid, group: Uuid, bucket: &[u8]) -> Bucket {
         // 458: `if (im.binaryBucket.Length >= 1 && im.binaryBucket[0] > 0)`. The
         // first byte is the attachment flag the fixture records as
         // `env bucket_attachment_flag_offset=0`, and a bucket that carries no claim
@@ -651,7 +664,15 @@ impl GroupNoticeSend {
                     self.alert(agent, ALERT_ITEM_NO_RIGHTS);
                     return Bucket::Returned(Outcome::NoRights);
                 }
-                Bucket::Item(Some(item))
+                // 501: `HoldNoticeAttachment(scene, GroupID, item) ?? item`. The
+                // group's own copy, held in a folder whose id is the group's, and
+                // the `?? item` is the pin's own fallback for when the service
+                // would not take it — 682-684's "the notice then carries the
+                // sender's item, as before."
+                let held =
+                    super::group_notice_attachment::hold_notice_attachment(inventory, group, &item)
+                        .await;
+                Bucket::Item(Some(held.unwrap_or(item)))
             }
             Err(error) => {
                 // A transport failure is not the pin's null: 485 has no `try`, so

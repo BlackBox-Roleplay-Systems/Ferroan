@@ -162,7 +162,7 @@ fn report_scene() -> Scene {
 fn seat_named_viewer(scene: &mut Scene, agent: Uuid, first: &str, last: &str) {
     scene.presences.insert(
         agent,
-        Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+        Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false, serials()),
     );
     let feed = Arc::new(ViewerFeed::with_objects(
         scene.board.clone(),
@@ -924,7 +924,7 @@ fn a_script_stop_marks_behind_the_active_client_check() {
 
     // An NPC wearer: always active, whatever any circuit says.
     let npc_agent = Uuid::from_u128(88);
-    let mut avatar = Avatar::new(npc_agent, pose_at([130.0, 130.0, 25.0]), false);
+    let mut avatar = Avatar::new(npc_agent, pose_at([130.0, 130.0, 25.0]), false, serials());
     avatar.npc = Some(NpcSeat {
         look: look_of("Quest"),
         local_id: 77,

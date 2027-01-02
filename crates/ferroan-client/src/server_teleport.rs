@@ -92,6 +92,15 @@
 //! the loop and push their answer back onto the agent's seat, where the serve
 //! loop turns it into either a further read — the landmark's destination row,
 //! through [`LandmarkRegionSource`] — or a packet.
+//!
+//! Each of the four reads' outcomes is reduced from a [`Read`] by the function
+//! that shares its name, and the four reductions are the pin's own handler
+//! branches written out: the null tests, the zero handle at
+//! `ServiceThrottleModule.cs` 127, `HomeRegionID.IsZero()` at 1732 and the
+//! ceiling this crate adds on the asset body. They live here rather than beside
+//! the sources that call them because the dependency runs region to client, and
+//! [`crate::lookup_outcome_replay`] feeds the recording's answers through them
+//! so that the wire it compares comes out of the code production runs.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -99,6 +108,9 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use ferroan_diag::{Kind, REGION_LANDMARK_ASSET_TEXT_BYTES, refuse};
+use ferroan_scene::inventory_edits::LANDMARK_TEXT_BYTES;
+use ferroan_scene::landmark_asset::{LandmarkDecode, decode_asset_landmark};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -509,6 +521,341 @@ pub trait RegionHandleSource: Send + Sync {
         scope: Uuid,
         region_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = RegionHandleOutcome> + Send + '_>>;
+}
+
+// ---------------------------------------------------------------------------
+// The answers, and the reduction each of the four reads performs on its own
+// ---------------------------------------------------------------------------
+//
+// [`LandmarkAssetSource`], [`LandmarkRegionSource`], [`RegionHandleSource`] and
+// [`HomeSource`] are four reads the pin runs inside its own handler, and each
+// handler reduces what the read answered before the viewer hears anything:
+// `HandleTeleportLandmarkRequest` 10717-10745 for the asset,
+// `RequestTeleportLandmark` 1652-1667 for the destination row,
+// `OnRegionHandleRequest` 125-128 for the map door and `TeleportHome`
+// 1722-1750 for the home leg, all at Pin10 `7dbaf74dd6`.
+//
+// [`TeleportNameSource`] is a fifth and is not one of them: it answers a script
+// and not the viewer (`Scene.RequestTeleportLocation` 5402-5417), it refuses
+// the zero handle the pin's own name overload tests at 5411 rather than a
+// connector's null, and no row of the recording drives it, so its reduction
+// stays in `ferroan-region` beside the only source that makes it.
+//
+// The reductions live here and not beside the sources that call them because
+// the dependency runs region to client, so a decision shared between the two
+// can only sit on this side. Q949's review is what made the sharing necessary:
+// [`crate::lookup_outcome_replay`] answers every leg from
+// `fixtures/landmark/round.json` and feeds the answer through **these**
+// functions, so the wire it compares comes out of the code production runs. A
+// guard written twice — one in each crate — lets the replay stay green while
+// the production source answers something else: the zero-handle guard of
+// `ServiceThrottleModule.cs` 127, deleted from `ferroan-region`, reddened the
+// region's own test and not one of the replay's.
+//
+// [`crate::lookup_outcome_replay`]'s stubs still hold two things production
+// does not, and both are the pin's and not the port's: the second asset leg,
+// `FindAssetInUserAssetServer` (10763-10780), which the stub answers because the
+// recording arranges it and [`LandmarkAssetSource`] carries no uri, and the
+// exception a throwing leg leaves, which the stub raises inside the read's own
+// task because the pin's exception leaves the handler. Each is disclosed where
+// the stub holds it, and the row it costs is reported by the replay's own
+// divergence table.
+
+/// One service read's answer, in the single shape all four legs take it: a
+/// value the service answered, the connector's null, or a read that never
+/// answered.
+///
+/// The three are the pin's own two and Ferroan's one. C#'s connectors catch
+/// their own exception and return null — `GridServicesConnector.cs` 229-248 and
+/// `AssetServicesConnector.cs` 127-140 — so from the handler's side an outage
+/// **is** a null, and [`Read::Outage`] is the half the handler cannot see: the
+/// region's own read, which knows the difference and logs it. The viewer hears
+/// one answer for the two, which is what each outcome variant's own docs name,
+/// and the distinction is the region's log alone.
+#[derive(Clone, Debug)]
+pub enum Read<T> {
+    /// The service answered.
+    Answered(T),
+    /// The service answered null: the connector's `return null`, which the
+    /// pin's four tests all read — `lma is null` at 10719, `info == null` at
+    /// 1653, `r == null` at `ServiceThrottleModule.cs` 127 and `uinfo == null`
+    /// at 1723.
+    Null,
+    /// The read never answered, and the text its own error carries for the
+    /// region's log. The pin's connector would have caught it into a
+    /// [`Read::Null`].
+    Outage(String),
+}
+
+impl<T, E> From<Result<Option<T>, E>> for Read<T>
+where
+    E: std::fmt::Display,
+{
+    fn from(result: Result<Option<T>, E>) -> Self {
+        match result {
+            Ok(Some(value)) => Self::Answered(value),
+            Ok(None) => Self::Null,
+            Err(error) => Self::Outage(error.to_string()),
+        }
+    }
+}
+
+/// One grid row, as the two landmark legs and the home leg read it: the handle
+/// `GridRegion.RegionHandle` derives from the row's world location
+/// (`Util.UIntsToLong(RegionLocX, RegionLocY)`, `IGridService.cs` 496-499),
+/// beside the rectangle `Util.CompareRegionHandles` reduces the landmark's own
+/// position against (`EntityTransferModule.cs` 1660-1663).
+///
+/// The rectangle is not decoration: `landmark-offset-not-position` is the row
+/// that turns it apart, a 512 m row whose asset handle sits 128 m east of it,
+/// and a stub that answers zeros makes the compare refuse and the landmark's own
+/// position ride through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridRow {
+    /// `GridRegion.RegionID`.
+    pub region_id: Uuid,
+    /// The derived handle, which is the teleport's destination.
+    pub handle: u64,
+    /// `GridRegion.RegionLocX`, packed into the handle's high word.
+    pub world_x: u32,
+    /// `GridRegion.RegionLocY`, packed into the handle's low word.
+    pub world_y: u32,
+    /// `GridRegion.RegionSizeX`, the rectangle's exclusive x edge.
+    pub size_x: f32,
+    /// `GridRegion.RegionSizeY`, the rectangle's exclusive y edge.
+    pub size_y: f32,
+}
+
+/// One `GridUserInfo`'s `Home*` fields, as `TeleportHome` reads them (1722,
+/// 1753-1754): the home region's identifier and the position and look the
+/// teleport is handed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HomeUser {
+    /// `GridUserInfo.HomeRegionID`, the identifier the second read asks about.
+    pub region_id: Uuid,
+    /// `GridUserInfo.HomePosition`.
+    pub position: [f32; 3],
+    /// `GridUserInfo.HomeLookAt`.
+    pub look_at: [f32; 3],
+}
+
+/// `LLClientView.HandleTeleportLandmarkRequest`'s reduction of one asset read
+/// (10717-10745 at Pin10 `7dbaf74dd6`).
+///
+/// A null is [`LandmarkAssetOutcome::Missing`] because 10719 tests `lma is null`
+/// and nothing else; an outage is [`LandmarkAssetOutcome::Failed`] because the
+/// pin's connector collapses it into that null and the viewer hears 10730's
+/// sentence for either; a body past [`LANDMARK_TEXT_BYTES`] is
+/// [`LandmarkAssetOutcome::Oversize`] and reports under its own limit id, which
+/// is Ferroan's bound and not the pin's; and a body `AssetLandmark` refuses is
+/// [`LandmarkAssetOutcome::Unreadable`] because 10735-10745 catches the
+/// exception that walk throws.
+///
+/// The asset service's own null and the one `FindAssetInUserAssetServer`
+/// answers are two reads and one reduction, and the second leg is **not** here:
+/// it is the pin's, it turns on the client's own `AssetServerURI` cap, and
+/// [`LandmarkAssetSource`] carries no uri. See the module section above.
+pub fn landmark_asset_outcome(landmark_id: Uuid, answer: Read<Vec<u8>>) -> LandmarkAssetOutcome {
+    match answer {
+        Read::Answered(data) => {
+            // Ferroan's own ceiling, and the only bound on this leg the pin has
+            // no counterpart for: the transport caps the body at
+            // `asset.remote-body` (16 MiB) and this caps the work the read's own
+            // task then does with it, because sixteen of those tasks may run at
+            // once (`client.server-teleport-landmark-asset-reads`). The script
+            // route carries the same ceiling under `region.landmark-text-bytes`
+            // and for the same reason, on the frame thread.
+            if data.len() > LANDMARK_TEXT_BYTES {
+                refuse(
+                    REGION_LANDMARK_ASSET_TEXT_BYTES,
+                    Kind::Hard,
+                    LANDMARK_TEXT_BYTES as u64,
+                    data.len() as u64,
+                    "landmark asset",
+                );
+                return LandmarkAssetOutcome::Oversize;
+            }
+            // `new AssetLandmark(lma)` (10737) and the `FormatException` its
+            // constructor's walk throws (10739-10745), through the same decode
+            // Q482e's script route uses. Both refusals are the pin's one
+            // `catch`, so the viewer hears one sentence for either and the
+            // variant names which for the log the pin writes at 10742.
+            let decoded = decode_asset_landmark(&data);
+            match decoded {
+                LandmarkDecode::Parsed(landmark) => LandmarkAssetOutcome::Parsed(landmark),
+                LandmarkDecode::NoRegionId | LandmarkDecode::NoLocalPos => {
+                    // A body that is an asset and not a landmark: empty, cut
+                    // short or of another format. The pin's `LogWarning` at
+                    // 10742 carries the exception's message; the walk's two
+                    // refusals name which field was missing instead, which is
+                    // what an operator can act on.
+                    tracing::warn!(
+                        landmark_id = %landmark_id,
+                        bytes = data.len(),
+                        reason = if matches!(decoded, LandmarkDecode::NoRegionId) {
+                            "no region id"
+                        } else {
+                            "no local position"
+                        },
+                        "grid landmark asset could not be read"
+                    );
+                    LandmarkAssetOutcome::Unreadable
+                }
+            }
+        }
+        // `c.m_assetService.Get(lmid.ToString())` (10717). `AssetClient::
+        // get_asset` keeps the service's null out of the asset's own empty
+        // body — `Ok(None)` is the null answer and `Ok(Some(data))` an asset
+        // whose `Data` may be null or empty — which is the split this door
+        // needs, because the pin's null test (10719) is `lma is null` alone and
+        // an empty body reaches `AssetLandmark` and throws there
+        // (`AssetLandmark.cs` 66-68 decodes a null `Data` as the empty text, so
+        // the walk finds no `region_id` and throws at 109-110). The viewer's
+        // route reaches no type test, unlike `llTeleportAgent`'s landmark leg
+        // (`LSLSystemAPI.cs` 4622), so the asset's own type is not read here
+        // either.
+        //
+        // At the pin this null carries two causes and the wire cannot tell them
+        // apart: `AssetServicesConnector.Get` (127-140) reaches the asset
+        // through `WebUtil.MakeGetRequest`, whose three catches (1635-1659)
+        // leave `deserial` at the `default` 1586 gave it and return it at 1666,
+        // so an outage is the same null as an absent row. Ferroan splits them —
+        // [`Read::Outage`] is the outage — and the circuit sends 10730's
+        // sentence for both, so what tells them apart for an operator is this
+        // line and the one below, and the pin's own `LogWarning` at 10729 names
+        // the identifier the same way.
+        Read::Null => {
+            tracing::warn!(landmark_id = %landmark_id, "grid landmark asset not found");
+            LandmarkAssetOutcome::Missing
+        }
+        // The connector's own answer for an outage, an invalid document or a
+        // body past `asset.remote-body`, collapsed as
+        // `SynchronousRestObjectRequester.MakeGetRequest` collapses them
+        // (`InventoryAccessModule.cs` 953-975 at Pin10 records the same
+        // reading). [`LandmarkAssetOutcome::Failed`] keeps an outage apart from
+        // an absent asset for this log and not for the wire.
+        Read::Outage(error) => {
+            tracing::warn!(
+                landmark_id = %landmark_id,
+                "grid landmark asset read failed: {error}"
+            );
+            LandmarkAssetOutcome::Failed
+        }
+    }
+}
+
+/// `EntityTransferModule.RequestTeleportLandmark`'s reduction of one
+/// destination row (1652-1667 at Pin10 `7dbaf74dd6`).
+///
+/// `info == null` (1653) is [`LandmarkRegionOutcome::NotFound`] and the viewer
+/// hears 1656's `SendTeleportFailed("Landmark region not found")`, which an
+/// outage reaches too because the pin's connector catches its own exception and
+/// answers null (`GridServicesConnector.cs` 229-248, the catch at 243). A row
+/// that answered is [`LandmarkRegionOutcome::Found`] carrying the handle the
+/// teleport goes to **and** the rectangle the landmark's own position is reduced
+/// against, because the reduction at 1660 reads both and the two branches at
+/// 1660-1667 differ only in which position they then pass.
+///
+/// Unlike [`region_handle_outcome`]'s leg, a row at world location (0, 0) is
+/// **not** refused here: the pin's landmark leg tests the null row and not the
+/// handle (1653 against `Scene.cs` 5412's name overload).
+pub fn landmark_region_outcome(region_id: Uuid, answer: Read<GridRow>) -> LandmarkRegionOutcome {
+    match answer {
+        Read::Answered(row) => LandmarkRegionOutcome::Found {
+            handle: row.handle,
+            world_x: row.world_x,
+            world_y: row.world_y,
+            size_x: row.size_x,
+            size_y: row.size_y,
+        },
+        Read::Null => LandmarkRegionOutcome::NotFound,
+        Read::Outage(error) => {
+            tracing::warn!(region_id = %region_id, "grid landmark region read failed: {error}");
+            LandmarkRegionOutcome::Failed
+        }
+    }
+}
+
+/// `ServiceThrottleModule.OnRegionHandleRequest`'s reduction of one row's
+/// handle (`ServiceThrottleModule.cs` 125-128 at Pin10 `7dbaf74dd6`).
+///
+/// The handler reads `m_scenes[0].GridService.GetRegionByUUID(UUID.Zero,
+/// regionID)` at 125 and sends `SendRegionHandle(regionID, r.RegionHandle)` at
+/// 128 **only** when the client is still active, the row is not null and its
+/// `RegionHandle` is not zero. Everything else sends nothing, so
+/// [`RegionHandleOutcome::NotFound`] is all three of the pin's silent answers.
+///
+/// The zero test is the second half of 127 and not a Ferroan addition: a handle
+/// is derived from the row's world location, so a row that answered with zero is
+/// a region at the world origin and its destination is nowhere.
+pub fn region_handle_outcome(region_id: Uuid, answer: Read<u64>) -> RegionHandleOutcome {
+    match answer {
+        Read::Answered(0) => RegionHandleOutcome::NotFound,
+        Read::Answered(region_handle) => RegionHandleOutcome::Found(region_handle),
+        // The connector's null for a region the grid does not know, an empty
+        // reply or a cell that throws (`GridServicesConnector.cs` 229-248),
+        // which `OnRegionHandleRequest` reads as `r == null` at 127 and sends
+        // nothing for.
+        Read::Null => RegionHandleOutcome::NotFound,
+        Read::Outage(error) => {
+            tracing::warn!(region_id = %region_id, "grid region handle read failed: {error}");
+            RegionHandleOutcome::Failed
+        }
+    }
+}
+
+/// `EntityTransferModule.TeleportHome`'s two reads (1722, 1742 at Pin10
+/// `7dbaf74dd6`) and the pin's three tests between them, in the pin's order.
+///
+/// The second read is a function and not an answer because the pin reaches it
+/// only when the first answered a row whose `HomeRegionID` is not nil, and its
+/// argument is that id: `uinfo == null` (1723) is
+/// [`HomeOutcome::NoUser`], `HomeRegionID.IsZero()` (1732) is
+/// [`HomeOutcome::NoHomeSet`] — the pin's own missing-object sentence, kept
+/// verbatim — and `regionInfo == null` (1743) is [`HomeOutcome::NoRegion`]. An
+/// outage is the null the pin's connector answers for the read that failed, so
+/// [`HomeOutcome::Failed`] names which read and the circuit sends that stage's
+/// own sentence.
+pub async fn home_outcome<U, V, F>(agent: Uuid, user: U, region: V) -> HomeOutcome
+where
+    U: Future<Output = Read<HomeUser>> + Send,
+    V: FnOnce(Uuid) -> F + Send,
+    F: Future<Output = Read<u64>> + Send,
+{
+    let info = match user.await {
+        Read::Answered(info) => info,
+        Read::Null => return HomeOutcome::NoUser,
+        // The connector's exception surfaces where the script engine logs it in
+        // C#, so name the agent and the read here too; the outcome names the
+        // read that failed, and the pin's own null for it is `uinfo == null`
+        // (1723).
+        Read::Outage(error) => {
+            tracing::warn!(agent = %agent, "grid user home read failed: {error}");
+            return HomeOutcome::Failed(HomeFailedRead::UserInfo);
+        }
+    };
+    if info.region_id.is_nil() {
+        return HomeOutcome::NoHomeSet;
+    }
+    match region(info.region_id).await {
+        Read::Answered(handle) => HomeOutcome::Found(HomeInfo {
+            handle,
+            position: info.position,
+            look_at: info.look_at,
+        }),
+        // `regionInfo == null` (1743-1750).
+        Read::Null => HomeOutcome::NoRegion,
+        Read::Outage(error) => {
+            tracing::warn!(
+                agent = %agent,
+                region = %info.region_id,
+                "grid region-handle read failed: {error}"
+            );
+            // The same reading one read later: the pin's null for it is
+            // `regionInfo == null` (1743).
+            HomeOutcome::Failed(HomeFailedRead::Region)
+        }
+    }
 }
 
 /// One command on a seat's queue.
