@@ -1264,12 +1264,8 @@ async fn relogin(
             // it as one it knew the answer to. See [`name_the_silence`].
             name_the_silence(&mut restored, was.worn, &seen);
             // A circuit that refused the send is a circuit the wait drove too, and
-            // [`people_travel::slice`] records the failure it hits; the send's own words
-            // stand in only where the wait recorded nothing, which is the shape where it
-            // broke between the two and left the wait nothing to read.
-            if restored.error.is_none() {
-                restored.error = refused;
-            }
+            // [`people_travel::slice`] records the failure it hits. See [`stood_in`].
+            stood_in(&mut restored, refused);
             let want = first_hour_inventory::Shown::Present(created.item);
             fetched = fetch_witness(context, owner, chat, built, folder, &want).await;
         }
@@ -1847,6 +1843,22 @@ fn name_the_silence(restored: &mut Heard, worn: Option<(u8, Uuid)>, seen: &Arriv
          `AgentWearablesUpdate` naming wearable type {slot}, which the pin answers four seconds \
          after a 381 (`AvatarFactoryModule.cs` 1279)"
     ));
+}
+
+/// A circuit that refused the (381) is a circuit the wait drove too, and
+/// [`people_travel::slice`] records the failure it hits, so a row carrying only the
+/// wait's words would drop the send's. They stand in **only where the wait recorded
+/// nothing**, which is the shape where the circuit broke between the two and left the
+/// wait nothing to read; a wait that recorded a failure of its own keeps it, having
+/// driven the same circuit after the send and so holding the later fact.
+///
+/// A function and not the three lines it is, for the reason [`name_the_silence`] is one:
+/// both write onto a [`Heard`] a fact the fold cannot see, and neither can be reached
+/// from a wait that had nothing to read.
+fn stood_in(restored: &mut Heard, refused: Option<String>) {
+    if restored.error.is_none() {
+        restored.error = refused;
+    }
 }
 
 /// The walk's way back, spent by the three travel doors.
@@ -4595,6 +4607,42 @@ mod tests {
         assert!(
             heard.wrong.is_none(),
             "a walk holding no pair was told the region never answered a request it never sent"
+        );
+    }
+
+    /// A (381) the circuit refused stands in for the wait's failure only where the wait
+    /// recorded nothing. The send goes out **before** the wait, so a circuit that broke
+    /// between the two leaves the wait nothing to read and the send's words are the only
+    /// fact the row has; a wait that did record a failure drove the same circuit after the
+    /// send and keeps its later words.
+    #[test]
+    fn a_refused_send_stands_in_only_where_the_wait_recorded_nothing() {
+        let refused = || Some("the circuit refused the 381".to_string());
+
+        let mut heard = Heard::default();
+        stood_in(&mut heard, refused());
+        assert_eq!(
+            heard.error.as_deref(),
+            Some("the circuit refused the 381"),
+            "a refused send left a row with no failure at all"
+        );
+
+        let mut heard = Heard {
+            error: Some("the wait's own".to_string()),
+            ..Default::default()
+        };
+        stood_in(&mut heard, refused());
+        assert_eq!(
+            heard.error.as_deref(),
+            Some("the wait's own"),
+            "the wait's own failure was overwritten by the send's"
+        );
+
+        let mut heard = Heard::default();
+        stood_in(&mut heard, None);
+        assert!(
+            heard.error.is_none(),
+            "a send that was not refused wrote a failure of its own"
         );
     }
 
