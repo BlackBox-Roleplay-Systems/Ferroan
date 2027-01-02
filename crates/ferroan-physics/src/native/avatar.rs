@@ -1311,11 +1311,14 @@ pub(crate) struct CharacterEntry {
     pub(crate) desired: [f32; 3],
     pub(crate) jump_requested: bool,
     pub(crate) flying: bool,
-    /// The actor generation the last batched movement was written under (Q981),
-    /// zero for a character no batched movement has reached yet. [`Self`]
-    /// holds no actor of its own — the frame's seat does — and this is the
-    /// frame's own count of them, kept so a movement that belongs to an older
-    /// actor can be told from one that belongs to the actor this entry steps.
+    /// The actor number this entry was created at (Q981): the number the frame
+    /// stamped the seat beside it with, drawn from the region's one actor counter
+    /// and not counted, and zero only from `add_character`, the form a create
+    /// built by hand in a worker test takes because no region stands behind it to
+    /// draw one from. A batched movement that is not older raises it. [`Self`]
+    /// holds no actor of its own — the frame's seat does — and this is kept so a
+    /// movement that belongs to an older actor can be told from one that belongs
+    /// to the actor this entry steps.
     pub(crate) generation: u64,
     pub(crate) push: [f32; 3],
     pub(crate) pending_push: [f32; 3],

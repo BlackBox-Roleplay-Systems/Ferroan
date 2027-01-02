@@ -6477,9 +6477,10 @@ fn the_jump_key_lifts_the_avatar_off_the_ground() {
     );
     // The launch speed is the recording's own first air sample's: `AvatarJump`
     // latches, the step launches at `AvatarJumpSpeed` and the same beat's gravity
-    // comes off it. The two beats are not the same width (the recording steps at
-    // 1/11 s and this rig at `FRAME_TIME`), so the bound is a beat's worth of
-    // gravity and not the bits.
+    // comes off it. The two beats are not the same width — the recording steps at
+    // 1/11 s and this rig's `FRAME_TIME` is 9.09 µs short of one, the difference
+    // `q981_post_at`'s doc names — so the bound is the 1e-3 m/s below, which
+    // covers that difference's own gravity of about 8.9e-5 m/s and not the bits.
     let first_air = record
         .states
         .iter()

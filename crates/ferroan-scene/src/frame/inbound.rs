@@ -2349,9 +2349,12 @@ impl Avatar {
     /// 3520, 3738, 3817, 3950, 4961, 5358) and Ferroan takes no actor away on
     /// any of them, so nothing is lost by writing it here and not there — except
     /// the jump press, which belonged to the actor each of those ten took away
-    /// and would have been written onto the next one (Q981). Each clears it
-    /// through the same `Body::drop_jump_press`; docs/found/Q981.md has the
-    /// routes that clear, the routes that need nothing and why.
+    /// and would have been written onto the next one (Q981). Seven of the ten
+    /// clear it through the same `Body::drop_jump_press` — 1885, 1901, 2776,
+    /// 3520, 3738, 3817 and 3950 — and three need nothing: 1289, where the
+    /// presence itself goes, 4961, which has no counterpart here, and 5358,
+    /// whose call sits inside the pin's own comment block at 5353-5361.
+    /// docs/found/Q981.md has the row for each.
     ///
     /// A presence that holds no actor keeps what it remembered: the pin's
     /// `Interlocked.Exchange` finds null and the `if (pa != null)` body does not
