@@ -339,9 +339,10 @@ fn rz_script_says(section: &RzSection) -> Vec<(i32, Vec<u8>)> {
 /// (659-661) — as the scene-chat sink carries it: the kind the pin's `HostSimChat`
 /// speaks with, the channel, and the message's bytes as text.
 ///
-/// A section holding no shout, or two, is a failure and not a filter: every one
-/// of `RezChecked`'s six branches calls `ShoutError`, so a section of a rez run
-/// that refused holds exactly one.
+/// A section holding no shout, or two, is a failure and not a filter: five of
+/// `RezChecked`'s six branches are refusals and each of the five calls
+/// `ShoutError`, and the sixth is the success at 6496, which shouts nothing, so
+/// a section of a rez run that refused holds exactly one.
 fn rz_shout_line(section: &RzSection) -> (u8, i32, String) {
     let shouts: Vec<&(i32, Vec<u8>)> = section
         .said
