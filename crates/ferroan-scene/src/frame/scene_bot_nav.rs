@@ -414,9 +414,10 @@ impl Scene {
     /// that are due, advances the bots that arrived and teleports the bot that
     /// has not reached its node within `NavTeleportAfterMs` (781–802, Q635);
     /// the follow pass (811–821) steps every following bot that is not
-    /// paused. One of the pin's statements is another row's: the collision
-    /// bridge's lazy attach (823–836) is P5.47b's. The two events the timeout
-    /// branch raises (799–800) are P5.47b's and are not posted. The pin's two
+    /// paused, and the last statements run Q639's lazy attach
+    /// ([`Self::subscribe_collision_bridges`], 823–836). One of the pin's
+    /// statements is another row's: the two events the timeout branch raises
+    /// (799–800) are the path event's and are not posted. The pin's two
     /// `catch` logs (768–771, 804–808) swallow an advance that failed on a bad
     /// state; nothing in these paths can fail here, and a panic in either pass
     /// stops the region as the timer thread's unhandled exception would.
@@ -557,7 +558,10 @@ impl Scene {
         for bot in following {
             self.follow_step(bot, map);
         }
-        // 823–836: the collision bridge's lazy attach — P5.47b's.
+        // 823–836: the collision bridge's lazy attach (Q639) — every record
+        // that holds a host and no bridge is collected and then subscribed, a
+        // bot the subscription refuses staying in that state for the next tick.
+        self.subscribe_collision_bridges();
     }
 
     /// `BotManager.FollowStep` (`BotManager.cs` 1156–1242): one step of

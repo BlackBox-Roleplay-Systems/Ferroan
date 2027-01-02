@@ -419,7 +419,7 @@ impl Scene {
         let doomed = self.bots.with_tag_owned(tag, owner);
         doomed
             .into_iter()
-            .filter(|bot| self.remove_bot(*bot, owner))
+            .filter(|bot| self.remove_bot(*bot, owner).is_some())
             .collect()
     }
 }

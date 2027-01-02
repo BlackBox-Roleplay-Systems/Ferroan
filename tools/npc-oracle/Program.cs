@@ -85,6 +85,8 @@ static class NpcOracle
     const string BotAnimProfileDigestFile = "bot-anim-profile-digest.txt";
     const string BotOutfitsTagsFile = "bot-outfits-tags.txt";
     const string BotOutfitsTagsDigestFile = "bot-outfits-tags-digest.txt";
+    const string BotCollisionFile = "bot-collision.txt";
+    const string BotCollisionDigestFile = "bot-collision-digest.txt";
 
     static int Main(string[] args)
     {
@@ -128,6 +130,7 @@ static class NpcOracle
         string botActions = RenderBotActions(revision);
         string botAnimProfile = RenderBotAnimProfile(revision);
         string botOutfitsTags = RenderBotOutfitsTags(revision);
+        string botCollision = RenderBotCollision(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -143,7 +146,8 @@ static class NpcOracle
             movement,
             botActions,
             botAnimProfile,
-            botOutfitsTags);
+            botOutfitsTags,
+            botCollision);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -155,8 +159,9 @@ static class NpcOracle
             + NavigationScenarios().Count + " navigation and follow scenarios, "
             + MovementScenarios().Count + " wander, pause, speed and teleport scenarios, "
             + BotActionsScenarios().Count + " chat, instant message, sit, stand and touch scenarios, "
-            + BotAnimProfileScenarios().Count + " bot animation and profile scenarios and "
-            + BotOutfitsTagsScenarios().Count + " bot outfit save, remove, change, list and tag scenarios");
+            + BotAnimProfileScenarios().Count + " bot animation and profile scenarios, "
+            + BotOutfitsTagsScenarios().Count + " bot outfit save, remove, change, list and tag scenarios and "
+            + BotCollisionScenarios().Count + " bot collision registration scenarios");
     }
 
     static void Verify(string directory, string revision)
@@ -201,6 +206,12 @@ static class NpcOracle
             BotOutfitsTagsDigestFile,
             ReadBotOutfitsTags(directory),
             RenderBotOutfitsTags(revision));
+        Compare(
+            directory,
+            BotCollisionFile,
+            BotCollisionDigestFile,
+            ReadBotCollision(directory),
+            RenderBotCollision(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
@@ -213,9 +224,11 @@ static class NpcOracle
             + BotActionsScenarios().Count
             + " chat, instant message, sit, stand and touch scenarios, "
             + BotAnimProfileScenarios().Count
-            + " bot animation and profile scenarios and "
+            + " bot animation and profile scenarios, "
             + BotOutfitsTagsScenarios().Count
-            + " bot outfit save, remove, change, list and tag scenarios match the pin");
+            + " bot outfit save, remove, change, list and tag scenarios and "
+            + BotCollisionScenarios().Count
+            + " bot collision registration scenarios match the pin");
     }
 
     /// <summary>
@@ -254,7 +267,8 @@ static class NpcOracle
         string movement,
         string botActions,
         string botAnimProfile,
-        string botOutfitsTags)
+        string botOutfitsTags,
+        string botCollision)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
@@ -278,6 +292,9 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, BotOutfitsTagsFile), botOutfitsTags);
         File.WriteAllText(
             Path.Combine(directory, BotOutfitsTagsDigestFile), Sha256Line(botOutfitsTags));
+        File.WriteAllText(Path.Combine(directory, BotCollisionFile), botCollision);
+        File.WriteAllText(
+            Path.Combine(directory, BotCollisionDigestFile), Sha256Line(botCollision));
     }
 
     static string Sha256Line(string text)
@@ -336,6 +353,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, BotOutfitsTagsFile));
     }
 
+    static string ReadBotCollision(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, BotCollisionFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -362,6 +384,8 @@ static class NpcOracle
                 BotAnimProfileDigestFile,
                 BotOutfitsTagsFile,
                 BotOutfitsTagsDigestFile,
+                BotCollisionFile,
+                BotCollisionDigestFile,
             }
         )
         {
@@ -8723,6 +8747,676 @@ static class NpcOracle
         text.Append("sender BotManager.SaveOutfitToDatabase BotManager.RemoveBot BotManager.SaveBotOutfit BotManager.RemoveOutfitFromDatabase BotManager.ChangeBotOutfit BotManager.GetBotOutfitsByOwner BotManager.AddTagToBot BotManager.RemoveTagFromBot BotManager.BotHasTag BotManager.GetBotTags BotManager.GetBotsWithTag BotManager.RemoveBotsWithTag NPCModule.SetNPCAppearance NPCModule.GetNPC\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in BotOutfitsTagsScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // --- Q639 (P5.47b): bot collision registration ----------------------------
+
+    /// <summary>
+    /// A bot and its owner in a fresh doubled region with the navigation poll
+    /// stopped — the arrangement Q634's scenarios take, `StopNavPoll` before
+    /// every probe, and here a necessity rather than a precaution: `Initialise`
+    /// (184-197, timer at 191-195) starts a real 500 ms timer whose handler ends
+    /// in the lazy attach (823-836), so a live timer could bridge a bot between
+    /// two verdicts of one scenario and make the recording nondeterministic. The
+    /// owner is seated because `CreateBot` finds the owner's scene (440-442), and
+    /// the bot comes back through `CreateOne`.
+    ///
+    /// The returned presence has no physics actor: the doubled
+    /// `ScenePresence.PhysicsActor` (BotStubs.cs 787-788) is an unset auto
+    /// property, so a bot straight out of a create is not physical and the
+    /// not-physical case is the default one. A scenario gives the presence an
+    /// actor to make the physical case, as Q634's follow scenarios do for the
+    /// jump branch (`follow-jump`, `follow-jump-unblocked`).
+    /// </summary>
+    static (BotWorld World, UUID Bot, UUID Owner, ScenePresence Presence) CollisionScene()
+    {
+        var world = NewBotWorld();
+        StopNavPoll(world);
+        UUID owner = UUID.Random();
+        SeatOwner(world.Scene, owner, "owner-look");
+        UUID bot = CreateOne(world, owner);
+        return (world, bot, owner, world.Scene.GetScenePresence(bot));
+    }
+
+    /// <summary>
+    /// A collision host the scenarios can tell apart. `BotRegisterForCollisionEvents`
+    /// (1801-1807) stores the reference and never looks the group up in the
+    /// scene, so nothing else is needed to register one; the root part the
+    /// delivery reads (880) belongs to the row after this one.
+    /// </summary>
+    static SceneObjectGroup CollisionHost() => new() { UUID = UUID.Random() };
+
+    /// <summary>
+    /// A physics actor for a presence to carry, the way Q634's jump scenarios
+    /// seat one. Every actor a scenario builds is a distinct object, so
+    /// the reference comparisons below tell two actors apart and not merely
+    /// "some actor".
+    /// </summary>
+    static StubPhysicsActor CollisionActor() => new();
+
+    /// <summary>
+    /// The registration state one record carries, under a prefix. `data` must be
+    /// the record itself, held before a remove: `RemoveBot` (569-570) and
+    /// `RemoveRegion` (244) drop the map's reference while the object stays
+    /// readable, and the two removal scenarios read the bridge fields off the
+    /// object they held. `host` is the group the scenario means the record to
+    /// hold, so a null expectation asks for no host and `host_is_the_group`
+    /// then reads the same true as `host_null`.
+    ///
+    /// The subscriber lines are the only ones that witness the `+=` and the `-=`
+    /// themselves. A non-null `CollisionHandler` says the pin built a delegate
+    /// (860), not that it attached it (861), and a null one after
+    /// `UnsubscribeBotCollision` (864-870) says the field was cleared, not that
+    /// the actor was left carrying it; the counts and the identity check read the
+    /// doubled actors' own event (BotStubs.cs 94-95) for both.
+    /// `actor_subscribers` counts the subscribers of the actor the record names
+    /// and `presence_actor_subscribers` those of the one the presence still
+    /// carries. The two are the same object while a bridge is up and diverge
+    /// after an unsubscribe, because 869 nulls the record's field: only the
+    /// second line can say the actor the bot walks on around lost its subscriber.
+    /// `-1` is the presence carrying no actor at all, the convention `NavState`
+    /// uses for the pin's null list.
+    /// </summary>
+    static void CollisionState(
+        CreateRun run, string prefix, object data, SceneObjectGroup host, ScenePresence presence)
+    {
+        SceneObjectGroup stored = BotDataField(data, "CollisionEventHost") as SceneObjectGroup;
+        PhysicsActor actor = BotDataField(data, "CollisionPhysActor") as PhysicsActor;
+        object handler = BotDataField(data, "CollisionHandler");
+        run.Flag(prefix + "host_null", stored is null);
+        run.Flag(prefix + "host_is_the_group", ReferenceEquals(stored, host));
+        run.Flag(prefix + "bridge_actor_null", actor is null);
+        run.Flag(prefix + "bridge_actor_is_presence_actor",
+            actor is not null && presence is not null && ReferenceEquals(actor, presence.PhysicsActor));
+        run.Flag(prefix + "handler_null", handler is null);
+        Delegate[] subscribed = actor?.CollisionSubscribers ?? Array.Empty<Delegate>();
+        run.Num(prefix + "actor_subscribers", subscribed.Length);
+        bool attached = false;
+        foreach (Delegate entry in subscribed)
+            attached |= ReferenceEquals(entry, handler);
+        run.Flag(prefix + "handler_attached", handler is not null && attached);
+        PhysicsActor held = presence?.PhysicsActor;
+        run.Num(prefix + "presence_actor_subscribers",
+            held is null ? -1 : held.CollisionSubscribers.Length);
+    }
+
+    /// <summary>
+    /// The Q639 scenarios: the pinned `BotManager`'s two collision-registration
+    /// doors (`BotRegisterForCollisionEvents` 1801-1807,
+    /// `BotDeregisterFromCollisionEvents` 1809-1815), the lazy attach the
+    /// navigation poll makes for a bot that registered before it was physical
+    /// (823-836 over `SubscribeBotCollision` 852-862), and the two removal paths
+    /// that unsubscribe (`RemoveBot` 564, `RemoveRegion` 242, both through
+    /// `UnsubscribeBotCollision` 864-870).
+    ///
+    /// Both doors are void (1801, 1809), so the record's three fields and the
+    /// actor's own subscription are the whole of what one order can be recorded
+    /// as, and each scenario states the record before and after the door rather
+    /// than a return value. Every value is a relation or a flag: the host groups,
+    /// the actors and the bot ids are drawn per run.
+    ///
+    /// The gate is `GetBotWithPermission` (276-282) over `CheckPermissions`
+    /// (451-467 and its private half 482-486), the same gate Q636's five doors
+    /// and Q637's four read, so it is recorded per door here too: a port that
+    /// lifted the gate into one helper and dropped it from the deregister would
+    /// pass a shared gate test and fail its own.
+    ///
+    /// Three of the pin's own shapes are recorded rather than smoothed over.
+    /// Deregister ignores its `hostGroup` argument and clears whatever host the
+    /// record holds (`collision-deregister-ignores-host-argument`). `RemoveBot`
+    /// unsubscribes without clearing `CollisionEventHost`, where the deregister
+    /// door clears both (`collision-remove-after-register`). And a nil caller
+    /// passes the gate (484) rather than failing it, so it registers where a
+    /// stranger does not (`collision-register-nil-caller`,
+    /// `collision-deregister-nil-caller`).
+    ///
+    /// Not recorded here: the path-event list `PathEventScripts` (102), which
+    /// `CreateBot` (427-429) and `RespawnBot` (468-469) fill through
+    /// `BotRegisterForPathUpdateEvents` (1782-1791) and Q631's `session.txt`
+    /// already reads; the two delivery fields `CollisionLast` and
+    /// `LandCollideLast` (133-134) and the mask `COLLISION_EVENT_MASK` (170-172),
+    /// which belong to Q842b's collision delivery; and
+    /// `OnBotCollision` (876 onward), which no scenario raises.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> BotCollisionScenarios() => new()
+    {
+        // --- the create itself: BotManager.cs 423-431, 434-446 ---------------
+
+        // What a bot is in the instant the door returns it. `CreateBot` fills the
+        // *path* list (427-429) and never touches `CollisionEventHost`, so the
+        // record holds no host and no bridge, and the presence holds no actor.
+        // Every other scenario here starts from this state, and it is recorded so
+        // the two register scenarios below have something to be read against.
+        ("collision-create-registers-no-host", run =>
+        {
+            var (world, bot, _, presence) = CollisionScene();
+            try
+            {
+                AppendBotGateVerdicts(run, world, bot);
+                run.Flag("presence_actor_null", presence.PhysicsActor is null);
+                CollisionState(run, "created_", BotDataOf(world.Bots, bot), null, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- the register door: BotManager.cs 1801-1807 ----------------------
+
+        // The door over a physical bot. The host is stored as the group the
+        // caller passed (1805) and `SubscribeBotCollision` attaches at once: the
+        // record's actor is the presence's own actor by reference (855-859) and
+        // the record's handler is the one delegate the actor now carries (860-
+        // 861). One subscriber, because the bridge is attached once.
+        ("collision-register-physical", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                CollisionState(run, "registered_", BotDataOf(world.Bots, bot), host, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The door over a bot with no physics actor — the state a create leaves
+        // every bot in. The host is still stored, because 1805 runs before the
+        // subscribe, and `SubscribeBotCollision` returns at 857 without touching
+        // either bridge field. This is the case the lazy attach below exists for.
+        ("collision-register-without-physics", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "registered_", BotDataOf(world.Bots, bot), host, presence);
+                run.Flag("presence_actor_null", presence.PhysicsActor is null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The other half of 856's null-conditional: `GetBotSP` (317-321), which
+        // 855 calls, reads the presence through the record's stored scene, so a
+        // record whose presence is gone answers no actor and bridges nothing,
+        // reaching the same two fields as the not-physical case by the other
+        // route. The doubled scene's presence list is emptied here the way Q628's
+        // `move-record-without-presence` empties it: no pin door removes a
+        // presence and leaves the record behind. The poll runs too, so the retry
+        // cannot bridge a bot the scene no longer holds.
+        ("collision-register-without-presence", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                world.Scene.Presences.Remove(bot);
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "registered_", BotDataOf(world.Bots, bot), host, presence);
+                NavPoll(world);
+                CollisionState(run, "after_poll_", BotDataOf(world.Bots, bot), host, presence);
+                run.Flag("presence_absent", world.Scene.GetScenePresence(bot) is null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The door called twice over a physical bot. The second call stores the
+        // host again (1805) and `SubscribeBotCollision` returns at 854 because
+        // the handler is already there, so the delegate instance the record holds
+        // is the one it held before and the actor still carries exactly one
+        // subscriber: a port that attached unconditionally would leave two, and a
+        // port that rebuilt the handler would leave a different instance.
+        ("collision-register-twice-attached", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                object handler = BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler");
+                CollisionState(run, "first_", BotDataOf(world.Bots, bot), host, presence);
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "second_", BotDataOf(world.Bots, bot), host, presence);
+                run.Flag("handler_instance_unchanged",
+                    ReferenceEquals(handler, BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler")));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The door with a second, different group. 1805 overwrites
+        // unconditionally, so the stored host is the second group, and the bridge
+        // is left alone: the handler and the actor it sits on are the first
+        // registration's and the actor still carries one subscriber. The pin does
+        // not compare the group it is given against the one the record holds, and
+        // does not bridge onto a second actor.
+        ("collision-register-second-host-wins", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup first = CollisionHost();
+                SceneObjectGroup second = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, first, owner));
+                object handler = BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler");
+                object actor = BotDataField(BotDataOf(world.Bots, bot), "CollisionPhysActor");
+                CollisionState(run, "first_", BotDataOf(world.Bots, bot), first, presence);
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, second, owner));
+                CollisionState(run, "second_", BotDataOf(world.Bots, bot), second, presence);
+                run.Flag("host_is_not_the_first_group",
+                    !ReferenceEquals(BotDataField(BotDataOf(world.Bots, bot), "CollisionEventHost"), first));
+                run.Flag("handler_instance_unchanged",
+                    ReferenceEquals(handler, BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler")));
+                run.Flag("bridge_actor_unchanged",
+                    ReferenceEquals(actor, BotDataField(BotDataOf(world.Bots, bot), "CollisionPhysActor")));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- the lazy attach: BotManager.cs 823-836, 852-862 -----------------
+
+        // The poll's own work for this row. The bot registered while it had no
+        // actor, then the actor appeared and one hand-driven poll ran: the
+        // collect test is `CollisionEventHost != null && CollisionHandler == null`
+        // (830), so this record is collected and attached. The host the door
+        // stored is still the host — the poll never writes it — and the record's
+        // actor is now the presence's own. Before the poll the same record
+        // answers no bridge, which is what makes the two halves evidence.
+        ("collision-lazy-attach", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "before_actor_", BotDataOf(world.Bots, bot), host, presence);
+                presence.PhysicsActor = CollisionActor();
+                NavPoll(world);
+                CollisionState(run, "after_poll_", BotDataOf(world.Bots, bot), host, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The poll's filter (830), read on both sides at once. The first bot is
+        // registered and physical, so the door bridged it before the poll ran;
+        // the second is created, given an actor and never registered, so it has
+        // no host and the poll must collect nothing for it. One poll then leaves
+        // the first bot's handler instance and its single subscriber untouched and
+        // attaches nothing to the second: a port that bridged every physical bot
+        // fails the second half, and one that re-subscribed on every poll fails
+        // the first.
+        ("collision-lazy-attach-skips-hostless", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                object handler = BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler");
+                UUID second = CreateOne(world, owner);
+                ScenePresence secondSp = world.Scene.GetScenePresence(second);
+                secondSp.PhysicsActor = CollisionActor();
+                NavPoll(world);
+                CollisionState(run, "registered_", BotDataOf(world.Bots, bot), host, presence);
+                CollisionState(run, "hostless_", BotDataOf(world.Bots, second), null, secondSp);
+                run.Flag("handler_instance_unchanged",
+                    ReferenceEquals(handler, BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler")));
+                run.Num("records", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- the deregister door: BotManager.cs 1809-1815 --------------------
+
+        // The door over a bridged bot. The host is nulled (1813) and
+        // `UnsubscribeBotCollision` takes the record's own handler off the actor
+        // it subscribed (866-867) and clears both fields (868-869), so the actor
+        // the presence still carries has no subscriber left and the record names
+        // no actor. The presence keeps its actor: the door detaches a
+        // subscription, it does not take the physics away.
+        ("collision-deregister", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "registered_", BotDataOf(world.Bots, bot), host, presence);
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(bot, host, owner));
+                CollisionState(run, "deregistered_", BotDataOf(world.Bots, bot), null, presence);
+                run.Flag("presence_actor_still_set", presence.PhysicsActor is not null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The pin's quirk, in both of its forms. `BotDeregisterFromCollisionEvents`
+        // (1809-1815) takes a `hostGroup` and never reads it: 1813 nulls whatever
+        // host the record holds and 1814 unsubscribes whatever it holds, so a
+        // group the bot was never registered to clears the same registration as
+        // the group it was. The second stage registers again and deregisters with
+        // a null group, which the door treats identically.
+        ("collision-deregister-ignores-host-argument", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup first = CollisionHost();
+                SceneObjectGroup other = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, first, owner));
+                CollisionState(run, "registered_", BotDataOf(world.Bots, bot), first, presence);
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(bot, other, owner));
+                CollisionState(run, "other_group_", BotDataOf(world.Bots, bot), null, presence);
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, first, owner));
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(bot, null, owner));
+                CollisionState(run, "null_group_", BotDataOf(world.Bots, bot), null, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The door over a bot that never registered. The gate admits the owner
+        // (276-282, 451-467), 1813 nulls a host that is already null and
+        // `UnsubscribeBotCollision` (864-870) finds no handler and clears nothing,
+        // so the record survives — the door does not remove the bot — and the bot
+        // is still registrable afterwards, which is the second half of "no-op".
+        ("collision-deregister-never-registered", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                AppendBotGateVerdicts(run, world, bot);
+                CollisionState(run, "before_", BotDataOf(world.Bots, bot), null, presence);
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(bot, CollisionHost(), owner));
+                CollisionState(run, "after_", BotDataOf(world.Bots, bot), null, presence);
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "then_registered_", BotDataOf(world.Bots, bot), host, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- the gate, per door: BotManager.cs 276-282, 1803, 1811 -----------
+
+        // A stranger is refused with the record and the bridge both present,
+        // which is what makes the untouched host evidence rather than a null that
+        // was always null: the owner's registration stands, the intruder's group
+        // is not stored and the handler instance is the owner's.
+        ("collision-register-stranger", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                object handler = BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler");
+                CollisionState(run, "owner_", BotDataOf(world.Bots, bot), host, presence);
+                UUID stranger = UUID.Random();
+                SceneObjectGroup intruder = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, intruder, stranger));
+                CollisionState(run, "stranger_", BotDataOf(world.Bots, bot), host, presence);
+                run.Flag("caller_is_not_the_owner", stranger != world.Npc.GetOwner(bot));
+                run.Flag("handler_instance_unchanged",
+                    ReferenceEquals(handler, BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler")));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A nil caller passes the gate (484: `callerID.IsZero()`), so unlike the
+        // stranger above it is admitted and stores its host, and bridges because
+        // the bot is physical. Recorded as what the pin does and not as a
+        // refusal: the two doors share `GetBotWithPermission`, and its module
+        // half treats the zero id as "anyone", the reading Q630's and Q636's own
+        // nil-caller scenarios already carry.
+        ("collision-register-nil-caller", run =>
+        {
+            var (world, bot, _, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, UUID.Zero));
+                CollisionState(run, "nil_caller_", BotDataOf(world.Bots, bot), host, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An id the session never held: `GetBot` (267-274) answers null and the
+        // gate stops at 279, before the module's dictionary is read, so no record
+        // is made for the ghost. The real bot is registered first and physical, so
+        // the state read after the ghost's order is one a port that invented a
+        // record, or that stored the ghost's group on the real bot, would change.
+        ("collision-register-unknown-bot", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                UUID ghost = UUID.Random();
+                SceneObjectGroup intruder = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(ghost, intruder, owner));
+                run.Flag("ghost_record_absent", BotDataOf(world.Bots, ghost) is null);
+                run.Flag("ghost_is_bot", world.Bots.IsBot(ghost));
+                run.Flag("ghost_presence_absent", world.Scene.GetScenePresence(ghost) is null);
+                CollisionState(run, "untouched_", BotDataOf(world.Bots, bot), host, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The same three refusals on the other door, which calls the same gate at
+        // 1811 of its own. A stranger leaves the owner's registration standing;
+        // the nil caller is admitted and clears it; an unknown id leaves the real
+        // bot alone.
+        ("collision-deregister-stranger", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                object handler = BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler");
+                UUID stranger = UUID.Random();
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(bot, CollisionHost(), stranger));
+                CollisionState(run, "stranger_", BotDataOf(world.Bots, bot), host, presence);
+                run.Flag("caller_is_not_the_owner", stranger != world.Npc.GetOwner(bot));
+                run.Flag("handler_instance_unchanged",
+                    ReferenceEquals(handler, BotDataField(BotDataOf(world.Bots, bot), "CollisionHandler")));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The nil caller on this door is admitted too (484), so it clears the
+        // owner's registration rather than leaving it standing.
+        ("collision-deregister-nil-caller", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                CollisionState(run, "owner_", BotDataOf(world.Bots, bot), host, presence);
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(bot, host, UUID.Zero));
+                CollisionState(run, "nil_caller_", BotDataOf(world.Bots, bot), null, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("collision-deregister-unknown-bot", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.BotDeregisterFromCollisionEvents(ghost, host, owner));
+                run.Flag("ghost_record_absent", BotDataOf(world.Bots, ghost) is null);
+                CollisionState(run, "untouched_", BotDataOf(world.Bots, bot), host, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- the two removals: BotManager.cs 558-574, 229-250 ----------------
+
+        // `RemoveBot` unsubscribes the bridge at 564 — without clearing
+        // `CollisionEventHost`, which only the deregister door nulls at 1813 —
+        // and drops the record at 569-570. The record object is held before the
+        // call because the map lets it go: the two bridge fields read off the
+        // held object are what witnesses the unsubscribe, and they read host
+        // still set and the actor carrying nothing.
+        ("collision-remove-after-register", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                object data = BotDataOf(world.Bots, bot);
+                CollisionState(run, "registered_", data, host, presence);
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                CollisionState(run, "removed_", data, host, presence);
+                run.Flag("record_absent", BotDataOf(world.Bots, bot) is null);
+                run.Num("records", BotDataCount(world.Bots));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `RemoveRegion` unsubscribes every bot of the scene it is given (242)
+        // and then drops the records (244), so both `BotData` objects are held
+        // before the call. A registered bot and one that never registered are
+        // here together: the first is unsubscribed and the second had nothing to
+        // unsubscribe, and the scene's own `IBotManager` interface goes with
+        // them (249). `DeleteNPC` (NPCModule.cs 417-449) closes each agent, so
+        // both presences leave the doubled scene as well.
+        ("collision-remove-region", run =>
+        {
+            var (world, bot, owner, presence) = CollisionScene();
+            try
+            {
+                presence.PhysicsActor = CollisionActor();
+                UUID second = CreateOne(world, owner);
+                ScenePresence secondSp = world.Scene.GetScenePresence(second);
+                secondSp.PhysicsActor = CollisionActor();
+                SceneObjectGroup host = CollisionHost();
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(bot, host, owner));
+                Probe(() => world.Bots.BotRegisterForCollisionEvents(second, host, owner));
+                object firstData = BotDataOf(world.Bots, bot);
+                object secondData = BotDataOf(world.Bots, second);
+                CollisionState(run, "registered_", firstData, host, presence);
+                CollisionState(run, "registered_second_", secondData, host, secondSp);
+                Probe(() => world.Bots.RemoveRegion(world.Scene));
+                CollisionState(run, "removed_region_", firstData, host, presence);
+                CollisionState(run, "removed_region_second_", secondData, host, secondSp);
+                run.Flag("first_record_absent", BotDataOf(world.Bots, bot) is null);
+                run.Flag("second_record_absent", BotDataOf(world.Bots, second) is null);
+                run.Num("records", BotDataCount(world.Bots));
+                run.Flag("module_interface_gone",
+                    world.Scene.RequestModuleInterface<IBotManager>() is null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>
+    /// The Q639 fixture text: the stack, the doubled world, the senders, and one
+    /// block per scenario. The host groups, the physics actors and the bot ids
+    /// are drawn per run, so the recording carries relations — which group the
+    /// record holds, whether the record's own handler is the one its actor
+    /// carries — and never a drawn identity.
+    /// </summary>
+    static string RenderBotCollision(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule CallLog PhysicsActor StubPhysicsActor SceneObjectGroup MainConsole ICommandConsole BotPersistenceManager StubConsole\n");
+        text.Append("sender BotManager.BotRegisterForCollisionEvents BotManager.BotDeregisterFromCollisionEvents BotManager.NavPollTick BotManager.CreateBot BotManager.RemoveBot BotManager.RemoveRegion BotManager.IsBot NPCModule.CreateNPC NPCModule.DeleteNPC NPCModule.GetNPC NPCModule.GetOwner NPCModule.CheckPermissions\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in BotCollisionScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);
