@@ -2707,6 +2707,41 @@ pub const BOT_FIRST_HOUR_UNTRIED_BYTES: &str = "bot.first-hour-untried-bytes";
 /// [`BOT_FIRST_HOUR_GAPS_BYTES`], the step list is the row bound and no row id
 /// is needed beside it.
 pub const BOT_FIRST_HOUR_RECORD_BYTES: &str = "bot.first-hour-record-bytes";
+/// The bytes of one Q893 scripted-local-teleport recording, read back from a run
+/// directory before a single line of it is parsed. Same shape as
+/// [`BOT_FIRST_HOUR_RECORD_BYTES`] and the same reason: the bot writes one leg's
+/// recording on one server and the comparator reads the pair on the other, so it
+/// is outside input to the process that judges it, and the cap runs inside the
+/// read rather than after the whole file is in memory.
+///
+/// As with the first-hour ids there is no row count beside this one: a recording
+/// holds exactly two legs, one per ask, in the order they were asked, and an
+/// unknown, repeated or reordered leg is refused, so the leg list is the row
+/// bound and a count above it could never be reached.
+pub const BOT_LOCAL_TELEPORT_RECORD_BYTES: &str = "bot.local-teleport-record-bytes";
+/// How far a leg whose door sent no `TeleportLocal` may have its own observed
+/// figure move and still be a leg whose avatar stood still, in millimetres, beside
+/// the `u64` form in `script_local_teleport.rs` so that a refusal can report the
+/// bound and the figure that crossed it as the integers this helper takes, the way
+/// `scenario.rs`'s `HOP_STILL_LIMIT_MS` and its `Duration` do. A rule and not a
+/// capacity: the configured value is the bound and the observed value is the
+/// distance the leg's **farthest** block travelled from the figure the leg started
+/// from, and the maximum is over every block the region read inside the window
+/// rather than over the first of either half of it. The difference is the review's
+/// fourth finding and not a rounding: the post-answer window stays open for
+/// `SETTLE_AFTER_ANSWER` after the object's line, a settling block can arrive at
+/// 17 ms and a moved one at 108 ms inside the same window, and a guard reading the
+/// first block of each half sees eleven millimetres of settling and returns
+/// success over a metre of travel. A maximum is never below either first, so the
+/// guard on it is at least as strong as the pair it replaces.
+///
+/// What makes the leg worth judging is `ScenePresence.LocalTeleport` at Pin10
+/// (`ScenePresence.cs` 1909-2000), which returns at 1940 on a refusal before it
+/// writes the pose and before the send gate at 1955, so a block the region read
+/// inside such a leg's window is the one witness that does not come from the
+/// packet under test. The pin has no counterpart: the block is the region's own
+/// measure of the avatar and the rule is the driver's reading of it.
+pub const BOT_LOCAL_TELEPORT_STILL: &str = "bot.local-teleport-still";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
@@ -4304,6 +4339,122 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// The largest number of bytes one UDP asset upload may assemble
+/// (`asset-xfer.upload-bytes`, Q931). The pin has no ceiling at all:
+/// `HandleXferPacket` grows `m_asset.Data` by a `new byte[assetLength +
+/// dataLength]` on every datagram whose id matches (`AssetXferUploader.cs`
+/// 151-157 at Pin10 `7dbaf74dd6`), and the only thing that stops the growth is
+/// the circuit's own datagram cap (`ferroan_protocol::packet::MAX_DATAGRAM`,
+/// 4096), which bounds one packet and not the upload, so a viewer that kept
+/// sending would grow the region's memory without end. The figure is not
+/// invented: it is the ceiling the region already puts on an uploaded asset on
+/// the parity route, `viewer_bakes.rs` 58 (`bakes.upload-bytes`, 6,000,000
+/// bytes), which the HTTP `NewFileAgentInventory` uploader has to live under
+/// anyway, so the UDP route accepts nothing the HTTP route would refuse. A
+/// wearable's texture set is orders of magnitude below it. Past the ceiling the
+/// datagram's bytes are not stored, the report is made where the bytes are
+/// refused and not by a caller, and the upload stays open: what retires it is
+/// `asset-xfer.idle-ms` or the agent's departure, the two `asset-xfer.open`
+/// names. 169's confirm still goes out — the pin's confirm sits outside every
+/// length branch and has no refusal path, and a viewer that is not confirmed
+/// waits for ever.
+pub const ASSET_XFER_UPLOAD_BYTES: &str = "asset-xfer.upload-bytes";
+
+/// The largest number of uploads one agent may hold open at once
+/// (`asset-xfer.open`, Q931). The pin keys `XferUploaders` by transaction id
+/// (`AgentAssetsTransactions.cs` 49 at Pin10 `7dbaf74dd6`), and
+/// `HandleUDPUploadRequest` 274-276 takes the id the viewer's own
+/// `AssetUploadRequest` carried and creates an uploader for it, counting
+/// nothing, so a viewer that sent the request with distinct transaction ids and
+/// never sent the packets would leave one uploader per id, each holding its own
+/// buffer. An uploader leaves only when its transfer completes
+/// (`RemoveXferUploader` 136-152, called from the three `Complete*ItemUpdate`
+/// methods at 428, 440, 459, 467, 475 and 514) or the agent leaves the region
+/// (`AssetTransactionModule.cs` 131-139, called from `Scene.cs` 4096). Ferroan
+/// bounds the collection per agent; the bound is well above any number of
+/// wearables an editor saves in one sitting. Past it the new upload is refused
+/// and reported under this id rather than accepted, and the uploads already
+/// open are left as they are.
+pub const ASSET_XFER_OPEN: &str = "asset-xfer.open";
+
+/// How long an upload with no traffic is kept, in milliseconds
+/// (`asset-xfer.idle-ms`, Q931). The pin's uploader is freed by departure
+/// (`AssetTransactionModule.cs` 131-139 at Pin10 `7dbaf74dd6`, called from
+/// `Scene.cs` 4096) and by `RemoveXferUploader` (136-152), whose six call sites
+/// are all in the completion paths, and by nothing else: the module's three
+/// files read a clock only at `AssetXferUploader.cs` 282, inside
+/// `if (m_dumpAssetToFile)`, and only to name a dump. A viewer that stopped
+/// sending therefore holds its assembled bytes until it departs cleanly or the
+/// region stops. Ferroan adds an idle lifetime so it does not: an upload whose
+/// last datagram is older than this figure is stale and the caller drops it.
+/// The figure is the terrain route's own — `scene_terrain_upload.rs`'s
+/// `TERRAIN_UPLOAD_IDLE_MS`, also 120,000, itself the pin's
+/// `EstateManagementModule.TerrainUploadIdle`, `TimeSpan.FromMinutes(2)` at
+/// 1793 and applied at 1830-1837 — reused so the two routes age the same way.
+pub const ASSET_XFER_IDLE_MS: &str = "asset-xfer.idle-ms";
+
+/// The largest number of `(index, texture)` pairs one old asset's text
+/// contributes (`asset-xfer.old-textures`, Q931). `ExtractTexturesFromOldData`
+/// (`AssetXferUploader.cs` 660-696 at Pin10 `7dbaf74dd6`) walks every line of
+/// `m_oldData` (103) — the bytes of the asset the inventory item pointed at
+/// before the update, fetched at `AgentAssetsTransactions.cs` 200-202 — and
+/// writes one entry per well-formed line into a `Dictionary<int, UUID>` with no
+/// ceiling, so how many there are comes from the asset service and not from the
+/// upload. The shortest line that yields a pair is 35 bytes — `0 `, a
+/// 32-character compact uuid and the newline — so a 6 MB text, the figure
+/// `asset-xfer.upload-bytes` puts on an upload and `asset-xfer.old-text-bytes`
+/// now puts on the bytes this walk reads, yields 171,428 entries, which is the
+/// worst case the two together allow. **This is a bound on retention and not
+/// on time.** The pin consults that dictionary for every texture line of the
+/// *new* asset at 596, but with `ContainsKey` and `[id]`, which are O(1) on a
+/// `Dictionary<int, UUID>`: its own wearable branch is linear in the two texts
+/// and its only defect here is that nothing stops the collection growing. The
+/// quadratic was Ferroan's — the port held the pairs as a slice and scanned it
+/// per line — and the `HashMap` this bound ships with removes it, so what the
+/// bound itself buys is the size of the collection and not the cost of the
+/// lookup. Ferroan retains the first 256 pairs and reports the total under this
+/// id.
+///
+/// The figure is the pin's own wearable model and not a measurement of it. One
+/// avatar wearable names one texture per worn item and
+/// `AvatarWearable.MAX_WEARABLES` is 17 (`Source/OpenSim.Framework/AvatarWearable.cs`
+/// 75, with `MAX_WEARABLES_PV7` 16 at 72 and `LEGACY_VERSION_MAX_WEARABLES` 15
+/// at 68), so 256 is fifteen times the most a wearable's own text can name and
+/// no edit an editor saves reaches it. The margin is Ferroan's and is set where
+/// a false refusal is dearer than a larger bound: the pairs are consulted only
+/// at the index they were read at (596), so a pair past the cap would have its
+/// texture asked of the inventory service instead of allowed, and an old asset
+/// the agent does not hold is a refusal that costs the resident their save.
+pub const ASSET_XFER_OLD_TEXTURES: &str = "asset-xfer.old-textures";
+
+/// Bytes of an old asset's text that the wearable's permission read walks
+/// (`asset-xfer.old-text-bytes`, Q931). `asset-xfer.old-textures` bounds what
+/// such a text **contributes** — how many `(index, uuid)` pairs it hands the
+/// check — and this bounds what it **costs to read**, which are two figures and
+/// the pin bounds neither. `ExtractTexturesFromOldData` (`AssetXferUploader.cs`
+/// 660-696 at Pin10 `7dbaf74dd6`) decodes all of `m_oldData` (103), splits it on
+/// newlines and walks every line, so its cost is the stored asset's length;
+/// `m_oldData` is whatever the asset service answered for the item's current
+/// asset (`AgentAssetsTransactions.cs` 200-202), and no cap on this route bounds
+/// that length. `asset.remote-body` (16 MiB) bounds a hypergrid hop and
+/// `http.asset-body` (50,000,000) a bake read, and neither is on it, so a
+/// resident who saves an asset many times over could grow the text this parse
+/// walks without anything on the route objecting.
+///
+/// The figure is `asset-xfer.upload-bytes`'s and not a new one, because it
+/// answers the same question: the largest asset this route handles. An old asset
+/// bigger than the largest asset the route will upload is not one this route
+/// replaces, and `asset-xfer.old-textures`'s own arithmetic — 171,428 pairs from a
+/// 6 MB text — is what a text at this ceiling yields, so the retention cap's
+/// margin is measured against the worst case the parse can now see. The parse
+/// stops at the ceiling and reports under this id with the text's true length, so
+/// a longer text's `asset-xfer.old-textures` observed value is the pairs in its
+/// first 6,000,000 bytes and not the whole text's.
+/// `region.landmark-asset-text-bytes` is the same shape on the landmark route:
+/// the pin bounds nothing there either, and Ferroan caps the work and not the
+/// memory.
+pub const ASSET_XFER_OLD_TEXT_BYTES: &str = "asset-xfer.old-text-bytes";
 
 /// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
 /// pair (`script.memory-status-bytes`, Q545). The pin's
