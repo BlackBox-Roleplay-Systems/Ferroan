@@ -848,6 +848,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask xfer generate|verify          (the Xfer download machine, Q735)
        cargo xtask presence-module generate|verify
+       cargo xtask friends-module generate|verify  (the three friendship doors, Q950)
        cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -1241,6 +1242,12 @@ fn main() -> ExitCode {
         }
         ["presence-module", "verify"] => {
             access_oracle::run("presence-module", "PresenceModuleOracle", false)
+        }
+        ["friends-module", "generate"] => {
+            access_oracle::run("friends-module", "FriendsModuleOracle", true)
+        }
+        ["friends-module", "verify"] => {
+            access_oracle::run("friends-module", "FriendsModuleOracle", false)
         }
         ["estate-delta", "generate"] => {
             access_oracle::run("estate-delta", "EstateDeltaOracle", true)
