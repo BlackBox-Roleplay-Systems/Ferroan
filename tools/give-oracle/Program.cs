@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 // Q941: the two the writer harness binds, which the SDK's implicit set does not
 // carry, and the one `GetUninitializedObject` lives in.
 using System.Net;
@@ -14,16 +15,23 @@ using System.Text.RegularExpressions;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.ClientStack.LindenCaps;
 // Q941: `LLClientView`, `LLUDPServer`, `LLUDPClient` and `ThrottleRates`, the four
 // the writer harness reaches. See `GiveOracle.csproj`.
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.Inventory.Transfer;
+using OpenSim.Region.CoreModules.Framework.InventoryAccess;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Services.Connectors;
 using OpenSim.Services.Interfaces;
+using Caps = OpenSim.Framework.Capabilities.Caps;
 using Mask = OpenSim.Framework.PermissionMask;
+// `System.Globalization` comes in with `CategorySend`'s strict integer parses, and it
+// carries a `RegionInfo` of its own, which is the scene's and not the culture's.
+using RegionInfo = OpenSim.Framework.RegionInfo;
 
 namespace Ferroan.GiveOracle;
 
@@ -824,38 +832,6 @@ static class Program
         bool ScriptCreatorsAreAdminsOnly = false);
 
     /// <summary>
-    /// Q941: one `Scene.CreateNewInventoryItem` invocation — 1733's public
-    /// overload over the private core at 1745-1786 — as `InventoryAccessModule`'s
-    /// default branch raises it (289-294). There is no packet in this case: the
-    /// module is the caller, and its own gates (170's create permission, 173-183's
-    /// folder reads and owner test, 185-197's transaction handling, 199's presence
-    /// test) are the road's and not the entry's, so `ObserveCreate` records the
-    /// entry and installs the presence 199 guarantees rather than asking about
-    /// it. The five arguments below are what a create request carries that the
-    /// entry reads off it.
-    /// </summary>
-    record CreateCase(
-        string Name,
-        uint CallbackId,
-        /// The packet's folder: what 616's first add names and what 658's
-        /// `originalFolder.IsNotZero()` tests.
-        string FolderId,
-        string ItemName,
-        /// The new item's asset type, and the value 628's `Enum.IsDefined` tests
-        /// against `FolderType`.
-        sbyte AssetType,
-        /// The new item's inventory type, which is what the core's
-        /// `AnimationSet.enforceItemPermitions` test (1774) reads.
-        sbyte InvType,
-        string Description = "",
-        /// Q941: as in `LinkCase` and `CopyCase` — the fake's `AddItem` answers
-        /// false on this case's FIRST call and true on the second, so the fallback
-        /// walks and `ChangePlacement` (674-688) runs ahead of 1777's reply. Every
-        /// other create case would answer true on the first call; this is the one
-        /// that walks the fallback the review's FIX 6 asked to be recorded.
-        bool RefuseFirstAdd = false);
-
-    /// <summary>
     /// A row's default asset type, named because a record's parameter shadows the
     /// type of the same name inside its own default expression, so
     /// `int AssetType = (int)AssetType.Object` cannot resolve `AssetType`. The
@@ -931,11 +907,66 @@ static class Program
     /// </summary>
     const string EditParentFolderName = "the root's parent";
 
+    // Q948's ids, as constants and not as the `static readonly UUID`s the runs above
+    // use, because a record's default argument has to be a compile-time constant and
+    // a `UUID` is not one (`NoUuid` above is the same reason). `D0`-`D6` and not
+    // `CB`-`CD`: the run above reserves `C0`-`CC` and the next free run after it
+    // starts at `D0`.
+    const string CreateFolderId = "00000000-0000-4000-8000-0000000000D0";
+    const string CreateParentId = "00000000-0000-4000-8000-0000000000D1";
+    const string CreateStoredId = "00000000-0000-4000-8000-0000000000D2";
+    const string CreateStoredParentId = "00000000-0000-4000-8000-0000000000D3";
+    const string CreateReplacedAssetId = "00000000-0000-4000-8000-0000000000D4";
+    const string CreateEnvironmentAssetId = "00000000-0000-4000-8000-0000000000D5";
+    const string CreateTransactionId = "00000000-0000-4000-8000-0000000000D6";
+
+    // Q948 review FIX 1's ids, in the next free run after the create block's
+    // `D0`-`D6`, and constants for the reason recorded at `CreateFolderId`.
+    // `CategoryCap` is the name the bunch registers at 293 and the one the replay
+    // reads out of the registry at `Caps.CapsHandlers`.
+    const string CategoryCap = "CreateInventoryCategory";
+    const string CategoryAgent = "00000000-0000-4000-8000-0000000000E0";
+    const string CategoryFolderId = "00000000-0000-4000-8000-0000000000E1";
+    const string CategoryParentId = "00000000-0000-4000-8000-0000000000E2";
+
+    // The parent 1257's double check reads back, and not `CategoryParentId` over:
+    // 1261-1267 build the reply over the row the service answered, so two shared
+    // constants would leave a reply over the row 1252 constructed byte-identical and
+    // the `parent_id` term witnessing nothing. `E3` is the next free id in the run and
+    // the same length as `E2`, so the recorded body's length does not move.
+    const string CategoryReadParentId = "00000000-0000-4000-8000-0000000000E3";
+
     /// <summary>
-    /// The session the rig's <c>WriterHarness</c> names for the three cases that
-    /// walk 661's fallback — the link's, the copy's and the create's
-    /// <c>RefuseFirstAdd</c> case — and which 13574's <c>SessionID</c> therefore
-    /// carries into the removal element. The rig's viewer has no circuit to take
+    /// Q948 review FIX 1: the two documents 1225-1250 refuses for a reason its own
+    /// four terms cannot spell — a map with no <c>type</c> key at all, and one whose
+    /// <c>type</c> is a string and not an integer. Every other body in the block is
+    /// either <see cref="CategoryBody"/> or a document with a shape of its own, and
+    /// these two are the shapes left.
+    /// </summary>
+    const string CategoryBodyNoType =
+        "<llsd><map><key>folder_id</key><uuid>" + CategoryFolderId + "</uuid><key>parent_id</key>"
+        + "<uuid>" + CategoryParentId + "</uuid><key>name</key><string>A New Category</string></map></llsd>";
+
+    const string CategoryBodyStringType =
+        "<llsd><map><key>folder_id</key><uuid>" + CategoryFolderId + "</uuid><key>parent_id</key>"
+        + "<uuid>" + CategoryParentId + "</uuid><key>name</key><string>A New Category</string>"
+        + "<key>type</key><string>6</string></map></llsd>";
+
+    /// <summary>
+    /// The creation date a create case carries when it is not testing the decoder's
+    /// own clock. <c>LLClientView.HandleCreateInventoryItem</c> (10411-10427) raises
+    /// the event with <c>Util.UnixTimeSinceEpoch()</c> at 10426 and the module hands
+    /// that value straight to <c>Scene.CreateNewInventoryItem</c>, which stores it in
+    /// the item at 1770, so a case that names its own date witnesses the pass-through
+    /// and a case that leaves this null witnesses the clock.
+    /// </summary>
+    const int CreateFixedDate = 1_600_000_000;
+
+    /// <summary>
+    /// The session the rig's <c>WriterHarness</c> names for the two cases that
+    /// walk 661's fallback — the link's and the copy's <c>RefuseFirstAdd</c>
+    /// case — and which 13574's <c>SessionID</c> therefore carries into the
+    /// removal element. The rig's viewer has no circuit to take
     /// one from, so the harness is told it; the recording carries the value
     /// literally, and the two Rust replays seat their viewer over the same
     /// constant, which is what makes the recorded bytes comparable field for
@@ -1403,25 +1434,419 @@ static class Program
     ];
 
     /// <summary>
-    /// Q941: the creates, for the review's FIX 6. One case, because one shape is
-    /// what witnessing the entry's successful fallback needs: the packet's folder
-    /// is `EditFolderB` (...C1), the fake refuses 616's add once, 628's test holds
-    /// on `AssetType.Object` (6, a declared `FolderType`), 629's folder-for-type
-    /// answers the "objects" folder, 652's second add stores it, 658's
-    /// `originalFolder` is the packet's ...C1 and `ChangePlacement` tells the
-    /// viewer where the item landed ahead of 1777's reply at the case's callback
-    /// id. Q911's Rust implementation of the create road is unmerged, so nothing
-    /// replays this section yet; the recording is the pin's own and stands on its
-    /// own, which is what the FIX asked for — the create recording made
-    /// independently of the Rust implementation.
+    /// Q948 (P5.117): one create-item request — the eleven arguments
+    /// <c>LLClientView.HandleCreateInventoryItem</c> (10411-10427) raises
+    /// <c>BasicInventoryAccessModule.CreateNewInventoryItem</c> (162-302) with — and
+    /// the answers the rig's fakes give.
+    ///
+    /// <c>CreationDate</c> null stands for the decoder's own
+    /// <c>Util.UnixTimeSinceEpoch()</c> at 10426, which is what a viewer's packet
+    /// reaches the module with; a value stands for a date the case names, and
+    /// witnesses 1769's pass-through into the item instead.
+    ///
+    /// The four folder answers describe the row <c>GetFolder</c> (173) gives: present
+    /// and owned by the caller, missing (so 177's <c>GetFolderForType</c> fallback
+    /// runs when <c>invType</c> is a defined <c>FolderType</c>), or present but owned
+    /// by somebody else (so 182-184's owner test refuses). <c>FolderType</c> is
+    /// recorded so a case can seat a row of any type, including the zero one.
+    ///
+    /// <c>StoreAnswer</c> is what the asset service's <c>Store</c> answers a
+    /// landmark's asset with, spelled as the connector's own outcomes
+    /// (<c>AssetServicesConnector.cs</c> 314-374): <c>keep</c> echoes the drawn id,
+    /// <c>replace</c> answers with another UUID and so rewrites the asset's id at
+    /// 366-373 — which moves <c>FullID</c> as well, because <c>AssetMetadata.ID</c>'s
+    /// setter keeps the two in step — and <c>empty</c> is an empty or zero answer
+    /// (362-364), which is also what the connector's own catch at 353-360 ends in.
+    /// <c>Store</c> never throws out of the connector, so no case makes it.
+    ///
+    /// The three fields below say how the add at 616 is answered, and each is a
+    /// different road out of <c>Scene.AddInventoryItem</c> (614-672) rather than a
+    /// degree of the same one. <c>AddRefusals</c> counts adds the rig answers
+    /// <c>false</c>, which is the only road to 625's fallback and a second add at
+    /// 652. <c>AddThrows</c> throws out of the rig's fake, which stands for a
+    /// service nothing reaches. <c>AddReply</c> (Q948 review FIX 2) answers over
+    /// the wire through the pin's own <c>XInventoryServicesConnector</c> and a
+    /// loopback listener in place of the service's other end, so that 836's status
+    /// check, 841's parse and 847's rethrow are the connector's and not a double's:
+    /// <c>refused</c> is a 200 carrying <c>RESULT False</c>, which 841 parses and
+    /// <c>CheckReturn</c> (131-146) reads as the same false the rig gives;
+    /// <c>unavailable</c> is a 503, which 836 throws on before a byte is read; and
+    /// <c>malformed</c> is a 200 under a nonzero length carrying a document the
+    /// reader cannot parse, which the stream overload of <c>ParseXmlResponse</c>
+    /// (537-545, no <c>catch</c>) throws on and 847 rethrows. The two failures are
+    /// the ones the review names against the false reply, because a replay that
+    /// folded either into a refusal would walk 625's fallback and reach 1781's
+    /// alert, which the pin never does.
     /// </summary>
+    record CreateCase(
+        string Name,
+        sbyte InvType = (sbyte)InventoryType.Object,
+        sbyte Type = (sbyte)AssetType.Object,
+        string ItemName = "A Created Item",
+        string Description = "a description",
+        uint NextOwnerMask = FullPerm,
+        int? CreationDate = CreateFixedDate,
+        string FolderId = CreateFolderId,
+        string TransactionId = NoUuid,
+        uint CallbackId = 71,
+        bool Present = true,
+        bool AllowCreate = true,
+        bool ScriptCreatorsAreAdminsOnly = false,
+        bool FolderMissing = false,
+        bool FolderOwnedByOther = false,
+        short FolderType = (short)FolderType.Object,
+        string FolderName = "the named folder",
+        int AddRefusals = 0,
+        bool NoFallbackFolder = false,
+        bool AddThrows = false,
+        string AddReply = "",
+        string StoreAnswer = "keep",
+        bool EnvironmentModule = false,
+        string EnvironmentAssetId = CreateEnvironmentAssetId,
+        byte SubType = 0);
+
     static readonly CreateCase[] Creates =
     [
+        // The plain road, and the shape every other case is read against: the folder
+        // the packet names is present and owned by the caller, so 173's read answers
+        // and neither 177's fallback nor 182-184's refusal runs; the add is accepted,
+        // so 1777's create-update is the reply and the callback id is the packet's.
+        // The asset id is `UUID.Zero` (291), the two masks the module sets four times
+        // are `AllAndExport` (0x9e000) and the every-one and group masks are the two
+        // zeros at 201-202, and the flags are the zero at 203 because no arm of 224's
+        // switch ran.
+        new("create-an-object"),
+        // 260-269: a notecard's asset id is `Constants.EmptyNotecardID` (78), named at
+        // 264, and not a zero, and the item's asset type is the packet's own.
+        new(
+            "create-a-notecard",
+            (sbyte)InventoryType.Notecard, (sbyte)AssetType.Notecard, "A Blank Page"),
+        // 270-279: a material's asset id is `Constants.DefaultMaterialID` (82), named at
+        // 274. The
+        // arm sets no flags, so a subtype the packet carried is dropped here and not
+        // kept as 228's settings arm keeps it.
+        new(
+            "create-a-material",
+            (sbyte)InventoryType.Material, (sbyte)AssetType.Material, "A Surface",
+            SubType: 3),
+        // 281-284: clothing and bodypart are the two arms that keep the packet's
+        // subtype, at 203's zero and 283's `flags = subType`. This is the clothing
+        // half of that pair; the bodypart half is the next case.
+        new(
+            "create-clothing-keeps-its-subtype",
+            (sbyte)InventoryType.Wearable, (sbyte)AssetType.Clothing, "A Jacket",
+            SubType: 7),
+        new(
+            "create-a-bodypart-keeps-its-subtype",
+            (sbyte)InventoryType.Wearable, (sbyte)AssetType.Bodypart, "A Left Arm",
+            SubType: 9),
+        // 205-223: the landmark branch. `GenerateLandmark` (304-313) formats the
+        // region's own id, the presence's absolute position and its region handle
+        // with the invariant culture, `osUTF8.GetASCIIBytes` turns the text into the
+        // asset's data at 208, and 214-215 store it while 218 reads `asset.FullID`
+        // and `asset.Type` back. The two masks are the landmark's own: the group mask is
+        // `AllAndExport` and the every-one mask is `AllAndExport` without `Modify`
+        // (211-212). `prefix` and `suffix` are both empty at 305-306, so the name and
+        // the description reach the item unchanged.
+        new(
+            "create-a-landmark",
+            (sbyte)InventoryType.Landmark, (sbyte)AssetType.Landmark, "Home"),
+        // The same branch, with the asset service answering the store with another
+        // UUID. `AssetServicesConnector.Store` rewrites the asset's id at 366-373 and
+        // `AssetMetadata.ID`'s setter (`Source/OpenSim.Framework/AssetBase.cs`
+        // 321-330) parses that value into `m_fullid` at 325 as well as into `m_id`, so
+        // 218's `asset.FullID` reads the answer and **not** the id `CreateAsset` drew
+        // at `Scene.Inventory.cs` 1652. This is the case that tells the two apart: the
+        // item's asset id is the fixture's replacement and the stored asset says the
+        // id the item was given is not the one that was drawn.
+        new(
+            "create-a-landmark-whose-store-answers-with-another-uuid",
+            (sbyte)InventoryType.Landmark, (sbyte)AssetType.Landmark, "A Moved Home",
+            StoreAnswer: "replace"),
+        // The same branch with an empty answer, which is 362-364's spelling of a
+        // server that answered nothing and of the connector's own catch at 353-360.
+        // The asset's id is left as `Store`'s first branch set it at 320-338 — the
+        // drawn one — so the item carries the drawn id and the recorded asset says so.
+        // A replay that took the store's answer as the item's asset id would differ
+        // here and in the case above.
+        new(
+            "create-a-landmark-whose-store-answers-with-nothing",
+            (sbyte)InventoryType.Landmark, (sbyte)AssetType.Landmark, "A Nowhere Home",
+            StoreAnswer: "empty"),
+        // 226-246: the settings arm. The flags are the packet's subtype (228) and the
+        // asset id is the environment module's own default (232).
+        new(
+            "create-a-settings-item",
+            (sbyte)InventoryType.Settings, (sbyte)AssetType.Settings, "Water",
+            EnvironmentModule: true, SubType: 4),
+        // 230-231: no environment module is registered, so the arm returns before
+        // reading an asset and before any write. The recording is empty, and so is
+        // the next case's — the two are told apart by the module's presence and not
+        // by anything the viewer was sent.
+        new(
+            "create-a-settings-item-with-no-environment-module",
+            (sbyte)InventoryType.Settings, (sbyte)AssetType.Settings, "Water"),
+        // 233-238: the module answers a zero asset, so 235-237 log and return. No
+        // write, no reply.
+        new(
+            "create-a-settings-item-whose-default-asset-is-nil",
+            (sbyte)InventoryType.Settings, (sbyte)AssetType.Settings, "Water",
+            EnvironmentModule: true, EnvironmentAssetId: NoUuid),
+        // 247-259: a script. `GetDefaultScriptAsset` (`Scene.Inventory.cs` 211-231)
+        // takes the packet's subtype as the compile target and, with no script engine
+        // registered, `AnyEngineAcceptsCompileTarget` (215) is false, so the
+        // target falls back to unspecified and 217's `WithTarget` clears the subtype
+        // byte off the flags: the item's asset id is `Constants.DefaultScriptID` (73)
+        // and its flags are zero although the packet asked for Lua.
+        new(
+            "create-a-script",
+            (sbyte)InventoryType.LSL, (sbyte)AssetType.LSLText, "A Script",
+            SubType: 1),
+        // 170-171: the create gate refused by the shipped rule and not by a handler
+        // this file wrote. `DefaultPermissionsModule` with `allowed_script_creators =
+        // Administrators` and `allow_grid_gods = true` runs `CanCreateUserInventory`
+        // (`PermissionsModule.cs` 2478-2488), whose LSL clause asks whether the
+        // caller is an administrator; the presence is built with no user account, so
+        // its `GodController.UserLevel` is 0 (`ScenePresence.cs` 1208-1218) and the
+        // answer is false. The gate returns at 171, so **173's folder read is never
+        // reached** and the four recorded sequences are empty.
+        new(
+            "create-a-script-restricted-to-administrators",
+            (sbyte)InventoryType.LSL, (sbyte)AssetType.LSLText, "A Script",
+            ScriptCreatorsAreAdminsOnly: true),
+        // 170-171 with the rig's own handler instead of the shipped rule, for the
+        // road a region with no permissions module takes: the hub answers false and
+        // nothing at all happens, not even the read.
+        new(
+            "create-refused-by-the-create-gate",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AllowCreate: false),
+        // 199-302 with no presence: 173's read is spent first and 182-184's tests
+        // pass, then 199's `TryGetScenePresence` fails and 297-301 log. The order is
+        // the evidence — a replay that checked for the presence before reading the
+        // folder would record one call and not two.
+        new(
+            "create-with-no-presence",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            Present: false),
+        // 182-184: the folder is the caller's but belongs to somebody else, so the
+        // method returns. 177's fallback does not run, because the row is not null,
+        // and this is the case that tells the owner test apart from the missing-folder
+        // test below.
+        new(
+            "create-in-a-folder-owned-by-another-agent",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            FolderOwnedByOther: true),
+        // 173-180: the folder is missing and `invType` is a defined `FolderType`, so
+        // 177's `GetFolderForType` runs and answers. The item's own folder is still
+        // the one the packet named — 177's result is used for the owner test and for
+        // nothing else — and `Scene.AddInventoryItem` (614-671) accepts it because
+        // its folder is not nil.
+        new(
+            "create-in-a-missing-folder",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            FolderMissing: true),
+        // 177-180 with an `invType` `FolderType` declares no member of: `Wearable` is
+        // 18 and the enum above stops at 16, so `Enum.IsDefined` is false, the
+        // fallback does not run and 181's null test refuses. Two calls and silence.
+        new(
+            "create-in-a-missing-folder-of-an-undefined-type",
+            (sbyte)InventoryType.Wearable, (sbyte)AssetType.Object, "An Attachment",
+            FolderMissing: true),
+        // 616's first add is refused, so `Scene.AddInventoryItem` walks its fallback:
+        // `AssetType.Object` is 6 and `FolderType` declares 6, so 628's
+        // `Enum.IsDefined` is true and 629's `GetFolderForType` runs and answers;
+        // 652's second add takes the item and 658-662's `ChangePlacement` runs against
+        // the installed presence. The item therefore lands in `ObjectFolder` and not
+        // in the folder the packet named, and 1779-1785's alert is **not** sent: the
+        // add succeeded on the fallback. The three viewer messages are 681's remove,
+        // 682's bulk update and 686's alert, whose text carries 680's parent folder
+        // name. `EditFolderForType` and `EditRootFolder` are the link block's two
+        // fakes and answer as they do there, so the call strings are comparable.
         new(
             "create-the-first-add-is-refused",
-            28, EditFolderB.ToString(), "A Created Object",
-            (sbyte)AssetType.Object, (sbyte)InventoryType.Object,
-            RefuseFirstAdd: true),
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddRefusals: 1),
+        // 1779-1785: the add is refused *and* the fallback finds no folder, which is
+        // the only road to the dialog module's alert. `NoFallbackFolder` makes the
+        // rig's two folder fakes answer null, so 628's type folder is null, 639's root
+        // folder is null and 646-648 log and return false; 1775's test then fails and
+        // 1781 sends "Failed to create item". Both lookups are still recorded, because
+        // they ran.
+        new(
+            "create-the-add-is-refused-and-no-folder-is-found",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddRefusals: 1, NoFallbackFolder: true),
+        // The pin's connector catches nothing (`XInventoryServicesConnector.cs`
+        // 448-485), so a write that throws escapes 616 and out of 1777's caller. The
+        // throw is the point: `threw` says the run ended at the add and not at the
+        // reply, and `calls` stops where it stopped.
+        new(
+            "create-the-add-throws",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddThrows: true),
+        // Q948 review FIX 2, and the case the other two are read against. The false
+        // arrives over the wire and through the pin's own connector instead of out
+        // of the rig's fake, so 841 parses it and `CheckReturn` (131-146) reads
+        // `RESULT False` as the false 616 hands 617's test. `NoFallbackFolder`
+        // makes the road the same one `create-the-add-is-refused-and-no-folder-is-
+        // found` walks with the rig's fake — 628-629's type folder null, 639's root
+        // null, 646-648's log and return false, then 1775's test and 1781's alert —
+        // so the only difference between the two recordings is where the false
+        // came from, and that difference is the evidence. One add and one
+        // connection: 616's, because the fallback found no folder to place it in.
+        new(
+            "create-the-add-is-refused-over-the-wire",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddReply: "refused", NoFallbackFolder: true),
+        // 836's `EnsureSuccessStatusCode` on a status that is not a success, which
+        // escapes before 838's length gate is reached and so before a byte of the
+        // body is read. Nothing between 847 and 1777's caller catches: the
+        // connector's own catch logs and rethrows, `Scene.AddInventoryItem` has no
+        // `try`, and 1774-1786's `if` is bare, so the throw leaves the packet
+        // handler and the creator is told nothing at all — no 1777 reply and no
+        // 1781 alert. `calls` stops at the add, which is what tells this case apart
+        // from the refusal above: the same false would have walked 625's fallback.
+        new(
+            "create-the-add-answers-503-over-the-wire",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddReply: "unavailable"),
+        // 838's gate open — a 200 under a nonzero length — and 841's
+        // `ParseXmlResponse(Stream)` (537-545) throwing on a document that stops
+        // inside its own element. The stream overload has no `catch`, unlike the
+        // string overload at 509-526, so the `XmlException` reaches 847 and 847
+        // rethrows it. This is the road the review names against the refusal:
+        // folded into a `false` it would walk the fallback and raise 1781's alert,
+        // and the pin raises neither. The body is the truncated document
+        // `fixtures/http`'s `move-truncated` already witnessed throwing through the
+        // same overload, read here through the add and not the move.
+        new(
+            "create-the-add-answers-malformed-xml-over-the-wire",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            AddReply: "malformed"),
+        // 1772-1774: an animation set. `AnimationSet.enforceItemPermitions(item, true)`
+        // (`Source/OpenSim.Framework/AnimationSet.cs` 59-85) takes the base and current
+        // masks down to `createBasePermitions` (39, `All` = 581632, which carries no
+        // export bit), the next-owner mask down to `createNextPermitions` (40,
+        // `Copy | Modify` = 49152) and clears the group and every-one masks. The three
+        // are `&=` and not assignments, so a mask the caller built narrower than those
+        // stays narrower — and this case's next-owner mask is `FullPerm`, wider than
+        // 49152, so the narrowing is visible.
+        new(
+            "create-an-animation-set",
+            (sbyte)CustomInventoryType.AnimationSet, (sbyte)AssetType.Object, "An Outfit"),
+        // 185-197: a non-zero transaction id, and no `AgentTransactionsModule` on the
+        // scene, so 189-190's test is false and the method falls through to 199. The
+        // transaction is carried to the scene method and read by nothing, which is the
+        // fact this case records.
+        new(
+            "create-with-a-transaction-id",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            TransactionId: CreateTransactionId),
+        // 1769's pass-through with the decoder's own clock instead of a date the case
+        // names: `creationDate` is null in the recording and `creationDateIsNow` is
+        // true, which is what 10426's `Util.UnixTimeSinceEpoch()` leaves behind.
+        new(
+            "create-with-the-decoders-own-creation-date",
+            (sbyte)InventoryType.Object, (sbyte)AssetType.Object, "An Object",
+            CreationDate: null),
+    ];
+
+    /// <summary>
+    /// Q948: one of the viewer's four folder packets, which
+    /// <c>LLClientView</c>'s decoders (10372-10477) raise on the scene's four public
+    /// handlers (<c>Scene.PacketHandlers.cs</c> 639-735). <c>Op</c> names which one.
+    ///
+    /// The three row answers describe what <c>GetFolder</c> gives the update and move
+    /// handlers: a row present and owned by the caller, a row missing (so neither
+    /// handler writes), or a row of type zero — the folder the zero-type case asks
+    /// about, which <c>FolderType</c> spells as its <c>Texture</c> member and which no
+    /// handler reads, so it is carried through the read and the write unchanged.
+    /// </summary>
+    record FolderCase(
+        string Name,
+        string Op,
+        string FolderId = CreateStoredId,
+        string ParentId = CreateStoredParentId,
+        ushort Type = (ushort)FolderType.Object,
+        string Label = "A Renamed Folder",
+        bool RowMissing = false,
+        bool RowOwnedByOther = false,
+        short RowType = (short)FolderType.Object,
+        string RowName = "the stored folder",
+        string RowParentId = CreateParentId,
+        bool WriteRefused = false,
+        bool WriteThrows = false);
+
+    static readonly FolderCase[] Folders =
+    [
+        // 639-649: the create handler builds the row at 642 from the packet's own five
+        // fields — the id, the name, the caller's agent id, the type widened to a
+        // short and the parent — with version 1, and hands it straight to
+        // `AddFolder` at 643. There is no read and no reply: the only answer a refusal gets
+        // is 645's log line.
+        new("create-a-folder", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: (ushort)FolderType.Object, Label: "A New Folder"),
+        // The zero type. `FolderType` declares no member spelled zero — its lowest is
+        // `Texture = 0` — so a packet carrying 0 is a defined type at the pin and the
+        // handler widens it to a short and stores it without comment. The recording
+        // carries the 0 in and the 0 out, which is the whole of what the handler does
+        // with it.
+        new("create-a-folder-of-type-zero", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: 0, Label: "A Zero Folder"),
+        // 643-648: the service refuses, so 645 logs a warning and the handler ends.
+        // No alert reaches the viewer and no second call is made.
+        new("create-a-folder-the-service-refuses", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: (ushort)FolderType.Object, Label: "A Refused Folder", WriteRefused: true),
+        // The connector catches nothing (`XInventoryServicesConnector.cs` 344-358), so
+        // a write that throws escapes 643 and out of the handler. `LLClientView`'s
+        // create-folder decoder does not loop (10372-10380), so there is nothing
+        // behind the throw.
+        new("create-a-folder-that-throws", "create",
+            FolderId: CreateFolderId, ParentId: CreateParentId,
+            Type: (ushort)FolderType.Object, Label: "A Throwing Folder", WriteThrows: true),
+        // 660-679: the update handler reads the row, overwrites its name, type and
+        // parent in place and hands the same object back to `UpdateFolder`. The
+        // recording carries the row as the write was given it, so the three fields the
+        // packet named are the packet's and the id, the owner and the version are the
+        // stored row's. The packet's parent is not the stored row's, so the write shows
+        // all three changed and not a parent the row already had.
+        new("update-a-folder", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", ParentId: CreateStoredParentId),
+        // 667's null test: no row, so no write at all. The read is the only call.
+        new("update-a-folder-that-is-missing", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", RowMissing: true),
+        // The stored row's own type is zero, which the packet's type replaces at 670.
+        // This is the zero-type folder on the update road: the read carries the 0 and
+        // the write does not, because 668 overwrites it.
+        new("update-a-folder-stored-with-type-zero", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", RowType: 0),
+        // 672-677: the service refuses, so 674 logs an error. The row was still read
+        // and still mutated, and the recording carries the mutated row because the
+        // handler handed it to the write.
+        new("update-a-folder-the-service-refuses", "update",
+            Type: (ushort)FolderType.Landmark, Label: "Renamed", WriteRefused: true),
+        // 681-696: the move handler reads the row, sets its parent at 686 and calls
+        // `MoveFolder` at 687. A refusal logs 688's warning; a row that is missing logs
+        // 694's and writes nothing, which is the case below.
+        new("move-a-folder", "move", ParentId: CreateStoredParentId),
+        new("move-a-folder-that-is-missing", "move", ParentId: CreateStoredParentId, RowMissing: true),
+        new("move-a-folder-the-service-refuses", "move", ParentId: CreateStoredParentId, WriteRefused: true),
+        // 703-718 and 720-735: the purge handler hands the work to
+        // `Util.FireAndForget`, whose default is `QueueUserWorkItem` (`Util.cs`
+        // 193-194), so `PurgeFolder` runs on a pool thread and the handler has already
+        // returned. The rig waits for the call and records `purged`, which is whether
+        // it landed at all; the row is built by 722 with the folder's id and the
+        // caller's agent id and nothing else.
+        new("purge-a-folder", "purge"),
+        new("purge-a-folder-the-service-refuses", "purge", WriteRefused: true),
+        // 732-734: `PurgeFolderAsync` catches, so a throw here is a log line and not
+        // an escape. The handler's own 715-717 catch is never reached, because the
+        // work is on another thread by then.
+        new("purge-a-folder-that-throws", "purge", WriteThrows: true),
     ];
 
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
@@ -1454,9 +1879,29 @@ static class Program
         var updateRows = Updates.Select(input => new { input, expected = ObserveUpdate(input) }).ToArray();
         var copyRows = Copies.Select(input => new { input, expected = ObserveCopy(input) }).ToArray();
         var linkRows = Links.Select(input => new { input, expected = ObserveLink(input) }).ToArray();
-        // Q941: the create entry point's recording, made independently of Q911's
-        // Rust implementation, which is unmerged. Nothing replays this section yet.
+        // Q948: the viewer's own creates and the viewer's own folder packets. Neither
+        // enqueues an element — a create's reply is 1777's
+        // `SendInventoryItemCreateUpdate`, which the rig intercepts at the viewer
+        // boundary, and `Scene.ChangePlacement`'s 682 bulk update goes to the array
+        // overload at 13618, which records a call and nothing else — so these leave
+        // `Crc()` below counting exactly what it counted before Q948.
+        //
+        // Q948 review FIX 2 gives three of them a real HTTP client. The create rows
+        // run after every other block, so the shared handler is built here and not
+        // in `WebUtil`'s static constructor: the call is the one
+        // `MoveReplyCases.Run` (tools/http-oracle, 80) makes, and it says the
+        // connector's client is configured by this oracle and not by whichever
+        // first touch of `WebUtil` happened to initialise it. The four arguments
+        // are `WebUtil.cs` 143's: no certificate chain check, no hostname check,
+        // no proxy, and 16 connections per server.
+        WebUtil.SetupHTTPClients(false, false, null, 16);
         var createRows = Creates.Select(input => new { input, expected = ObserveCreate(input) }).ToArray();
+        var folderRows = Folders.Select(input => new { input, expected = ObserveFolder(input) }).ToArray();
+        // Q948 review FIX 1: the category capability, which is the one block here
+        // that hosts a `Caps` and a listener rather than invoking a scene method,
+        // and so the one that opens and closes a socket per case. It runs last for
+        // that reason and not for its position in the serialised object.
+        var categoryRows = Categories.Select(input => new { input, expected = ObserveCategory(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -1503,11 +1948,26 @@ static class Program
                     // Q912: the links. One case per packet, because 426's
                     // `InventoryBlock` is a `Single` and not a variable list.
                     links = linkRows,
-                    // Q941: the create entry point's own recording of the fallback
-                    // `InventoryAccessModule`'s road reaches, ahead of 1777's
-                    // reply. Q911's Rust implementation is unmerged and nothing
-                    // replays it yet; the section is the pin's and stands alone.
+                    // Q948: the viewer's own creates. Each row's `createUpdates` is
+                    // the reply the viewer got and its `callbackIds` the callback id
+                    // the packet carried; `agentAlerts` carries 1781's text when the
+                    // add was refused and no folder was found; `storedAssets` carries
+                    // the landmark's asset as the store left it; and `threw` says the
+                    // run ended at the add and not at the reply.
                     creates = createRows,
+                    // Q948: the viewer's own folder packets, one case per handler.
+                    // `folders` are the rows the handlers handed to a write, in the
+                    // order they were written, and `purged` says whether the purge's
+                    // pool thread landed at all.
+                    folders = folderRows,
+                    // Q948 review FIX 1: the category capability, one case per road
+                    // the pinned handler has. `posted` is the request's own bytes,
+                    // `path` the cap path the bunch registered it under and
+                    // `pathIsDrawn`/`pathVersion` what was drawn for it, `status`,
+                    // `reason`, `headers` and `body` what went back over the wire,
+                    // `calls` the two service reads in the order the handler made
+                    // them and `folders` the row it handed to the add.
+                    categories = categoryRows,
                     // Q854: the inventory events the pinned scene subscribes a
                     // client's, which is what tells the move packet's live
                     // handler from the flags packet's dead one.
@@ -1546,7 +2006,9 @@ static class Program
         }
         Console.WriteLine(
             $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves + {removeRows.Length} removals"
-            + $" + {updateRows.Length} updates + {copyRows.Length} copies + {linkRows.Length} links {args[0]} passed");
+            + $" + {updateRows.Length} updates + {copyRows.Length} copies + {linkRows.Length} links"
+            + $" + {createRows.Length} creates + {folderRows.Length} folders"
+            + $" + {categoryRows.Length} categories {args[0]} passed");
         return 0;
     }
 
@@ -1567,10 +2029,12 @@ static class Program
         }
         // Q855's `removals` is not among these: it was added before the case-naming
         // branch and a reader comparing a removal reads the path from the `deep
-        // equals` fall-through below. Q912's three are, so a differing update, copy
-        // or link names its own case instead of reporting the whole array.
+        // equals` fall-through below. Q912's three and Q948's two are, so a differing
+        // update, copy, link, create or folder names its own case instead of reporting
+        // the whole array.
         if (path is "fixture.cases" or "fixture.responses" or "fixture.moves"
-            or "fixture.updates" or "fixture.copies" or "fixture.links")
+            or "fixture.updates" or "fixture.copies" or "fixture.links"
+            or "fixture.creates" or "fixture.folders")
         {
             string kind = path switch
             {
@@ -1579,7 +2043,9 @@ static class Program
                 "fixture.moves" => "move case",
                 "fixture.updates" => "update case",
                 "fixture.copies" => "copy case",
-                _ => "link case",
+                "fixture.links" => "link case",
+                "fixture.creates" => "create case",
+                _ => "folder case",
             };
             int index = 0;
             foreach (var row in observed.EnumerateArray())
@@ -1715,6 +2181,49 @@ static class Program
         // Q912: whether a block's write threw, which ends the pin's handler loop at
         // 10485 and leaves the blocks behind it unread.
         public bool Threw;
+
+        // Q948 (P5.117): the assets the create block's landmark road stored, described
+        // after the connector's own rewrite of the asset's id, and the folder rows the
+        // four folder handlers handed to a write, in the order they were written. Its
+        // own list and not `Folders`, whose `InventoryFolderBase` entries the folder
+        // give's walk records and which says nothing about which handler wrote a row.
+        // The counter `CreateCase.AddRefusals` closes over is a local of
+        // `ObserveCreate` and not a field here, because it belongs to one case and not
+        // to the rig.
+        public List<object> StoredAssets { get; } = [];
+        public List<InventoryFolderBase> FolderWrites { get; } = [];
+
+        /// <summary>
+        /// Q948 review FIX 4: the asset id each store left on the asset, in store
+        /// order — <c>asset.FullID</c> read after <see cref="CreateStore"/> applies the
+        /// connector's rewrite at 366-373, which is the value
+        /// <c>InventoryAccessModule.cs</c> 218 hands the item.
+        ///
+        /// <see cref="StoredAssets"/> describes one asset as text and carries the drawn
+        /// id as the <c>«drawn»</c> token, so it witnesses what the store did to the
+        /// asset and says nothing about whether the item's own asset id is the id the
+        /// store saw. This is the comparison's other side. A case that stores nothing
+        /// leaves it empty, and its rows carry a null where the comparison would be.
+        ///
+        /// <c>DescribeCreate</c> reads the last entry rather than one per item because
+        /// <c>ObserveCreate</c> builds a rig per case and a case makes at most one
+        /// item and at most one store; the Rust replay reads the recorded
+        /// <c>storedAssets</c> list beside the mock's own answer, so a case that broke
+        /// the pairing would fail there rather than here.
+        /// </summary>
+        public List<UUID> StoredObserved { get; } = [];
+
+        /// <summary>
+        /// Q948: the lock the purge's two lists go in under. The purge handler
+        /// (703-718) hands its work to <c>Util.FireAndForget</c>, so
+        /// <see cref="FolderWrite"/> runs on a pool thread the case's own thread has
+        /// already left, and a wait that saw the call term could otherwise serialise
+        /// <c>folders</c> before the row it carried was added — one run recording an
+        /// empty list for the three purge cases and the next recording a full one.
+        /// The row goes in first and the call term second, under this lock, so a wait
+        /// that sees the term sees the row with it.
+        /// </summary>
+        public readonly object WriteGate = new();
     }
 
     /// <summary>One folder's items and subfolders, in storage order.</summary>
@@ -2561,110 +3070,6 @@ static class Program
     }
 
     /// <summary>
-    /// Q941: what the pin's <c>Scene.CreateNewInventoryItem</c> — 1733's public
-    /// overload over the private core at 1745-1786 — does over a fake inventory
-    /// service, a fake viewer and a real presence, which is the entry point
-    /// `InventoryAccessModule`'s default branch calls (289-294). The review's
-    /// FIX 6 asked for this recording beside the copy road's, and for it to be made
-    /// independently of Q911's Rust implementation, which is unmerged.
-    ///
-    /// The masks, the zero asset id, the zero flags and the empty creator data are
-    /// the module's default branch's own for an object: `Object` (6) matches no arm
-    /// of 224's `switch` and falls to its `default`, so `flags` stays 0 and the
-    /// call carries `AllAndExport` (0x9e000) as base and current, 0 as everyone and
-    /// group, and the packet's next-owner mask — `AllAndExport` here, as a create
-    /// request that means what it says carries. The creator id is the agent's own,
-    /// as 290 passes, and the creation date is the run's own clock, as a viewer's
-    /// packet carries one; `DescribeNew`'s `creationDateIsNow` is what the core's
-    /// stamp (1769's `CreationDate = creationDate`) witnesses. The module's own
-    /// gates are the road's and not the entry's, so this records the entry and
-    /// installs the presence 199 guarantees rather than asking about it.
-    /// </summary>
-    static object ObserveCreate(CreateCase c)
-    {
-        var config = new IniConfigSource();
-        var info = new RegionInfo { RegionName = "Fixture" };
-        info.RegionSettings.RegionUUID = RegionId;
-        info.EstateSettings.ParentEstateID = EstateId;
-        var scene = new FixtureScene(info, config);
-
-        var rig = new Rig { Scene = scene, RecordElements = false };
-
-        var items = new Dictionary<UUID, InventoryItemBase>();
-        // The counter `CreateCase.RefuseFirstAdd` closes over, as in the two
-        // observers above.
-        var adds = 0;
-        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
-        {
-            "AddItem" => EditAddItem(rig, items, (InventoryItemBase)a[0], c.RefuseFirstAdd && adds++ == 0),
-            "GetFolderForType" => EditFolderForType(rig, (UUID)a[0], (FolderType)a[1]),
-            "GetRootFolder" => EditRootFolder(rig, (UUID)a[0]),
-            // 680's read, reached only when the fallback's second add succeeded.
-            "GetFolder" => EditGetFolder(rig, (UUID)a[0]),
-            _ => Unexpected(rig, m),
-        });
-        rig.Inventory = inventoryService;
-        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
-        // 1781's alert, reached when both adds were refused.
-        scene.SeedDialogModule(EditDialog(rig));
-        // The presence constructor's own read, as in `ObserveLink`.
-        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
-        {
-            "GetUserAccount" => null,
-            _ => Unexpected(rig, m),
-        }));
-        rig.Events = new EventQueueGetModule();
-        rig.Queue = NewQueue(rig);
-
-        // Q941: the writer block the copy's and the link's observers build, for the
-        // same reasons, the same queue registration and the same session value.
-        WriterHarness writer = null;
-        if (c.RefuseFirstAdd)
-        {
-            scene.RegisterModuleInterface<IEventQueue>(rig.Events);
-            writer = new WriterHarness(scene, Sender, WriterSession);
-            rig.Writer = writer.View;
-        }
-
-        var creator = Client(rig, Sender, "Fixture Creator", "Fixture");
-        AddPresence(scene, creator);
-
-        // Q941: the depth the queue stands at before the call, so what is counted
-        // and drained below is what the pin's writers put there. Nothing enqueues
-        // during setup, so this is zero.
-        var queued = rig.Queue.Count;
-
-        // 1733-1743's public overload, called the way the module's default branch
-        // calls it. `Now` is passed at call time and not from the case's own
-        // initialiser: `Now` is declared below the case arrays, and a static
-        // field's initialiser that read it would see zero (the trap
-        // `MoveAsset` and `RemoveFolderA` above record).
-        scene.CreateNewInventoryItem(
-            creator, Sender.ToString(), string.Empty, UUID.Parse(c.FolderId), c.ItemName, c.Description,
-            0, c.CallbackId, UUID.Zero, c.AssetType, c.InvType,
-            (uint)Mask.AllAndExport, (uint)Mask.AllAndExport, 0, (uint)Mask.AllAndExport, 0, Now);
-
-        var enqueued = rig.Queue.Count - queued;
-        var placementBodies = new List<string>();
-        while (rig.Queue.Count > queued)
-            placementBodies.Add(Placehold(rig, rig.Queue.Dequeue()));
-
-        var result = new
-        {
-            calls = rig.Calls.ToArray(),
-            agentAlerts = rig.AgentAlerts.ToArray(),
-            createUpdates = rig.CreateUpdates.Select(DescribeNew).ToArray(),
-            callbackIds = rig.CallbackIds.ToArray(),
-            // Q941: as in the two observers above — how many elements the pin's
-            // writers enqueued and their text.
-            placementElements = enqueued,
-            placementBodies = placementBodies.ToArray(),
-        };
-        writer?.Dispose();
-        return result;
-    }
-
-    /// <summary>
     /// Invoke the pin's private <c>HandleLinkInventoryItem</c> (1804-1848) with the
     /// nine arguments <c>LLClientView.HandleLinkInventoryItem</c> (10429-10442)
     /// raises the event with. The lookup is over <c>Scene</c> and not over
@@ -2700,6 +3105,1585 @@ static class Program
         rig.Calls.Add($"updateItem:{item.Owner}:{item.ID}");
         if (throws) throw new InvalidOperationException("the fixture's write failed");
         return true;
+    }
+
+    /// <summary>
+    /// Q948 (P5.117): what the pinned
+    /// <c>BasicInventoryAccessModule.CreateNewInventoryItem</c> (162-302) does with
+    /// the eleven arguments <c>LLClientView.HandleCreateInventoryItem</c>
+    /// (10411-10427) raises it with, over a fake inventory service, a fake asset
+    /// service, a fake viewer and — when a case asks for one — a real presence.
+    ///
+    /// The module is the pin's own class, compiled into the oracle by
+    /// <c>GiveOracle.csproj</c>, and it is built the way a region builds it:
+    /// <c>Initialise</c> (76-90) reads the <c>[Modules] InventoryAccessModule</c>
+    /// setting and <c>AddRegion</c> (107-118) stores the scene, registers the module
+    /// interface and subscribes <c>EventManager.OnNewClient</c>. The handler is then
+    /// invoked directly and not through that event, because <c>OnNewClient</c>
+    /// (119-122) is the wiring Q911's row records and what this block records is the
+    /// handler's own order, its masks and its replies.
+    ///
+    /// The eleventh argument is the one place the rig and the decoder differ in
+    /// spelling and not in value: the delegate
+    /// (<c>Source/OpenSim/Framework/IClientAPI.cs</c> 240-242) names it
+    /// <c>everyoneMask</c> while the module's own parameter (165) is
+    /// <c>nextOwnerMask</c>, and 10425 passes the packet's <c>NextOwnerMask</c>. The
+    /// rig passes the case's <c>NextOwnerMask</c>, which is the packet's field.
+    /// </summary>
+    static object ObserveCreate(CreateCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        // 309's `presence.Scene.RegionInfo.RegionID`, which is the region's own id and
+        // not the estate's: a real region sets both, and a landmark text that carried
+        // a zero region id would not tell a replay which of the two 309 reads.
+        info.RegionID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        // Q948 review FIX 2: the listener a case's add is posted to, built only for
+        // a case that answers the add over the wire. Declared ahead of the service
+        // fake below, which closes over it, and disposed at the end of the method —
+        // after `addReplies` below has read the entries, since a `using` local is
+        // disposed on leaving the block and not on leaving the `return`.
+        using var responder = string.IsNullOrEmpty(c.AddReply)
+            ? null
+            : new AddResponder(AddReplySpecFor(c.AddReply));
+
+        // The counter `CreateCase.AddRefusals` closes over, in the shape
+        // `ObserveLink`'s `adds` has: `616` and `652` are the two adds one item can
+        // make, so refusing the first and answering the second is what puts the item
+        // in the fallback folder with `658`'s `originalFolder.IsNotZero()` still true.
+        // `>` does not short circuit, so the counter advances on every add and a case
+        // that refuses none leaves it at zero.
+        var adds = 0;
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddItem" => CreateAddItem(rig, (InventoryItemBase)a[0], c, c.AddRefusals > adds++, responder),
+            "GetFolder" => CreateGetFolder(rig, (UUID)a[0], (UUID)a[1], c),
+            "GetFolderForType" => CreateFolderForType(rig, (UUID)a[0], (FolderType)a[1], c),
+            "GetRootFolder" => CreateRootFolder(rig, (UUID)a[0], c),
+            _ => Unexpected(rig, m),
+        });
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        scene.RegisterModuleInterface<IAssetService>(CreateAssets(rig, c));
+        // 1781's alert, for the same reason and the same cost as the link block's.
+        scene.SeedDialogModule(EditDialog(rig));
+        // The presence constructor's own read, `ScenePresence.cs` 1208, which throws
+        // a `NullReferenceException` on a scene with no user account service. The
+        // link block's fake (2245) is the same one answering null, so 1209's test
+        // fails and 1217 builds the presence with no account and a `GodController`
+        // whose `UserLevel` is 0 — which is the ordinary user
+        // `CreateCase.ScriptCreatorsAreAdminsOnly` asks about.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        // 229's read, and the only road to it: the module asks the scene for an
+        // `IEnvironmentModule` and returns at 230-231 when there is none, so a case
+        // that wants the settings arm registers one and a case that wants the null arm
+        // does not. The default asset is a value the case names and not a drawn one,
+        // so 232's result reaches the item as a recorded number.
+        if (c.EnvironmentModule)
+        {
+            scene.RegisterModuleInterface<IEnvironmentModule>(InputProxy.For<IEnvironmentModule>((m, a) => m switch
+            {
+                "GetDefaultAsset" => UUID.Parse(c.EnvironmentAssetId),
+                _ => Unexpected(rig, m),
+            }));
+        }
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        if (!c.AllowCreate && c.ScriptCreatorsAreAdminsOnly)
+        {
+            throw new InvalidOperationException(
+                "a create case cannot ask for the rig's synthetic create-gate refusal and the shipped permissions module at once");
+        }
+
+        if (c.ScriptCreatorsAreAdminsOnly)
+        {
+            // 170-171's gate answered by the pin's own module, configured exactly as
+            // the link block's is and for the reason recorded there: `allowed_script_creators
+            // = Administrators` is the restriction 2483's LSL clause tests, and
+            // `allow_grid_gods = true` is what makes the refusal rest on the *creator*
+            // rather than on a region that recognises no grid god at all.
+            var permissionsConfig = new IniConfigSource();
+            var permissionsSection = permissionsConfig.AddConfig("Permissions");
+            permissionsSection.Set("allowed_script_creators", "Administrators");
+            permissionsSection.Set("allow_grid_gods", "true");
+            var permissionsModule = new DefaultPermissionsModule();
+            permissionsModule.Initialise(permissionsConfig);
+            permissionsModule.AddRegion(scene);
+        }
+
+        if (!c.AllowCreate)
+        {
+            // 170-171's gate with the rig's own handler, for the road a region with no
+            // permissions module takes. The hub walks subscribed handlers and answers
+            // true when none is subscribed (`Scene.Permissions.cs` 1185-1197).
+            scene.Permissions.OnCreateUserInventory += (int _, UUID _) => false;
+        }
+
+        var creator = Client(rig, Sender, "Fixture Creator", "Fixture");
+        if (c.Present) AddPresence(scene, creator);
+
+        var moduleConfig = new IniConfigSource();
+        var moduleSection = moduleConfig.AddConfig("Modules");
+        moduleSection.Set("InventoryAccessModule", "BasicInventoryAccessModule");
+        var module = new BasicInventoryAccessModule();
+        module.Initialise(moduleConfig);
+        module.AddRegion(scene);
+
+        // 2910's argument, hoisted out of the call so that `DescribeCreate` compares
+        // the item's own date against the one the module was given and not against
+        // the case's input (Q948 review FIX 4). A case that named none has the
+        // decoder's own `Util.UnixTimeSinceEpoch()` here, and 1769 stores the
+        // argument unchanged, so the comparison is what says the item carries the
+        // date the pin supplied rather than any other date a zeroed item would carry
+        // the same text as.
+        int supplied = c.CreationDate ?? Util.UnixTimeSinceEpoch();
+
+        try
+        {
+            module.CreateNewInventoryItem(
+                creator, UUID.Parse(c.TransactionId), UUID.Parse(c.FolderId), c.CallbackId,
+                c.Description, c.ItemName, c.InvType, c.Type, c.SubType, c.NextOwnerMask,
+                supplied);
+        }
+        catch (Exception)
+        {
+            // The connector catches nothing (`XInventoryServicesConnector.cs`
+            // 448-485), so a write that throws escapes 616 and out of 1777's caller.
+            rig.Threw = true;
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            createUpdates = rig.CreateUpdates
+                .Select(item => DescribeCreate(item, c, rig, supplied))
+                .ToArray(),
+            callbackIds = rig.CallbackIds.ToArray(),
+            storedAssets = rig.StoredAssets.ToArray(),
+            // Q948 review FIX 2: one entry per add, in the order the adds were
+            // posted, empty for the twenty-four cases the rig's fake answers. Each
+            // carries what the connector posted — the method and path of the
+            // request line, the term names of the body in the order
+            // `AddItem` (413-446) builds them and the body's length — and what the
+            // service answered it with: the kind, the status and the literal bytes
+            // the responder wrote, whether the connector threw, the exception's
+            // type name when it did, and the bool `CheckReturn` (131-146) read out
+            // of the answer. Nothing here is drawn or clocked, so every entry is
+            // text a second run reproduces.
+            addReplies = responder is null ? Array.Empty<object>() : responder.Records,
+        };
+    }
+
+    /// <summary>
+    /// Q948: <c>InventoryService.AddItem(item)</c>, reached from 1777 through
+    /// <c>Scene.AddInventoryItem</c>'s 616 and 652. A refused add is recorded as the
+    /// call and stored nowhere, for the reason <see cref="EditAddItem"/> records, and
+    /// a throwing one stands for an unreachable service.
+    ///
+    /// Q948 review FIX 2 adds the fourth branch and not a fourth answer. A case with
+    /// an <c>AddReply</c> hands the item to the pin's own
+    /// <c>XInventoryServicesConnector</c> at <see cref="AddResponder.Uri"/>, so the
+    /// false, the 503 and the malformed document all arrive as the connector's own
+    /// outcomes at 836, 841 and 847 and not as this fake's. The wire branch wins
+    /// over <paramref name="refuse"/>, which is why all three cases leave
+    /// <c>AddRefusals</c> at zero: a case that asked for both would be answered by
+    /// the listener and the counter would still advance, recording a refusal nothing
+    /// made. The throw is recorded and rethrown with <c>throw;</c> so the original
+    /// stack survives, because 847's rethrow is the fact the entry names and a
+    /// wrapper would say the rig threw and not the connector.
+    /// </summary>
+    static bool CreateAddItem(
+        Rig rig, InventoryItemBase item, CreateCase c, bool refuse, AddResponder responder)
+    {
+        rig.Calls.Add("addItem");
+        if (c.AddThrows) throw new InvalidOperationException("the fixture's write failed");
+        if (responder is not null)
+        {
+            // The string constructor (73-80) appends `/xinventory` to the URI,
+            // registers no stat and leaves `m_requestTimeout` at -1. That is not an
+            // infinite timeout: 838 builds the client through
+            // `WebUtil.GetNewGlobalHttpClient`, whose `timeout > 0 ? timeout : 30000`
+            // turns -1 into thirty seconds — which is what bounds the listener's
+            // answer, and which disagrees with the connector's own field comment at
+            // 62-63 naming 100 seconds. The code is the fact.
+            bool added;
+            try
+            {
+                added = new XInventoryServicesConnector(responder.Uri).AddItem(item);
+            }
+            catch (Exception e)
+            {
+                responder.Note(true, e.GetType().Name, false);
+                throw;
+            }
+            responder.Note(false, null, added);
+            return added;
+        }
+        if (refuse) return false;
+        rig.Added.Add(item);
+        return true;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 2: what a create's add answers, spelled as the three
+    /// outcomes the review names. <c>Status</c> and <c>Body</c> are what
+    /// <see cref="AddResponder"/> writes and <c>Kind</c> is the name the fixture
+    /// carries, which is the case's own <c>AddReply</c> and not a derived one.
+    ///
+    /// <c>refused</c> is the reply <c>fixtures/give</c>'s sibling
+    /// <c>fixtures/inventory-move-reply</c> calls <c>move-refused</c>: a 200 under a
+    /// nonzero length carrying <c>RESULT False</c>, which 841 parses and
+    /// <c>CheckReturn</c> (131-146) reads as false. Its bytes are
+    /// <c>ServerUtils.BuildXmlResponse</c>'s (417-433) for a false <c>RESULT</c> —
+    /// an <c>XmlDocument</c> with a declaration node, no formatting and one element
+    /// per pair, whose <c>InnerXml</c> is therefore the document spelled out below
+    /// and not a document of this file's invention. <c>unavailable</c> is a status
+    /// 836's <c>EnsureSuccessStatusCode</c> throws on, and it carries no body
+    /// because nothing reads one: the throw is at 836 and the length gate at 838 is
+    /// behind it. <c>malformed</c> is the document <c>move-truncated</c> records —
+    /// a 200 under a nonzero length that stops inside its own element — which the
+    /// stream overload of <c>ParseXmlResponse</c> (537-545) throws on and 847
+    /// rethrows. The string overload at 509-526 would have caught it and answered
+    /// the empty map, which is <c>CheckReturn</c>'s false; that the add goes
+    /// through the stream overload is the whole of what separates the third case
+    /// from the first.
+    /// </summary>
+    record AddReplySpec(string Kind, int Status, string Body);
+
+    static AddReplySpec AddReplySpecFor(string kind) => kind switch
+    {
+        "refused" => new(
+            "refused", 200,
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>"),
+        "unavailable" => new("unavailable", 503, string.Empty),
+        "malformed" => new("malformed", 200, "<ServerResponse><RESULT>"),
+        _ => throw new InvalidOperationException(
+            $"the fixture's add reply {kind} is not refused, unavailable or malformed"),
+    };
+
+    /// <summary>
+    /// Q948 review FIX 2: the loopback listener a create's add is posted to, in
+    /// place of the inventory service's other end, and the record of what each add
+    /// posted and what it was answered with.
+    ///
+    /// The pin's <c>XInventoryServicesConnector</c> is the client on this side and
+    /// nothing here imitates it: <see cref="CreateAddItem"/> hands the item to the
+    /// pin's own <c>AddItem</c> (413-446), which builds the twenty-three-entry
+    /// dictionary — <c>METHOD</c> and the twenty-two fields — posts it through
+    /// <c>MakePostDicRequest</c> (791-864) and reads
+    /// the answer back through 836's status check, 838's length gate and 841's
+    /// stream parse. The listener writes the status and the bytes
+    /// <see cref="AddReplySpec"/> names and nothing else, so the three outcomes the
+    /// review asks for are the connector's and not a double's.
+    ///
+    /// One connection per add and <c>Connection: close</c> on every answer, because
+    /// the connector asks for keep-alive at 817-819 and a 503 is thrown at 836
+    /// before any body is read: a pooled connection would carry an unread body into
+    /// the next request. <c>MoveReplyCases.Execute</c> in <c>tools/http-oracle</c>
+    /// takes the same shape for the move's replies, and the header and body bounds
+    /// below are the ones it sets, applied to the request the connector posts and
+    /// not to a reply it reads.
+    /// </summary>
+    sealed class AddResponder : IDisposable
+    {
+        /// The bound on the request header block, read a byte at a time until the
+        /// blank line that ends it, and refused when the block reaches it without
+        /// one rather than parsed from the bytes that did arrive.
+        const int HeaderBound = 16384;
+        /// The bound on a body length the request declares.
+        const int BodyBound = 262144;
+        /// How long one connection may sit without sending its next byte.
+        const int ReceiveMilliseconds = 20000;
+
+        readonly TcpListener listener;
+        readonly CancellationTokenSource stop = new();
+        readonly Task loop;
+        readonly List<Entry> entries = [];
+        readonly object gate = new();
+
+        /// The connection being served, so that <see cref="Dispose"/> can unblock
+        /// the read waiting on it. Null between accepts.
+        volatile TcpClient current;
+
+        public AddResponder(AddReplySpec spec)
+        {
+            Spec = spec;
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start(1);
+            Uri = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
+            loop = Task.Run(Serve);
+        }
+
+        public AddReplySpec Spec { get; }
+
+        /// The URI the connector's own constructor (73-80) appends
+        /// <c>/xinventory</c> to.
+        public string Uri { get; }
+
+        /// One add: what it posted, and what the service answered it with.
+        sealed class Entry
+        {
+            public string Method;
+            public string Path;
+            public List<string> Terms = [];
+            public int Bytes;
+            public bool Threw;
+            public string Exception;
+            public bool Added;
+        }
+
+        /// One request as the listener read it, before its answer is known.
+        sealed class Request
+        {
+            public string Method;
+            public string Path;
+            public List<string> Terms = [];
+            public int Bytes;
+        }
+
+        /// The entries so far, in the order the adds were posted. Each carries the
+        /// spec's three fields as well as the request and the outcome, so an entry
+        /// is a whole account of one add and not a row that has to be read against
+        /// a spec recorded somewhere else.
+        public object[] Records
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return entries
+                        .Select(entry => (object)new
+                        {
+                            kind = Spec.Kind,
+                            status = Spec.Status,
+                            body = Spec.Body,
+                            method = entry.Method,
+                            path = entry.Path,
+                            terms = entry.Terms.ToArray(),
+                            bytes = entry.Bytes,
+                            threw = entry.Threw,
+                            exception = entry.Exception,
+                            added = entry.Added,
+                        })
+                        .ToArray();
+                }
+            }
+        }
+
+        /// The outcome of the add the accept loop last answered, which is the one
+        /// the connector has just returned from or thrown out of. The entry is
+        /// appended before the answer is written and this runs after the connector
+        /// has the answer, so the last entry is this add's and the two threads do
+        /// not race over which entry it is.
+        public void Note(bool threw, string exception, bool added)
+        {
+            lock (gate)
+            {
+                if (entries.Count == 0)
+                {
+                    throw new InvalidOperationException(
+                        "the connector's add posted no request for the responder to answer");
+                }
+                Entry entry = entries[^1];
+                entry.Threw = threw;
+                entry.Exception = exception;
+                entry.Added = added;
+            }
+        }
+
+        void Serve()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = listener.AcceptTcpClient();
+                }
+                catch (Exception)
+                {
+                    // `Dispose` stopped the listener under a blocked accept.
+                    return;
+                }
+                client.ReceiveTimeout = ReceiveMilliseconds;
+                current = client;
+                try
+                {
+                    using (client)
+                    {
+                        NetworkStream stream = client.GetStream();
+                        Request request = ReadRequest(stream);
+                        if (request is null)
+                            continue;
+                        lock (gate)
+                        {
+                            entries.Add(new Entry
+                            {
+                                Method = request.Method,
+                                Path = request.Path,
+                                Terms = request.Terms,
+                                Bytes = request.Bytes,
+                            });
+                        }
+                        Write(stream);
+                    }
+                }
+                catch (Exception)
+                {
+                    // A connection that ended early, a `ReceiveTimeout` on one the
+                    // client kept open, or a header block or a declared length
+                    // outside its bound. The first two are the listener's own
+                    // business. The last two end the loop with the entries already
+                    // recorded standing, and a case whose add never reached an entry
+                    // then carries one entry fewer than it has adds — which is the
+                    // count the replay compares.
+                    return;
+                }
+                finally
+                {
+                    current = null;
+                }
+            }
+        }
+
+        /// One request, or null when the client closed before sending one. The
+        /// header is read a byte at a time because the blank line that ends it can
+        /// fall anywhere inside a buffer, and the body is read to the length the
+        /// request declares and no further.
+        ///
+        /// A head that reaches <see cref="HeaderBound"/> without that blank line is
+        /// refused rather than decoded and parsed from the bytes that did arrive,
+        /// and it throws for the reason the declared length below throws: `Serve`
+        /// reads a null as a client that closed and accepts the next connection, and
+        /// the client behind a bound is still connected with the rest of its head
+        /// unread. Both therefore leave <see cref="Serve"/> through its catch.
+        Request ReadRequest(NetworkStream stream)
+        {
+            var header = new List<byte>(256);
+            var one = new byte[1];
+            bool ended = false;
+            while (header.Count < HeaderBound)
+            {
+                if (stream.Read(one, 0, 1) == 0)
+                    return null;
+                header.Add(one[0]);
+                int n = header.Count;
+                if (n >= 4 && header[n - 4] == '\r' && header[n - 3] == '\n'
+                    && header[n - 2] == '\r' && header[n - 1] == '\n')
+                {
+                    ended = true;
+                    break;
+                }
+            }
+            if (!ended)
+            {
+                throw new InvalidOperationException(
+                    $"the request head ran past {HeaderBound} bytes without a blank line");
+            }
+            string[] lines = Encoding.ASCII.GetString(header.ToArray())
+                .Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0)
+                return null;
+            string[] requestLine = lines[0].Split(' ');
+            if (requestLine.Length < 2)
+                return null;
+
+            int length = 0;
+            foreach (string line in lines.Skip(1))
+            {
+                string[] pair = line.Split(':', 2);
+                if (pair.Length != 2
+                    || !pair[0].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string value = pair[1].Trim();
+                if (!int.TryParse(value, out length) || length < 0 || length > BodyBound)
+                {
+                    throw new InvalidOperationException(
+                        $"the posted add declares a body length of {value}, which is "
+                        + $"outside 0..{BodyBound}");
+                }
+            }
+
+            var body = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int got = stream.Read(body, read, length - read);
+                if (got == 0)
+                    break;
+                read += got;
+            }
+
+            var request = new Request { Method = requestLine[0], Path = requestLine[1], Bytes = read };
+            if (read > 0)
+            {
+                // Term names and not values. `ServerUtils.BuildQueryString` (355-411)
+                // runs every key through `HttpUtility.UrlEncode`, and the twenty-three
+                // keys `AddItem` (413-446) builds — `METHOD` and the twenty-two fields
+                // — are alphanumerics, so an encoded
+                // key is the key; the values are where the encoding lives, and the
+                // recording carries them through the item's own row and not through
+                // this. A term with no `=` at all is a value `BuildQueryString` left
+                // empty at 405-409, and its name stands alone.
+                string posted = Encoding.UTF8.GetString(body, 0, read);
+                foreach (string term in posted.Split('&'))
+                {
+                    int equals = term.IndexOf('=');
+                    request.Terms.Add(equals < 0 ? term : term[..equals]);
+                }
+            }
+            return request;
+        }
+
+        /// The answer, written as one buffer so that a header block and a body
+        /// cannot be split by Nagle against a delayed acknowledgement.
+        void Write(NetworkStream stream)
+        {
+            byte[] body = Encoding.UTF8.GetBytes(Spec.Body);
+            var head = new StringBuilder();
+            head.Append("HTTP/1.1 ").Append(Spec.Status).Append(' ')
+                .Append(Spec.Status == 503 ? "Service Unavailable" : "OK").Append("\r\n");
+            head.Append("Content-Type: application/xml\r\n");
+            head.Append("Content-Length: ").Append(body.Length).Append("\r\n");
+            head.Append("Connection: close\r\n\r\n");
+            byte[] prefix = Encoding.ASCII.GetBytes(head.ToString());
+            byte[] whole = new byte[prefix.Length + body.Length];
+            Buffer.BlockCopy(prefix, 0, whole, 0, prefix.Length);
+            Buffer.BlockCopy(body, 0, whole, prefix.Length, body.Length);
+            stream.Write(whole, 0, whole.Length);
+            stream.Flush();
+        }
+
+        public void Dispose()
+        {
+            stop.Cancel();
+            listener.Stop();
+            // Closes the connection the accept loop is serving, which is what
+            // unblocks the read waiting on it; without this the loop outlives the
+            // case by the twenty seconds `ReceiveTimeout` allows.
+            TcpClient client = current;
+            client?.Close();
+            try
+            {
+                loop.Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception)
+            {
+                // The loop ended on the cancel, so what it ended on is not of it.
+            }
+            stop.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Q948: the two reads 173 makes and the two 628-650 makes. The first is the
+    /// packet's own folder and answers the row the case seats; a read of any other id
+    /// is <c>Scene.ChangePlacement</c>'s 680 lookup of the fallback folder's parent,
+    /// and it answers the folder <see cref="EditGetFolder"/> answers for the link
+    /// block so the placement alert's text is the same text in both blocks.
+    /// </summary>
+    static InventoryFolderBase CreateGetFolder(Rig rig, UUID principal, UUID id, CreateCase c)
+    {
+        rig.Calls.Add($"getFolder:{id}");
+        if (!id.Equals(UUID.Parse(c.FolderId)))
+            return new InventoryFolderBase(EditParentFolder, EditParentFolderName, principal, UUID.Zero);
+        if (c.FolderMissing) return null;
+        return new InventoryFolderBase(id, c.FolderName, c.FolderOwnedByOther ? Other : principal, c.FolderType, UUID.Zero, 1);
+    }
+
+    /// <summary>
+    /// Q948: 177's <c>GetFolderForType</c> and 629-636's, which the two share because
+    /// both go through the inventory service and the call string carries the type
+    /// either way. <c>NoFallbackFolder</c> answers null to both, which is the only
+    /// road to 646-648's log and then to 1779-1785's alert.
+    /// </summary>
+    static InventoryFolderBase CreateFolderForType(Rig rig, UUID principal, FolderType type, CreateCase c)
+    {
+        rig.Calls.Add($"folderForType:{(int)type}");
+        return c.NoFallbackFolder ? null : new InventoryFolderBase(ObjectFolder, "objects", principal, UUID.Zero);
+    }
+
+    static InventoryFolderBase CreateRootFolder(Rig rig, UUID principal, CreateCase c)
+    {
+        rig.Calls.Add("rootFolder");
+        return c.NoFallbackFolder ? null : new InventoryFolderBase(RootFolder, "root", principal, UUID.Zero);
+    }
+
+    /// <summary>
+    /// Q948: the rig's asset service. The create path reaches it twice — 215's store
+    /// of a landmark's asset and <c>Scene.GetDefaultScriptAsset</c>'s
+    /// (<c>Scene.Inventory.cs</c> 211-231) metadata read and, only when a loaded
+    /// engine takes Lua, its store of the default script. No case registers a script
+    /// engine, so 215's <c>AnyEngineAcceptsCompileTarget</c> is false and the
+    /// metadata read is never reached; the stub is here so that a pin move which
+    /// starts reaching it records a call instead of failing the run.
+    /// </summary>
+    static IAssetService CreateAssets(Rig rig, CreateCase c) => InputProxy.For<IAssetService>((m, a) => m switch
+    {
+        "Store" => CreateStore(rig, (AssetBase)a[0], c),
+        "GetMetadata" => CreateGetMetadata(rig),
+        _ => Unexpected(rig, m),
+    });
+
+    static AssetBase CreateGetMetadata(Rig rig)
+    {
+        rig.Calls.Add("assetGetMetadata");
+        return null;
+    }
+
+    /// <summary>
+    /// Q948: <c>AssetServicesConnector.Store</c> (314-374), which the landmark branch
+    /// calls at 215 and whose answer it throws away. What reaches the item is therefore
+    /// the asset's own state after the store ran, and the fake applies the
+    /// connector's one mutation: an answer that is neither empty nor zero and that
+    /// differs from the asset's string id replaces it at 366-373.
+    ///
+    /// That assignment moves <c>FullID</c> as well as the string id, because
+    /// <c>AssetMetadata.ID</c>'s setter (<c>Source/OpenSim.Framework/AssetBase.cs</c>
+    /// 321-330) parses the value and keeps <c>m_fullid</c> in step with it at 325 —
+    /// and 218 reads <c>asset.FullID</c>. So an asset service that answers a landmark's store
+    /// with another UUID hands the item the answer and not the id
+    /// <c>Scene.CreateAsset</c> drew, and the <c>replace</c> case records that.
+    /// </summary>
+    static string CreateStore(Rig rig, AssetBase asset, CreateCase c)
+    {
+        rig.Calls.Add("assetStore");
+        // Read before the answer is applied: `Scene.CreateAsset` (1650-1657) drew it
+        // with `UUID.Random()` and the four-argument `AssetBase` constructor
+        // (106-124) put it in `FullID`, so this is the id the item would have carried
+        // had the store left the asset alone.
+        UUID drawn = asset.FullID;
+        string answer = c.StoreAnswer switch
+        {
+            "keep" => asset.ID,
+            "replace" => CreateReplacedAssetId,
+            "empty" => string.Empty,
+            _ => throw new InvalidOperationException(
+                $"the fixture's store answer {c.StoreAnswer} is not keep, replace or empty"),
+        };
+        if (!string.IsNullOrEmpty(answer) && answer != UUID.ZeroString && answer != asset.ID)
+            asset.ID = answer;
+        // Q948 review FIX 4: the id the item is handed. 218 reads `asset.FullID`
+        // after the store ran, so this is read after the rewrite above and not out
+        // of `drawn`, and `DescribeCreate` compares the item's own asset id with it.
+        rig.StoredObserved.Add(asset.FullID);
+        rig.StoredAssets.Add(DescribeAsset(asset, drawn));
+        return answer;
+    }
+
+    /// <summary>
+    /// One asset the rig's store was asked to keep, after the connector's own rewrite.
+    /// <c>Scene.CreateAsset</c> (1650-1657) draws <c>UUID.Random()</c>, so the drawn id
+    /// does not survive a second run as a value: the recording carries the fact that it
+    /// was a fresh version 4, whether the store's answer moved the asset off it, and —
+    /// when it did — the answer in place of the drawn one.
+    /// </summary>
+    static object DescribeAsset(AssetBase asset, UUID drawn)
+    {
+        bool kept = asset.FullID.Equals(drawn);
+        return new
+        {
+            name = asset.Name,
+            description = asset.Description,
+            assetType = asset.Type,
+            creatorId = asset.CreatorID,
+            dataLength = asset.Data?.Length ?? 0,
+            dataText = asset.Data is null ? null : Encoding.UTF8.GetString(asset.Data),
+            fullIdGenerated = drawn.Guid.Version == 4,
+            fullIdIsTheDrawnOne = kept,
+            storedId = kept ? "«drawn»" : asset.ID,
+        };
+    }
+
+    /// <summary>
+    /// One item <c>Scene.CreateNewInventoryItem</c>'s private core (1745-1786) built,
+    /// for a create case's reply. Every field below is read off the item the pin
+    /// built and off no case fact alone, 1769's creation date included: a case that named
+    /// its date records what the item now carries and so witnesses the pass-through
+    /// rather than restating its own input, while a case that left it null records
+    /// the fact that the decoder's own <c>Util.UnixTimeSinceEpoch()</c> (10426)
+    /// reached it, because a raw run-time value does not survive a second run.
+    /// Exactly one of the two is present in every row.
+    ///
+    /// Q948 review FIX 4 added the two comparisons that sit beside those two
+    /// normalisations, because each of them normalises a value the item itself
+    /// carries into a fact the case already stated. <see cref="CreateAssetIdValue"/>
+    /// maps every id outside its membership list to null and <c>assetIdDrawn</c>
+    /// then labels that null "drawn", so an unrelated random UUID substituted on a
+    /// landmark item records the same text as the drawn one; and
+    /// <c>creationDateIsNow</c> is read off the case's input alone, so a
+    /// clock-dated item whose returned date was zeroed records the same text as one
+    /// carrying the clock's. Both facts are now compared against what the run
+    /// observed instead of against what the case asked for — the asset id at the
+    /// store (<see cref="Rig.StoredObserved"/>) and the date 2910 supplied — and the
+    /// stable result of each comparison is recorded beside the value it qualifies.
+    /// <c>assetIdIsTheStoredOne</c> is null for a case that stores nothing and has no
+    /// store's id to compare with; <c>creationDateIsTheSuppliedOne</c> is true in
+    /// every row, 1769 storing its argument unchanged.
+    /// </summary>
+    static object DescribeCreate(InventoryItemBase item, CreateCase c, Rig rig, int supplied)
+    {
+        string assetId = CreateAssetIdValue(item.AssetID);
+        UUID? stored = rig.StoredObserved.Count == 0 ? null : rig.StoredObserved[^1];
+        return new
+        {
+            idGenerated = item.ID.Guid.Version == 4,
+            assetId,
+            assetIdDrawn = assetId is null,
+            assetIdIsTheStoredOne =
+                stored is null ? null : (bool?)item.AssetID.Equals(stored.Value),
+            folder = item.Folder.ToString(),
+            owner = item.Owner.ToString(),
+            name = item.Name,
+            description = item.Description,
+            assetType = item.AssetType,
+            invType = item.InvType,
+            creatorId = item.CreatorId,
+            creatorData = item.CreatorData,
+            currentPermissions = item.CurrentPermissions,
+            basePermissions = item.BasePermissions,
+            nextPermissions = item.NextPermissions,
+            everyOnePermissions = item.EveryOnePermissions,
+            groupPermissions = item.GroupPermissions,
+            flags = item.Flags,
+            groupId = item.GroupID.ToString(),
+            groupOwned = item.GroupOwned,
+            saleType = (int)item.SaleType,
+            salePrice = item.SalePrice,
+            creationDate = c.CreationDate is null ? null : (int?)item.CreationDate,
+            creationDateIsNow = c.CreationDate is null,
+            creationDateIsTheSuppliedOne = item.CreationDate == supplied,
+            experienceId = item.ExperienceID.ToString(),
+        };
+    }
+
+    /// <summary>
+    /// The asset ids a create case's item carries as a value and not as a drawn one:
+    /// the zero every road but the landmark's passes (291), the three the module's own
+    /// arms name (264's <c>Constants.EmptyNotecardID</c>, 274's
+    /// <c>Constants.DefaultMaterialID</c> and <c>Scene.GetDefaultScriptAsset</c>'s
+    /// <c>Constants.DefaultScriptID</c>), the environment module's answer (232) and the
+    /// id an asset service's store answered a landmark with, which
+    /// <c>AssetMetadata.ID</c>'s setter (321-330) carries into <c>FullID</c> and so
+    /// into 218's argument. Two of the three constants are themselves version 4
+    /// (<c>Source/OpenSim.Framework/Constants.cs</c> 73 and 78), and so is every id in
+    /// this fixture's <c>D0</c>-<c>D6</c> run, so the test is membership and not the
+    /// version nibble <see cref="DescribeNew"/> uses for an item's own id.
+    /// </summary>
+    static string CreateAssetIdValue(UUID id) =>
+        id.IsZero()
+        || id == Constants.EmptyNotecardID
+        || id == Constants.DefaultMaterialID
+        || id == Constants.DefaultScriptID
+        || id.Equals(UUID.Parse(CreateEnvironmentAssetId))
+        || id.Equals(UUID.Parse(CreateReplacedAssetId))
+            ? id.ToString()
+            : null;
+
+    /// <summary>
+    /// Q948: what the pinned scene's four folder handlers
+    /// (<c>Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs</c>
+    /// 639-735) do with the arguments <c>LLClientView</c>'s decoders (10372-10477)
+    /// raise them with, over a fake inventory service and a fake viewer.
+    ///
+    /// The purge handler (703-718) hands its work to <c>Util.FireAndForget</c>, whose
+    /// default is <c>QueueUserWorkItem</c> (<c>Source/OpenSim.Framework/Util.cs</c>
+    /// 193-194), so <c>PurgeFolder</c> runs on a pool thread and the handler has
+    /// already returned by the time the rig could read the calls. The rig waits for
+    /// the call rather than recording an empty list, and the row's
+    /// <c>purged</c> says whether it landed at all — a wait that timed out would
+    /// record an empty list and pass a replay that never purges, which is the one
+    /// failure this block cannot afford.
+    /// </summary>
+    static object ObserveFolder(FolderCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        // The rows the fake holds, so that a handler which mutates the row it read
+        // (669-671, 686) hands the write the same object and the recording carries
+        // the row as it stood after the mutation.
+        var rows = new Dictionary<UUID, InventoryFolderBase>();
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddFolder" => FolderWrite(rig, "addFolder", (InventoryFolderBase)a[0], c),
+            "GetFolder" => FolderGetFolder(rig, (UUID)a[0], (UUID)a[1], c, rows),
+            "UpdateFolder" => FolderWrite(rig, "updateFolder", (InventoryFolderBase)a[0], c),
+            "MoveFolder" => FolderWrite(rig, "moveFolder", (InventoryFolderBase)a[0], c),
+            "PurgeFolder" => FolderWrite(rig, "purgeFolder", (InventoryFolderBase)a[0], c),
+            _ => Unexpected(rig, m),
+        });
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        scene.SeedDialogModule(EditDialog(rig));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        var owner = Client(rig, Sender, "Fixture Folder", "Fixture");
+        var folderId = UUID.Parse(c.FolderId);
+        var parentId = UUID.Parse(c.ParentId);
+        try
+        {
+            switch (c.Op)
+            {
+                case "create":
+                    scene.HandleCreateInventoryFolder(owner, folderId, c.Type, c.Label, parentId);
+                    break;
+                case "update":
+                    scene.HandleUpdateInventoryFolder(owner, folderId, c.Type, c.Label, parentId);
+                    break;
+                case "move":
+                    scene.HandleMoveInventoryFolder(owner, folderId, parentId);
+                    break;
+                case "purge":
+                    scene.HandlePurgeInventoryDescendents(owner, folderId);
+                    WaitFor(rig, "purgeFolder");
+                    break;
+                default:
+                    throw new InvalidOperationException($"the fixture's folder operation {c.Op} is not create, update, move or purge");
+            }
+        }
+        catch (Exception)
+        {
+            // 643's `AddFolder`, 672's `UpdateFolder` and 687's `MoveFolder` all sit
+            // behind a connector that catches nothing
+            // (`XInventoryServicesConnector.cs` 344-411), so a throw escapes the
+            // handler. `PurgeFolderAsync` (720-735) catches, so a purge case that
+            // throws is recorded by its own row and not by `threw`.
+            rig.Threw = true;
+        }
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            purged = rig.Calls.Contains("purgeFolder"),
+            agentAlerts = rig.AgentAlerts.ToArray(),
+            folders = rig.FolderWrites.Select(DescribeFolderWrite).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q948: 666's and 683's reads. A missing row answers null, which is what makes
+    /// both handlers write nothing; an owned-by-another row is not a road either of
+    /// the two takes, because neither reads the owner, and the case that asks for one
+    /// records the row as it was read.
+    /// </summary>
+    static InventoryFolderBase FolderGetFolder(
+        Rig rig, UUID principal, UUID id, FolderCase c, Dictionary<UUID, InventoryFolderBase> rows)
+    {
+        rig.Calls.Add($"getFolder:{id}");
+        if (c.RowMissing) return null;
+        if (!rows.TryGetValue(id, out var row))
+        {
+            row = new InventoryFolderBase(
+                id, c.RowName, c.RowOwnedByOther ? Other : principal, c.RowType, UUID.Parse(c.RowParentId), 1);
+            rows[id] = row;
+        }
+        return row;
+    }
+
+    /// <summary>
+    /// Q948: the four writes the handlers make. The row is recorded as it was handed
+    /// over, which for the update and the move is after 669-671's and 686's
+    /// in-place mutation and for the create and the purge is the row the handler
+    /// built (642, 722). A refusal answers false, which is all three handlers test,
+    /// and a throw escapes them.
+    /// </summary>
+    static bool FolderWrite(Rig rig, string call, InventoryFolderBase folder, FolderCase c)
+    {
+        // The row first and the call term second, under one lock, for the reason
+        // `Rig.WriteGate` records: `WaitFor` waits on the term and the fixture is
+        // written from the row, so the two have to land together or in that order.
+        lock (rig.WriteGate)
+        {
+            rig.FolderWrites.Add(folder);
+            rig.Calls.Add(call);
+        }
+        if (c.WriteThrows) throw new InvalidOperationException("the fixture's write failed");
+        return !c.WriteRefused;
+    }
+
+    /// <summary>
+    /// Wait up to five seconds for a call the pin handed to <c>Util.FireAndForget</c>.
+    /// The wait is bounded so that a hang fails the run instead of hanging it, and
+    /// <c>purged</c> reports what happened rather than assuming it.
+    /// </summary>
+    static void WaitFor(Rig rig, string call)
+    {
+        for (int i = 0; i < 500; i++)
+        {
+            bool landed;
+            lock (rig.WriteGate) landed = rig.Calls.Contains(call);
+            if (landed) return;
+            Thread.Sleep(10);
+        }
+    }
+
+    /// <summary>
+    /// One folder row a handler handed to a write, under the names the Rust replay
+    /// use. This is not <see cref="DescribeFolder"/>, which is Q626's walk block and
+    /// carries no owner: 641 builds a created row with the caller's agent id and 663
+    /// and 696 read a stored row whose owner neither handler tests, so the owner is
+    /// a field of this block's own and the two describers stay apart. <c>Type</c> is a
+    /// short and <c>Version</c> a ushort at the pin and both are recorded as integers,
+    /// as Q626's are.
+    /// </summary>
+    static object DescribeFolderWrite(InventoryFolderBase folder) => new
+    {
+        id = folder.ID.ToString(),
+        name = folder.Name,
+        owner = folder.Owner.ToString(),
+        type = (int)folder.Type,
+        parent = folder.ParentID.ToString(),
+        version = (int)folder.Version,
+    };
+
+    // -----------------------------------------------------------------------
+    // Q948 review FIX 1: the CreateInventoryCategory capability
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Q948 review FIX 1: the request document <see cref="CategoryBody"/> builds
+    /// from the four terms 1231-1250 reads, spelled as
+    /// <c>crates/ferroan-region/src/inventory_category_caps.rs</c>'s own
+    /// <c>body_str</c> spells it so the two agree where they overlap. The name is
+    /// not escaped, because no case in the block names a folder with an XML
+    /// special in it and a case that did would carry its document in
+    /// <see cref="CategoryCase.Body"/>.
+    /// </summary>
+    static string CategoryBody(string folder, string parent, string name, short type) =>
+        $"<llsd><map><key>folder_id</key><uuid>{folder}</uuid><key>parent_id</key>"
+        + $"<uuid>{parent}</uuid><key>name</key><string>{name}</string><key>type</key>"
+        + $"<integer>{type}</integer></map></llsd>";
+
+    /// <summary>
+    /// Q948 review FIX 1: one <c>CreateInventoryCategory</c> request, the one HTTP
+    /// door a viewer has for making an inventory folder
+    /// (<c>Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs</c>
+    /// 1190-1278).
+    ///
+    /// <paramref name="Body"/> is the request's own document and is posted verbatim;
+    /// empty, <see cref="CategoryBody"/> builds one from the four terms. The four
+    /// cases whose body is a shape the four terms cannot spell carry their own
+    /// document.
+    ///
+    /// <paramref name="Present"/> and <paramref name="Deleted"/> are 1203's two
+    /// halves and <paramref name="NoInventoryService"/> is 1197's. The rest are the
+    /// service's answers, and <paramref name="ReadName"/> /
+    /// <paramref name="ReadType"/> / <paramref name="ReadParentId"/> are what 1257's
+    /// double check reads back — all three differing from the request's on purpose,
+    /// so a reply built over the row 1252 constructed rather than over the row the
+    /// service answered fails.
+    ///
+    /// There is no alert and no create update in this block, and the dialog module
+    /// is therefore not seeded: 1190 takes an <c>IOSHttpRequest</c> and an
+    /// <c>IOSHttpResponse</c> and no client, so the handler sends the viewer nothing
+    /// on any road. That is the one thing this capability and the folder block
+    /// share with the create block and not by accident — the create's reply is
+    /// 1777's and the folder block's alert is 1781's.
+    /// </summary>
+    record CategoryCase(
+        string Name,
+        string Body = "",
+        string Method = "POST",
+        string Agent = CategoryAgent,
+        string FolderId = CategoryFolderId,
+        string ParentId = CategoryParentId,
+        string Label = "A New Category",
+        short Type = (short)FolderType.Object,
+        bool Present = true,
+        bool Deleted = false,
+        bool NoInventoryService = false,
+        bool RowMissing = false,
+        bool WriteRefused = false,
+        bool WriteThrows = false,
+        bool ReadThrows = false,
+        string ReadName = "the stored folder",
+        short ReadType = (short)FolderType.Snapshot,
+        string ReadParentId = CategoryReadParentId);
+
+    static readonly CategoryCase[] Categories =
+    [
+        // 1252-1268: the plain road. The add is answered true, 1257's double check
+        // reads a row back whose name, type and parent all differ from the ones the
+        // body carried, and the reply is built over the row that was read.
+        new("a-category-the-viewer-creates"),
+        // 1252's `(short)folderType` over a zero. `FolderType` declares no member
+        // spelled zero — its lowest is `Texture = 0` — so a viewer sending 0 sends a
+        // defined type and 1253 is asked to store it without comment. The zero stops
+        // there: 1257 reassigns `folder` to the read-back row, and the 1261-1269
+        // reply carries the stored folder's type and not the request's.
+        new("a-category-of-type-zero", Type: 0),
+        // 1245-1246's cut. Eighty units, cut to 63 before the service is asked, so
+        // the row 1253 hands over carries the cut and the reply carries what the
+        // read answered. ASCII and not astral on purpose: 63 units of an astral
+        // character split its pair, which the pin writes as U+FFFD through
+        // `Util.UTF8NBGetbytes` and Ferroan's cut does not, and that divergence is
+        // `docs/found/Q911.md`'s and the unit test in
+        // `inventory_category_caps.rs`, not a case this fixture can settle.
+        new("a-category-name-over-the-cut-is-cut", Label: new string('a', 80)),
+        // 1253-1255: the service refuses the add, 1254 breaks, and the request ends
+        // at the one 400 with no read behind it.
+        new("a-category-the-add-is-refused", WriteRefused: true),
+        // The same stopping point reached by a throw instead of a false.
+        // `AddFolder` (344-358) catches nothing, so the throw escapes 1253 into
+        // 1274's empty `catch` and the answer is the same 400 and not a 500 — which
+        // is the whole of what separates this case from the one above, and from a
+        // failure the cap layer would report instead of the handler.
+        new("a-category-the-add-throws", WriteThrows: true),
+        // 1257-1259: the add is answered and the double check reads nothing back,
+        // which 1258 breaks on. Two calls and the same 400.
+        new("a-category-the-read-back-is-missing", RowMissing: true),
+        // The same read reached by a throw, which 1274 swallows the same way. The
+        // real connector (630-648) catches everything and answers null, so this is
+        // the handler's `catch` and not the connector's; both land on the 400, and
+        // recording both is what says the 400 is the handler's and not the
+        // connector's.
+        new("a-category-the-read-back-throws", ReadThrows: true),
+        // 1203-1208: the scene holds no presence for the agent. The 503 carries
+        // `Retry-After: 60`, which is the header `CapAnswer` carries no field for
+        // and the one Q951 owns on the product side.
+        new("a-category-with-no-presence", Present: false),
+        // 1204's second half: a presence the scene holds and has marked deleted.
+        new("a-category-with-a-deleted-presence", Deleted: true),
+        // 1197-1201: a region that registered no inventory service, and the one case
+        // in the block that does not record the road it names. `Scene.InventoryService`
+        // (636-652) throws rather than answering null, 1197 sits before the first
+        // `try` (1213), and the throw lands in `SimpleStreamHandler.Handle`'s filterless
+        // `catch` at 98 -- the `try` at 91 wraps 93-96, and 94 is the call, because 294
+        // hands the method to the constructor at 48 that sets `m_processRequest`. That
+        // catch sets a 500, writes no log line and lets 103 run, so `Handle` returns
+        // normally into 711 with `RawBuffer` still null at 716's read: a zero-length 500.
+        // `BaseHttpServer.HandleRequest`'s `catch` at 870 sits behind it and is never
+        // reached, and 872's `LogError` is the one line the request would otherwise have
+        // left. So 1197-1201's 501 is unreachable through a `Scene`, Ferroan answers 501
+        // on that road because its inventory client is an `Option`, and the replay
+        // excepts the case. `ObserveCategory`'s doc carries the whole of it.
+        new("a-category-with-no-inventory-service", NoInventoryService: true),
+        // 1192-1196: the handler checks the verb itself and not the registration,
+        // which is why a GET over the registered path is a 404 of the handler's own.
+        // The record cannot say that and the pin does: `BaseHttpServer` reaches the
+        // simple-stream dispatch at 706-719 with no test of the method, and a response
+        // no handler has touched defaults to `HttpStatusCode.OK`
+        // (`OSHttpServer/HttpResponse.cs` 40, 57), so an unmatched path here answers a
+        // 200 with an empty body and a 404 at this path is 1192's. The listener's own
+        // 404s are the root path's (641) and the two LLSD/XMLRPC ones (1137, 1528),
+        // none of which this path reaches.
+        new("a-category-over-get", Method: "GET"),
+        // 1215-1218's two roads and 1225-1250's four. Every one is the same 400 and
+        // spends no request, which is what makes the group worth recording rather
+        // than reading off the handler.
+        new("a-category-body-that-is-not-llsd", Body: "not llsd at all"),
+        new("a-category-body-that-is-an-array", Body: "<llsd><array><integer>1</integer></array></llsd>"),
+        new("a-category-with-a-zero-folder-id", FolderId: NoUuid),
+        new("a-category-with-an-empty-name", Label: ""),
+        new("a-category-with-no-type", Body: CategoryBodyNoType),
+        new("a-category-with-a-non-integer-type", Body: CategoryBodyStringType),
+    ];
+
+    /// <summary>
+    /// Q948 review FIX 1: what the pinned
+    /// <c>BunchOfCaps.CreateInventoryCategory</c> (1190-1278) answers over a real
+    /// listener, a real <c>Caps</c> and a real presence, for one case.
+    ///
+    /// This is the one block in the oracle that hosts the bunch rather than
+    /// invoking a scene method, and the reason is 161: the constructor's
+    /// <c>RegisterHandlers()</c> registers every handler the bunch has, and
+    /// <see cref="CategoryCap"/> among them at 293-294, so the method is reached
+    /// over the wire through the pin's own dispatch and not by calling it. What the
+    /// rig pays for that is a <c>BaseHttpServer</c> on a probed port, a
+    /// <c>BunchOfCapsConfigOptions</c> — whose <c>ModelCost</c> stays null, because
+    /// 1190-1278 never reads it and no registration does either — and a scene graph
+    /// that answers <c>GetControllingClient</c>, which
+    /// <c>Scene(RegionInfo)</c> builds at 1246 and <see cref="FixtureScene"/>
+    /// therefore already has.
+    ///
+    /// The status, the headers and the body are the ones that went over the wire and
+    /// not the ones a fake response object collected, because the review asks for
+    /// the headers and the headers a viewer sees are the listener's. They are read off
+    /// a socket and not through an <c>HttpClient</c> for the reason
+    /// <see cref="CategorySend"/> records: an <c>HttpClient</c> re-renders the
+    /// content type as <c>text/html; charset=UTF-8</c> with a space the listener does
+    /// not write, and sorts the head alphabetically. The content type is the
+    /// listener's own default (<c>OSHttpServer/HttpResponse.cs</c> 10), which is what
+    /// Ferroan's <c>DEFAULT_MIME</c> carries, so the two agree and the comparison is
+    /// real. The head's other lines are <c>Date</c>, <c>Content-Length</c>,
+    /// <c>Connection: close</c> and <c>Server: OSWebServer</c> (316); the two 503s
+    /// carry <c>Retry-After: 60</c> from 1207 between the connection line and
+    /// <c>Server</c>, which is the one header 1207 writes and <c>CapAnswer</c> carries
+    /// no field for. <c>Date</c> is placeholdered because it is the listener's clock
+    /// and not a fact about the handler, and the cap path is placeholdered because
+    /// <c>GetNewCapPath()</c> (166-169) draws it.
+    ///
+    /// One case does not record the road its own comment names, and the record is the
+    /// witness. <c>a-category-with-no-inventory-service</c> is 1197's, the region that
+    /// registered no inventory service, and the handler answers a 501 there &mdash; but
+    /// <c>Scene.InventoryService</c> (<c>Scene.cs</c> 636-652) does not answer null, it
+    /// throws <c>"No IInventoryService available."</c>, and <c>m_InventoryService</c> is
+    /// assigned nowhere else on a <c>Scene</c> in the tree (only at 642, inside that
+    /// getter). The throw escapes 1197 &mdash; the first <c>try</c> is 1213's &mdash; and
+    /// is caught by <c>SimpleStreamHandler.Handle</c>'s own filterless <c>catch</c> at
+    /// 98: 294 hands <c>CreateInventoryCategory</c> to the constructor at 48, which sets
+    /// <c>m_processRequest</c>, so 93's test holds and 94 calls the handler inside the
+    /// <c>try</c> at 91. That catch sets a 500 and writes no log line at all, 103 counts
+    /// the request as handled, and <c>Handle</c> returns normally into 711, so
+    /// <c>BaseHttpServer.HandleRequest</c>'s <c>catch (Exception e)</c> at 870 &mdash; the
+    /// one that would have logged at 872 &mdash; is never reached. <c>RawBuffer</c> is
+    /// still null at 716's read, so the answer over the wire is a zero-length 500 and
+    /// 1197-1201's 501 is unreachable through a <c>Scene</c>. The head cannot tell the
+    /// two catches apart, both being a zero-length 500; which one answered is read off
+    /// <c>SimpleStreamHandler.cs</c> and not measured. Ferroan answers 501 on that road,
+    /// because its inventory client is an <c>Option</c> and <c>None</c> is a state a
+    /// region can really be in; the divergence is recorded and reported rather than fixed
+    /// on either side, and is filed as TB484.
+    /// </summary>
+    static object ObserveCategory(CategoryCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene, RecordElements = false };
+
+        var agent = UUID.Parse(c.Agent);
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "AddFolder" => CategoryAddFolder(rig, (InventoryFolderBase)a[0], c),
+            "GetFolder" => CategoryGetFolder(rig, (UUID)a[0], (UUID)a[1], c),
+            _ => Unexpected(rig, m),
+        });
+        // 1197's read, and the only road to the 501: a region that registered no
+        // inventory service answers null and the handler stops before the body.
+        if (!c.NoInventoryService)
+            scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        // The presence constructor's own read, `ScenePresence.cs` 1208, which throws
+        // a `NullReferenceException` on a scene with no user account service. The
+        // create block's fake (2939) is the same one answering null, so 1209's test
+        // fails and 1217 builds the presence with no account and a `GodController`
+        // whose `UserLevel` is 0.
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) => m switch
+        {
+            "GetUserAccount" => null,
+            _ => Unexpected(rig, m),
+        }));
+        // 141's read, which the create block's `CreateAssets` answers too and this
+        // one answers nothing at all: `Scene.AssetService` (609-624) throws rather
+        // than returning null, so a block that hosts the bunch has to register an
+        // asset service even though `CreateInventoryCategory` never reads one. Every
+        // method fails the run through `Unexpected`.
+        scene.RegisterModuleInterface<IAssetService>(InputProxy.For<IAssetService>((m, a) => Unexpected(rig, m)));
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        if (c.Present || c.Deleted)
+        {
+            AddPresence(scene, Client(rig, agent, "Fixture Category", "Fixture"));
+            if (c.Deleted)
+            {
+                // 1204's second half, and the only way to reach it without
+                // disposing the presence the graph still answers: `IsDeleted` has a
+                // public getter and a `protected internal` setter
+                // (`EntityBase.cs` 90), and the one assignment in the tree is
+                // `ScenePresence.Dispose`'s at 1282.
+                var presence = scene.GetScenePresence(agent);
+                if (presence is null)
+                    throw new InvalidOperationException("the scene graph answered no presence");
+                var deleted = presence.GetType().GetProperty("IsDeleted");
+                if (deleted is null)
+                    throw new InvalidOperationException("the presence has no IsDeleted");
+                deleted.GetSetMethod(true).Invoke(presence, [true]);
+            }
+        }
+
+        // The document the case is about, which is not always what goes over the
+        // wire: `CategorySend` carries it only on a POST, so the one GET case sends
+        // no body at all and its record reads `posted` back off the wire below
+        // rather than claiming this document left.
+        string document = string.IsNullOrEmpty(c.Body)
+            ? CategoryBody(c.FolderId, c.ParentId, c.Label, c.Type)
+            : c.Body;
+
+        using var listener = CategoryListener.Start();
+        var caps = new Caps(
+            listener.Server, "127.0.0.1", (uint)listener.Port, "/CAPS/", agent, "Fixture");
+        var bunch = new BunchOfCaps(scene, agent, caps, new BunchOfCapsConfigOptions());
+
+        // The registration, witnessed through the registry the constructor filled
+        // and not through a path guessed at. The guard is not ceremony:
+        // `RegisterInventoryServiceHandlers` (241-300) wraps its whole body in a
+        // `catch` that logs, so a registration that threw would leave the cap
+        // unregistered and the listener answering a 404 of its own — the same status
+        // 1192-1196 gives a non-POST — and nothing below would tell the two apart.
+        if (!caps.CapsHandlers.ContainsCap(CategoryCap))
+            throw new InvalidOperationException(
+                $"the bunch registered {caps.CapsHandlers.Caps.Length} caps and not {CategoryCap}");
+        string path = caps.CapsHandlers.GetCapsLocalPaths()[CategoryCap];
+
+        Guid drawn = default;
+        bool pathIsDrawn = path.Length == 37
+            && path[0] == '/'
+            && Guid.TryParseExact(path[1..], "D", out drawn);
+
+        CategoryWire wire = CategorySend(listener.Port, path, c.Method, document);
+        // The listener's own clock, written on every reply at
+        // `OSHttpServer/HttpResponse.cs` 254, and the only header in the set that
+        // is not a fact about the handler.
+        string[] headers = wire.Headers
+            .Select(line => line.StartsWith("Date:", StringComparison.Ordinal)
+                ? "Date: «date»"
+                : line)
+            .ToArray();
+
+        return new
+        {
+            // What went over the wire, read back off the send below and not rebuilt
+            // from the four terms: the replay posts these bytes, so a method the
+            // sender puts no body on records nothing and the request compared is
+            // the request the pin's listener received.
+            posted = wire.Posted,
+            path = pathIsDrawn ? "«path»" : path,
+            pathIsDrawn,
+            pathVersion = pathIsDrawn ? drawn.Version : 0,
+            // The status line, split on the two spaces it has.
+            version = wire.Version,
+            status = wire.Status,
+            reason = wire.Reason,
+            // The head's header lines, in the order and the spelling the listener
+            // wrote them: `Date`, `Content-Length`, `Content-Type`, then the
+            // connection line the status switch chose (268-289), then whatever
+            // `m_headers` carries that the switch does not skip -- `Retry-After: 60`
+            // on the two 503s -- and `Server: OSWebServer` last (316).
+            headers,
+            body = wire.Body,
+            bodyLength = wire.BodyLength,
+            calls = rig.Calls.ToArray(),
+            threw = rig.Threw,
+            folders = rig.FolderWrites.Select(DescribeFolderWrite).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: one reply as it came off the socket.
+    /// <see cref="Headers"/> holds the head's header lines exactly as the listener
+    /// wrote them -- <c>Name: value</c>, in the head's own order, neither sorted nor
+    /// re-rendered -- and <see cref="Version"/>, <see cref="Status"/> and
+    /// <see cref="Reason"/> are the status line split on the two spaces it has.
+    /// <see cref="BodyLength"/> is the body's length in bytes and not in characters.
+    /// <see cref="Posted"/> is the one component that is not the reply: the bytes
+    /// <see cref="CategorySend"/> wrote as the request's own body, carried back so
+    /// the record's `posted` is what went over the wire and not a second computation
+    /// standing beside the send that could drift from it.
+    /// </summary>
+    sealed record CategoryWire(
+        string Version,
+        int Status,
+        string Reason,
+        string[] Headers,
+        string Body,
+        int BodyLength,
+        string Posted);
+
+    /// How long one blocking read or write on <see cref="CategorySend"/>'s socket may
+    /// wait for the listener, the same twenty seconds <c>AddResponder</c> gives the
+    /// connector's own side. It bounds one call and not the whole reply, so the two
+    /// shapes that stall inside <see cref="ReadReply"/> -- and the write of a posted
+    /// body -- are refused here and not by the 64 rounds, and an elapsed wait
+    /// surfaces as the <c>IOException</c> the stream throws for a connection that
+    /// died mid-read.
+    const int SocketMilliseconds = 20000;
+
+    /// <summary>
+    /// Q948 review FIX 1: one request over a loopback socket to the listener the
+    /// bunch registered on, and the reply split into its head and its body.
+    ///
+    /// A socket and not an <c>HttpClient</c>, for one reason and it is the whole of
+    /// the reason. <c>HttpResponse.GetHeaders</c> writes
+    /// <c>Content-Type: {m_contentType ?? DefaultContentType}</c>
+    /// (<c>OSHttpServer/HttpResponse.cs</c> 262) and the default is
+    /// <c>text/html;charset=UTF-8</c> (10), with no space after the semicolon;
+    /// <c>HttpClient</c> parses that into a <c>MediaTypeHeaderValue</c> whose
+    /// <c>ToString()</c> renders <c>text/html; charset=UTF-8</c>. One space, on the
+    /// one header <c>CapAnswer</c> does carry a field for and therefore the one Q951
+    /// compares against Ferroan's <c>DEFAULT_MIME</c> -- so a record taken through
+    /// <c>HttpClient</c> would report a divergence neither side has. The same parse
+    /// also re-sorts the head alphabetically, which loses the order the handler
+    /// writes it in, and drops the status line's version.
+    ///
+    /// The framing is what a viewer sends: the method, the path, HTTP/1.1, a
+    /// <c>Host</c>, and for a POST a <c>Content-Length</c> and the body. A GET
+    /// carries neither, which is what <c>HttpClient</c> sent for the same case, and
+    /// it is why the 404 the GET case records is the handler's and not the
+    /// listener's. The bytes written are the record's `posted` and not the
+    /// document the case builds, so the one case whose method carries no body
+    /// records none.
+    ///
+    /// <c>Connection: close</c> does two jobs. It keeps the
+    /// <c>Keep-Alive:timeout=…, max=…</c> pair out of the reply -- the status switch
+    /// (268-289) writes that pair only when the connection context says keep-alive,
+    /// and its <c>else</c> writes the <c>Connection: close</c> the record carries --
+    /// and it is the reason <see cref="ReadReply"/> has something to stop on.
+    /// <c>AddResponder</c> asks the same of the connector's own answers for the same
+    /// reason.
+    /// </summary>
+    static CategoryWire CategorySend(int port, string path, string method, string document)
+    {
+        // The framing test lives here and not in the caller, because the record's
+        // `posted` is read back off `body` at the return below. A second copy of
+        // the test standing in `ObserveCategory` is how the record came to claim a
+        // body the one GET case never sent.
+        byte[] body = method.Equals("POST", StringComparison.Ordinal)
+            ? Encoding.UTF8.GetBytes(document)
+            : Array.Empty<byte>();
+
+        StringBuilder request = new($"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        if (body.Length != 0)
+            request.Append($"Content-Length: {body.Length}\r\n");
+        request.Append("Connection: close\r\n\r\n");
+        byte[] head = Encoding.UTF8.GetBytes(request.ToString());
+
+        using var client = new TcpClient();
+        client.ReceiveTimeout = SocketMilliseconds;
+        client.SendTimeout = SocketMilliseconds;
+        client.Connect(IPAddress.Loopback, port);
+        using NetworkStream stream = client.GetStream();
+        stream.Write(head);
+        if (body.Length != 0)
+            stream.Write(body);
+        stream.Flush();
+
+        byte[] raw = ReadReply(stream);
+        int split = HeadSplit(raw);
+        if (split < 0)
+            throw new InvalidOperationException("the listener sent no blank line after its head");
+
+        string[] lines = Encoding.UTF8.GetString(raw, 0, split).Split("\r\n", StringSplitOptions.None);
+        string[] statusLine = lines[0].Split(' ', 3);
+        if (statusLine.Length < 2 || !int.TryParse(statusLine[1], NumberStyles.None, CultureInfo.InvariantCulture, out int status))
+            throw new InvalidOperationException($"the status line is not a status line: {lines[0]}");
+
+        return new CategoryWire(
+            statusLine[0],
+            status,
+            statusLine.Length > 2 ? statusLine[2] : string.Empty,
+            lines[1..],
+            Encoding.UTF8.GetString(raw, split + 4, raw.Length - split - 4),
+            raw.Length - split - 4,
+            Encoding.UTF8.GetString(body));
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: read one reply off <paramref name="stream"/> -- the head up
+    /// to the blank line, then exactly the <c>Content-Length</c> that head names.
+    ///
+    /// Stopping on the length and not on the end of the stream is deliberate: the
+    /// listener closes the socket after a <c>Connection: close</c> reply, but a read
+    /// that waited for that would hang on a listener that did not, and the length is
+    /// what the reply itself promises (<c>OSHttpServer/HttpResponse.cs</c> 258-260).
+    /// A head with no <c>Content-Length</c> at all -- none of the seventeen is missing
+    /// one -- answers the head and an empty body rather than hanging the run.
+    ///
+    /// The bound is 64 rounds of 8 KiB, which is 512 KiB against a largest recorded
+    /// body of 247 bytes, and what it bounds is a reply that keeps arriving and never
+    /// completes. The two shapes that do not loop are blocked reads: a listener that
+    /// never answers and a head that declares a length its body never reaches both
+    /// wait in <c>stream.Read</c> and never hand the loop a round to bound, so
+    /// <see cref="CategorySend"/> sets <see cref="SocketMilliseconds"/> on the socket
+    /// and each of them ends the run on an <c>IOException</c> instead.
+    /// </summary>
+    static byte[] ReadReply(NetworkStream stream)
+    {
+        using var read = new MemoryStream();
+        byte[] scratch = new byte[8192];
+        for (int round = 0; round < 64; round++)
+        {
+            int got = stream.Read(scratch, 0, scratch.Length);
+            if (got == 0)
+                break;
+            read.Write(scratch, 0, got);
+            byte[] soFar = read.ToArray();
+            int split = HeadSplit(soFar);
+            if (split < 0)
+                continue;
+            long promised = ContentLengthOf(Encoding.Latin1.GetString(soFar, 0, split));
+            if (soFar.Length >= split + 4 + promised)
+                return soFar;
+        }
+        return read.ToArray();
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: the byte index of the CRLF CRLF that ends an HTTP head, or
+    /// -1 while the head is still arriving.
+    /// </summary>
+    static int HeadSplit(byte[] raw)
+    {
+        for (int i = 0; i + 3 < raw.Length; i++)
+        {
+            if (raw[i] == (byte)'\r' && raw[i + 1] == (byte)'\n'
+                && raw[i + 2] == (byte)'\r' && raw[i + 3] == (byte)'\n')
+                return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: the <c>Content-Length</c> a head promises, zero when it
+    /// names none. The head is read as Latin-1 because every byte of it is ASCII
+    /// here and a Latin-1 decode cannot throw on one, which a UTF-8 decode of a
+    /// half-arrived multi-byte sequence would.
+    /// </summary>
+    static long ContentLengthOf(string head)
+    {
+        foreach (string line in head.Split("\r\n", StringSplitOptions.None))
+        {
+            if (!line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string value = line["Content-Length:".Length..].Trim();
+            if (long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long length))
+                return length;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: 1253's <c>AddFolder</c>. The row is recorded as it was
+    /// handed over, which is 1252's — built from the body's four terms and the caps'
+    /// agent id — and the call term goes in under <see cref="Rig.WriteGate"/>'s lock
+    /// for the reason <see cref="FolderWrite"/> records. A refusal answers false,
+    /// which 1254 breaks on, and a throw escapes into 1274's empty <c>catch</c>
+    /// because the connector behind it (344-358) catches nothing.
+    ///
+    /// The row is stored nowhere. <see cref="CategoryGetFolder"/> answers the row the
+    /// case names whatever the add did, which is what keeps the read-back different
+    /// from the request; a fake that kept what it was given would answer the row
+    /// 1252 built and a reply over it would pass.
+    /// </summary>
+    static bool CategoryAddFolder(Rig rig, InventoryFolderBase folder, CategoryCase c)
+    {
+        lock (rig.WriteGate)
+        {
+            rig.FolderWrites.Add(folder);
+            rig.Calls.Add("addFolder");
+        }
+        if (c.WriteThrows) throw new InvalidOperationException("the fixture's write failed");
+        return !c.WriteRefused;
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: 1257's double check, over the six fields the connector
+    /// reads back (<c>XInventoryServicesConnector.cs</c> 630-648). The row answers
+    /// the case and not the add, its owner is the principal 1257 asked for — which is
+    /// the caps' agent and what 1252 wrote as the owner — and a missing row answers
+    /// null, which 1258 breaks on.
+    /// </summary>
+    static InventoryFolderBase CategoryGetFolder(
+        Rig rig, UUID principal, UUID id, CategoryCase c)
+    {
+        rig.Calls.Add($"getFolder:{id}");
+        if (c.RowMissing) return null;
+        if (c.ReadThrows) throw new InvalidOperationException("the fixture's read failed");
+        return new InventoryFolderBase(
+            id, c.ReadName, principal, c.ReadType, UUID.Parse(c.ReadParentId), 1);
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: a loopback port nothing is listening on, asked for by
+    /// binding a throwaway listener and reading the port back.
+    ///
+    /// The port has to be asked for and not handed over. <c>BaseHttpServer.Port</c>
+    /// (139) returns the port the constructor was given — <c>m_port</c> (113) is a
+    /// <c>uint</c> field assigned at 157, 163 and 195 with no check on it — and
+    /// <c>OSHttpServer.OSHttpListener</c> exposes no accessor for the one it bound:
+    /// <c>m_port</c> (15) is <c>private readonly</c> and the only thing that reads it
+    /// is the log line at 112/114, which reaches a writer only when
+    /// <c>DebugLevel &gt; 0</c> (1998). Handing over 0 would work — <c>Start</c> (234)
+    /// builds <c>new TcpListener(m_address, m_port)</c> at 239, and a
+    /// <c>TcpListener</c> on port 0 asks the system for an ephemeral one — but the port
+    /// it then holds cannot be read back and the caller needs it to connect. Nothing
+    /// rejects a port: the <c>&lt;exception&gt;Port must be a positive
+    /// number.&lt;/exception&gt;</c> above the protected constructor at 37, and the
+    /// three <c>Create</c> factories at 73, 78 and 83 which merely <c>new</c>, are the
+    /// only places the words appear.
+    /// </summary>
+    static int FreePort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        try
+        {
+            return ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        finally
+        {
+            probe.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Q948 review FIX 1: a started <c>BaseHttpServer</c> on loopback, and the port
+    /// it holds.
+    ///
+    /// The bind retries because the probe closes before the server opens, and a port
+    /// is free until it is not. <c>Start(false, false)</c> and not
+    /// <c>Start()</c>: the second argument is the poll pool, whose manager is a
+    /// static (56) that the first case would start and no case would stop, and the
+    /// bunch registers no poll handler, so the pool serves nothing here.
+    /// </summary>
+    sealed class CategoryListener : IDisposable
+    {
+        private CategoryListener(BaseHttpServer server, int port)
+        {
+            Server = server;
+            Port = port;
+        }
+
+        public BaseHttpServer Server { get; }
+
+        public int Port { get; }
+
+        public static CategoryListener Start()
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                int candidate = FreePort();
+                var server = new BaseHttpServer((uint)candidate)
+                {
+                    ListenIPAddress = IPAddress.Loopback,
+                };
+                try
+                {
+                    server.Start(false, false);
+                    return new CategoryListener(server, candidate);
+                }
+                catch (SocketException) when (attempt < 8)
+                {
+                    // Somebody took the port between the probe and the bind.
+                }
+            }
+        }
+
+        public void Dispose() => Server.Stop();
     }
 
     /// <summary>
@@ -3457,13 +5441,13 @@ static class Program
     /// over a bound loopback socket exactly as the dwell oracle's harness is, so
     /// all three methods run and 13586 and 13699 really do enqueue.
     ///
-    /// Only the three fallback cases build one — the link's, the copy's and the
-    /// create's `RefuseFirstAdd` case, one apiece — and only those register the
-    /// queue on their scene. Every other case records the same three call strings
-    /// through the proxy, and a queue appearing under a recording that does not ask
-    /// for it would be a change to a dozen recordings to serve three.
+    /// Only the two fallback cases build one — the link's and the copy's
+    /// `RefuseFirstAdd` case, one apiece — and only those register the queue on
+    /// their scene. Every other case records the same three call strings through
+    /// the proxy, and a queue appearing under a recording that does not ask for
+    /// it would be a change to a dozen recordings to serve two.
     ///
-    /// What the elements are worth is now the bytes as well as the run: the three
+    /// What the elements are worth is now the bytes as well as the run: the two
     /// observers drain the queue through `Placehold` after the method they observe
     /// and record the text as `placementBodies`, so what the replay compares
     /// against is the pin's own field order, its `<string />` for an empty
