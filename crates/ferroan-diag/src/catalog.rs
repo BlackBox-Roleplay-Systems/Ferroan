@@ -1294,6 +1294,18 @@ pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
 /// report counts the attempts the exhausted logout spent.
 pub const REGION_PRESENCE_LOGOUT: &str = "region.presence-logout";
 pub const PROBE_SERVICE_ATTEMPT: &str = "probe.service-attempt";
+/// How many entries of one run's presence call log a failed settle's error
+/// lists, in the order the run's proxies saw them (`probe.presence-call-log`,
+/// Q974). An entry is one call, or one run of consecutive calls that posted the
+/// same form, and a dropped call never extends the entry listed before it. The
+/// rest are counted and named as a count and never as text, and the drop is reported
+/// through this id because the bound is the one place the line can lose the call
+/// that explains a leftover row. The pin has no matching cap -- it has no
+/// harness, no settle and no failure text -- so the bound is ours, and it is a
+/// count and a width because the two grow from different places: an unbounded
+/// `getagents` poll runs every 100 ms for the whole 40-second settle window, and
+/// a session id is a credential.
+pub const PROBE_PRESENCE_CALL_LOG: &str = "probe.presence-call-log";
 /// How many of one principal's logged-in sessions a single lost-logout
 /// recovery probes and clears (`grid.recovery-candidates`, Q812). The
 /// invocation's ledger holds one entry per login the bot made, so the bound is
@@ -2581,6 +2593,38 @@ pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
 /// stopping early, because a scan that stopped would report a missing recording
 /// for one it never reached.
 pub const LIVE_FIRST_HOUR_SCAN_ENTRIES: &str = "live.first-hour-scan-entries";
+/// The body of one reply to a provisioning post the live grid harness makes
+/// against Robust or against a Rust service on the private port (Q937):
+/// `/accounts`, `/auth/plain`, `/xinventory` and `/assets` alike, through the
+/// one socket writer and reader the harness keeps. Hard, and charged on the
+/// read itself in 8 KiB chunks, so a service that answers a hundred megabytes
+/// costs the bound plus one chunk and a refusal rather than an allocation of
+/// the whole body. The bound is the same 1 MiB the probe reply and the
+/// fixture readers carry: a provisioning answer is one document, and the
+/// largest one measured is the inventory service's folder reply at a few
+/// hundred bytes.
+pub const LIVE_PROVISION_REPLY_BYTES: &str = "live.provision-reply-bytes";
+/// One read of the pin's `newshirt.dat`, the clothing asset the first-hour
+/// walk seeds a second shirt from (Q937): the harness reads the file out of
+/// the reference checkout at run time, changes its name line and one
+/// parameter value and posts the result, so the file is outside input like
+/// every other read of the pin. Hard and charged on the read, so a truncated
+/// or corrupted clone costs a refusal and not an allocation. 64 KiB is more
+/// than a hundred times the 597-byte file at Pin10 and still below the
+/// `live.sdk-bytes` bound a `global.json` blob rides under.
+pub const LIVE_SHIRT_DOCUMENT_BYTES: &str = "live.shirt-document-bytes";
+/// One read of the pin's `rainbow.j2c`, the JPEG 2000 codestream the first-hour
+/// walk hands to the bot as `Harness.texture` and uploads (Q937): the harness
+/// reads the file out of the reference checkout at run time, so it is outside
+/// input like every other read of the pin. Hard, and charged on the read in
+/// 8 KiB chunks rather than on the file's length after a whole one had been
+/// loaded, which is the shape the harness's evidence reads already take and the
+/// one `hg_pair::read_capped` was generalized for. The bound is the 2 MiB
+/// `texture_bytes` already refused past; the FIX moves its position and not its
+/// value. 1127 bytes at Pin10, so the bound is over a thousand times the file
+/// and the codestream still goes out as one datagram under the 4096 the bot's
+/// circuit charges on send.
+pub const LIVE_TEXTURE_FILE_BYTES: &str = "live.texture-file-bytes";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
@@ -2617,6 +2661,23 @@ pub const BOT_LOGIN_BODY: &str = "bot.login-body";
 pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
 pub const BOT_SEED_BODY: &str = "bot.seed-body";
 pub const BOT_EVENT_BODY: &str = "bot.event-body";
+/// The bytes of one HTTP reply the scenario's own readers accept: the folder
+/// listing behind the first hour's four fetch steps, the texture upload's
+/// completion poll, the texture walk's get, and the two-stage bake exchange.
+/// One id for all four, because the bound is one bound -- `BODY_LIMIT` at
+/// `tools/bot/src/scenario.rs` 66, which `bakes.rs` used to hold a second copy
+/// of -- and a readout that named the call site would say which of the four
+/// crossed it rather than how far past the limit the reply went.
+///
+/// The bound was already there and was already 8 MiB; what it did not do was
+/// stop the read. `Response::bytes()` buffers the whole body and the length was
+/// compared with the limit afterwards, so a region behind a proxy -- which sends
+/// no `Content-Length`, and a folder listing large enough to matter arrives one
+/// way or the other -- could put the reply in memory before the check ran. The
+/// read now goes through `crate::body::read_limited`, which checks a declared
+/// length first and then every chunk, so the limit bounds how much is held and
+/// not only which reply is accepted.
+pub const BOT_CAP_BODY: &str = "bot.cap-body";
 pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 /// The bytes of one Q922 first-hour expected-gap list, read back from
@@ -4244,6 +4305,122 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
 
+/// The largest number of bytes one UDP asset upload may assemble
+/// (`asset-xfer.upload-bytes`, Q931). The pin has no ceiling at all:
+/// `HandleXferPacket` grows `m_asset.Data` by a `new byte[assetLength +
+/// dataLength]` on every datagram whose id matches (`AssetXferUploader.cs`
+/// 151-157 at Pin10 `7dbaf74dd6`), and the only thing that stops the growth is
+/// the circuit's own datagram cap (`ferroan_protocol::packet::MAX_DATAGRAM`,
+/// 4096), which bounds one packet and not the upload, so a viewer that kept
+/// sending would grow the region's memory without end. The figure is not
+/// invented: it is the ceiling the region already puts on an uploaded asset on
+/// the parity route, `viewer_bakes.rs` 58 (`bakes.upload-bytes`, 6,000,000
+/// bytes), which the HTTP `NewFileAgentInventory` uploader has to live under
+/// anyway, so the UDP route accepts nothing the HTTP route would refuse. A
+/// wearable's texture set is orders of magnitude below it. Past the ceiling the
+/// datagram's bytes are not stored, the report is made where the bytes are
+/// refused and not by a caller, and the upload stays open: what retires it is
+/// `asset-xfer.idle-ms` or the agent's departure, the two `asset-xfer.open`
+/// names. 169's confirm still goes out — the pin's confirm sits outside every
+/// length branch and has no refusal path, and a viewer that is not confirmed
+/// waits for ever.
+pub const ASSET_XFER_UPLOAD_BYTES: &str = "asset-xfer.upload-bytes";
+
+/// The largest number of uploads one agent may hold open at once
+/// (`asset-xfer.open`, Q931). The pin keys `XferUploaders` by transaction id
+/// (`AgentAssetsTransactions.cs` 49 at Pin10 `7dbaf74dd6`), and
+/// `HandleUDPUploadRequest` 274-276 takes the id the viewer's own
+/// `AssetUploadRequest` carried and creates an uploader for it, counting
+/// nothing, so a viewer that sent the request with distinct transaction ids and
+/// never sent the packets would leave one uploader per id, each holding its own
+/// buffer. An uploader leaves only when its transfer completes
+/// (`RemoveXferUploader` 136-152, called from the three `Complete*ItemUpdate`
+/// methods at 428, 440, 459, 467, 475 and 514) or the agent leaves the region
+/// (`AssetTransactionModule.cs` 131-139, called from `Scene.cs` 4096). Ferroan
+/// bounds the collection per agent; the bound is well above any number of
+/// wearables an editor saves in one sitting. Past it the new upload is refused
+/// and reported under this id rather than accepted, and the uploads already
+/// open are left as they are.
+pub const ASSET_XFER_OPEN: &str = "asset-xfer.open";
+
+/// How long an upload with no traffic is kept, in milliseconds
+/// (`asset-xfer.idle-ms`, Q931). The pin's uploader is freed by departure
+/// (`AssetTransactionModule.cs` 131-139 at Pin10 `7dbaf74dd6`, called from
+/// `Scene.cs` 4096) and by `RemoveXferUploader` (136-152), whose six call sites
+/// are all in the completion paths, and by nothing else: the module's three
+/// files read a clock only at `AssetXferUploader.cs` 282, inside
+/// `if (m_dumpAssetToFile)`, and only to name a dump. A viewer that stopped
+/// sending therefore holds its assembled bytes until it departs cleanly or the
+/// region stops. Ferroan adds an idle lifetime so it does not: an upload whose
+/// last datagram is older than this figure is stale and the caller drops it.
+/// The figure is the terrain route's own — `scene_terrain_upload.rs`'s
+/// `TERRAIN_UPLOAD_IDLE_MS`, also 120,000, itself the pin's
+/// `EstateManagementModule.TerrainUploadIdle`, `TimeSpan.FromMinutes(2)` at
+/// 1793 and applied at 1830-1837 — reused so the two routes age the same way.
+pub const ASSET_XFER_IDLE_MS: &str = "asset-xfer.idle-ms";
+
+/// The largest number of `(index, texture)` pairs one old asset's text
+/// contributes (`asset-xfer.old-textures`, Q931). `ExtractTexturesFromOldData`
+/// (`AssetXferUploader.cs` 660-696 at Pin10 `7dbaf74dd6`) walks every line of
+/// `m_oldData` (103) — the bytes of the asset the inventory item pointed at
+/// before the update, fetched at `AgentAssetsTransactions.cs` 200-202 — and
+/// writes one entry per well-formed line into a `Dictionary<int, UUID>` with no
+/// ceiling, so how many there are comes from the asset service and not from the
+/// upload. The shortest line that yields a pair is 35 bytes — `0 `, a
+/// 32-character compact uuid and the newline — so a 6 MB text, the figure
+/// `asset-xfer.upload-bytes` puts on an upload and `asset-xfer.old-text-bytes`
+/// now puts on the bytes this walk reads, yields 171,428 entries, which is the
+/// worst case the two together allow. **This is a bound on retention and not
+/// on time.** The pin consults that dictionary for every texture line of the
+/// *new* asset at 596, but with `ContainsKey` and `[id]`, which are O(1) on a
+/// `Dictionary<int, UUID>`: its own wearable branch is linear in the two texts
+/// and its only defect here is that nothing stops the collection growing. The
+/// quadratic was Ferroan's — the port held the pairs as a slice and scanned it
+/// per line — and the `HashMap` this bound ships with removes it, so what the
+/// bound itself buys is the size of the collection and not the cost of the
+/// lookup. Ferroan retains the first 256 pairs and reports the total under this
+/// id.
+///
+/// The figure is the pin's own wearable model and not a measurement of it. One
+/// avatar wearable names one texture per worn item and
+/// `AvatarWearable.MAX_WEARABLES` is 17 (`Source/OpenSim.Framework/AvatarWearable.cs`
+/// 75, with `MAX_WEARABLES_PV7` 16 at 72 and `LEGACY_VERSION_MAX_WEARABLES` 15
+/// at 68), so 256 is fifteen times the most a wearable's own text can name and
+/// no edit an editor saves reaches it. The margin is Ferroan's and is set where
+/// a false refusal is dearer than a larger bound: the pairs are consulted only
+/// at the index they were read at (596), so a pair past the cap would have its
+/// texture asked of the inventory service instead of allowed, and an old asset
+/// the agent does not hold is a refusal that costs the resident their save.
+pub const ASSET_XFER_OLD_TEXTURES: &str = "asset-xfer.old-textures";
+
+/// Bytes of an old asset's text that the wearable's permission read walks
+/// (`asset-xfer.old-text-bytes`, Q931). `asset-xfer.old-textures` bounds what
+/// such a text **contributes** — how many `(index, uuid)` pairs it hands the
+/// check — and this bounds what it **costs to read**, which are two figures and
+/// the pin bounds neither. `ExtractTexturesFromOldData` (`AssetXferUploader.cs`
+/// 660-696 at Pin10 `7dbaf74dd6`) decodes all of `m_oldData` (103), splits it on
+/// newlines and walks every line, so its cost is the stored asset's length;
+/// `m_oldData` is whatever the asset service answered for the item's current
+/// asset (`AgentAssetsTransactions.cs` 200-202), and no cap on this route bounds
+/// that length. `asset.remote-body` (16 MiB) bounds a hypergrid hop and
+/// `http.asset-body` (50,000,000) a bake read, and neither is on it, so a
+/// resident who saves an asset many times over could grow the text this parse
+/// walks without anything on the route objecting.
+///
+/// The figure is `asset-xfer.upload-bytes`'s and not a new one, because it
+/// answers the same question: the largest asset this route handles. An old asset
+/// bigger than the largest asset the route will upload is not one this route
+/// replaces, and `asset-xfer.old-textures`'s own arithmetic — 171,428 pairs from a
+/// 6 MB text — is what a text at this ceiling yields, so the retention cap's
+/// margin is measured against the worst case the parse can now see. The parse
+/// stops at the ceiling and reports under this id with the text's true length, so
+/// a longer text's `asset-xfer.old-textures` observed value is the pairs in its
+/// first 6,000,000 bytes and not the whole text's.
+/// `region.landmark-asset-text-bytes` is the same shape on the landmark route:
+/// the pin bounds nothing there either, and Ferroan caps the work and not the
+/// memory.
+pub const ASSET_XFER_OLD_TEXT_BYTES: &str = "asset-xfer.old-text-bytes";
+
 /// Bytes one `/proc/self/status` read may hold for the `osGetSimulatorMemory`
 /// pair (`script.memory-status-bytes`, Q545). The pin's
 /// `Util.GetPhysicalMemUse` (`Util.cs` 3669-3673 at Pin10) asks the process
@@ -4625,3 +4802,148 @@ pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme
 /// The configured count is the bound and the observed count is the ids the
 /// capture registered when the check ran.
 pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";
+
+/// The largest one `Zipped` element may inflate to (Q923): the cap's envelope,
+/// which `MaterialsModule.ZDecompressBytesToOsd` (805-813 at Pin10
+/// `7dbaf74dd6`) decompresses straight into a `MemoryStream` with no bound at
+/// all, so a few hundred compressed bytes carry a gigabyte of LLSD. The bound is
+/// on the **inflated** size and not on the compressed one, and it is checked
+/// before a single LLSD node exists; a hit refuses the request, which the pin's
+/// own decompress `catch` answers with HTTP 400 (534-539, 718-723). The
+/// configured value is the byte cap and the observed value is the compressed
+/// length the element carried, the two numbers that say whether the payload was
+/// large or merely dense.
+pub const MATERIALS_ZIPPED_BYTES: &str = "materials.zipped-bytes";
+
+/// The most material ids one `RenderMaterials` POST may name (Q923): the pin's
+/// `RenderMaterialsPostCap` (498-531 at Pin10 `7dbaf74dd6`) loops over whatever
+/// the viewer sent with no count in sight, and every element is a dictionary
+/// lookup and a seventeen-key encode. `[Materials] MaxMaterialsPerTransaction`
+/// (58, read at 78) is published as a simulator feature and never compared
+/// against anything, so the pin has no count bound to reproduce; this is the
+/// bound AGENTS.md §6 asks for instead. A hit refuses the whole request rather
+/// than answering the first N ids, because a short reply would tell the viewer
+/// its materials were absent.
+pub const MATERIALS_REQUEST_IDS: &str = "materials.request-ids";
+
+/// The most distinct `osmaterial` assets one region start reads into the
+/// materials store (Q923): `EventManager_OnObjectAddedToScene` (212-219 at Pin10
+/// `7dbaf74dd6`) walks every part of every group the scene admits and
+/// `GetStoredMaterialInFace` (377-435) fetches the asset each face's
+/// `MaterialID` names, so the count is whatever the region's stored objects
+/// reference. The pin counts nothing and blocks its scene-load thread for every
+/// fetch; here the start would block too, so this pass stops fetching at this
+/// many distinct ids and also runs under a wall-time ceiling, and a hit on either
+/// ends the pass rather than failing the start — a region that comes up with
+/// fewer legacy materials is degraded, and one that never comes up is not.
+///
+/// **The ids past the bound are deferred, not dropped.** An earlier reading of
+/// this figure ended the walk's collection with it, so a region holding two
+/// hundred and fifty six references whose assets were absent or slow lost the
+/// two hundred and fifty seventh for the life of the region: the review at
+/// `codex-review-auto-20261231-0056.md` put the recorded face's asset in place
+/// behind two hundred and fifty six dead references and it appeared in neither
+/// reply. The walk now collects to `MATERIALS_TRACKED_IDS` and this figure
+/// bounds only what one pass fetches; what the pass leaves is carried on the
+/// capability's outstanding list and worked on by the next read, under
+/// `MATERIALS_CONTINUATION_FILL`. The configured value is this pass's bound and
+/// the observed value is the number of distinct ids still outstanding when the
+/// pass ended, which is the count the next read inherits and not the count the
+/// walk named.
+pub const MATERIALS_STARTUP_ASSETS: &str = "materials.startup-assets";
+
+/// The most `{ID, Material}` elements one part's `OpenSim`/`Materials`
+/// dictionary attribute contributes to the store (Q923): `GetLegacyStoredMaterialsInPart`
+/// (269-334 at Pin10 `7dbaf74dd6`) walks `foreach (OSD elemOsd in matsArr)` with
+/// no count, and the attribute is a `DynAttrs` document that came out of a
+/// database column or an OAR member, so its length is outside input and nothing
+/// in the pin bounds it. Every element is a dictionary lookup and a
+/// `FaceMaterial` decode under the `materialslock`, and it runs before the face
+/// walk at 352, so a part carrying a thousand of them would hold that lock a
+/// thousand times before the first face is read. The bound is per part, and a
+/// hit stops the read and not the walk: the elements past it are not adopted and
+/// not written anywhere, so the next start reaches the same cut. The configured
+/// value is the cap and the observed value is the length of the array the
+/// attribute held, which says whether one part carried more than the cap or the
+/// cap is simply too small for the region's archives.
+pub const MATERIALS_LEGACY_ENTRIES: &str = "materials.legacy-entries";
+
+/// The most material ids the parts admitted since the last drain may leave for
+/// the capability to resolve (Q923): the depth of `StoredScene`'s pending queue
+/// (`crates/ferroan-scene/src/stored_scene.rs`).
+///
+/// A Ferroan bound and not a port. The pin raises `OnObjectAddedToScene` on the
+/// scene-load thread (`Scene.cs` 2843 at Pin10 `7dbaf74dd6`) and
+/// `MaterialsModule` fetches every asset each new part names before the next
+/// part arrives, so the pin holds no queue: it holds the work, and a resident
+/// rezzing faster than the asset service answers slows their own rez down.
+/// Ferroan admits on the frame thread and fetches on the region's tokio side, so
+/// the ids have to wait for something and what waits is bounded here rather than
+/// by however many objects arrive in a second. The queue dedups, so the figure
+/// counts distinct ids and not queue entries.
+///
+/// A hit reports `drop_bound` and the admission stands: the alternative is
+/// refusing a rez over a material the viewer can ask for again on its next read,
+/// and the id is simply not resolved until one does. The configured value is the
+/// depth and the observed value is how many ids the queue would have held, which
+/// says whether one burst outgrew it or the capability is not draining.
+pub const MATERIALS_PENDING_ADMISSIONS: &str = "materials.pending-admissions";
+
+/// The most distinct material ids the capability carries between reads (Q923):
+/// the count the region start collects before its fetch bound and the length of
+/// the outstanding list it works through on each later read
+/// (`crates/ferroan-region/src/materials.rs`).
+///
+/// The pin counts nothing: `GetStoredMaterialsInPart` (339-372 at Pin10
+/// `7dbaf74dd6`) walks every part of every group the scene admits and 392
+/// attempts the lookup for each id it meets, so a region whose stored objects
+/// reference a hundred thousand materials reads a hundred thousand assets before
+/// it answers its first request. AGENTS.md §6 asks for the figure instead, and
+/// it bounds two things at once: the ids the start's walk keeps, and the ids the
+/// continuation carries until an asset answers. Past the first, an id is dropped
+/// and named in the readout; past the second, the admission stands and the id
+/// waits behind one the capability can still reach.
+///
+/// The configured value is the bound and the observed value is the count that
+/// crossed it, which is either the number of distinct ids the region's stored
+/// objects reference or the size of a backlog the asset service is not answering.
+pub const MATERIALS_TRACKED_IDS: &str = "materials.tracked-ids";
+
+/// How many times the capability fetches one outstanding material id before it
+/// gives up on it (Q923) (`crates/ferroan-region/src/materials.rs`).
+///
+/// AGENTS.md §6 names retries among the sizes to bound, and the continuation is
+/// a retry: an id the asset service refused once is refused again on the next
+/// read, and without a figure a region holding one thousand dead references
+/// spends a thousand fetches on every request forever. The pin has no such
+/// figure because it has no such loop — 392 attempts the lookup once, on the
+/// scene-load thread, and 396 returns from that face on a miss, so a material
+/// whose asset is absent is absent for the life of the region rather than
+/// re-asked about.
+///
+/// The configured value is the attempt count and the observed value is the count
+/// the id reached, so a readout says an asset was asked for as many times as the
+/// figure allows and then dropped. Giving up is not a refusal: the id leaves the
+/// outstanding list, the store answers the empty document for it as it did
+/// before, and a later restart reads it again from the parts.
+pub const MATERIALS_TRACK_ATTEMPTS: &str = "materials.track-attempts";
+
+/// The wall time one capability read may spend resolving outstanding material
+/// ids (Q923) (`crates/ferroan-region/src/materials.rs`).
+///
+/// The count bound beside this one is not enough on its own: every fetch carries
+/// its own thirty-second timeout (`crates/ferroan-region/src/remote_asset.rs`
+/// 104), so a thousand outstanding ids against an asset service that accepts and
+/// never answers is a request that hangs for hours. The ceiling is checked
+/// between fetches and not inside one, so the worst case is the ceiling plus that
+/// one in-flight timeout, and the ids it leaves are carried to the next read
+/// rather than dropped — the same way `MATERIALS_STARTUP_ASSETS` carries the ids
+/// its own ceiling leaves, which is what makes that figure the end of a pass and
+/// not of the region's chance.
+///
+/// The configured value is the ceiling in milliseconds and the observed value is
+/// the elapsed time that crossed it, so a hit says either that the asset service
+/// is slow or that the region is carrying a backlog. The two are told apart by
+/// the length of the list the next read inherits, which is the count
+/// `MATERIALS_TRACKED_IDS` bounds and reports.
+pub const MATERIALS_CONTINUATION_FILL: &str = "materials.continuation-fill";

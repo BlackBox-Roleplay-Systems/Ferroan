@@ -1,0 +1,5 @@
+# `materials.zipped-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `materials.zipped-bytes` | 4194304 bytes | `crates/ferroan-scene/src/materials_store.rs` | hard | no | None. `MaterialsModule.ZDecompressBytesToOsd` (805-813 at Pin10 `7dbaf74dd6`) copies a `ZLibStream` into a `MemoryStream` and hands the whole thing to `OSDParser.DeserializeLLSDBinary`, so the only size the pin reads is the compressed one it was sent and the only bound is the HTTP server's request-body limit. Ferroan bounds the inflated size instead, because that is the number a decompression bomb spends: a 4 MiB cap answers a request whose plain LLSD would build more nodes than a region holds prims, and refuses it before a node exists. The configured value is the cap and the observed value is the compressed length the element carried, so a hit says whether the payload was large or merely dense. Both cap handlers answer HTTP 400 on this, the status the pin's own decompress `catch` answers at 534-539 and 718-723. |
