@@ -177,9 +177,15 @@ use uuid::Uuid;
 /// the group's is one no viewer sees, which 680-684's comment says is the point: the
 /// group's copy is not in anybody's inventory tree.
 ///
-/// `pub` because the fixture and the oracle's rig both name it, and because the
-/// region's own end-to-end test reads the folder back by name.
-pub const NOTICE_ATTACHMENTS_FOLDER: &str = "Group notice attachments";
+/// `pub(crate)` for one reader, `case_15a` in `group_notice_send/tests.rs`, which
+/// reads 691's `ADDFOLDER` back by name and holds it against the constant and
+/// against the case's own `hold_folder_name` alike. The fixture and the oracle's rig
+/// name the string and not this constant — a recording line and a C# literal have no
+/// way in — and the region binary's own end-to-end test does not read it either:
+/// that one compares 15b's bucket bytes with 15b's `named_folder` id and never
+/// inspects the body 691 posted. Nothing outside the binary can reach the module,
+/// which `main.rs` declares.
+pub(crate) const NOTICE_ATTACHMENTS_FOLDER: &str = "Group notice attachments";
 
 /// `(short)FolderType.None`, the type 691's `InventoryFolderBase` carries.
 ///
