@@ -646,7 +646,7 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                             // every part of it, some of which the worker has in
                             // fact taken. So every local of the batch stays
                             // uncertain until the worker confirms a write for it,
-                            // and the retry mark below drives exactly that.
+                            // and the next pass's schedule drives exactly that.
                             gate_became_unconfirmed(scene, locals.iter().copied());
                         }
                     }

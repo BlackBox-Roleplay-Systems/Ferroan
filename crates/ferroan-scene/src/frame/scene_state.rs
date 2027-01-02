@@ -1130,7 +1130,7 @@ pub(super) struct Scene {
     /// through, each carrying the rule in its own comment, and this is the field's
     /// half of it.
     ///
-    /// Three answers put a local in. The confirmation read the worker refused,
+    /// Four answers put a local in. The confirmation read the worker refused,
     /// which is FIX 5 above and leaves every local of the batch in it, the read
     /// being the only place that says which of the writes landed. A per-part
     /// probe the worker refused, which leaves that one in, the setter having run
@@ -1143,19 +1143,32 @@ pub(super) struct Scene {
     /// frame on however live the worker is. That last is the review's own
     /// measurement, taken by turning the struck prim 180 degrees on the retry,
     /// which matches none of the four in-place tests and so takes the
-    /// body-replacement path instead of the gate's.
+    /// body-replacement path instead of the gate's. And a **chunk** the live
+    /// worker refused before its first setter, which is the eighth round's: the
+    /// admission and the post both answer before any entry is written, so no
+    /// local of it is vouched, and the blend below writes the record back to the
+    /// gate the worker was placed with. Record and worker agree there and
+    /// nothing is in doubt about the *record*; what is in doubt is the ask, a
+    /// gate the script wanted reaching a body nobody confirms, and a root
+    /// nothing put in the set is a root nothing visits.
     ///
-    /// Five answers take a local out. A chunk answered whole, or a per-part probe
-    /// answering `1`. A placement the sync placed, or a short `Ok` whose
-    /// correction read answered. A read answering nothing for a local the scene
-    /// holds neither as a part nor as a welded child: the setter wrote nothing for
-    /// it, so no write of it is left to confirm, and that arm is what keeps a
-    /// phantom out of the set for good rather than resent for the life of the
-    /// region. A part the descriptor no longer names, which has left the scene on
-    /// every answer and on every refusal alike — the record is rewritten without
-    /// it, so nothing claims a gate for it and no descriptor asks for one again.
-    /// And a gone worker, which takes the batch's locals out with the claims it
-    /// retracts, the bodies having gone with its thread.
+    /// Seven answers take a local out, the eighth round's the gone worker's
+    /// refused chunk. The part having left the scene, by the `departed` route or
+    /// by the schedule finding no owner for it — on every answer and on every
+    /// refusal alike, the record being rewritten without it, so nothing claims
+    /// a gate for it and no descriptor asks for one again. A short placement
+    /// whose correction read confirmed it. A placement the sync placed. A gone
+    /// worker's placement, taking the batch's locals out with the claims it
+    /// retracts, the bodies having gone with its thread — and, since the eighth
+    /// round, the same worker's refused chunk, whose entries leave with it
+    /// because its thread cannot answer anything, and a set naming them would
+    /// spend a frame, a chunk, a read and a probe per handoff for the life of
+    /// the region. The worker's own confirmation of the write: a chunk answered
+    /// whole, or a per-part probe answering `1`. And a read answering nothing
+    /// for a local the scene holds neither as a part nor as a welded child: the
+    /// setter wrote nothing for it, so no write of it is left to confirm, and
+    /// that arm is what keeps a phantom out of the set for good rather than
+    /// resent for the life of the region.
     ///
     /// The set is the retry's whole drive, and the only record of one. An earlier
     /// form kept a second fact beside it — the roots the refusal replaced —

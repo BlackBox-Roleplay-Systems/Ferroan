@@ -570,14 +570,16 @@ fn a_stopped_worker_leaves_no_claim_and_the_sit_reads_the_no_actor_branch() {
 /// had vouched for and no longer can, and the sit reads the no-actor branch.
 ///
 /// The answer is asserted beside the claims because the answer is the whole of
-/// what the caller decides on: `false` is `sync_prim_bodies`'s unconfirmation of
-/// the batch's locals and its retry mark, and the claims going back is not a
-/// settlement of the gate they were placed with. The sync itself answered `Ok`
-/// and so the worker was alive one post earlier, and one post is not enough to
-/// say the thread is gone — which is why the function's own gone arm takes the
-/// claims back and still answers `false`. The window leaves no residue: the mark
-/// drives the root again, the record is rewritten from the descriptor, and the
-/// placement match then answers `Err(Stopped)` and confirms the batch (Q932).
+/// what the caller decides on: `false` is `sync_prim_bodies`'s unconfirmation of the
+/// batch's locals, and the claims going back is not a settlement of the gate they were
+/// placed with. The retry it owes is read off the set at the head of the next handoff
+/// and not stored on the way out, no root being written down when a refusal happens.
+/// The sync itself answered `Ok` and so the worker was alive one post earlier, and one
+/// post is not enough to say the thread is gone — which is why the function's own gone
+/// arm takes the claims back and still answers `false`. The window leaves no residue:
+/// the next handoff's schedule marks the root each uncertain local answers to, the
+/// record is rewritten from the descriptor, and the placement match then answers
+/// `Err(Stopped)` and confirms the batch (Q932).
 #[test]
 fn a_reconcile_the_stopped_worker_cannot_answer_drops_the_claims() {
     for (shape, alert) in [(PHYS_NONE, true), (0, false)] {
@@ -598,9 +600,9 @@ fn a_reconcile_the_stopped_worker_cannot_answer_drops_the_claims() {
         assert!(
             !answered,
             "shape {shape}: a read the gone worker cannot answer is the caller's \
-             unconfirmation and its retry mark and not a settlement, so the batch's \
-             locals stay uncertain until one does name them — the function's answer \
-             is the whole of what its caller decides on"
+             unconfirmation and not a settlement, so the batch's locals stay \
+             uncertain until the schedule names the root each of them answers to \
+             — the function's answer is the whole of what its caller decides on"
         );
         assert!(
             !scene.physics_placed.contains_key(&seat),
