@@ -44,18 +44,34 @@ async fn nothing(region: &UdpSocket) {
 /// The instant the window's one unacked packet is next due for a resend, read
 /// from the window's own record of when that send was stamped.
 ///
-/// A send stamps its packet with an instant of its own, taken after the caller's
-/// and before the datagram goes out, so a tick scheduled from an instant the
-/// test takes beside the send lands before the packet is due whenever the send
-/// took longer than the tick's margin — and on a loaded host it does. The
-/// resend then never reaches the wire and the wait for it expires, which reads
-/// as a missing datagram rather than as a slow host. Scheduling from the window
-/// makes the resend the tick finds whichever side of a few milliseconds the
-/// send landed on.
-fn due_at(circuit: &Circuit) -> Instant {
+/// `before` is an instant the caller took before its send, and the wait is read
+/// at that instant and not at the moment the caller looks beside the datagram
+/// that came back. The window stamps a send with an instant of its own, taken
+/// inside the send and after `before`, and `time_until_due` answers the
+/// deadline less `before` while the packet still waits and **zero once it is
+/// overdue** (`reliability.rs` 335-341, the saturating subtraction at 338). A
+/// read taken after the host paused between the send and the datagram therefore
+/// answers zero, this returns the observation time, and the tick meant to land
+/// just before the deadline lands after it: the resend reaches the wire, the
+/// wait for a silent circuit ends with a datagram, and the test reports
+/// "unexpected datagram" from a host that was only slow. A 5.2-second pause
+/// before the clock read did that to both tests scheduling a tick from here.
+/// Read at `before` the arithmetic is exact however the host behaved, because
+/// `before + (sent + wait - before)` is `sent + wait`.
+///
+/// The other half of the reason for reading the window rather than the test's
+/// own clock: a send stamps its packet with an instant of its own, taken after
+/// the caller's and before the datagram goes out, so a tick scheduled from an
+/// instant the test takes beside the send lands before the packet is due
+/// whenever the send took longer than the tick's margin — and on a loaded host
+/// it does. The resend then never reaches the wire and the wait for it expires,
+/// which reads as a missing datagram rather than as a slow host. Scheduling
+/// from the window makes the resend the tick finds whichever side of a few
+/// milliseconds the send landed on.
+fn due_at(circuit: &Circuit, before: Instant) -> Instant {
     assert_eq!(circuit.window.len(), 1, "the window holds one packet");
-    let now = Instant::now();
-    now + circuit.window.time_until_due(now, circuit.resend_timeout())
+    let wait = circuit.window.time_until_due(before, circuit.resend_timeout());
+    before + wait
 }
 
 #[tokio::test]
@@ -83,6 +99,9 @@ async fn every_send_takes_the_next_sequence() {
 #[tokio::test]
 async fn a_reliable_packet_is_resent_with_its_sequence_after_four_seconds() {
     let (mut circuit, region) = pair().await;
+    // Before the send, so the deadline both ticks below come from is measured
+    // from a moment at or before the window's own stamp (`due_at`).
+    let start = Instant::now();
     let sequence = circuit
         .send(&UseCircuitCode::default(), true)
         .await
@@ -96,7 +115,31 @@ async fn a_reliable_packet_is_resent_with_its_sequence_after_four_seconds() {
     // not only derived: `RESEND_FLOOR` is `OpenMetaverse/Settings.cs`'s
     // `RESEND_TIMEOUT`, the source `circuit.rs`'s notice records.
     assert_eq!(circuit.resend_timeout(), Duration::from_millis(4_000));
-    let due = due_at(&circuit);
+    // The packet's deadline is the floor and nothing else, because an ordinary
+    // send attaches no timeout of its own — and both halves are asserted
+    // because the two ticks below are derived from the packet rather than from
+    // the floor. Attaching one was tried: a two-second timeout on the ordinary
+    // send with its retry count kept moved the deadline and both ticks with it
+    // and left all seventeen circuit tests green, this one on a wait half as
+    // long as the one its name is about. The first assertion is the shape the
+    // pin has, one interval for a whole collection and no per-packet timeout
+    // (`Settings.cs` 113 against `Simulator.cs` 1241, and the pin's server
+    // with the one `timeoutMS` it takes for a collection,
+    // `UnackedPacketCollection.cs` 147 and 177); the second is the deadline
+    // itself, anchored on the moment before the send and on the floor the
+    // canary above pins, so no policy the packet carries can move it.
+    assert!(
+        Resend::DEFAULT.timeout.is_none(),
+        "the ordinary policy carries no timeout of its own"
+    );
+    let due = due_at(&circuit, start);
+    assert!(
+        due >= start + circuit.resend_timeout(),
+        "the deadline is {:?} after the moment before the send and the floor is \
+         {:?}, so a timeout attached to the packet moved it",
+        due - start,
+        circuit.resend_timeout()
+    );
     circuit.tick_at(due - Duration::from_millis(100)).await;
     nothing(&region).await;
     circuit.tick_at(due).await;
@@ -289,7 +332,7 @@ async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     // `Settings.MAX_RESEND_COUNT` (:311) carries, though the bot's ordinary
     // policy asks four.
     assert_eq!(policy, Duration::from_secs(5));
-    let mut due = due_at(&circuit);
+    let mut due = due_at(&circuit, start);
     // The first due is the window's own, and it answered the policy and not the
     // floor: `due_at` hands `time_until_due` `resend_timeout()` as the window's
     // *fallback*, and a packet whose policy carries a timeout never reaches it.
@@ -297,8 +340,9 @@ async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     // is stepped by `policy` and every one lands past whatever the first due was,
     // so a window that read the fallback would move this packet's whole schedule
     // a second earlier and leave the test green. The two answers are a second
-    // apart measured from the moment before the send, which is where this reads
-    // one.
+    // apart measured from the moment before the send, and `due_at` reads the
+    // wait at that same instant, so the deadline and the assertion below read
+    // the send from one place.
     assert!(
         due >= start + policy,
         "the first due is {:?} after the moment before the send; the policy is \
