@@ -27612,6 +27612,167 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q899's review FIX, walked through the shipped circuit path: a login whose
+    /// avatar service **answered** a valid record carrying no `_ap_` key, with an
+    /// admission that carries records. The resident wears nothing, on the look and
+    /// on the presence alike, and the admission stands in for neither.
+    ///
+    /// The legs of a login read are told apart by what the reply says and not by
+    /// how many rows it holds. A reply with no `result` is `None` —
+    /// `AvatarServicesConnector.GetAvatar` 116–137's null leg, and the case above
+    /// walks it — while a record whose `Data` carries no attachment key is an
+    /// answer carrying none: `ToAvatarAppearance` builds a fresh
+    /// `new AvatarAppearance()` (`IAvatarService.cs` 276), returns it untouched
+    /// only when `Data` is empty (278) and otherwise adds an attachment for every
+    /// `_ap_` key it finds (398), so a record with rows and no attachment key
+    /// answers no rows. This is the shape the finding names — a valid avatar record
+    /// after its last attachment was removed — and `fixtures/avatar/appearance.json`
+    /// records the pin's own answer for it: thirteen of its reads carry fields and
+    /// no `_ap_` key, and all thirteen record `attachments: []`.
+    ///
+    /// The stub answers the stored fields that fixture's "tied layers across 48
+    /// rows" read records at Pin10 `7dbaf74dd6` — 48 `Wearable` rows, sixteen
+    /// layers and no attachment key — which is a record with rows in it, so the
+    /// empty attachment answer cannot be read as the `Data.Count == 0` early return
+    /// at 278 or as a map the service never filled. The expectation is that read's
+    /// recorded `appearance.attachments` and not this region's answer, and the
+    /// layers are compared against its recorded ones for the same reason.
+    ///
+    /// Both observables are read because they witness different halves. The look is
+    /// the region's, through `login_attachments` at `circuit_dispatch.rs` 1850; the
+    /// presence's rows are the frame's, through the drain that clears the model to
+    /// an answer carrying no rows. The records go in through
+    /// [`Harness::admit_carrying`] for the reason the case above gives, and without
+    /// them both observables would answer empty whichever branch ran.
+    #[tokio::test]
+    async fn a_record_with_no_attachment_key_answers_none_of_the_admission() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/avatar/appearance.json"))
+                .expect("fixtures/avatar/appearance.json parses");
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        let read = fixture["reads"]
+            .as_array()
+            .expect("the recorded reads")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("tied layers across 48 rows"))
+            .expect("the recorded read this case answers");
+
+        // The fields the pin's reader was handed, and the `AvatarType` the pin's
+        // own handler writes beside them, for the reason
+        // `the_arrivals_look_carries_the_outfit_the_avatar_service_answered` gives.
+        let mut stored: Vec<(String, String)> = vec![("AvatarType".to_owned(), "1".to_owned())];
+        stored.extend(
+            read["fields"]
+                .as_array()
+                .expect("the recorded fields")
+                .iter()
+                .map(|pair| {
+                    (
+                        pair[0].as_str().expect("a recorded field name").to_owned(),
+                        pair[1].as_str().expect("a recorded field value").to_owned(),
+                    )
+                }),
+        );
+        // The finding's own precondition, checked rather than assumed: the record
+        // carries no attachment key, and the pin recorded no attachment for it.
+        assert!(
+            stored.iter().all(|(name, _)| !name.starts_with("_ap_")),
+            "the fields this case answers carry no `_ap_` key"
+        );
+        let mut recorded: Vec<(i32, String, String)> = Vec::new();
+        for record in read["appearance"]["attachments"]
+            .as_array()
+            .expect("the recorded attachments")
+        {
+            let point = record["point"].as_i64().expect("a recorded point");
+            for pair in record["items"].as_array().expect("a recorded item list") {
+                recorded.push((
+                    point as i32,
+                    pair[0].as_str().expect("a recorded item").to_owned(),
+                    pair[1].as_str().expect("a recorded asset").to_owned(),
+                ));
+            }
+        }
+        assert!(
+            recorded.is_empty(),
+            "and the pin recorded {} attachment records for them",
+            recorded.len()
+        );
+        let layers = read["appearance"]["wearables"]
+            .as_array()
+            .expect("the recorded wearables");
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let (uri, _stub) = avatar_stub(stored, 0).await;
+        let mut harness = Harness::with_avatar_service_uri(Some(Arc::clone(&frame)), uri).await;
+
+        let hat = (
+            4,
+            Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+            Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        );
+        let first = harness.admit_carrying(false, false, &[hat]).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let look = scene_until(&frame, |f| f.presence_look(agent).unwrap(), Option::is_some)
+            .await
+            .expect("the arrival seated a viewer whose look the frame reads");
+
+        // The record is a record: the layers are its own and not the admission's,
+        // which is what tells this leg from the empty `Data` at 278.
+        assert_eq!(
+            look.outfit.wearables.len(),
+            layers.len(),
+            "the look holds a layer for every slot the read produced"
+        );
+        assert!(
+            look.outfit
+                .wearables
+                .iter()
+                .all(|layer| !layer.items().is_empty()),
+            "and every one of them is filled from the read's own `Wearable` rows"
+        );
+
+        let got: Vec<(i32, String, String)> = look
+            .outfit
+            .attachments
+            .iter()
+            .map(|record| {
+                (
+                    record.point,
+                    record.item.to_string(),
+                    record.asset.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got, recorded,
+            "the look wears what the record answered — nothing — and not the record \
+             the admission carried"
+        );
+        assert_eq!(
+            frame
+                .stored_attachment_rows(agent)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            Vec::new(),
+            "and the presence the arrival built holds the same answer: the drain \
+             cleared the model to a read that carried no rows and laid nothing from \
+             the look over it"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The admitted attachment count is charged under `avatar.rows` before the
     /// projection walks it, and a refusal leaves the login with no records and
     /// not with the ones that fit (Q899's review round, the second finding).
