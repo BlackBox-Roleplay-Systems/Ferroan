@@ -22,19 +22,22 @@
 //! a socket ever being served. Three things follow, and each is a witness below
 //! rather than a convenience:
 //!
-//! * the hand-over **ends**. `send_waiting` waits for a place in the route's
-//!   64-place queue, and a queue whose worker fails at once always has one. That
-//!   is the whole argument the module doc makes for the wait sitting in front of
-//!   the hand-over instead of behind it, and [`settle`] is how a test waits for
-//!   it to end.
+//! * the hand-over **ends**, twice over. `send_waiting` waits for a place in the
+//!   route's 64-place queue, and a queue whose worker fails at once always has one;
+//!   the [`Completion`] behind it is then answered by the send that follows, a
+//!   service that is not there answering undeliverable at once. That is the whole
+//!   argument the module doc makes for the wait sitting in front of the hand-over
+//!   and the one behind it, and [`settle`] is how a test waits for both to end.
 //! * the route's own figures stay out of the way. `undelivered` climbs and no test
 //!   here reads it, because the presence service is not there to place anybody and
 //!   the hook [`GridSendRoute::subscribe`] would have raised has no subscriber.
-//! * [`the_wave_carries_four_at_a_time_and_no_more`] needs the opposite — a route
-//!   whose queue stays **full**, so that four hand-overs park in front of it and
-//!   the fifth message waits here. That is what [`Hold`] is for: a listener that
-//!   accepts and never answers, which parks the route's three workers and leaves
-//!   its queue full for as long as the test holds the accepted streams.
+//! * Three tests need the opposite: a route whose worker stays **parked**, and so
+//!   a queue that stays full. [`the_wave_carries_four_at_a_time_and_no_more`] reads
+//!   the fullness, four hand-overs parking in front of it and the fifth waiting
+//!   here; the two the review adds read the parking, a message the route has taken
+//!   being a message still unacknowledged. That is what [`Hold`] is for: a listener
+//!   that accepts and never answers, which parks the route's three workers and
+//!   leaves its queue full for as long as the test holds the accepted streams.
 //!
 //! # What is deterministic and why
 //!
@@ -44,9 +47,10 @@
 //! await point — so the worker cannot take a message between the queue filling and
 //! the count being read, and `waiting` is the bound and not the bound less whatever
 //! the wave had already carried. [`a_route_that_has_closed_ends_the_wave_after_the_first_answer`]
-//! leans on the same fact for its figure of four: the refill takes four in one
-//! synchronous pass, all four answer `WorkerGone`, and the wave stops taking on the
-//! turn of the loop that sees the flag.
+//! leans on the same fact for its figure of five: the refill takes four in one
+//! synchronous pass, all four answer `WorkerGone`, the wave stops taking on the
+//! turn of the loop that sees the flag, and `drain` accounts for the fifth with the
+//! queue.
 //!
 //! Where a test waits for the wave instead, it waits on [`settle`], a bounded poll
 //! that names what it was waiting for. No test sleeps a fixed interval and reads a
@@ -55,10 +59,14 @@
 //!
 //! # What is not proved here
 //!
-//! The thirty seconds. `DefaultWait` (`GroupNoticeSender.cs` 51, 98) has no
-//! counterpart in the port and the module doc says why; nothing below could witness
-//! it, because a Ferroan hand-over that waits ends when a place comes or when the
-//! route closes and neither is thirty seconds long.
+//! The thirty seconds' length. `DefaultWait` (`GroupNoticeSender.cs` 51, 98) has
+//! its counterpart in `GROUP_NOTICE_AWAY_WAIT`, and
+//! [`the_wait_ends_on_its_deadline_and_the_slot_goes_to_the_next`] reaches its
+//! deadline at a hundred milliseconds through the pin's own third constructor
+//! argument. The witness there is that a slot is freed by the deadline and not by
+//! an answer, and at thirty seconds a message the listener holds would cost half a
+//! minute to prove the same thing. The length is a constant and nothing below
+//! measures it.
 //!
 //! The order the queue answers. One reader makes it exact and the module doc says
 //! so, but no test here asserts it: a wave of four takes four messages and hands
@@ -107,6 +115,19 @@ fn message(to: Uuid) -> OutboundMessage {
         parent_estate_id: 1,
         region_id: HERE,
         timestamp: 1_710_000_000,
+    }
+}
+
+/// The unrelated message the review's first point is witnessed with: a dialog 19
+/// instant message from an object, which is what this region sends a viewer for a
+/// held offer and not a group notice. It shares the route with the notices and
+/// nothing else of theirs, so a place it cannot take is a place the notices took.
+fn unrelated(to: Uuid) -> OutboundMessage {
+    OutboundMessage {
+        dialog: ferroan_client::DIALOG_MESSAGE_FROM_OBJECT,
+        from_group: false,
+        message: "a held offer".to_owned(),
+        ..message(to)
     }
 }
 
@@ -240,7 +261,7 @@ fn limit_hits(limit: &str, action: &str) -> u64 {
 #[tokio::test]
 async fn the_wave_hands_every_message_over_and_the_queue_empties() {
     let route = dead_route().await;
-    let away = GroupNoticeAway::new(Some(Arc::clone(&route)));
+    let away = GroupNoticeAway::new(Some(Arc::clone(&route)), None);
     let members: Vec<Uuid> = (0..6u128)
         .map(|index| Uuid::from_u128(0x768_0010 + index))
         .collect();
@@ -263,7 +284,7 @@ async fn the_wave_hands_every_message_over_and_the_queue_empties() {
 /// a Ferroan refusal.
 #[tokio::test]
 async fn a_queue_with_no_route_drops_every_message() {
-    let away = GroupNoticeAway::new(None);
+    let away = GroupNoticeAway::new(None, None);
     let members: Vec<Uuid> = (0..3u128)
         .map(|index| Uuid::from_u128(0x768_0020 + index))
         .collect();
@@ -279,41 +300,43 @@ async fn a_queue_with_no_route_drops_every_message() {
 /// `WorkerGone` is not a bound and carries no readout, so the figures are
 /// `dropped` and the log line, and the line is written **once**: the flag stops the
 /// wave taking another message rather than walking a thousand-message queue to its
-/// end one warning at a time. Hence the count of four and not of the five sent —
+/// end one warning at a time. Hence the count of four and not of the five taken —
 /// the four the refill took in one synchronous pass, all four answered, and no
 /// fifth taken because the flag was up before the loop turned again. The fifth is
-/// still in the queue when the wave ends and goes with it, because a route that has
-/// closed has nowhere to put any of them.
+/// still in the queue when the wave ends and `drain` takes it with the rest:
+/// counted in `dropped` and out of `pending`, so the reported depth comes back to
+/// zero behind a figure of five and not of four. A route that has closed has
+/// nowhere to put any of them.
 ///
-///
-/// The poll below waits for the four and not for the first of them, which is this
-/// file's rule at its head: `dropped() > 0` would have let the count of four be
-/// read while the other three hand-overs were still in flight.
+/// The poll below waits for the five and not for the first of them, which is this
+/// file's rule at its head: `dropped() > 0` would have let the count be read while
+/// the other three hand-overs were still in flight.
 #[tokio::test]
 async fn a_route_that_has_closed_ends_the_wave_after_the_first_answer() {
     let route = dead_route().await;
     route.close();
-    let away = GroupNoticeAway::new(Some(Arc::clone(&route)));
+    let away = GroupNoticeAway::new(Some(Arc::clone(&route)), None);
     let members: Vec<Uuid> = (0..5u128)
         .map(|index| Uuid::from_u128(0x768_0030 + index))
         .collect();
     away.send(members.iter().map(|agent| message(*agent)));
 
     settle(
-        "the wave to take its four and stop on the closed route",
-        || away.waiting() == 1 && away.dropped() == 4,
+        "the wave to take its four, stop on the closed route, and take the fifth \
+         with the queue",
+        || away.waiting() == 0 && away.dropped() == 5,
     )
     .await;
     assert_eq!(
         away.dropped(),
-        4,
-        "the four the refill took, and no fifth taken after the first answer"
+        5,
+        "the four the refill took and the fifth that went with the queue"
     );
     assert_eq!(away.handed(), 0, "a closed route took nothing");
     assert_eq!(
         away.waiting(),
-        1,
-        "the message the wave never took goes with the queue"
+        0,
+        "and the reported depth comes back to zero behind them"
     );
 }
 
@@ -330,7 +353,7 @@ async fn a_route_that_has_closed_ends_the_wave_after_the_first_answer() {
 /// one notice's away list is at most 1,024 and always fits.
 #[tokio::test]
 async fn the_bound_refuses_the_message_past_it_and_reports() {
-    let away = GroupNoticeAway::new(None);
+    let away = GroupNoticeAway::new(None, None);
     let before = limit_hits(ferroan_diag::REGION_GROUP_NOTICE_AWAY_QUEUE, "refuse");
     let sent: Vec<OutboundMessage> = (0..=(GROUP_NOTICE_AWAY_QUEUE as u128))
         .map(|index| message(Uuid::from_u128(0x768_1000 + index)))
@@ -396,6 +419,7 @@ async fn the_wave_carries_four_at_a_time_and_no_more() {
             .enqueue(GridSendJob {
                 message: message(Uuid::from_u128(0x768_3000 + index as u128)),
                 result: None,
+                done: None,
             })
             .expect("a queue with room takes the job");
     }
@@ -412,10 +436,11 @@ async fn the_wave_carries_four_at_a_time_and_no_more() {
             .enqueue(GridSendJob {
                 message: message(Uuid::from_u128(0x768_3100 + index as u128)),
                 result: None,
+                done: None,
             })
             .expect("a queue with room takes the job");
     }
-    let away = GroupNoticeAway::new(Some(Arc::clone(&route)));
+    let away = GroupNoticeAway::new(Some(Arc::clone(&route)), None);
     let members: Vec<Uuid> = (0..5u128)
         .map(|index| Uuid::from_u128(0x768_0040 + index))
         .collect();
@@ -444,6 +469,104 @@ async fn the_wave_carries_four_at_a_time_and_no_more() {
     away.close();
 }
 
+/// The review's first point: **a slot is held from the hand-over to the answer and
+/// not to the queue's end.**
+///
+/// An empty route, a listener that accepts and never answers, and 80 notice
+/// recipients — the review's own figures. Before any transfer completed the wave
+/// took its four and each parked behind its own message, so `handed` is four and
+/// 76 are still here; the review measured 67 handed over on the unfixed wave, three
+/// active and 64 queued, because a slot freed at the queue's end is a slot that
+/// bounded nothing and the route's 64 places were at the notices' disposal.
+///
+/// [`unrelated`] is the witness the review named and not a figure of this module's:
+/// a dialog 19 message handed to the same route while those notices are
+/// outstanding, which the unfixed wave refused with [`GridSendError::QueueFull`].
+///
+/// Determinate for the reasons [`the_wave_carries_four_at_a_time_and_no_more`]
+/// gives, turned around: the wave's width is four, the route's three workers are
+/// parked in front of [`Hold`], and the wait behind each hand-over is the production
+/// thirty seconds, so nothing between the two settles and `handed` cannot pass four
+/// before the listener is released.
+#[tokio::test]
+async fn a_notice_outstanding_holds_its_slot_and_another_message_is_admitted() {
+    let hold = Hold::start().await;
+    let route = route_at(hold.port);
+    let away = GroupNoticeAway::new(Some(Arc::clone(&route)), None);
+    let members: Vec<Uuid> = (0..80u128)
+        .map(|index| Uuid::from_u128(0x768_0060 + index))
+        .collect();
+    away.send(members.iter().map(|agent| message(*agent)));
+
+    settle(
+        "the wave to take its four and park each behind its own message",
+        || away.handed() == 4 && hold.count() == crate::grid_send::GRID_SEND_WORKERS,
+    )
+    .await;
+    assert_eq!(
+        away.handed(),
+        4,
+        "the wave's width, and not the 67 a slot freed at the queue's end let \
+         through"
+    );
+    assert_eq!(away.waiting(), 76, "and the other 76 still waiting here");
+
+    let admitted = route.send(&unrelated(Uuid::from_u128(0x768_00E0)));
+    assert!(
+        admitted.is_ok(),
+        "a notice outstanding holds its own slot and not the route's places: \
+         {:?}",
+        admitted
+    );
+
+    hold.release();
+    route.close();
+    away.close();
+}
+
+/// 51's `DefaultWait` and 98's `Task.Delay(m_wait)`: **the wait behind the
+/// hand-over ends on a deadline, and the slot goes to the next message.**
+///
+/// The same held listener as the test above and eight recipients, at a wait of one
+/// hundred milliseconds through [`GroupNoticeAway::with_wait`], which is the pin's
+/// own third constructor argument (64's `TimeSpan? wait = null`). The listener still
+/// holds when `handed` reaches eight, and only the deadline can produce that: nothing
+/// answered, no place came and the route never closed, so every one of the eight
+/// slots was freed by its own timeout.
+///
+/// The hundred milliseconds and not the production thirty is the whole of what this
+/// test concedes: at thirty seconds each message would cost half a minute and the
+/// witness would be the same one. What is proved is the deadline's effect and not
+/// its length; the length is a constant the module doc cites.
+#[tokio::test]
+async fn the_wait_ends_on_its_deadline_and_the_slot_goes_to_the_next() {
+    let hold = Hold::start().await;
+    let route = route_at(hold.port);
+    let away =
+        GroupNoticeAway::with_wait(Some(Arc::clone(&route)), None, Duration::from_millis(100));
+    let members: Vec<Uuid> = (0..8u128)
+        .map(|index| Uuid::from_u128(0x768_2000 + index))
+        .collect();
+    away.send(members.iter().map(|agent| message(*agent)));
+
+    settle("every message to be handed over under the deadline", || {
+        away.handed() == 8
+    })
+    .await;
+    assert_eq!(
+        hold.count(),
+        crate::grid_send::GRID_SEND_WORKERS,
+        "the listener still holds, so it was the deadline and not an answer that \
+         freed every slot"
+    );
+    assert_eq!(away.waiting(), 0, "and the queue empties behind them");
+    assert_eq!(away.dropped(), 0, "a deadline is not a drop");
+
+    hold.release();
+    route.close();
+    away.close();
+}
+
 /// 104's `Dispose`: stop taking, the queued ones still going.
 ///
 /// The route needs `close` and the away queue does not — its sending end lives
@@ -455,7 +578,7 @@ async fn the_wave_carries_four_at_a_time_and_no_more() {
 #[tokio::test]
 async fn close_ends_the_wave_after_the_queue_drains() {
     let route = dead_route().await;
-    let away = GroupNoticeAway::new(Some(Arc::clone(&route)));
+    let away = GroupNoticeAway::new(Some(Arc::clone(&route)), None);
     let members: Vec<Uuid> = (0..3u128)
         .map(|index| Uuid::from_u128(0x768_0050 + index))
         .collect();

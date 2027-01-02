@@ -155,7 +155,7 @@ use ferroan_http::xmlrpc::{ReplyBody, XmlValue, parse_response, serialize_call};
 use ferroan_scene::instant_message::{
     DoorError, OffRegionResult, OffRegionSendDoor, OutboundMessage,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::grid::{GridClient, MAX_SERVICE_REPLY, PresenceClient};
@@ -257,9 +257,50 @@ pub struct GridSendSettings {
 /// hears nothing whatever the send answers. The give's off-region arm carries
 /// the giver's alert (`InventoryTransferModule.cs` 265-269), and that is the
 /// one caller whose answer is observable.
+///
+/// `done` is a second answer of a different kind and not a second callback:
+/// [`OffRegionResult`] reports *what the send answered* and is made only by the
+/// frame's give hand-off, whose constructor is crate-private in `ferroan-scene`,
+/// while this reports only that the message **left the route** — delivered,
+/// undeliverable or dropped — to an enqueuer that has to know when its own turn
+/// is over. [`GridSendRoute::send_waiting`] is the one maker and
+/// [`crate::group_notice_away`]'s wave the one holder. The pin's worker holds
+/// its slot from 90's send until 87's completion source fires or the thirty
+/// seconds at 51 pass (`GroupNoticeSender.cs`), and a slot freed at the queue's
+/// end let a notice to a large group fill this route's whole depth while nothing
+/// had been transferred and an unrelated message was refused behind it (Q768's
+/// review, its first point).
 pub struct GridSendJob {
     pub message: OutboundMessage,
     pub result: Option<OffRegionResult>,
+    /// The enqueuer's "your turn is over", sent once when the job leaves the
+    /// route whatever the send answered, and sent by the job's own drop when it
+    /// never gets there — a route that ends with the message still in it finishes
+    /// the wait the way the pin's deadline does. `None` is the two callers that
+    /// hand over and hear nothing: [`GridSendRoute::send`] and
+    /// [`GridSendOffRegionDoor::send`].
+    pub done: Option<oneshot::Sender<()>>,
+}
+
+/// [`GridSendRoute::send_waiting`]'s answer to a message that asked to be told.
+///
+/// A receiver and not a wait of its own because a caller may want the wait
+/// bounded: the away wave bounds it at its own thirty seconds, the pin's
+/// `DefaultWait` (51), and a bounded wait is a [`tokio::time::timeout`] around a
+/// call of this one. The receiver is taken by that call, so a deadline that fires
+/// mid-wait takes the receiver with it and the route's own drop answers `Closed`
+/// to a sender nobody is reading any more.
+pub struct Completion(oneshot::Receiver<()>);
+
+impl Completion {
+    /// Whether the message left the route: `true` when the send answered and
+    /// `false` when the route ended with the message still in it. Either way the
+    /// wait is over, which is all the pin's 98 asks of its own. The receiver is a
+    /// future over that answer and `Closed` is the error it answers when the
+    /// sender dropped, so waiting on it cannot hang on a route that died.
+    pub async fn answered(self) -> bool {
+        self.0.await.is_ok()
+    }
 }
 
 /// Why the route could not take a message.
@@ -426,11 +467,12 @@ impl GridSendRoute {
         self.enqueue(GridSendJob {
             message: message.clone(),
             result: None,
+            done: None,
         })
     }
 
     /// One message, waiting for a place in the queue instead of being refused
-    /// when it is full.
+    /// when it is full, and answered with a [`Completion`] for the send itself.
     ///
     /// [`Self::send`] is a `try_send` and never waits, because both of its callers
     /// run somewhere that must not stall: Q847's delivery thread, and the give's
@@ -443,9 +485,19 @@ impl GridSendRoute {
     /// behind the rest, which is the failure `GroupNoticeSender.cs` 36-42 describes
     /// for the pin's transfer queue with the numbers swapped.
     ///
-    /// The wait ends when the route's worker takes a job, or when the route closes
-    /// and the answer is [`GridSendError::WorkerGone`]; the route's own worker
-    /// drains this queue under a ten-second deadline per post, so a place arrives.
+    /// **There are two waits and this method ends only the first.** The place
+    /// arrives when the route's worker takes a job, or when the route closes and
+    /// the answer is [`GridSendError::WorkerGone`]; the route's own worker drains
+    /// this queue under a ten-second deadline per post, so a place arrives. The
+    /// second wait is the one the [`Completion`] carries, and it is the caller's
+    /// to bound: a message that is *queued* is not a message that was
+    /// *transferred*, and `GroupNoticeSender.cs` 90-98 holds its worker from the
+    /// send until the notification at 87 fires or the thirty seconds at 51 pass.
+    /// A caller that read the queue's end as the end of its turn puts every
+    /// message it hands over into this route's depth at once and takes the next
+    /// place while the first is still unacknowledged — the same failure one queue
+    /// further in, which is the review's first point against the away wave.
+    ///
     /// **No readout is written here.** A wait is not a refusal, and the message is
     /// not lost to the bound: `enqueue` reports `im.grid-send-queue` for the
     /// messages it turns away, and this answers nothing for the ones it holds.
@@ -453,7 +505,10 @@ impl GridSendRoute {
     /// The sending end is cloned out from under the lock and the guard dropped
     /// before the await, so a worker parked here does not hold the lock and
     /// [`Self::close`] can still take the route's end from another task.
-    pub async fn send_waiting(&self, message: &OutboundMessage) -> Result<(), GridSendError> {
+    pub async fn send_waiting(
+        &self,
+        message: &OutboundMessage,
+    ) -> Result<Completion, GridSendError> {
         let sender = self
             .tx
             .lock()
@@ -464,13 +519,16 @@ impl GridSendRoute {
             // Closed, not full, and the same no-readout case `enqueue` makes.
             return Err(GridSendError::WorkerGone);
         };
+        let (done, completion) = oneshot::channel();
         sender
             .send(GridSendJob {
                 message: message.clone(),
                 result: None,
+                done: Some(done),
             })
             .await
-            .map_err(|_| GridSendError::WorkerGone)
+            .map_err(|_| GridSendError::WorkerGone)?;
+        Ok(Completion(completion))
     }
 
     /// How many messages reached `HandleUndeliverableMessage`.
@@ -501,7 +559,17 @@ impl GridSendRoute {
 
     /// `SendGridInstantMessageViaXMLRPCAsync` 489-602, iteratively.
     async fn deliver(&self, job: GridSendJob) {
-        let GridSendJob { message, result } = job;
+        let GridSendJob {
+            message,
+            result,
+            done,
+        } = job;
+        // The enqueuer's turn, held to the last line of this method. Every exit
+        // below is a message that left the route — delivered, undeliverable, or
+        // the nil recipient 143-144 returns on without answering anything — and
+        // so is the unwind of a panic on the way through one of them, which is
+        // why this is a `Drop` and not a send at each exit.
+        let _done = Done(done);
         let to = message.to_agent_id;
         // 143-144: a zero recipient returns without answering.
         if to.is_nil() {
@@ -816,6 +884,27 @@ async fn drain(mut in_flight: tokio::task::JoinSet<()>) {
     }
 }
 
+/// [`GridSendJob::done`], sent on the way out whatever became of the message.
+///
+/// A `Drop` and not a send at each of `deliver`'s six exits: one of them is
+/// inside the attempts loop, one is the nil recipient at 143-144, and a panic on
+/// the way through any of them has to end the caller's wait as well. The pin's
+/// own 98 ends the wait on a deadline for the same reason — a notification that
+/// never comes must not hold the wave — and a dropped sender is the route's
+/// answer to that: the receiver reads `Closed`, which [`Completion::answered`]
+/// answers `false` for, and the caller takes its next message.
+struct Done(Option<oneshot::Sender<()>>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            // `Err` is a receiver that went first, which is a caller that stopped
+            // waiting at its own deadline and has since dropped the [`Completion`].
+            let _ = sender.send(());
+        }
+    }
+}
+
 async fn deliver_one(route: Arc<GridSendRoute>, job: GridSendJob) {
     route.deliver(job).await;
 }
@@ -920,6 +1009,11 @@ impl OffRegionSendDoor for GridSendOffRegionDoor {
         let job = GridSendJob {
             message: message.clone(),
             result: Some(result),
+            // The give's arm is answered through `result` and not through the
+            // route's turn-end: the frame waits on the alert, which is 265-269's
+            // callback, and a second answer to the same message would be a second
+            // thing for nobody to read.
+            done: None,
         };
         match self.route.enqueue(job) {
             Ok(()) => Ok(()),

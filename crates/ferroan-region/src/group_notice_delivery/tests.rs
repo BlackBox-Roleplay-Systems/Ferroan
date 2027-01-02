@@ -221,6 +221,13 @@ impl Presence {
     fn is_root(self) -> bool {
         matches!(self, Self::Root)
     }
+
+    /// The same walk with its second test loosened, which is what
+    /// [`ActiveRoots::is_local`] asks: a presence the region holds at all, so a
+    /// child is a recipient here and only a deleted one is not.
+    fn is_local(self) -> bool {
+        !matches!(self, Self::Deleted)
+    }
 }
 
 /// `GetActiveRootClient`'s walk over one agent's presence, recording every agent it
@@ -253,6 +260,18 @@ impl ActiveRoots for FakeRoots {
             .expect("the test holds no other lock")
             .push(agent);
         Box::pin(std::future::ready(self.presence.is_root()))
+    }
+
+    /// Recorded in the same `asked` list, because it is the same walk over the same
+    /// presence with one test of 1471 loosened, and a test that reads the list is
+    /// reading the agents the arm asked about and not which of its two questions it
+    /// asked them.
+    fn is_local(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.asked
+            .lock()
+            .expect("the test holds no other lock")
+            .push(agent);
+        Box::pin(std::future::ready(self.presence.is_local()))
     }
 }
 

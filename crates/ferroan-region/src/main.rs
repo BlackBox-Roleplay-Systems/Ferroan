@@ -10565,8 +10565,14 @@ mod tests {
     /// local connector over case 15's six members, the notice lands in
     /// `os_groups_notices`, the two members 524 finds a root for are reached on
     /// their own circuits through 526 — and the two it does not are collected at
-    /// 527-528 and leave through 530-531's away queue and the route
-    /// `circuit_dispatch.rs` built the queue over.
+    /// 527-528. One of those two leaves through 530-531's away queue and the route
+    /// `circuit_dispatch.rs` built the queue over; the other is seated here and
+    /// downgraded to a child before the notice goes, so 524 collects it like its
+    /// neighbour and `MessageTransferModule.cs` 174-180's local send then reaches
+    /// it at hand-off instead of the route. Both outcomes are this test's, and the
+    /// second is Q768's review's own second point: the away worker called the grid
+    /// route where the pin's 90 calls the transfer module, and the transfer module
+    /// looks the recipient up before it reaches the grid.
     ///
     /// That last leg is the whole of this test's reason, and it is a leg no other
     /// test in the repository reaches. [`Harness::with_group_chat`] and every
@@ -10748,6 +10754,68 @@ mod tests {
              agent in for case 4"
         );
 
+        // The review's second outcome, seated **before** the notice goes so that
+        // the fan-out sees the state it has to see: a member case 15 collects at
+        // 527-528 because 524 found no root for, and which this region holds
+        // anyway. [`seated_notice_seat_as`] arrives it as a root and 1791's
+        // `MakeChildAgent` takes it back down, which is the pin's own downgrade
+        // and the one `Scene::send` still answers: `Request::MakeChild` marks the
+        // viewer child and leaves the entry in `viewers` (frame.rs 17312-17328),
+        // so the packet 174-180's send writes reaches the circuit. A seat opened
+        // and never arrived stands in the same place and its circuit would carry
+        // an arrival nobody drained, so the downgrade is the seat this test can
+        // witness and the one it reads back below.
+        let away_count: usize = answers["away_count"].parse().expect("case 15's away count");
+        let collected = away_agents(&answers);
+        assert_eq!(
+            collected.len(),
+            away_count,
+            "`away_agents` carries one id each"
+        );
+        let (&child_agent, others) = collected.split_first().expect(
+            "case 15 collects two away members, and this test needs one for the \
+             route and one for the local send",
+        );
+        let (child, child_socket) = seated_notice_seat_as(
+            &harness,
+            &child_agent.to_string(),
+            AWAY_CHILD_SEAT_SESSION,
+            AWAY_CHILD_SEAT_SECURE,
+            AWAY_CHILD_SEAT_CODE,
+            AWAY_CHILD_SEAT_CAPS,
+        )
+        .await;
+        assert_eq!(
+            child.agent_id, child_agent,
+            "the seat is case 15's own away member and not the root above"
+        );
+        frame
+            .make_child(child_agent)
+            .expect("a running frame takes the downgrade")
+            .wait()
+            .await
+            .expect("the frame answered");
+        let seat = frame
+            .seated(child_agent)
+            .expect("a running frame answers the seat read")
+            .wait()
+            .await
+            .expect("the frame answered the seat read")
+            .expect("the frame still holds the member it was asked to downgrade");
+        assert!(
+            seat.child,
+            "the member 524 finds no root for is held here as a child, which is \
+             the state the review connected and 1471's `!sp.IsChildAgent` refuses"
+        );
+        assert!(
+            !seat.actor,
+            "1791's `RemoveFromPhysicalScene` went with the downgrade, so the seat \
+             is a view child and not a root that lost its flag"
+        );
+        // The route's half of the two collected: one takes the local send at
+        // hand-off and the other reaches 183's post.
+        let queued: Vec<Uuid> = others.to_vec();
+
         // The packet a viewer packs, as `HandlerImprovedInstantMessage`
         // (`LLClientView.cs` 9126-9149) reads it, and the same five fields
         // [`a_group_notice_a_viewer_sends_is_stored_and_reaches_two_members`] packs:
@@ -10770,14 +10838,19 @@ mod tests {
         // been posted by the time the row is there, and the hook is waited on
         // directly because the hook **is** the observation.
         let stored = settle_notice_row(&groups_db, &frame, sender.agent_id).await;
-        let away_count: usize = answers["away_count"].parse().expect("case 15's away count");
-        let away = settle_away_messages(&seen, away_count).await;
+        // One of 528's two takes 174-180's local send at hand-off and never
+        // reaches the route, so the book carries one and not the recorded count.
+        // The recorded count is 528's, and it is witnessed above by `collected`
+        // and below by the verdict loop, which derives it from the member's own
+        // recorded figures and not from this figure.
+        let away = settle_away_messages(&seen, away_count - 1).await;
         assert_eq!(
             away.len(),
-            away_count,
-            "exactly the recorded count and no more: `away_queue_drained=1`, and a \
-             member 518 turned down is not collected at 527 and so never reaches \
-             the queue"
+            away_count - 1,
+            "one message per collected member this region holds no recipient for, \
+             and no more: `away_queue_drained=1`, a member 518 turned down is not \
+             collected at 527 and so never reaches the queue, and the child took \
+             the local send"
         );
 
         // 453's minted id, carried by both delivered messages, by both away ones
@@ -10901,14 +10974,110 @@ mod tests {
             );
         }
 
-        // 528's two, each matched to its own `away_N_` block by destination. The
-        // blocks are the pin's four concurrent workers' order and this queue's is
-        // its own, so the destination is the only reading that holds.
-        let queued = away_agents(&answers);
+        // The child's circuit, which is the review's second outcome observed: the
+        // send `MessageTransferModule.cs` 174-180 makes for a recipient that is
+        // not a root, reached at hand-off and not at 526. The packet is the same
+        // `viewer_message` the two above are (group_chat.rs 634) and the thirteen
+        // figures are the ones the route's message reads off the same `away_N_`
+        // block below, because it is the same message the fan-out built at
+        // 522-523 and 1160-1193 is one reading of it; what differs is only which
+        // client carries it. Read before the route's own book, so that a hand-off
+        // which never made the local send fails here on the bound and not further
+        // down on a count.
+        let child_prefix = away_prefix(&answers, child_agent);
+        let got =
+            only_packet::<ImprovedInstantMessage>(&child_socket, ImprovedInstantMessage::ID).await;
+        assert_eq!(
+            got.message_block.to_agent_id, child_agent,
+            "523, and `{child_prefix}to_agent_id`"
+        );
+        assert_eq!(got.message_block.id, notice, "1160's `imSessionID`");
+        assert_eq!(
+            got.message_block.dialog, dialog,
+            "1162's dialog, and `{child_prefix}dialog`"
+        );
+        assert!(
+            got.message_block.from_group,
+            "1163's fromGroup, and `{child_prefix}from_group=1`"
+        );
+        assert_eq!(
+            got.message_block.offline,
+            answers[&format!("{child_prefix}offline")]
+                .parse::<u8>()
+                .expect("a recorded offline flag"),
+            "1164, and `{child_prefix}offline`"
+        );
+        assert_eq!(
+            got.message_block.parent_estate_id,
+            answers[&format!("{child_prefix}parent_estate_id")]
+                .parse::<u32>()
+                .expect("a recorded estate id"),
+            "1165, and `{child_prefix}parent_estate_id`"
+        );
+        assert_eq!(
+            got.message_block.position.to_array(),
+            recorded_position(&answers[&format!("{child_prefix}position")]),
+            "1166's Position, and `{child_prefix}position`"
+        );
+        assert_eq!(
+            got.message_block.region_id,
+            Uuid::parse_str(&answers[&format!("{child_prefix}region_id")])
+                .expect("a recorded region id"),
+            "1167, and `{child_prefix}region_id`"
+        );
+        assert_eq!(
+            got.agent_data.agent_id, group,
+            "1172: the message comes from the group, and not from the child"
+        );
+        assert_eq!(
+            got.agent_data.session_id,
+            Uuid::nil(),
+            "1183 zeroes the agent block's session"
+        );
+        assert_eq!(
+            got.message_block.from_agent_name,
+            format!("{}\0", answers[&format!("{child_prefix}from_agent_name")]).into_bytes(),
+            "1174, and `{child_prefix}from_agent_name`"
+        );
+        assert_eq!(
+            got.message_block.message,
+            format!("{}\0", answers[&format!("{child_prefix}message")]).into_bytes(),
+            "1175, and `{child_prefix}message`"
+        );
+        assert_eq!(
+            got.message_block.binary_bucket,
+            recorded_hex(&answers[&format!("{child_prefix}binary_bucket")]),
+            "1187-1193's no-attachment form, and `{child_prefix}binary_bucket`"
+        );
+        assert_eq!(
+            got.message_block.binary_bucket.len(),
+            answers[&format!("{child_prefix}binary_bucket_length")]
+                .parse::<usize>()
+                .expect("a recorded bucket length"),
+            "`{child_prefix}binary_bucket_length`"
+        );
+        assert_eq!(
+            got.message_block.timestamp, stored.tmstamp,
+            "1173's stamp is the stored one, as it is on the other three circuits"
+        );
+        assert!(
+            away.iter()
+                .all(|message| message.to_agent_id != child_agent),
+            "and the route's book carries no message addressed to the child either: \
+             174-180's send and 183's post are one or the other and not both, which \
+             is the whole of Q768's review's second point"
+        );
+
+        // 528's one route message, matched to its own `away_N_` block by
+        // destination. The blocks are the pin's four concurrent workers' order and
+        // this queue's is its own, so the destination is the only reading that
+        // holds. The other collected member is the child above, and its block is
+        // read off its own circuit instead of the route's.
         assert_eq!(
             queued.len(),
-            away_count,
-            "`away_agents` carries one id each"
+            away_count - 1,
+            "528's list is the recorded count and the child takes one of its two \
+             messages off the route"
         );
         for agent in &queued {
             let prefix = away_prefix(&answers, *agent);
@@ -11023,7 +11192,7 @@ mod tests {
                      the receive power it was passed for"
                 );
                 "delivered"
-            } else if queued.contains(&recorded) {
+            } else if collected.contains(&recorded) {
                 assert!(
                     powers & receive != 0,
                     "member {index} left through the queue, so 518 passed it"
@@ -11064,13 +11233,16 @@ mod tests {
                 "away_queued" => assert_eq!(
                     answers[&format!("{prefix}presence")],
                     "absent",
-                    "524 found none for the one this harness holds no circuit for, \
-                     and `member_{index}_presence` reads the same"
+                    "524 found no root for it, which is true of both halves of 528's \
+                     list: the one this harness holds no circuit for at all, and the \
+                     one it holds as a **child**, which 1471's `!sp.IsChildAgent` \
+                     does not answer and `is_local`'s `sp != null` does. \
+                     `member_{index}_presence` reads the same for both"
                 ),
                 _ => {}
             }
         }
-        for agent in &queued {
+        for agent in &collected {
             assert!(
                 !reached.contains(agent),
                 "{agent} is delivered here **or** away and never both, which is \
@@ -11092,6 +11264,16 @@ mod tests {
     const AWAY_SEAT_SECURE: &str = "76700012-0000-4000-8000-000000000001";
     const AWAY_SEAT_CODE: &str = "60";
     const AWAY_SEAT_CAPS: &str = "76700013-0000-4000-8000-000000000001";
+
+    /// The child seat's four, beside the root's four and for the same reason each
+    /// is a constant and not a number derived from one: a second seat in the same
+    /// region needs its own circuit code, because the registry that maps a code to
+    /// an agent would answer the other member, and its own session, because
+    /// `harness.users` maps a session to one agent and would overwrite the root's.
+    const AWAY_CHILD_SEAT_SESSION: &str = "76700021-0000-4000-8000-000000000001";
+    const AWAY_CHILD_SEAT_SECURE: &str = "76700022-0000-4000-8000-000000000001";
+    const AWAY_CHILD_SEAT_CODE: &str = "61";
+    const AWAY_CHILD_SEAT_CAPS: &str = "76700023-0000-4000-8000-000000000001";
 
     /// The route's message key. Nothing here reads it: `request_body` is reached
     /// by 565's post and the post is never reached, because `locate` answers

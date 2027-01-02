@@ -1434,6 +1434,7 @@ async fn an_off_region_offer_that_fails_is_stored() {
         .enqueue(GridSendJob {
             message: offer(ABSENT),
             result: None,
+            done: None,
         })
         .expect("the route took the offer");
 

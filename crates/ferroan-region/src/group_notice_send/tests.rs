@@ -1002,7 +1002,12 @@ impl Region {
                     .push(message.clone());
             }));
         }
-        let away = GroupNoticeAway::new(route.clone());
+        // `None` for the walk in front of the route: this rig witnesses the
+        // fan-out's list and the route's book, and a hand-over that found a
+        // recipient seated here would take the message off the route the `seen`
+        // hook reads. The wiring is `circuit_dispatch.rs`'s and the binary's circuit
+        // test is where both of its outcomes are walked.
+        let away = GroupNoticeAway::new(route.clone(), None);
         // Built before the struct: a struct literal's fields are evaluated in
         // order, so reading `seeded.client` after moving `seeded` into it is a
         // move-before-use.

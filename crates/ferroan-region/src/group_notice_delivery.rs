@@ -169,6 +169,24 @@ pub trait ActiveRoots: Send + Sync {
     /// that has stopped, an agent the frame holds no presence for, and a frame
     /// that cannot answer the request.
     fn is_root(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+
+    /// Does `agent` hold a presence in this region's scenes at all, root or
+    /// child?
+    ///
+    /// The same walk at 1469-1477 with its second test loosened, and the question
+    /// `MessageTransferModule.SendInstantMessage` (140-181) asks of a message it
+    /// is handing over rather than of a client it is addressing: 1471's
+    /// `sp != null && !sp.IsDeleted` is the whole of it, and the root and the
+    /// child are told apart only by *which* client the send goes to (163-172 and
+    /// 174-180). [`Self::is_root`] is 1471's three tests and answers the child
+    /// `false`; this answers it `true`, which is what the `ToRootOnly = false`
+    /// default at `IMessageTransferModule.cs` 49 makes of a connected child — a
+    /// recipient, reached before the grid is tried (`MessageTransferModule.cs`
+    /// 174 and `HGMessageTransferModule.cs` 159). `GroupNoticeSender.cs` 90 calls
+    /// the two-argument send and so takes that default, and
+    /// [`crate::group_notice_away`]'s hand-over is where the question is asked
+    /// (Q768's review, its second point).
+    fn is_local(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
 }
 
 /// [`ActiveRoots`] over the region's frame.
@@ -215,6 +233,25 @@ impl ActiveRoots for FrameRoots {
             }
         })
     }
+
+    fn is_local(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async move {
+            // 1469-1471's walk and its first test, `sp != null`: the frame holds
+            // the presence, root or child, and the two are told apart only by
+            // which client the send goes to. `Ok(None)` is 1471's `IsDeleted` and
+            // an `Err` is a frame that cannot answer, and both are no recipient.
+            match self.frame.seated(agent) {
+                Ok(pending) => matches!(pending.wait().await, Ok(Some(_))),
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the group notice recipient read for {agent} failed: \
+                         {error}"
+                    );
+                    false
+                }
+            }
+        })
+    }
 }
 
 /// The two seams a group notice's delivery needs, held together because the pin's
@@ -236,6 +273,19 @@ impl GroupNoticeDelivery {
     /// `GetActiveRootClient(toAgentID)` (745).
     pub fn is_root(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         self.roots.is_root(agent)
+    }
+
+    /// [`ActiveRoots::is_local`], the transfer module's walk over a message it is
+    /// handing over: a presence here, root or child.
+    ///
+    /// [`crate::group_notice_away`]'s hand-over asks this and not [`Self::is_root`].
+    /// 524 asked the root question when it put the member on the away list, so
+    /// what is left to ask at hand-off is whether the member arrived in the window
+    /// between the two — as a child, which 524's read does not answer and
+    /// `ToRootOnly = false` does, or as a root, which the window can also leave
+    /// (Q768's review, its second point).
+    pub fn is_local(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.roots.is_local(agent)
     }
 
     /// `local.SendInstantMessage(msg)` (526) and `localClient.SendInstantMessage(msg)`

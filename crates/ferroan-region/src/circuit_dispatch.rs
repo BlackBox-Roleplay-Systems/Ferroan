@@ -417,7 +417,22 @@ pub(super) async fn dispatch_circuits(
         // lets the workers drain, and dropping the sending end here is the same
         // answer with no seat to hold. `region.group-notice-away-queue` bounds the
         // queue and `GroupNoticeSend`'s own doc says why the queue is a parameter.
-        let group_notice_away = ferroan_region::group_notice_away::GroupNoticeAway::new(grid_send);
+        //
+        // The second is the walk the queue asks at the hand-over, and not a third
+        // handle on the frame: 90's `SendInstantMessage` is the transfer module's
+        // and the module walks its scenes for the recipient before 183 reaches the
+        // grid, so the away queue needs 140-181 as much as the create path needs
+        // 524's root read (Q768's review, its second point). Both read one frame and
+        // one budget, and the fan-out's is built inside `GroupNoticeSend::new`
+        // because that is the only place its caller has the frame to hand.
+        let away_local = ferroan_region::group_notice_delivery::GroupNoticeDelivery::new(
+            Arc::new(ferroan_region::group_notice_delivery::FrameRoots::new(
+                Arc::clone(&frame),
+            )),
+            Arc::clone(delivery),
+        );
+        let group_notice_away =
+            ferroan_region::group_notice_away::GroupNoticeAway::new(grid_send, Some(away_local));
         // Q942 (row P5.28a): the group notice create path, `GroupsModule`'s
         // `GroupNotice` arm (427-533). It is built here and not beside the module
         // above because it needs the frame twice — for the 436, 442, 482 and 491
