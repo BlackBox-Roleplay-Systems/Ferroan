@@ -25,7 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/AvatarAppearance.cs
-//     (Pack 781-869, Unpack 939-1069, SetDefaultWearables 327-330,
+//     (Pack 781-869, Unpack 939-1068, SetDefaultWearables 327-330,
 //      SetDefaultParams 352-355, SetDefaultTexture 366-369, the wide copy
 //      238-295, Serial 77, WearableCacheItems 172-176, TEXTURE_COUNT 57,
 //      MAXWEARABLE_PV7 60, BAKE_INDICES 63, TEXTURE_COUNT_PV7 58,
@@ -47,7 +47,7 @@
 //! (`BotPersistenceManager.cs` 294–310 at Pin10 `7dbaf74dd6`, and the same pair
 //! again on the dirty row's UPDATE at 710–731), and reads it back in `SpawnBot`
 //! as `DeserializeLLSDXml` into a `new AvatarAppearance()` whose `Unpack` fills
-//! it (1074–1091, `AvatarAppearance.Unpack` 939–1069). `Pack` is the wide form:
+//! it (1074–1091, `AvatarAppearance.Unpack` 939–1068). `Pack` is the wide form:
 //! beside the serial, the height and the hover it writes `wearables` layer by
 //! layer through `AvatarWearable.Pack` (`AvatarWearable.cs` 119–132),
 //! `attachments` through `AvatarAttachment.Pack` (`AvatarAttachment.cs` 58–66)

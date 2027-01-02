@@ -19153,15 +19153,15 @@ fn answer(
             // `crates/ferroan-region/src/appearance_save.rs` 326 reads the
             // service again, 387 folds the session's changes into the rows it
             // read, and the completion at 183 reports the wearable resolutions
-            // and nothing of the attachment half -- and the review of
-            // `codex-review-auto-20270101-1621.md` measured what those rows
-            // answer once the owner is seated: the saved outfit and the clone
-            // held the admitted point 6 and not the service's point 4 after a
-            // wear, and point 6 still there after a removal. Neither is worse
-            // than origin/main's, whose copy of this arm is byte-identical to
-            // it (`ce5da3e5be`, `frame.rs` 19021–19028) and whose map has the
-            // one reader too -- its drain at `frame.rs` 15761 against this
-            // branch's 15815. Q988 applies a successful answer to the presence
+            // and nothing of the attachment half -- and the independent review
+            // of 1 January 16:21 measured what those rows answer once the owner
+            // is seated: the saved outfit and the clone held the admitted point
+            // 6 and not the service's point 4 after a wear, and point 6 still
+            // there after a removal. Neither is worse than origin/main's, whose
+            // copy of this arm is byte-identical to it (`ce5da3e5be`,
+            // `frame.rs` 19021–19028) and whose map has the one reader too --
+            // its drain at `frame.rs` 15761 against this branch's 15815. Q988
+            // applies a successful answer to the presence
             // that is there now, replays the session's own wears and removals
             // over it, and binds the answer to the session and not only to the
             // agent id. The pin reaches no such leg to be compared against --

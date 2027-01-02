@@ -5,7 +5,7 @@
 //! `fixtures/outfit/outfits.txt`, written by `tools/outfit-oracle` from the
 //! pin's `AvatarAppearance` at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
 //! — the wide copy at 256-294, `Pack` at 781-869 under the default
-//! `EntityTransferContext`, and `Unpack` at 939-1069 over the document
+//! `EntityTransferContext`, and `Unpack` at 939-1068 over the document
 //! `BotPersistenceManager.cs` 294-310 writes into `persistent_bots.appearance_data`.
 //!
 //! Two halves are compared here and neither is a round trip through this
@@ -67,7 +67,7 @@
 //! no `bc8` because its `m_cacheitems` is null (845-853), so `unpack` reading
 //! them back as `None` is a comparison of two values. A row that does carry
 //! either is not in this fixture and is read in
-//! `the_imported_serial_and_cache_survive_the_load_and_the_save` in
+//! `an_imported_serial_and_cache_survive_the_load_and_the_save` in
 //! `crates/ferroan-scene/src/appearance_data.rs`, which Q899 FIX 5 added.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -631,14 +631,23 @@ fn the_change_back_is_the_save_byte_for_byte() {
 /// goes back in through `SetAttachment` (1049–1062) and so through the same
 /// dictionary a second time.
 ///
-/// What the fixture does not carry is the free list's own rule. The row records
-/// one appearance's order, and a single lift and re-wear returns a key to the
-/// slot it left under every candidate rule; two pending lifts are what tell a
-/// last-in first-out list from a first-free one, and that is measured on the
-/// pin's own runtime and recorded in `docs/found/Q899.md`. The model's own
-/// witness is `frame::scene_detach::tests::a_lift_returns_its_point_to_its_own_slot_and_a_pair_of_lifts_swap`,
-/// whose three cases are the move, the pair of lifts and the clear, and the
-/// projection this fixture's rows go through is `crate::outfit::worn_attachments`.
+/// What the fixture carries of the rule, and what it does not. It carries the
+/// pin's: the two lifts leave two slots on the free list and the two re-wears
+/// take them from the head, so the row's 8, 4, 6 is what a last-in first-out
+/// list answers and a first-free one answers 6, 4, 8 on the same three points.
+/// One lift would leave one slot and answer the same three under every
+/// candidate rule, which is why the case lifts two and lifts both before
+/// either wear comes back.
+///
+/// What the row does not carry is Ferroan's own. The recorded rows are already
+/// in the order the pin enumerated, they carry points and not slots, and no row
+/// lifts one, so `crate::outfit::worn_attachments` read back over them fills
+/// three fresh slots, answers the same three in the same order and never draws
+/// from `AppearanceAttachments::free`. That model is witnessed on its own by
+/// `frame::scene_detach::tests::a_lift_returns_its_point_to_its_own_slot_and_a_pair_of_lifts_swap`
+/// at `crates/ferroan-scene/src/frame/scene_detach.rs` 1299, whose three cases
+/// are the move, the pair of lifts and the clear. The pin's rule is measured on
+/// its own runtime and recorded in `docs/found/Q899.md`.
 #[test]
 fn the_order_case_carries_the_pins_sequence_and_not_a_sorted_one() {
     let cases = cases();
@@ -706,8 +715,9 @@ fn the_order_case_carries_the_pins_sequence_and_not_a_sorted_one() {
 ///
 /// What it does not carry, and does not claim: with one entry past 16 a
 /// concatenation and an index placement answer the same list, so the tail's own
-/// order is not witnessed here. Two entries would take eighteen layers, past the
-/// pin's `MAX_WEARABLES` (75), and the split's own order is witnessed by
+/// order is not witnessed here. Two entries would take eighteen layers, past
+/// `AvatarWearable.MAX_WEARABLES` 17 (`AvatarWearable.cs` 75), and the split's
+/// own order is witnessed by
 /// `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does` in
 /// `crates/ferroan-scene/src/appearance_data.rs`, which is a Rust round trip and
 /// not a compare against the pin.

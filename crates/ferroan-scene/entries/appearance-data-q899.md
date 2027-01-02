@@ -6,7 +6,7 @@ column of `persistent_bots`. The pin writes it as the UTF-8 bytes of
 (`BotPersistenceManager.cs` 294–310 at Pin10 `7dbaf74dd6`, and the same pair on
 the dirty row's UPDATE at 710–731) and reads it back in `SpawnBot` as
 `DeserializeLLSDXml` into a `new AvatarAppearance()` whose `Unpack` fills it
-(1074–1091, `AvatarAppearance.Unpack` 939–1069). `Pack` is the wide form: beside
+(1074–1091, `AvatarAppearance.Unpack` 939–1068). `Pack` is the wide form: beside
 the serial, the height and the hover it writes `wearables` layer by layer through
 `AvatarWearable.Pack` (`AvatarWearable.cs` 119–132) and `attachments` through
 `AvatarAttachment.Pack` (`AvatarAttachment.cs` 58–66), so a bot's stored look

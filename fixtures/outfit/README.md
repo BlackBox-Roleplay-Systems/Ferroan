@@ -7,7 +7,7 @@ carries beside a viewer packet's four fields (`AvatarAppearance.cs` 256-294 —
 at 291-294), and the LLSD `Pack` turns it into under the default
 `EntityTransferContext`, which is the document `BotPersistenceManager.cs`
 294-310 writes into `persistent_bots.appearance_data` and 1074-1091 reads back
-through `Unpack` (939-1069).
+through `Unpack` (939-1068).
 [tools/outfit-oracle](../../tools/outfit-oracle/README.md) records it and
 `cargo xtask outfit verify` holds it against the pin, so a pin move fails until
 someone re-runs `generate` and confirms the copy still carries both halves.
@@ -86,9 +86,10 @@ change_back_matches_save true
   repository never wrote. The `universal` case carries seventeen: `SetWearable`
   (516-531) resizes to `wearableId + 1` and fills the slot it added, so layer 15
   is empty and layer 16 — UNIVERSAL, `AvatarWearable.cs` 74, the one slot past
-  `MAXWEARABLE_PV7` (60) and the last of the pin's `MAX_WEARABLES` (75) — carries
-  the drawn pair. An empty layer is written as `layer <i>` with nothing after the
-  index, so a case's `layers` count and the `layer` lines beneath it always agree
+  `MAXWEARABLE_PV7` 16 (`AvatarAppearance.cs` 60) and the last of the pin's
+  `MAX_WEARABLES` 17 (`AvatarWearable.cs` 75) — carries the drawn pair. An empty
+  layer is written as `layer <i>` with nothing after the index, so a case's
+  `layers` count and the `layer` lines beneath it always agree
   and the consuming test's count assertion is not vacuous.
 - **`attachpoint <point> ...`** is `GetAttachments()` (568-580) read point by
   point. Four of the five cases carry two records: point 4, which the two outfits
@@ -137,7 +138,7 @@ change_back_matches_save true
   only `wearables` answers sixteen. What the one-entry tail does not witness is
   the tail's own order — a concatenation and a placement at 16 answer the same
   list with one entry, and two entries would take eighteen layers, past the pin's
-  `MAX_WEARABLES` (75).
+  `MAX_WEARABLES` 17 (`AvatarWearable.cs` 75).
 
 The consuming test is
 [outfit_recording.rs](../../crates/ferroan-scene/tests/outfit_recording.rs). Its

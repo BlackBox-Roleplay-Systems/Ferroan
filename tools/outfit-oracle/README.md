@@ -8,7 +8,7 @@ figures the port never computed.
 Both halves are transcriptions on the Ferroan side. `AvatarLook.outfit` is a copy
 of `m_wearables` and `m_attachments` (`AvatarAppearance.cs` 256-294 at Pin10
 `7dbaf74dd6`), and `crate::appearance_data::pack`/`unpack` are a Rust pair
-mirroring `Pack` (781-869) and `Unpack` (939-1069) over the same LLSD map. A
+mirroring `Pack` (781-869) and `Unpack` (939-1068) over the same LLSD map. A
 misread of either passes every Rust test written from the same reading, and the
 three existing oracles cannot catch it: `npc-oracle` and `bot-persistence-oracle`
 each stub `AvatarAppearance`, and `appearance-oracle` captures the texture HTTP
@@ -71,8 +71,9 @@ What it records, and where each piece comes from:
   fifteen, and layer 16 comes back filled, so a read that took only `wearables`
   answers sixteen here and reddens. What one entry does not witness is the tail's
   own order — a concatenation and a placement at 16 answer the same list — and two
-  entries would take eighteen layers, past the pin's `MAX_WEARABLES` (75). The
-  split is also witnessed by `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does`
+  entries would take eighteen layers, past the pin's `MAX_WEARABLES` 17
+  (`AvatarWearable.cs` 75). The split is also witnessed by
+  `a_packed_look_splits_the_layers_the_way_the_pins_pv8_branch_does`
   in `crates/ferroan-scene/src/appearance_data.rs`, which is a Rust round trip and
   not a compare against the pin.
 

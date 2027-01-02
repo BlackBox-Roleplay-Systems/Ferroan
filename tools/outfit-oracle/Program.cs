@@ -12,7 +12,7 @@
 // that pair. The second is the row: `BotPersistenceManager.cs` 294-310 writes
 // `SerializeLLSDXmlString(sp.Appearance.Pack(new EntityTransferContext()))`
 // into `persistent_bots.appearance_data` and 1074-1091 reads it back through
-// `Unpack` (939-1069), so the column carries the same pair in the same LLSD
+// `Unpack` (939-1068), so the column carries the same pair in the same LLSD
 // shape and the shape is decided by the context, whose default outbound version
 // is 0.8 (`EntityTransferContext.cs` 34-40, `VersionInfo.cs` 79) and therefore
 // takes `Pack`'s `sendPV8` branch (781-845): `te8` rather than the `textures`
@@ -87,8 +87,9 @@ static class Program
     static readonly UUID OrderItemC = new("d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5");
     static readonly UUID OrderAssetC = new("d6d6d6d6-d6d6-4d6d-8d6d-d6d6d6d6d6d6");
 
-    // Outfit D's UNIVERSAL layer, the one slot past `MAXWEARABLE_PV7` (72) and the
-    // last of the pin's own `MAX_WEARABLES` (75), which is what makes its copy
+    // Outfit D's UNIVERSAL layer, the one slot past `MAXWEARABLE_PV7` 16
+    // (`AvatarAppearance.cs` 60) and the last id the pin's own `MAX_WEARABLES`
+    // 17 (`AvatarWearable.cs` 75) admits, which is what makes its copy
     // seventeen layers long. The ids are drawn as the rest are.
     static readonly UUID UniversalItem = new("e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1");
     static readonly UUID UniversalAsset = new("e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2");
