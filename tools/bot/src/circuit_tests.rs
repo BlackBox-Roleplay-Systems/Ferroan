@@ -277,8 +277,17 @@ async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
         .expect("the login policy carries a timeout");
     // Asserted for the same reason as the floor's: the resends below are spaced
     // by the policy's own timeout, and a policy that moved would move every tick
-    // with it and leave this test green. The count-limited policies are the
-    // bot's own and not the pin's, which keeps a packet until it is acked.
+    // with it and leave this test green. It is a canary, and unlike the floor's
+    // it holds a value no C# carries: 4 000 ms is `OpenMetaverse/Settings.cs`'s
+    // `RESEND_TIMEOUT` (:113, compared against every packet at
+    // `Simulator.cs:1241`), and that library gives one interval to a whole
+    // collection and no per-packet timeout at all, the pin's server doing the
+    // same with the one `timeoutMS` it takes for a collection
+    // (`UnackedPacketCollection.GetExpiredPackets`, :147, comparing at :177).
+    // A packet carrying its own timeout is therefore Ferroan's `Resend`, and
+    // five seconds is the bot's own value. The three resends are the count
+    // `Settings.MAX_RESEND_COUNT` (:311) carries, though the bot's ordinary
+    // policy asks four.
     assert_eq!(policy, Duration::from_secs(5));
     let mut due = due_at(&circuit);
     // The first due is the window's own, and it answered the policy and not the
