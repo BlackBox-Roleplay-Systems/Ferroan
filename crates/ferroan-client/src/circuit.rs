@@ -4862,9 +4862,11 @@ enum OutboxBound {
 /// `InitiateDownload`, `RequestXfer`, `XferConfirm` and `XferAbort` are written
 /// on it too, and each of those stays on the task outbox here as its own
 /// recorded deviation (docs/found/Q213.md, docs/found/Q683.md,
-/// docs/found/Q737.md, docs/found/Q738.md). Two further writes land there on
-/// packets this circuit does not encode at all — `FetchInventoryReply` (2685)
-/// and `AssetUploadComplete` (6044). `Xfer` is the ninth and the only
+/// docs/found/Q737.md, docs/found/Q738.md). One further write lands
+/// there on a packet this circuit does not encode at all — `FetchInventoryReply`
+/// (2685). `AssetUploadComplete` (6044) is encoded here since Q931 and routed on
+/// this same outbox, as the pin writes it, so it deviates nowhere and the count
+/// above does not move. `Xfer` is the ninth and the only
 /// conditional one: the pin picks its category on `isTaskInventory` (3037), and
 /// the one caller Ferroan ports passes `true` from `XferDownLoad` (424), so it
 /// belongs on the task outbox here whatever this enum says.
@@ -4922,6 +4924,12 @@ pub(crate) fn avatar_bucket(packet: &AvatarPacket) -> AvatarBucket {
     match packet {
         AvatarPacket::ParcelDwellReply(_) => AvatarBucket::Land,
         AvatarPacket::TransferInfo(_) | AvatarPacket::TransferPacket(_) => AvatarBucket::Asset,
+        // Q931: `SendAssetUploadCompleteMessage` writes this on the `Asset`
+        // category (`LLClientView.cs` 6044), so it is the one packet of the
+        // (333)/(334) pair the pin puts on the asset outbox and this arm follows
+        // it rather than joining the eight `Asset`-category deviations
+        // [`AvatarBucket`] records above.
+        AvatarPacket::AssetUploadComplete(_) => AvatarBucket::Asset,
         _ => AvatarBucket::Task,
     }
 }
@@ -7272,6 +7280,36 @@ impl State {
             // admitted and would take every packet behind it with it.
             AvatarPacket::TransferPacket(packet) => {
                 encode_payload(packet.as_ref())?.set_coding(Coding::Zero)
+            }
+            // `SendAssetUploadCompleteMessage` (Q931): the (334) a wearable's
+            // upload ends with, built from the three arguments the pin's method
+            // takes — `AssetBlock.Type` (6040), `AssetBlock.Success` (6041) and
+            // `AssetBlock.UUID` (6042) — over `LLClientView.cs` 6037-6045. The
+            // template marks 334 `Unencoded`
+            // (`message_template.msg` 7394-7401) while the pin forces
+            // `Header.Zerocoded = true` at 6043, so the coding is overridden
+            // here exactly as the `XferConfirm` arm above overrides it for 19
+            // at 6064, and `encode_payload`'s reliable default is `OutPacket`'s
+            // (6044). The packet carries no `AgentData`, so there is no session
+            // for this side to stamp.
+            //
+            // The pin's zerocode and `Coding::Zero` are the same observable, not
+            // two claims about it. The pin reads `doZerocode` out of the flag
+            // byte, calls `ZeroEncode` and keeps the coded form only while
+            // `testlen <= dataLength`, clearing `MSG_ZEROCODED` and sending the
+            // raw body when it is not (`LLUDPServer.cs` 767-784);
+            // `build_raw` asks `zerocoded && zero_encoded_len(payload) <=
+            // payload.len()` and sets or leaves the bit on that one comparison
+            // (`ferroan_protocol`'s `packet.rs` 361-371). So requesting zero
+            // coding here does not promise a zero-coded datagram, and the
+            // captured `fixtures/oracle/packet/AssetUploadComplete.bin` is one
+            // where it is not kept: its flag is 64, the single isolated zero
+            // byte of its sample id costing the coded form a byte over the
+            // twenty-two raw ones. Both sides reach that byte the same way, which is
+            // why this arm asks and leaves the decision to `build_raw` as the
+            // `PreloadSound` and `ForceObjectSelect` arms above do.
+            AvatarPacket::AssetUploadComplete(packet) => {
+                encode_payload(packet)?.set_coding(Coding::Zero)
             }
         })
     }
@@ -14766,6 +14804,20 @@ impl CircuitServer {
         if region_handle_slot.is_none() {
             *region_handle_slot = Some(region_handle);
         }
+    }
+
+    /// The region's name cache this circuit serves, and `None` before
+    /// [`Self::install_names`] has stored one. A clone shares the installed cache's
+    /// map and its schedule, which is how [`Self::cache_arrival_name`] writes
+    /// through one; the second reader is the region's own test module, which seats a
+    /// viewer as an arrival and then has to put one of them behind the clock
+    /// (`RegionNames::expire`), and the map is private to `ferroan-client`.
+    pub fn names(&self) -> Option<RegionNames> {
+        self.inner
+            .names
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
