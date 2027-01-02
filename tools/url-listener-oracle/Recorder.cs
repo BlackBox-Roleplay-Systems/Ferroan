@@ -141,7 +141,7 @@ internal sealed class Recorder : IDisposable
     ///
     /// <para>
     /// It asks for three addresses, keeps
-    /// them, and answers whatever reaches it — except on the four paths whose
+    /// them, and answers whatever reaches it — except on the thirteen paths whose
     /// whole point is that it does not answer, that it answers with a status or a
     /// content type of its own choosing, or that it releases an address instead of
     /// answering one.
