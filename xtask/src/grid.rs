@@ -6759,7 +6759,7 @@ mod tests {
     /// in the binary that ran before the run was trusted, and the refusal kept at
     /// `.scratch/logs/control-cs.log`.
     ///
-    /// [entry 030]: ../../../docs/testing/entries/live-harness/030-the-shipped-course-walks-on-both-servers-and-the-watcher-was-told-a-different-amount-on-each-side-q954.md
+    /// [entry 030]: ../../docs/testing/entries/live-harness/030-the-shipped-course-walks-on-both-servers-and-the-watcher-was-told-a-different-amount-on-each-side-q954.md
     ///
     /// The witness is not gated on Linux although the arm it reads is: it is a
     /// count over this file's text, so on the two platforms CI also builds it

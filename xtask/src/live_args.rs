@@ -1876,9 +1876,10 @@ mod tests {
         // Q954: the arm the shipped-setting gate reads, and the selection is
         // neither of the two named engines. The assertion is also what keeps
         // `is_shipped` out of the dead-code warning a non-Linux test build would
-        // raise: its one production caller, `start_region_with`, is Linux-only,
-        // and the gate admits `test` for the reason `is_jolt`'s does, so on the
-        // two platforms CI also builds this is the call that uses it.
+        // raise: both of its production callers, `start_region_with` in `grid.rs`
+        // and `start_region_with_proxy` in `live.rs`, are Linux-only, and the gate
+        // admits `test` for the reason `is_jolt`'s does, so on the two platforms
+        // CI also builds this is the call that uses it.
         assert!(shipped.physics.is_shipped());
         assert!(!shipped.physics.is_jolt());
         assert!(!shipped.physics.is_basic());
