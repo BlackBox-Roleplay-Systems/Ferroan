@@ -736,6 +736,13 @@ pub async fn settle_services_after_run(
 /// much processor time the host gave the probe instead of on what the loop
 /// found. A count does not: the probe gets the product's own deadline to answer
 /// in, and the loop stops after the counted polls whatever the clock did.
+///
+/// A count never reaches the comparison production expires through, though, so a
+/// test that wants *that* comparison witnessed takes the window and runs the
+/// loop on the runtime's own paused clock: the sleeps between polls are then the
+/// only thing that moves the clock, the window is spent by the loop and not by
+/// the host, and the polls it buys are answered inside those sleeps however slow
+/// the host is.
 #[derive(Clone, Copy)]
 pub(crate) enum SettleBound {
     /// A wall-clock window of this length, opened when the loop starts.
@@ -3817,6 +3824,79 @@ mod tests {
             .find(|body| body.contains("METHOD=logout"))
             .expect("the settle posted the service's LogoutAgent form");
         assert!(logout.contains(&format!("SessionID={left}")), "{logout}");
+        assert_eq!(context.ledger.recovered_count(), 1);
+        assert_eq!(
+            context.ledger.drain_cleared(),
+            vec![ferroan_bot::session_ledger::ClearedPresence {
+                principal: owner(),
+                session_id: left,
+            }]
+        );
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// The production window expiring is what clears the row, and the clock that
+    /// expires it is the loop's own (Q940).
+    ///
+    /// [`SettleBound::Polls`] reaches its bound without spending anything, which
+    /// is what keeps the bound-exhaustion cases off a loaded host's clock, and
+    /// it is a variant only a test builds. Nothing but a test therefore reached
+    /// a deadline through the comparison production does -- `used_up`'s `>=`, at
+    /// the loop's top and again after the observation -- and changing that
+    /// comparison to `==` left all 38 login-probe tests green: a wall clock is
+    /// nowhere at an instant exactly, so the loop polled on past its window and
+    /// `post_before` answered the transport error instead of the state it had
+    /// observed. Driving the production variant needs the window spent by
+    /// something other than the host, so this runs on the runtime's own paused
+    /// clock, where the loop's 100 ms sleeps are the only thing that moves it:
+    /// the three polls a 250 ms window buys are answered inside those sleeps
+    /// however slow the host is, and the deadline is reached at 300 ms against a
+    /// window that is not a multiple of the sleep, a figure the clock cannot
+    /// read exactly and so one `==` cannot expire by landing on.
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_bounded_by_a_window_clears_the_row_at_its_deadline() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_000f);
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        let context = SettleContext {
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
+        };
+        context.ledger.record(owner(), left);
+        settle_services_within(
+            &uri,
+            &uri,
+            crate::live::ESTATE_OWNER,
+            SettleBound::Window(Duration::from_millis(250)),
+            Some(&context),
+        )
+        .await
+        .expect("the window expired with the row still held, so the settle goes on");
+        let seen = state.lock().unwrap().seen.clone();
+        let logout = seen
+            .iter()
+            .position(|body| body.contains("METHOD=logout"))
+            .expect("the settle posted the service's LogoutAgent form");
+        let posted = &seen[logout];
+        assert!(posted.contains(&format!("SessionID={left}")), "{posted}");
+
+        // The order the recovery stands on. `at_settle_deadline` clears the row
+        // on the state the last observation left and not on a state it never
+        // took, so a loop that reached its deadline before polling would answer
+        // with that state's readout and post no logout at all. The read the
+        // clear is followed by is a `getagents` of its own, so the polls this
+        // counts are the ones before the logout and not the whole log.
+        assert!(
+            seen[..logout]
+                .iter()
+                .any(|body| body.contains("METHOD=getagents")),
+            "the loop polled the presence pair before its deadline: {seen:?}"
+        );
         assert_eq!(context.ledger.recovered_count(), 1);
         assert_eq!(
             context.ledger.drain_cleared(),

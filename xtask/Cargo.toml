@@ -47,6 +47,17 @@ ferroan-services = { path = "../crates/ferroan-services" }
 
 [dev-dependencies]
 ferroan-testkit = { path = "../crates/ferroan-testkit" }
+# `test-util`, so a test can drive the settle loop's own window without spending
+# wall clock on it. `ferroan-services` carries the same feature for its DNS
+# deadline.
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "time",
+    "io-util",
+    "test-util",
+] }
 
 [lints]
 workspace = true
