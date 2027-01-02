@@ -229,11 +229,12 @@ pub fn login_outfit(
 /// (397–413), so a valid record whose last attachment was removed answers no rows
 /// and the appearance the circuit carried is not in the answer.
 /// `fixtures/avatar/appearance.json` records that for the thirteen reads whose
-/// fields carry no `_ap_` key, every one of them `attachments: []`. An admission
-/// that carried none, and a read that answered none over no admission, leave the
-/// empty vector — which is what `new AvatarAppearance()` holds, its
-/// parameterless constructor building an empty dictionary (190) and filling no
-/// attachment.
+/// fields carry no `_ap_` key and record an appearance, every one of them
+/// `attachments: []`, the fixture's nine malformed reads recording no appearance
+/// at all. An admission that carried none, and a read that answered none over no
+/// admission, leave the empty vector — which is what `new AvatarAppearance()`
+/// holds, its parameterless constructor building an empty dictionary (190) and
+/// filling no attachment.
 ///
 /// The layers are the one half that keeps no such line, [`login_outfit`] taking a
 /// slice and not an [`Option`]. The records cannot collapse the same way: the
@@ -681,8 +682,8 @@ mod tests {
     /// `AvatarAppearance` (`IAvatarService.cs` 276) and adds an attachment only
     /// for a `_ap_` key it finds (398), so the answer carries nothing the circuit
     /// carried. `fixtures/avatar/appearance.json` records that answer for the
-    /// thirteen reads whose fields carry no `_ap_` key, "tied layers across 48
-    /// rows" among them.
+    /// thirteen reads whose fields carry no `_ap_` key and record an appearance,
+    /// "tied layers across 48 rows" among them.
     ///
     /// `None` is the failed read and Q917 FIX 6's stale leg alike, and both take
     /// the admission: the rows the stale leg drops belong to the session before

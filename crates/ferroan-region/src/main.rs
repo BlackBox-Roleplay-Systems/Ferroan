@@ -27640,8 +27640,9 @@ mod tests {
     /// `_ap_` key it finds (398), so a record with rows and no attachment key
     /// answers no rows. This is the shape the finding names — a valid avatar record
     /// after its last attachment was removed — and `fixtures/avatar/appearance.json`
-    /// records the pin's own answer for it: thirteen of its reads carry fields and
-    /// no `_ap_` key, and all thirteen record `attachments: []`.
+    /// records the pin's own answer for it: of its 26 reads three carry an `_ap_`
+    /// key, nine are malformed and record no appearance, and thirteen carry fields,
+    /// no `_ap_` key and a recorded appearance, all thirteen `attachments: []`.
     ///
     /// The stub answers the stored fields that fixture's "tied layers across 48
     /// rows" read records at Pin10 `7dbaf74dd6` — 48 `Wearable` rows, sixteen

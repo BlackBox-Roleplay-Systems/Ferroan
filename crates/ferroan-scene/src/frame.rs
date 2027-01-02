@@ -15821,9 +15821,10 @@ fn answer(
             // attachment for every `_ap_` key it finds at 397–413, so a valid
             // record whose last attachment was removed answers no rows, and
             // `fixtures/avatar/appearance.json` records `attachments: []` for the
-            // thirteen reads whose fields carry no `_ap_` key. `login_attachments`
-            // answers the same nothing for the same `Some`, the fall-through to
-            // the admission being the `None` below and not the empty vector.
+            // thirteen reads whose fields carry no `_ap_` key and record an
+            // appearance. `login_attachments` answers the same nothing for the
+            // same `Some`, the fall-through to the admission being the `None`
+            // below and not the empty vector.
             // Seeding here instead is the review's FIX: the model wore an item the
             // service had reported gone, the flag below marked it read, and the
             // next appearance save put it back into storage through
