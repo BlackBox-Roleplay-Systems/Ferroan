@@ -118,7 +118,10 @@ jobs:
     # with the build. It references the same `OpenSim.Region.CoreModules` as
     # the step's other archive oracles. `iar-save verify` runs before
     # `iar-save crosscheck`, the pair that shares one build directory.
-    timeout-minutes: 50
+    # Q993 raises this to 65: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 65
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -168,7 +171,10 @@ jobs:
     # docs/found/Q591d.md: these 15 terrain, map, land and estate commands
     # are 1882 s of the 5499 s, a 0.342 share, a 34.5 min wall estimate on
     # the same 5587 s step and 155 s setup; the 1.5 headroom makes 55.
-    timeout-minutes: 55
+    # Q993 raises this to 70: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 70
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -233,7 +239,10 @@ jobs:
     # docs/found/Q901.md.
     # `jolt config-verify` runs before `jolt file-verify`, the pair that shares
     # one build directory, and both halves' only such pair is here.
-    timeout-minutes: 45
+    # Q993 raises this to 60: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -302,7 +311,13 @@ jobs:
     # not attribute. The measurement and the arithmetic are in
     # docs/found/Q901.md. No pair of commands in this half shares a build
     # directory, so the split owes it nothing.
-    timeout-minutes: 45
+    # Q993 raises this to 60, and this job is the one that was cancelled at its
+    # 45 on a slow runner with no test failed, 11:18 to 12:04 UTC, against the
+    # 17 to 31 minutes it takes otherwise: `xtask/**` is in every job's
+    # rust-key and `xtask/src/live.rs` in every tranquillity-key, so the first
+    # run after it merges starts cold in all twelve jobs
+    # (docs/found/Q993.md).
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -693,7 +708,10 @@ jobs:
     # a miss on a runner whose package cache is cold too, and that is what the
     # 1.5 headroom is for; no figure here is a bound, and no earlier step's own
     # duration is re-measured here. This merge's record is docs/found/Q37a1c.md.
-    timeout-minutes: 90
+    # Q993 raises this to 105: `xtask/**` is in every job's rust-key and
+    # `xtask/src/live.rs` in every tranquillity-key, so the first run after it
+    # merges starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 105
     env:
       FERROAN_LIVE_PORT_BASE: "24864"
     steps:
@@ -842,7 +860,11 @@ jobs:
     needs: scope
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Q993 raises this from 45 to 60, and the raise is for the first run after
+    # it merges rather than for the runs it speeds up: `xtask/**` is in every
+    # job's rust-key and `xtask/src/live.rs` in every tranquillity-key, so that
+    # run starts cold in all twelve jobs (docs/found/Q993.md).
+    timeout-minutes: 60
     env:
       FERROAN_LIVE_PORT_BASE: "24896"
       FERROAN_MYSQL_URL: mysql://ferroan:ferroan@127.0.0.1:3306/ferroan_assets?ssl-mode=disabled
