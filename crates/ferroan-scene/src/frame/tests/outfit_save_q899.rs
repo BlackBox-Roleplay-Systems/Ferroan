@@ -39,9 +39,11 @@
 //! carries the session's wear and take-off on the failed-read leg too; and
 //! `BotManager.cs` 1610 and 507–514 copy the object with no flag in front of
 //! them, so whether the rows were read decides only what gets written **back** to
-//! the avatar service. The eight cases at the foot of this file are the review
+//! the avatar service. The nine cases at the foot of this file are the review
 //! round's four causes — no service, failed read, a late read after a wear and a
-//! late read after a removal — through both doors.
+//! late read after a removal — through both doors, plus the read that answered
+//! and carried no rows, which the self-review found the look and the model
+//! disagreed on.
 
 use super::attach::{attach_group, attach_post, root_of_uuid, wearer};
 use super::*;
@@ -596,15 +598,28 @@ fn model_records(rig: &HatRig) -> Vec<AttachmentRecord> {
 
 /// Q899 FIX 3, the adding half the review asks for: the viewer attaches a hat in
 /// the session it saves in, and the stored outfit carries the record the wear
-/// wrote into the presence's model — its point, its item and its asset alike —
-/// and not the admission the look still holds.
+/// wrote into the presence's model — its point, its item and its asset alike.
+/// The self-review's finding 1 moved this case's base: the read answered and
+/// carried no rows, so the admission stands in for it and the model now starts
+/// wearing it, which makes the case a stronger witness of the two and not a
+/// weaker one, because the save's list is then neither half the rig could have
+/// read the wrong one off — not the snapshot's, which has no hat, and not the
+/// empty set the read leg used to clear the model to, which has no base.
+///
+/// The order is `AppearanceAttachments::get_attachments`' own — the pin's
+/// enumeration walks the entry array and so the order the keys were inserted
+/// (`frame/scene_detach.rs` 153–160) — the seeded point 6 first and the worn
+/// point 5 after it, and not a sort by point. `wear_replaces_all` lifts every
+/// group at the same point and not at every point (`scene_attachments.rs`
+/// 1031), which is why the base survives the wear it precedes.
 #[test]
 fn a_hat_the_viewer_attached_is_in_the_stored_outfit() {
     let mut rig = hat_scene(Drain::Read(Vec::new()));
-    assert!(
-        model_records(&rig).is_empty(),
-        "the read answered and carried nothing worn, so the model starts empty: \
-         {:?}",
+    assert_eq!(
+        model_records(&rig),
+        vec![arrived_record()],
+        "the read answered and carried no rows, so the admission stands in for \
+         it and lays the base the look already wears: {:?}",
         model_records(&rig)
     );
 
@@ -612,13 +627,14 @@ fn a_hat_the_viewer_attached_is_in_the_stored_outfit() {
 
     assert_eq!(
         model_records(&rig),
-        vec![hat_record()],
-        "the wear wrote the model through `AttachmentsModule.cs` 1414"
+        vec![arrived_record(), hat_record()],
+        "the wear wrote the model through `AttachmentsModule.cs` 1414 and lifted \
+         only its own point, so the base survives under it in the array's order"
     );
     let stored = stored_outfit(&mut rig.scene, rig.owner, "huds");
     assert_eq!(
         stored.outfit.attachments,
-        vec![hat_record()],
+        vec![arrived_record(), hat_record()],
         "and the save copies that same object (`BotManager.cs` 1610's \
          `new AvatarAppearance(ownerSP.Appearance, true)`) and not the snapshot"
     );
@@ -626,8 +642,8 @@ fn a_hat_the_viewer_attached_is_in_the_stored_outfit() {
     assert_eq!(
         look.outfit.attachments,
         vec![arrived_record()],
-        "the snapshot still holds the admission at a point, an item and an asset \
-         of its own, so none of the three the save stored can have come from it"
+        "the snapshot never learns of a wear, so the hat the save carries cannot \
+         have come from it; the record the two share is the base both laid"
     );
 }
 
@@ -734,11 +750,13 @@ fn an_npc_seat_saves_the_records_its_own_look_carries() {
 // --- Q899 review FIX 1 and FIX 3: the one live attachment list ----------------
 //
 // The four causes below are the review round's own, and the eight cases are
-// those four through both doors. Every expectation comes from the pin reading one
-// `AvatarAppearance` off the presence: `Scene.cs` 3436 and `ScenePresence.cs`
-// 1239 seat the circuit's appearance as the model's seed, `AttachmentsModule.cs`
-// 1414 and 859 write and lift on it whatever state the read is in, and
-// `BotManager.cs` 1610 and 507–514 copy it with no flag in front of them.
+// those four through both doors; the ninth is the read that answered and carried
+// no rows, which the self-review found the look and the model disagreed on.
+// Every expectation comes from the pin reading one `AvatarAppearance` off the
+// presence: `Scene.cs` 3436 and `ScenePresence.cs` 1239 seat the circuit's
+// appearance as the model's seed, `AttachmentsModule.cs` 1414 and 859 write and
+// lift on it whatever state the read is in, and `BotManager.cs` 1610 and
+// 507–514 copy it with no flag in front of them.
 
 /// The review's FIX 1 through the save door, in the review's own words: an owner
 /// seated with an admitted point-6 attachment who saves before any change got an
@@ -796,6 +814,53 @@ fn a_grid_with_no_avatar_service_keeps_the_admission_in_the_cloned_bot() {
     assert!(
         rig.scene.presences[&rig.owner].attachments_unread,
         "and the leg is the no-service one, whose seed is the whole of the answer"
+    );
+}
+
+/// Self-review finding 1, and the review's own case: the read answered and
+/// carried no rows, with no session change on top of it. This is the `NoService`
+/// case's twin and not the same leg — the post carries `Some(vec![])` and not
+/// `None` — and the two agree on the base because `login_attachments`
+/// (`crates/ferroan-region/src/avatar.rs` 252–258) answers the admission for
+/// both, so the save and the clone below carry the admission and not the empty
+/// set the frame's read leg used to clear to. The flag is the one thing that
+/// still tells the two legs apart.
+#[test]
+fn a_read_that_carried_no_rows_seeds_the_admission_on_both_halves() {
+    let mut rig = hat_scene(Drain::Read(Vec::new()));
+
+    let stored = stored_outfit(&mut rig.scene, rig.owner, "no-rows");
+    assert_eq!(
+        stored.outfit.attachments,
+        vec![arrived_record()],
+        "the save copies the presence's one object (`BotManager.cs` 1610's \
+         `new AvatarAppearance(ownerSP.Appearance, true)`) and the arrival seeded \
+         it with the admission, so the list is not the empty set a read that \
+         carried no rows used to clear it to"
+    );
+    assert!(
+        !rig.scene.presences[&rig.owner].attachments_unread,
+        "and the leg is still an answer for the write-back, `Some(vec![])` being \
+         what `answered_with_no_rows` posts, so the save carries this list and not \
+         `None`"
+    );
+    assert_eq!(
+        model_records(&rig),
+        vec![arrived_record()],
+        "the model holds the admission the look carried, the same base the \
+         no-service leg lays"
+    );
+    assert_eq!(
+        cloned_look(&mut rig).attachments,
+        vec![arrived_record()],
+        "and the clone door reads the same object (`BotManager.cs` 507–514), so \
+         the two owner copies of one appearance no longer differ on this leg"
+    );
+    let look = rig.scene.root_look(rig.owner).expect("the seated look");
+    assert_eq!(
+        look.outfit.attachments,
+        vec![arrived_record()],
+        "the snapshot the region seated, which the model now agrees with"
     );
 }
 

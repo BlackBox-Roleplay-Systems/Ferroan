@@ -172,9 +172,10 @@ impl AppearanceAttachments {
     /// the stored rows [`Self::load`] reads are bounded by `avatar.rows` and
     /// cost two keys a row at the most, the clear's point as given and the
     /// append's `| 0x80`; and [`Self::seed`] lays what `Request::Arrive`'s
-    /// `None` leg reads off the viewer link's look, which is
-    /// `login_attachments`' admitted branch and is charged the same
-    /// `avatar.rows` over the array's own length before it answers
+    /// `None` leg and its answered-and-empty read leg read off the viewer
+    /// link's look, which is `login_attachments`' admitted branch and is
+    /// charged the same `avatar.rows` over the array's own length before it
+    /// answers
     /// (`crates/ferroan-region/src/avatar.rs`). A point the model has never held
     /// costs one slot, a hole costs its `Option`, and [`Self::free`] never
     /// outgrows [`Self::slots`]. No new limit id.
@@ -291,11 +292,13 @@ impl AppearanceAttachments {
     /// The [`Self::clear`] in front is the pin's own: `new AvatarAppearance(map)`
     /// unpacks into a dictionary its constructor built, so a presence re-admitted
     /// starts from this session's records and not from the last session's beside
-    /// them. The caller is [`Request::Arrive`]'s `None` leg, which lays the base
-    /// `login_attachments` answers when no read returned — the admitted
-    /// appearance's records projected through `AppendAttachment` — while the leg
-    /// a read answered takes the other through [`Self::load`], and the two are
-    /// the records the circuit seats and [`Scene::owned_appearance`] copies.
+    /// them. The callers are [`Request::Arrive`]'s `None` leg and the read leg
+    /// that answered and carried no rows, and the two lay the base
+    /// `login_attachments` answers when no read returned rows — the admitted
+    /// appearance's records projected through `AppendAttachment` — while a leg a
+    /// read answered with rows takes the other through [`Self::load`], and the
+    /// two are the records the circuit seats and [`Scene::owned_appearance`]
+    /// copies.
     pub(super) fn seed(&mut self, records: &[AttachmentRecord]) {
         self.clear();
         for record in records {

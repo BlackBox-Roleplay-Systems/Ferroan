@@ -1481,10 +1481,11 @@ pub(super) struct Avatar {
     /// to stand in front of the attachment model at
     /// [`Scene::owned_appearance`] too, and the arrival's seed is what
     /// replaced it: the model now starts from the records the look carries on
-    /// exactly this leg, so both owner doors read the live list whatever it holds
-    /// and a wear or take-off the session makes survives it (FIX 3). A
-    /// successful post clears it, so a re-arrival that reads the rows wears them
-    /// and saves them.
+    /// this leg and on the read leg that answered and carried no rows, the two
+    /// `login_attachments` answers the admission for, so both owner doors read
+    /// the live list whatever it holds and a wear or take-off the session makes
+    /// survives it (FIX 3). A successful post clears it, so a re-arrival that
+    /// reads the rows wears them and saves them.
     pub(super) attachments_unread: bool,
     /// The explicit attachment changes this presence made while
     /// `attachments_unread` held (Q887): one record per wear and per take-off,
