@@ -5697,10 +5697,7 @@ async fn an_accept_whose_add_threw_reports_nothing_and_makes_one_add() {
         )
         .await;
     assert!(
-        matches!(
-            outcome,
-            crate::group_notice_attachment::Outcome::AddThrew
-        ),
+        matches!(outcome, crate::group_notice_attachment::Outcome::AddThrew),
         "577's throw ends the arm and 580's null is never answered, got {outcome:?}"
     );
 
@@ -5802,10 +5799,7 @@ async fn a_decline_whose_move_threw_sends_nothing_and_a_refused_move_still_sends
         )
         .await;
     assert!(
-        matches!(
-            outcome,
-            crate::group_notice_attachment::Outcome::MoveThrew
-        ),
+        matches!(outcome, crate::group_notice_attachment::Outcome::MoveThrew),
         "639 throws and 647 never runs, got {outcome:?}"
     );
     assert_eq!(
