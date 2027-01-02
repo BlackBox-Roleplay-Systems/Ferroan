@@ -149,10 +149,27 @@ impl Scene {
 
     /// `BotManager.BotRegisterForCollisionEvents` (`BotManager.cs` 1801–1807):
     /// the registration door's body. The gate runs first, as every write door
-    /// reads it — `GetBotWithPermission` (267–282), which is `GetBot` (267–
-    /// 274) and then `NPCModule.CheckPermissions` (`NPCModule.cs` 451–486,
-    /// read through `crate::bot::permits`) — and an id it refuses leaves the
-    /// record untouched, as the pin's null answer leaves it.
+    /// reads it — `GetBotWithPermission` (267–282) at 1803, which is `GetBot`
+    /// (267–274) and then `NPCModule.CheckPermissions` (`NPCModule.cs` 451–486)
+    /// — and an id it refuses leaves the record untouched, as the pin's null
+    /// answer leaves it.
+    ///
+    /// The gate's second check reads the **NPC** record's owner and not the
+    /// session's: `CheckPermissions` looks `m_avatars[npcID]` up (456) and its
+    /// private half compares the caller against `av.OwnerID` (482–486), which
+    /// here is [`Self::npc_check_permissions`]. One create writes one owner to
+    /// both records, and the two still part: `CreateNPC`'s ten-argument form
+    /// (`NPCModule.cs` 158–160) takes the caller's own agent id beside its own
+    /// owner, 168–176 refuses a chosen id only against a **live** presence, and
+    /// `DeleteNPC` (417–449) touches `m_avatars` alone. A bot deleted through
+    /// the NPC door — which leaves `m_bots` standing — and created again under
+    /// the same id with a second owner carries the second on its avatar
+    /// (`NPCAvatar.cs` 88, 96) and the first on `BotData.OwnerID` (64), and the
+    /// pin's gate admits the second. Both collision doors read both records
+    /// this way; `bot_door_gate` (`frame.rs` 23543–23548), which twenty doors
+    /// read, and `remove_bot`'s gate (`frame.rs` 23478–23497) still read the
+    /// session's alone, the same shape reported and not widened here.
+    /// [found/Q639.md](../../../../docs/found/Q639.md) records it.
     ///
     /// The admitted door stores the host and then subscribes (1805–1806), in
     /// that order: a bot with no physics actor keeps its host and no bridge,
@@ -169,16 +186,13 @@ impl Scene {
         host: Uuid,
         caller: Uuid,
     ) -> bool {
-        // `GetBotWithPermission` (267–282), read the way `remove_bot` reads it:
-        // the record, the NPC module's membership of the id (453–465), then the
-        // permission predicate (482–486).
-        let Some(owner) = self.bots.record(bot).map(|record| record.owner) else {
-            return false;
-        };
-        if !self.npcs.contains_key(&bot) {
+        // `GetBotWithPermission` (267–282), the pin's two checks in its own
+        // order: the session's record (267–274, answered at 278), then the
+        // module's predicate (456, 482–486) over the NPC record's owner.
+        if self.bots.record(bot).is_none() {
             return false;
         }
-        if !crate::bot::permits(bot, owner, caller) {
+        if !self.npc_check_permissions(bot, caller) {
             return false;
         }
         // 1805: `data.CollisionEventHost = hostGroup;`
@@ -192,7 +206,9 @@ impl Scene {
     }
 
     /// `BotManager.BotDeregisterFromCollisionEvents` (`BotManager.cs`
-    /// 1809–1815): the deregistration door's body, behind the same gate.
+    /// 1809–1815): the deregistration door's body, behind the same gate at
+    /// 1811 and over the same two records, so the owner a reused id's second
+    /// create stored is the one this door reads too.
     ///
     /// The pin does not compare the group it was given against the one the
     /// record holds: 1813 clears `CollisionEventHost` whatever the argument
@@ -208,13 +224,11 @@ impl Scene {
     ) -> bool {
         // 1809–1815: `hostGroup` is not compared against `CollisionEventHost`.
         let _ = host;
-        let Some(owner) = self.bots.record(bot).map(|record| record.owner) else {
-            return false;
-        };
-        if !self.npcs.contains_key(&bot) {
+        // The same two checks at 1811, over the same two records.
+        if self.bots.record(bot).is_none() {
             return false;
         }
-        if !crate::bot::permits(bot, owner, caller) {
+        if !self.npc_check_permissions(bot, caller) {
             return false;
         }
         // 1813: `data.CollisionEventHost = null;`
