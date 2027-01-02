@@ -2280,14 +2280,14 @@ mod tests {
     /// 2 January 2027, on the work a door does and not on the answer it gives:
     /// both doors measured a record's fit **after** they had built its packets,
     /// so every drain that found no room built every standing record's packets
-    /// and threw them away. [`Self::offer_owed`] runs at the top of `take_on`,
+    /// and threw them away. [`AvatarPackets::offer_owed`] runs at the top of `take_on`,
     /// the circuit asks one packet at a time (`circuit.rs` 6225), and the retry
     /// visits every pending friend on each of those asks.
     ///
     /// The witness is the count and not the answer: a build refused leaves no
     /// trace in the queues, in the records or in a refusal, because a refusal
     /// there is wrong by exactly what the build cost, so the drain's own result
-    /// is the same either way and only [`Self::builds`] can see it.
+    /// is the same either way and only [`AvatarPackets::builds`] can see it.
     #[test]
     fn a_drain_with_no_room_builds_no_packet() {
         let _lock = crate::parcels::limits_lock();
