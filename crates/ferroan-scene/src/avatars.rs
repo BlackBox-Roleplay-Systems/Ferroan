@@ -147,16 +147,21 @@ impl PacketCategory {
     /// The category the pin writes one packet on.
     ///
     /// The dwell reply goes on land (`OutPacket(pd, ThrottleOutPacketType.Land)`,
-    /// `LLClientView.cs` 4437-4450) and a transfer answer's header and its
-    /// chunks on asset (3758, 3769, 3802 and 3820); everything else, the eight
-    /// `Asset`-category packets Ferroan carries on the task outbox among them,
-    /// goes on task. The circuit classifies the packet a second time when it
-    /// picks the outbox it joins, and the two readings are the same three arms
-    /// over the same three pin lines.
+    /// `LLClientView.cs` 4437-4450), a transfer answer's header and its chunks
+    /// on asset (3758, 3769, 3802 and 3820) and a wearable's upload answer on
+    /// asset too (6044, Q931); everything else, the eight `Asset`-category
+    /// packets Ferroan carries on the task outbox among them, goes on task. The
+    /// circuit classifies the packet a second time when it picks the outbox it
+    /// joins, and the two readings are the same four arms over the same four pin
+    /// lines.
     pub fn of(packet: &AvatarPacket) -> Self {
         match packet {
             AvatarPacket::ParcelDwellReply(_) => Self::Land,
             AvatarPacket::TransferInfo(_) | AvatarPacket::TransferPacket(_) => Self::Asset,
+            // Q931: `SendAssetUploadCompleteMessage` (6044) writes the upload's
+            // answer on the `Asset` category, so this packet follows the pin and
+            // does not join the eight deviations recorded above.
+            AvatarPacket::AssetUploadComplete(_) => Self::Asset,
             _ => Self::Task,
         }
     }
@@ -780,6 +785,36 @@ pub enum AvatarPacket {
     /// the shape [`AvatarPacket::Xfer`] and Q856's `ReplyTaskInventory` already
     /// use. The packet carries no `AgentData`, so there is no session to stamp.
     TransferPacket(Box<ferroan_protocol::msgs::TransferPacket>),
+    /// `SendAssetUploadCompleteMessage` (Q931): the one answer a wearable's
+    /// upload earns, and the (334) half of the (333)/(334) pair — the viewer
+    /// sends `AssetUploadRequest`, the pieces as `SendXferPacket` and the
+    /// transaction id in `UpdateInventoryItem`, and this is what comes back.
+    /// `LLClientView.cs` 6037-6045 takes the asset's type, the success flag and
+    /// the stored asset's full id and writes the three into the packet's one
+    /// `AssetBlock` — `Type` at 6040, `Success` at 6041 and `UUID` at 6042, in
+    /// that order of assignment and not the template's order of fields — then
+    /// forces `Header.Zerocoded = true` (6043) and `OutPacket`s on the `Asset`
+    /// category (6044).
+    ///
+    /// The template marks 334 `Unencoded` (`message_template.msg` 7394-7401), so
+    /// as with [`AvatarPacket::XferConfirm`] above and unlike
+    /// [`AvatarPacket::RequestXfer`] it is the pin's own header field and not
+    /// the template that makes this zero-coded, and the circuit follows the pin
+    /// rather than the template. `build_raw` keeps the coding only while it is
+    /// not longer (`LLUDPServer.cs` 767-784), and asking for it therefore
+    /// promises no zero-coded datagram: the captured
+    /// `fixtures/oracle/packet/AssetUploadComplete.bin` carries flag 64 on a
+    /// 22-byte payload whose one isolated zero byte costs the coded form a byte,
+    /// so there the bit clears and the raw body goes. The pin writes this on the
+    /// `Asset` category (6044) and both routers answer it there: each of
+    /// [`PacketCategory::of`] and `ferroan_client`'s `avatar_bucket` carries its
+    /// own arm, so it rides the asset outbox as the pin's does and joins neither
+    /// the eight `Asset`-category deviations [`AvatarPacket::CreateUpdate`]'s
+    /// note records nor a row of its own. The packet carries no `AgentData`, so
+    /// there is no session to stamp; which viewer it reaches is the frame's
+    /// decision alone, and nothing downstream of the feed can correct a wrong
+    /// one.
+    AssetUploadComplete(ferroan_protocol::msgs::AssetUploadComplete),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
@@ -1337,6 +1372,49 @@ mod tests {
             packets.take_on(PacketCategory::Land, 1).is_empty(),
             "a category with nothing queued answers empty rather than reaching \
              into another"
+        );
+        assert!(packets.is_empty());
+    }
+
+    /// The upload's answer is queued on the asset category, and a task ask is not
+    /// answered by it (Q931).
+    ///
+    /// [`PacketCategory::of`] is the scene's half of the reading the circuit makes
+    /// again when it picks an outbox, and 6044's `Asset` is the one line no other
+    /// test in the item feeds through a queue: with the arm deleted the packet
+    /// lands in the task queue, an ask for the asset category answers empty and an
+    /// ask for the task category answers with it, and every other test in the
+    /// crate still passes. This one does not. It reaches the answer through
+    /// `push`'s own call to `of` at 1122 and not by calling `of` and asserting on
+    /// the answer alone.
+    ///
+    /// The message's fields are the template's defaults and are not what this
+    /// witnesses; the circuit's two (334) tests hold the bytes.
+    #[test]
+    fn the_upload_answer_is_queued_on_the_asset_category() {
+        let answer = AvatarPacket::AssetUploadComplete(
+            ferroan_protocol::msgs::AssetUploadComplete::default(),
+        );
+        let mut packets = AvatarPackets::default();
+        assert!(packets.push(AvatarPacket::Health(1.0)));
+        assert!(packets.push(answer));
+
+        let asset = packets.take_on(PacketCategory::Asset, 1);
+        assert_eq!(
+            asset.len(),
+            1,
+            "the asset ask reaches the upload's answer, which 6044 writes on the \
+             `Asset` category and not on the task outbox the eight deviations ride"
+        );
+        assert!(
+            matches!(asset[0], AvatarPacket::AssetUploadComplete(_)),
+            "and it is the answer and not the health packet queued ahead of it: {asset:?}"
+        );
+        assert_eq!(
+            packets.take_on(PacketCategory::Task, 1),
+            [AvatarPacket::Health(1.0)],
+            "the task ask reaches the health packet; with the arm deleted this is \
+             the answer and the asset ask above answers empty"
         );
         assert!(packets.is_empty());
     }

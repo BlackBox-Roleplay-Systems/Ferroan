@@ -2472,6 +2472,32 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             report.lines,
             kept.display()
         ))
+    } else if compare == ferroan_bot::register::Compare::LocalTeleport {
+        // Q893. Both sides run alone and each reports the six fields its own
+        // region recorded for its own two legs; for `script-teleport-narrow` the
+        // two sides meet in `live compare script-teleport-narrow`, whose verdict
+        // is a function of the pair and not of the order the pair is given in.
+        // `script-teleport-refuse` runs on this region alone and keeps its
+        // recording for the same reason, the pinned region refusing that login
+        // before its script door can fire.
+        //
+        // The recording is kept before the capture is finished and before
+        // anything else this arm can fail on, for the reason Q922's arm gives:
+        // with no port base both documented runs share one `grid/`, and the next
+        // run deletes it at its start. Here the kept folder is named by case as
+        // well as by side, so the two cases cannot take each other's.
+        let walked = crate::local_teleport::side(&home_log, ferroan, row.name)?;
+        let kept = crate::local_teleport::preserve(&home_log, ferroan, row.name)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{walked}\nthe recording is kept at {}\n{capture}",
+            report.lines,
+            kept.display()
+        ))
     } else if compare == ferroan_bot::register::Compare::ObjectProperties {
         let fixture = object_properties::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
@@ -3299,6 +3325,15 @@ fn run_bot(
             {
                 // The hide seed is installed at region start. The overlay
                 // branch below would run for any other parcel seed.
+                ferroan_bot::scenario::run(selected, harness_ref).await
+            } else if selected_row
+                .is_some_and(|row| row.bot == ferroan_bot::register::Bot::LocalTeleport)
+            {
+                // Q893. The two ban seeds are installed at region start, exactly
+                // as the hide seed is, and the scripted store is installed beside
+                // them by `--scripted local-teleport`. The overlay branch below
+                // would run for both of them and assert a `ParcelOverlay` count
+                // that was never measured against either seed.
                 ferroan_bot::scenario::run(selected, harness_ref).await
             } else if let Some(seed) = ParcelSeed::scenario(selected) {
                 let captures = harness_ref
