@@ -6750,8 +6750,16 @@ mod tests {
     /// folder or the gate refuses a containerized region that started healthy.
     /// A count over the production half proves the source and not that anything
     /// runs it; the run that does is the C# leg of Q954's two-server course,
-    /// whose `region.log` carries the ubODE library line the predicate reads, and
-    /// `docs/found/Q954.md` names the control that would fail.
+    /// whose `region.log` carries the ubODE library line the predicate reads.
+    /// The control that was fired against this witness is [entry 030]'s, and it
+    /// is recorded there beside the measurements it controls rather than in the
+    /// item's own found-while-working file, which names four other controls and
+    /// not this one: `ODE_MODULE_LINE` mutated to a string no region logs, the C#
+    /// leg exiting 1 carrying the refusal, the mutated literal confirmed present
+    /// in the binary that ran before the run was trusted, and the refusal kept at
+    /// `.scratch/logs/control-cs.log`.
+    ///
+    /// [entry 030]: ../../../docs/testing/entries/live-harness/030-the-shipped-course-walks-on-both-servers-and-the-watcher-was-told-a-different-amount-on-each-side-q954.md
     ///
     /// The witness is not gated on Linux although the arm it reads is: it is a
     /// count over this file's text, so on the two platforms CI also builds it
