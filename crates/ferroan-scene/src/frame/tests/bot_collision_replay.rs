@@ -928,27 +928,38 @@ fn bot_collision_matches_the_bot_collision_oracle() {
 /// `NPCModule.CheckPermissions` (451–467 over 482–486), which looks
 /// `m_avatars[npcID]` up at 456 and compares the caller against `av.OwnerID` —
 /// the **NPC** record's owner — and the two collision doors run that gate at
-/// 1803 and 1811. `remove_bot` (558–574, the permission check inline at the
-/// same three steps) and the twenty doors behind [`Scene::bot_door_gate`]
-/// (`frame.rs` 23543–23548) read the session's record alone, which is the
-/// shape the FIX reported and did not widen.
+/// 1803 and 1811.
 ///
-/// So the two families answer for the caller the other one refuses, and the
-/// table below is what each answers: the current owner and the stale one part
-/// the two ways, and a stranger is refused by both because 482–486's fourth
-/// clause is the only one a stranger fails.
+/// So the table below is what the collision doors answer over the parted
+/// records: the current owner is admitted, the stale owner is refused, and a
+/// stranger is refused by both because 482–486's fourth clause is the only one
+/// a stranger fails.
+///
+/// **The remove door is not in the table, and that is the review's and not an
+/// oversight.** `remove_bot` (558–574) runs the pin's *same* gate — 560's
+/// `GetBotWithPermission(botID, ownerID)` is the call the two collision doors
+/// make at 1803 and 1811 — so at the pin it reads the NPC record too and
+/// answers the opposite way: the current owner admitted, the stale owner
+/// refused. Ferroan's `remove_bot` gate (`frame.rs` 23478–23497) and the
+/// twenty doors behind [`Scene::bot_door_gate`] (23543–23548) read the
+/// session's record alone, so a row for the remove door would have to refuse
+/// the current owner and admit the stale one — an assertion that passes on the
+/// divergence and fails on a compatible implementation, in a file whose
+/// subject is the two collision doors. The remove expectations are out and the
+/// removal implementation is addressed separately;
+/// [found/Q639.md](../../../../docs/found/Q639.md) records both halves.
 #[test]
-fn the_two_owner_records_part_and_each_family_of_doors_reads_its_own() {
-    // (name, caller, the two collision doors, the remove door and its gate).
+fn the_two_owner_records_part_and_the_collision_doors_read_the_npcs_own() {
+    // (name, caller, whether both collision doors admit it).
     let rows = [
-        ("the current owner", second_owner_id(), true, false),
-        ("the stale owner", owner_id(), false, true),
-        ("a stranger", stranger_id(), false, false),
+        ("the current owner", second_owner_id(), true),
+        ("the stale owner", owner_id(), false),
+        ("a stranger", stranger_id(), false),
     ];
 
     // The rig parts them, and both halves are read rather than assumed: the
-    // record the collision doors read carries the second owner and the one the
-    // remove reads still carries the create's.
+    // record the collision doors' second check reads carries the second owner
+    // and the one their first check answers still carries the create's.
     {
         let (scene, _owner, bot) = parted_scene();
         assert_eq!(
@@ -964,7 +975,7 @@ fn the_two_owner_records_part_and_each_family_of_doors_reads_its_own() {
     }
 
     // 1801–1807: the registration door, and the record it leaves behind.
-    for (name, caller, admitted, _) in rows {
+    for (name, caller, admitted) in rows {
         let (mut scene, _owner, bot) = parted_scene();
         set_physical(&mut scene, bot, true);
         let host = host_first();
@@ -983,7 +994,7 @@ fn the_two_owner_records_part_and_each_family_of_doors_reads_its_own() {
     // 1809–1815: the deregistration door over the same two records, with a host
     // in place first — 1809–1815 compares nothing against the stored host, so
     // the record's fields are the only witness of a refusal.
-    for (name, caller, admitted, _) in rows {
+    for (name, caller, admitted) in rows {
         let (mut scene, _owner, bot) = parted_scene();
         set_physical(&mut scene, bot, true);
         let host = host_first();
@@ -1005,25 +1016,6 @@ fn the_two_owner_records_part_and_each_family_of_doors_reads_its_own() {
             collision_host(&mut scene, bot),
             if admitted { None } else { Some(host) },
             "{name}: the host the door left"
-        );
-    }
-
-    // 558–574 and `bot_door_gate`: the opposite way, over the session's record.
-    // `remove_bot` inlines the three checks and is the door this file already
-    // drives; the gate itself is asserted beside it, because the same three
-    // steps are what the twenty doors read and a change to one and not the
-    // other would have to be seen here.
-    for (name, caller, _, removed) in rows {
-        let (mut scene, _owner, bot) = parted_scene();
-        assert_eq!(
-            scene.bot_door_gate(bot, caller),
-            removed,
-            "the gate and {name}"
-        );
-        assert_eq!(
-            scene.remove_bot(bot, caller).is_some(),
-            removed,
-            "the remove door and {name}"
         );
     }
 }
