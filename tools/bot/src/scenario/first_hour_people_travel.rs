@@ -242,13 +242,13 @@ const NO_DOOR_HERE: &str = "Q936's module was handed a step it has no door for";
 /// MISSING is the one verdict a gaps line excuses, and a body this crate cannot
 /// decode is not a door the server left closed.
 ///
-/// [`super::teleports`]'s four predicates that read a body stand for the same
-/// reason, and three of them carry this note: the home step's (135), the offer
-/// step's (254) and the people search's (28). The fourth, the create answer its
-/// landmark step waits for (267), reaches the decode through
-/// `first_hour_inventory::create_read`, which carries the same reasoning in its own
-/// words -- "an inventory create that would not decode" -- and not through this
-/// constant.
+/// [`super::teleports`]'s five predicates that read a body stand for the same
+/// reason, and four of them carry this note: the relogin step's arrival read of a
+/// (250), a (158) and a (382), the home step's (135), the offer step's (254) and
+/// the people search's (28). The fifth, the create answer its landmark step waits
+/// for (267), reaches the decode through `first_hour_inventory::create_read`,
+/// which carries the same reasoning in its own words -- "an inventory create that
+/// would not decode" -- and not through this constant.
 pub(super) const UNDECODABLE: &str = "the region answered and this crate could not decode the body";
 
 /// A refusal that carried no reason.
