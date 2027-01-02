@@ -70353,7 +70353,16 @@ mod tests {
                 | AvatarPacket::TerminateFriendship(_)
                 | AvatarPacket::ChangeUserRights(_)
                 | AvatarPacket::OnlineNotification(_)
-                | AvatarPacket::OfflineNotification(_) => None,
+                | AvatarPacket::OfflineNotification(_)
+                // `SendAssetUploadCompleteMessage` (Q931,
+                // `LLClientView.cs` 6037-6045) falls on the viewer whose own
+                // wearable save earned it — its `AssetUploadRequest` (333), the
+                // `SendXferPacket` pieces and the `UpdateInventoryItem` that
+                // names the transaction — never on an arrival, and it carries no
+                // `AgentData`: the one `AssetBlock` names the stored asset's full
+                // id, its type and the success flag, which the upload tests read
+                // straight off the feed.
+                | AvatarPacket::AssetUploadComplete(_) => None,
             })
             .collect()
     }
