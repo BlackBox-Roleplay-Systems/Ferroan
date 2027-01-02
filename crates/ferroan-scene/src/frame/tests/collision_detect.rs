@@ -809,6 +809,7 @@ fn cd_avatar_scene(velocity: [f32; 3], npc: bool, seated: bool) -> (Scene, u32, 
             draw_distance: 255.0,
         },
         false,
+        serials(),
     );
     if npc {
         avatar.presence = crate::npc::PresenceType::Npc;
@@ -823,7 +824,7 @@ fn cd_avatar_scene(velocity: [f32; 3], npc: bool, seated: bool) -> (Scene, u32, 
     scene.presences.insert(agent, avatar);
     scene.characters.insert(
         agent,
-        crate::frame::character::CharacterSeat::asked(CD_AVATAR_SEAT, CD_AVATAR_AT),
+        crate::frame::character::CharacterSeat::asked(CD_AVATAR_SEAT, CD_AVATAR_AT, 0),
     );
     let dest_local = scene
         .objects

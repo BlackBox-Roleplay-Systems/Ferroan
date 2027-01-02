@@ -22326,6 +22326,7 @@ mod tests {
                                 *desired,
                                 false,
                                 false,
+                                None,
                             )?;
                         }
                         AvatarCommand::Place(position) => {
@@ -22334,6 +22335,7 @@ mod tests {
                                 [0.0; 3],
                                 false,
                                 false,
+                                None,
                             )?;
                             scene.set_character_transform(
                                 handles[*avatar],
@@ -41647,8 +41649,10 @@ mod tests {
     /// `JoltCharacter` by the character oracle) and the scene is the real
     /// one. There is no stateful module-side owner yet — Q145's open
     /// question — so the test plays the owner's part between the pushes;
-    /// every assertion reads the real scene's own state after a real step,
-    /// so a native or law regression turns them red.
+    /// Q981 gives the laws their first caller, `ferroan-scene`'s character
+    /// leg, and that caller is a scene-side owner: the module still holds no
+    /// latch of its own. Every assertion reads the real scene's own state
+    /// after a real step, so a native or law regression turns them red.
     #[test]
     fn a_held_key_launches_once_and_does_not_bunny_hop() {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
