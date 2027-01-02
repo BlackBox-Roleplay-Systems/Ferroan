@@ -842,8 +842,11 @@ fn probe(
 
 /// A read that stops at `cap` plus one byte and refuses past the bound
 /// under its own limit id — the shape `form_compare.rs`'s capped command
-/// read carries, generalized to any reader.
-fn read_capped<R: Read>(
+/// read carries, generalized to any reader. `grid.rs` reads its provisioning
+/// replies and the pin's `newshirt.dat` through the same function (Q937),
+/// which is why it is `pub(crate)` and why a new caller has to name the bound
+/// it charges against and the route the refusal names.
+pub(crate) fn read_capped<R: Read>(
     mut reader: R,
     cap: u64,
     id: &'static str,
