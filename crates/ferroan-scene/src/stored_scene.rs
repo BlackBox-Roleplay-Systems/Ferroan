@@ -13503,15 +13503,19 @@ impl StoredScene {
     /// holding it back is only half a retry, because the word that raised the
     /// refresh and the marks the sync took are both spent by then and nothing
     /// else would look at the root again while the script's state stands still
-    /// (Q932 review FIX 3). The third is [`gate_marked_for_retry`]
-    /// (`frame/run.rs`, beside the sync it serves), and it marks the roots of the
-    /// parts a **refused body replacement** left with a body the record may still
-    /// claim at a gate the worker may not hold: replacing those bodies is a
-    /// request, a request the request queue is full for runs no setter, and the
-    /// old bodies stay where they were while the record already claims the
+    /// (Q932 review FIX 3). The third is [`schedule_uncertain_roots`]
+    /// (`frame/run.rs`, beside the sync it serves), and it marks the root that
+    /// owns each local a **refused replacement** left uncertain — looked up on
+    /// that pass and not stored when the refusal happened: replacing those bodies
+    /// is a request, a request the request queue is full for runs no setter, and
+    /// the old bodies stay where they were while the record already claims the
     /// descriptor's, so the diff's equality test skips those roots from the next
     /// frame on however live the worker is (Q932 review, the refused
-    /// replacement).
+    /// replacement). The root is the one the local answers to **now**, because a
+    /// part may have been detached, linked into another object, or made a root of
+    /// its own between the refusal and the retry, while a root written down on
+    /// the way out still names the one it used to belong to (Q932 review, the
+    /// detached child).
     ///
     /// A root already marked keeps the reason it was marked unless that reason
     /// is [`PhysicsDirty::ApplyPhysics`], which

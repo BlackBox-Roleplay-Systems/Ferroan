@@ -85,6 +85,20 @@
 //! `sync_prim_bodies`'s diff answers which gates actually moved. The bound is
 //! the placed set, which `physics.scene-bodies` caps, and it runs on a pass a
 //! word moved and on no other.
+//!
+//! A third mark joins those two when the worker refuses, and since the eighth
+//! round it is the whole of a retry's drive. `frame/run.rs`'s
+//! `schedule_uncertain_roots` reads `Scene::physics_gate_uncertain` — the locals
+//! a refused read, a refused probe, a refused placement or a refused chunk left
+//! unconfirmed — and marks the root each of them answers to **now**, each root
+//! once and nothing else. No path stores a root when the refusal happens, so a
+//! child detached in between, linked into another object, or made a root of its
+//! own is found by its own current root and not by the one it was left under; a
+//! local whose part has left the scene leaves the set there, and otherwise a
+//! local leaves it only on an answer of the worker. The bound is the set's own
+//! and not a new one: at most one mark per distinct root owning an uncertain
+//! local, nothing dropped to fit, so what does not fit stays in the set for the
+//! next handoff, and an object with nothing uncertain in it is not marked at all.
 
 use super::*;
 

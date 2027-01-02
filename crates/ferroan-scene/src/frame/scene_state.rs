@@ -1157,10 +1157,32 @@ pub(super) struct Scene {
     /// And a gone worker, which takes the batch's locals out with the claims it
     /// retracts, the bodies having gone with its thread.
     ///
+    /// The set is the retry's whole drive, and the only record of one. An earlier
+    /// form kept a second fact beside it — the roots the refusal replaced —
+    /// written on the way out of the refusal and read on the next handoff, and
+    /// the two drifted: a child detached through the script delink path owns its
+    /// own placement entry from the handoff that refuses, its body survives under
+    /// the same local id, and the retry visited only the root it used to sit
+    /// under, so a falling prim settled on it at 1.5 m with zero deliveries in
+    /// 120 heartbeats while the frame recorded it subscribed and uncertain.
+    /// [`schedule_uncertain_roots`] (`frame/run.rs`) reads the set at the head of
+    /// every pass that is not the startup rebuild, asks [`StoredScene::describe`]
+    /// which root owns each of its locals **now**, and marks those roots for a
+    /// subscription refresh, each root once. A part that was detached, linked
+    /// into another object, or became a root of its own between the refusal and
+    /// the retry is found by itself, and a local whose part has left the scene
+    /// leaves here — the headline rule's third exit, and the only one the
+    /// schedule makes.
+    ///
     /// Bounded by the placed set for the reason and under the id [`Self::physics_placed`]
     /// gives: every local in here is a local of a root the record holds, and the
     /// record is what `physics.scene-bodies` caps on bodies. It adds no bound of
-    /// its own and no limit id goes with it.
+    /// its own and no limit id goes with it. The schedule adds none either: it
+    /// marks at most one root per distinct owner of an uncertain local, which is
+    /// a subset of the roots the record holds, an object with nothing uncertain
+    /// in it is not marked at all, and nothing is dropped to fit — a local the
+    /// schedule found no root for is either gone from the scene, which takes it
+    /// out, or still in the set, which the next handoff looks up again.
     pub(super) physics_gate_uncertain: std::collections::BTreeSet<u32>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
