@@ -1219,6 +1219,51 @@ pub(crate) fn build_binary(name: &str) -> Result<PathBuf, String> {
     build_binary_with_profile(name, "dev")
 }
 
+/// The variables `cargo run` sets in the environment of the program it runs.
+///
+/// `cargo xtask <task>` is `cargo run -p xtask`, so a nested `cargo build` the
+/// task spawns inherits them. Cargo's build-script fingerprint records the value
+/// of each `cargo:rerun-if-env-changed` name from the environment of the cargo
+/// process that ran the script and compares it against the environment of the
+/// cargo process checking it -- not against the environment it hands the script
+/// -- and it stops at the first name that differs. `ring`'s build script declares
+/// `CARGO_MANIFEST_DIR`, so the nested build saw that one name as changed, re-ran
+/// the script, and rebuilt ring with the sixteen crates downstream of it. The
+/// cargo the shell started does not inherit the name and wrote the record back,
+/// so the two invocations of one live step each paid the cascade.
+///
+/// `CARGO_HOME` is not in the list. rustup's shim sets it for every cargo on the
+/// machine, so both invocations see the same value, and `ferroan-physics`'s build
+/// script declares it: dropping it here would put the two records out of step
+/// instead of in step. (Q993)
+const CARGO_RUN_ENVIRONMENT: &[&str] = &[
+    "CARGO",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_PKG_AUTHORS",
+    "CARGO_PKG_DESCRIPTION",
+    "CARGO_PKG_HOMEPAGE",
+    "CARGO_PKG_LICENSE",
+    "CARGO_PKG_LICENSE_FILE",
+    "CARGO_PKG_NAME",
+    "CARGO_PKG_README",
+    "CARGO_PKG_REPOSITORY",
+    "CARGO_PKG_RUST_VERSION",
+    "CARGO_PKG_VERSION",
+    "CARGO_PKG_VERSION_MAJOR",
+    "CARGO_PKG_VERSION_MINOR",
+    "CARGO_PKG_VERSION_PATCH",
+    "CARGO_PKG_VERSION_PRE",
+];
+
+/// Drop the variables `cargo run` injected, so a nested build records the same
+/// fingerprint as the cargo that started this task did.
+pub(crate) fn drop_cargo_run_environment(command: &mut Command) {
+    for name in CARGO_RUN_ENVIRONMENT {
+        command.env_remove(name);
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<PathBuf, String> {
     use std::io::Read;
@@ -1230,7 +1275,8 @@ pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<Pat
         .map_err(|error| format!("could not create Cargo log directory: {error}"))?;
     let stderr =
         File::create(&log).map_err(|error| format!("could not create Cargo log: {error}"))?;
-    let mut child = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    command
         .args([
             "build",
             "--profile",
@@ -1244,7 +1290,9 @@ pub(crate) fn build_binary_with_profile(name: &str, profile: &str) -> Result<Pat
         ])
         .current_dir(repo_root())
         .stdout(Stdio::piped())
-        .stderr(stderr)
+        .stderr(stderr);
+    drop_cargo_run_environment(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|error| format!("could not build {name}: {error}"))?;
     let mut messages = Vec::new();
@@ -4918,5 +4966,124 @@ mod tests {
                 "the saved harness password is invalid"
             );
         }
+    }
+
+    /// Q993's regression, over a throwaway crate rather than the region: a second
+    /// identical nested build must be up to date.
+    ///
+    /// Cargo records, for every `cargo:rerun-if-env-changed` name a build script
+    /// emits, the value that name had in the environment of the cargo process
+    /// that ran the script, and compares it against the environment of the cargo
+    /// process checking it. A nested build therefore inherits a fingerprint of
+    /// how the task was launched: `cargo xtask` is `cargo run -p xtask`, and cargo
+    /// sets `CARGO_MANIFEST_DIR` for the child. The crate below declares that one
+    /// name, so the first two builds -- one with the variable in its environment
+    /// the way `cargo run` puts it there, one without, both through the drop --
+    /// must leave one run of the script. The last two are the control: the same
+    /// pair without the drop, where the records differ and the script runs twice,
+    /// which is the cascade every live step paid in the nested build and again in
+    /// the next outer one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_nested_build_is_up_to_date_whatever_environment_it_inherits() {
+        use std::process::Stdio;
+
+        /// One nested build of the throwaway crate. The variable is removed
+        /// first, so `leaked` and `dropped` are the only two things the four
+        /// builds below differ in.
+        fn nested_build(package: &Path, target: &Path, leaked: Option<&Path>, dropped: bool) {
+            let mut command = Command::new("cargo");
+            command
+                .arg("build")
+                .arg("--manifest-path")
+                .arg(package.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(target)
+                .current_dir(package)
+                .env_remove("CARGO_MANIFEST_DIR")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(leaked) = leaked {
+                command.env("CARGO_MANIFEST_DIR", leaked);
+            }
+            if dropped {
+                drop_cargo_run_environment(&mut command);
+            }
+            assert!(
+                command.status().unwrap().success(),
+                "the nested build of the throwaway crate failed"
+            );
+        }
+
+        /// How many times the build script ran, counted from the line it appends
+        /// to its own output directory on every run.
+        fn build_script_runs(target: &Path) -> usize {
+            fn walk(dir: &Path, total: &mut usize) {
+                let Ok(entries) = fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(&path, total);
+                    } else if path.file_name().is_some_and(|name| name == "runs") {
+                        *total += fs::read_to_string(&path)
+                            .map(|text| text.lines().count())
+                            .unwrap_or(0);
+                    }
+                }
+            }
+            let mut total = 0;
+            walk(target, &mut total);
+            total
+        }
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-nested-build");
+        let package = dir.path().join("declares-the-manifest-directory");
+        let target = dir.path().join("target");
+        let leaked = dir.path().join("the-directory-cargo-run-sets");
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::create_dir_all(&leaked).unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            "[package]\nname = \"nested-manifest-directory\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(package.join("src/lib.rs"), "pub const RUNS: u8 = 1;\n").unwrap();
+        fs::write(
+            package.join("build.rs"),
+            r#"use std::{env, fs, io::Write, path::Path};
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
+    let out_dir = env::var_os("OUT_DIR").expect("the build script has an output directory");
+    let mut runs = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(&out_dir).join("runs"))
+        .expect("the counter opens");
+    writeln!(runs, "run").expect("the counter writes");
+}
+"#,
+        )
+        .unwrap();
+
+        nested_build(&package, &target, Some(&leaked), true);
+        nested_build(&package, &target, None, true);
+        assert_eq!(
+            build_script_runs(&target),
+            1,
+            "the drop did not make the two environments agree"
+        );
+
+        nested_build(&package, &target, Some(&leaked), false);
+        assert_eq!(build_script_runs(&target), 2, "the control did not re-run it");
+        nested_build(&package, &target, None, false);
+        assert_eq!(
+            build_script_runs(&target),
+            3,
+            "the control did not re-run it on the way back"
+        );
+        dir.assert_removed();
     }
 }
