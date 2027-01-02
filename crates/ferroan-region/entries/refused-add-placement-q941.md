@@ -192,7 +192,7 @@ placement bulk element wrote an empty description as the give encoder's
 now carries that form and the give's encoder is left serving its own overload. The
 fixture stored only the queue count and so passed with the difference; the rig's
 `WriterHarness` now drives a real `LLClientView` over the scene's event queue for
-the three fallback cases and records what 13585 and 13699 enqueue as
+the two fallback cases and records what 13585 and 13699 enqueue as
 `placementBodies`, the four varying fields — the item id, the per-element
 transaction, the CRC and the date — tokenised and everything else, including 13574's
 `SessionID` and the two string forms, literal. `every_recorded_link_replays` and
@@ -205,7 +205,11 @@ writes `<key>SessionID</key><uuid />` and reddens the removal comparison alone; 
 empty description spelled the other way, a swapped order or a field the pin's writer
 does not carry reddens the byte comparison and nowhere else. FIX 6's copy case,
 `copy-the-first-add-is-refused`, walks 661's fallback over a `RefuseFirstAdd` knob on
-`ObserveCopy` and is replayed and byte-compared beside the link's; the recorded
-create case waits on Q911's `CreateNewInventoryItem` road, which is unmerged, so
-there is no `every_recorded_create_replays` and the creates section is record-only
-for now.
+`ObserveCopy` and is replayed and byte-compared beside the link's. The create's own
+refused-first-add case records the same four calls behind its second `addItem` and
+no bodies. Q948's `every_recorded_create_replays` walks twenty-six of the
+twenty-seven creates, and `create-the-first-add-is-refused` is the one this entry
+owes: `finish_create` takes no frame and no `send` and folds `AddOutcome::Moved`
+into `CreateEnd::Made`, so the create road — the same core 1745-1786 that
+`create_new_inventory_item` ports, and 661 inside it — builds no notice for a
+writer to drain, and the name is listed beside this item in `CREATE_NOT_YET`.

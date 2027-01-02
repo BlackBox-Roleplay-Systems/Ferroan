@@ -1111,6 +1111,102 @@ pub(super) struct Scene {
     /// gave keeps the batch's claims — the worker may still hold those
     /// bodies — until the next correction.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
+    /// Q932 review FIX 5: of the parts [`Self::physics_placed`] names, the
+    /// locals whose contact-event gate the worker **may** have taken and the
+    /// frame has not since confirmed either way. A short batch answers a count
+    /// and not a list, so `run.rs`'s sync asks the worker which locals it holds
+    /// ([`Physics::scene_prim_states`] through the seam); the setter has already
+    /// run over every entry by then, so a read that post is refused confirms
+    /// **none** of the writes that landed and the record keeps the gate the
+    /// worker was placed with for every part of the batch. That record is wrong
+    /// in a way the next pass's diff cannot see: a script whose word returns to
+    /// its previous value puts the descriptor back at the gate the record holds,
+    /// the equality test at the top of that loop skips the root, and the part
+    /// the worker moved is never sent again — and
+    /// `JoltScene.IsSubscribedPrim` (`JoltScene.cs` 3428-3429 at Pin9
+    /// `41f18f983b`) asks the struck part's own `SubscribedEvents()`
+    /// (`JoltPrim.cs` 2296), so the worker reports no delivery for a contact it
+    /// did see. Pin10 has no such test: `SceneObjectGroup.aggregateScriptEvents`
+    /// (3118-3125) walks **every** part when the root's masked events change and
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (5415-5449) re-derives
+    /// and re-applies each one, subtracting the handler before it adds it, with
+    /// no skip for standing at the value asked for (5439) — so a retry has to
+    /// send a part whose gate stands where the record says it does.
+    ///
+    /// A local leaves the set only on an answer of the worker, or when the worker
+    /// is gone, or when the part has left the scene — **never** when a request is
+    /// merely built or submitted. `gate_became_unconfirmed` and
+    /// `gate_became_confirmed` (`frame/run.rs`) are the two doors every path goes
+    /// through, each carrying the rule in its own comment, and this is the field's
+    /// half of it.
+    ///
+    /// Four answers put a local in. The confirmation read the worker refused,
+    /// which is FIX 5 above and leaves every local of the batch in it, the read
+    /// being the only place that says which of the writes landed. A per-part
+    /// probe the worker refused, which leaves that one in, the setter having run
+    /// over it while nothing says it landed. And a body replacement the **live**
+    /// worker refused, which leaves in every local both of the sync's lists names
+    /// — the parts being re-created — because the recreate is a request and a
+    /// request the request queue is full for runs no setter: the old body
+    /// survives at the gate it was placed with while the record already claims
+    /// the descriptor's, and the equality test then skips the root from the next
+    /// frame on however live the worker is. That last is the review's own
+    /// measurement, taken by turning the struck prim 180 degrees on the retry,
+    /// which matches none of the four in-place tests and so takes the
+    /// body-replacement path instead of the gate's. And a **chunk** the live
+    /// worker refused before its first setter, which is the eighth round's: the
+    /// admission and the post both answer before any entry is written, so no
+    /// local of it is vouched, and the blend below writes the record back to the
+    /// gate the worker was placed with. Record and worker agree there and
+    /// nothing is in doubt about the *record*; what is in doubt is the ask, a
+    /// gate the script wanted reaching a body nobody confirms, and a root
+    /// nothing put in the set is a root nothing visits.
+    ///
+    /// Seven answers take a local out, the eighth round's the gone worker's
+    /// refused chunk. The part having left the scene, by the `departed` route or
+    /// by the schedule finding no owner for it — on every answer and on every
+    /// refusal alike, the record being rewritten without it, so nothing claims
+    /// a gate for it and no descriptor asks for one again. A short placement
+    /// whose correction read confirmed it. A placement the sync placed. A gone
+    /// worker's placement, taking the batch's locals out with the claims it
+    /// retracts, the bodies having gone with its thread — and, since the eighth
+    /// round, the same worker's refused chunk, whose entries leave with it
+    /// because its thread cannot answer anything, and a set naming them would
+    /// spend a frame, a chunk and an error line per handoff for the life of
+    /// the region. The worker's own confirmation of the write: a chunk answered
+    /// whole, or a per-part probe answering `1`. And a read answering nothing
+    /// for a local the scene holds neither as a part nor as a welded child: the
+    /// setter wrote nothing for it, so no write of it is left to confirm, and
+    /// that arm is what keeps a phantom out of the set for good rather than
+    /// resent for the life of the region.
+    ///
+    /// The set is the retry's whole drive, and the only record of one. An earlier
+    /// form kept a second fact beside it — the roots the refusal replaced —
+    /// written on the way out of the refusal and read on the next handoff, and
+    /// the two drifted: a child detached through the script delink path owns its
+    /// own placement entry from the handoff that refuses, its body survives under
+    /// the same local id, and the retry visited only the root it used to sit
+    /// under, so a falling prim settled on it at 1.5 m with zero deliveries in
+    /// 120 heartbeats while the frame recorded it subscribed and uncertain.
+    /// [`schedule_uncertain_roots`] (`frame/run.rs`) reads the set at the head of
+    /// every pass that is not the startup rebuild, asks [`StoredScene::describe`]
+    /// which root owns each of its locals **now**, and marks those roots for a
+    /// subscription refresh, each root once. A part that was detached, linked
+    /// into another object, or became a root of its own between the refusal and
+    /// the retry is found by itself, and a local whose part has left the scene
+    /// leaves here — the headline rule's third exit, and the only one the
+    /// schedule makes.
+    ///
+    /// Bounded by the placed set for the reason and under the id [`Self::physics_placed`]
+    /// gives: every local in here is a local of a root the record holds, and the
+    /// record is what `physics.scene-bodies` caps on bodies. It adds no bound of
+    /// its own and no limit id goes with it. The schedule adds none either: it
+    /// marks at most one root per distinct owner of an uncertain local, which is
+    /// a subset of the roots the record holds, an object with nothing uncertain
+    /// in it is not marked at all, and nothing is dropped to fit — a local the
+    /// schedule found no root for is either gone from the scene, which takes it
+    /// out, or still in the set, which the next handoff looks up again.
+    pub(super) physics_gate_uncertain: std::collections::BTreeSet<u32>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]

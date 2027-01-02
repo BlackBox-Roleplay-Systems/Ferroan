@@ -837,6 +837,12 @@ struct Share {
     /// from the load this worker already ran so the frame parses no ini twice
     /// and logs no warning twice.
     avatar_tuning: crate::AvatarTuning,
+    /// The scene's box slots, which is what [`Physics::contact_event_batch_cap`]
+    /// publishes and what `RegionScene::admit_contact_batch` measures a batch
+    /// against (Q932 review FIX 2). Taken from the same load the scene is
+    /// created with, so the frame's chunk bound and the worker's admission are
+    /// one figure and not two.
+    contact_batch_cap: usize,
 }
 
 struct Engine {
@@ -950,7 +956,56 @@ pub struct Physics {
     thread: Option<JoinHandle<()>>,
 }
 
+/// A shareable handle on one running worker, for a test that has to use that
+/// worker from two threads at once.
+///
+/// [`Physics`] is `Send` and not `Sync`, because it carries the delivery
+/// receiver and an `mpsc::Receiver` is not shareable between threads. Every
+/// post it makes goes through [`Share`] instead, and a `Share` is cloneable and
+/// `Sync`, so this holds a clone and gives a second thread the request side
+/// without the receiver. A post made on it posts to the same queue the frame's
+/// own posts go to, counts against the same [`REQUEST_QUEUE`] and is refused by
+/// the same refusal, and answers on the receiver the post returns.
+///
+/// Dropping one posts nothing and stops nothing: the worker is shut down through
+/// the [`Physics`] that made it, and a handle outlives no more of the worker
+/// than that handle does. Q932's refused-confirmation-read regression needs it,
+/// and it needs it because of where the read is: `Physics::with_scene` posts a
+/// job and then **blocks** on the answer, so the pass that runs a contact-event
+/// batch and its confirmation read is a thread of its own from the moment it
+/// posts, and the queue has to be filled while it waits. Without a shareable
+/// handle the two threads each need a `&Physics`, and `&T: Send` wants
+/// `T: Sync`.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone)]
+pub struct PhysicsHandle(Share);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PhysicsHandle {
+    /// [`Physics::sit_ray_post`] on a shareable handle. A sit ray is the post to
+    /// fill with: it is queued on [`REQUEST_QUEUE`] like any other, it answers
+    /// on its own receiver, and a local the scene holds no body for is refused by
+    /// the sit-ray arm and moves no body.
+    pub fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        self.0.sit_ray_post(local, camera, offset, av_offset)
+    }
+}
+
 impl Physics {
+    /// A shareable handle on this worker, as [`PhysicsHandle`] explains. The
+    /// frame never takes one; the handle exists for a test that fills the
+    /// request queue from a thread while a pass blocks inside [`Self::with_scene`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn handle(&self) -> PhysicsHandle {
+        PhysicsHandle(self.share.clone())
+    }
+
     /// Starts the thread for the frame. The ini is `[Startup] physics = Jolt`
     /// and the heartbeat is the frame's own period, not a `FrameTime` key.
     /// An ordinary region does not place the stock drop box.
@@ -1039,6 +1094,15 @@ impl Physics {
             heartbeat_seconds: loaded.heartbeat_seconds,
             effective_rate: loaded.effective_step_rate,
             avatar_tuning: loaded.config.avatar_tuning(),
+            contact_batch_cap: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
+                .map(|settings| settings.box_slots() as usize)
+                // The reading `Engine::from_load` gives the scene's own
+                // settings: a setting the worker will not build leaves it no
+                // scene, and a handle with no scene refuses every call, so the
+                // figure the frame chunks at never reaches an admission. Zero is
+                // the direction that cannot over-send, and `sync_prim_bodies`
+                // raises it to one.
+                .unwrap_or(0),
         };
 
         let thread = std::thread::Builder::new()
@@ -1084,6 +1148,62 @@ impl Physics {
         self.share.poke();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+
+    /// Park the worker inside one heartbeat so another caller can fill the
+    /// request queue while it is held (Q932 review FIX).
+    ///
+    /// Test-only, behind this crate's `test-support` feature and on
+    /// `ferroan_scripting::ScriptThread::hold_worker`'s shape: an ordinary
+    /// library consumer reaches no way to park the thread. The worker answers on
+    /// `entered` once it is inside the heartbeat — between the camera-ray drain
+    /// and the step, the point a heartbeat's own `hold` has always parked it —
+    /// and then waits on `release`, so the caller that holds it must send on
+    /// `release` before the test ends: a worker left parked takes nothing off the
+    /// request queue, and the only way out without a token is the shutdown one
+    /// below.
+    ///
+    /// The parked heartbeat's own step answer is not kept. [`Physics::heartbeat`]
+    /// blocks its caller to read that answer and this one does not, so a caller
+    /// that parks the worker posts and carries on and the reply is dropped on the
+    /// worker's side, which is what a heartbeat the thread took and never
+    /// answered leaves too. The step still runs once the hold opens.
+    ///
+    /// A worker stopped while parked leaves the hold at once, and a dropped
+    /// `release` sender does not wedge it. The shutdown handshake's far ends are
+    /// not kept here — `saw_stop` has no reader and `proceed` no sender — so the
+    /// branch the heartbeat takes for a stopping worker reads a disconnected
+    /// channel and returns rather than waiting for a token no caller holds.
+    ///
+    /// # Errors
+    /// [`Refusal::Stopped`] when the post does not reach the thread. The
+    /// heartbeat path is one deep and a second heartbeat waits for the one
+    /// already waiting, so this is not [`Refusal::Full`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_worker(&self, entered: Sender<()>, release: Receiver<()>) -> Result<(), Refusal> {
+        let (saw_stop, no_reader) = mpsc::channel();
+        drop(no_reader);
+        let (no_sender, proceed) = mpsc::channel();
+        drop(no_sender);
+        let (reply, no_caller) = mpsc::channel();
+        drop(no_caller);
+        let job = Job::Heartbeat {
+            frame_seconds: f64::from(self.share.heartbeat_seconds),
+            hold: Some(Hold {
+                entered,
+                release,
+                saw_stop,
+                proceed,
+            }),
+            reply: HeldReply::new(Vec::new(), reply),
+            characters: None,
+        };
+        match self.share.post_heartbeat(job) {
+            Ok(()) => Ok(()),
+            // The refused job comes back boxed and nothing was stored: an empty
+            // held list has no work to reclaim, so the box is dropped.
+            Err((refusal, _)) => Err(refusal),
         }
     }
 
@@ -2203,10 +2323,10 @@ impl Physics {
 
     /// Give placed prims a new friction and restitution in place, keeping
     /// each body's pose and velocity. Each entry is a part's local id, its
-    /// friction and its restitution. Returns how many had a body. A batch
-    /// past `physics.material-batch`, the scene's box slots, is refused
-    /// before any setter runs — a non-physical part's entry runs the
-    /// `WakeWhatRestsOn` collide query, as the five setter batches' do.
+    /// friction and its restitution. Returns how many entries found their
+    /// prim. A batch past `physics.material-batch`, the scene's box slots,
+    /// is refused before any setter runs — a non-physical part's entry runs
+    /// the `WakeWhatRestsOn` collide query, as the five setter batches' do.
     pub fn set_scene_prim_materials(
         &self,
         materials: Vec<(u32, f32, f32)>,
@@ -2220,6 +2340,61 @@ impl Physics {
                 })
                 .count())
         })
+    }
+
+    /// `JoltPrim.SubscribeEvents` and `UnSubscribeEvents` (`JoltPrim.cs`
+    /// 2286–2296 at Pin9 `41f18f983b`) for a batch of placed parts: each
+    /// entry's contact-event gate flips where the part stands and the body is
+    /// **not** recreated, so a part keeps its pose, its velocity and its place
+    /// in a compound across the flip. Q932 (P4.20d3d) is the route — the frame
+    /// re-derives every part it has placed from the running scripts' handlers
+    /// and the part's own flags and pushes the ones whose gate moved — and
+    /// before it the gate was carried at placement alone. Returns how many
+    /// entries found their prim; an entry whose flag already stood at the
+    /// value asked for counts as found and changes nothing. A batch past
+    /// `physics.contact-batch`, the scene's box slots, is refused before any
+    /// setter runs, as the five setter batches' are.
+    ///
+    /// The bound counts **body slots** and the entries count **parts**, which
+    /// are not the same number for a welded linkset: a child takes an entry and
+    /// shares its root's slot (`RegionScene::set_prim_contact_events` moves the
+    /// child's own descriptor and writes no body record), so a refresh pass over
+    /// a region whose parts outnumber its bodies is refused whole however small
+    /// it is. [`Self::contact_event_batch_cap`] publishes the figure and the
+    /// frame chunks at it (Q932 review FIX 2); a caller that sends one batch
+    /// straight gets the refusal and nothing written.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_materials`].
+    pub fn set_scene_prim_contact_events(
+        &self,
+        events: Vec<(u32, bool)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            scene.admit_contact_batch(events.len())?;
+            Ok(events
+                .iter()
+                .filter(|(local, wants)| scene.set_prim_contact_events(*local, *wants).found())
+                .count())
+        })
+    }
+
+    /// The contact-subscription batch's admission bound: the scene's box slots,
+    /// `[Jolt] MaxBodies` less the one the terrain holds, the same figure
+    /// `RegionScene::admit_contact_batch` measures against and reported under
+    /// the `physics.contact-batch` limit id. Q932 review FIX 2.
+    ///
+    /// The frame's refresh pass collects one entry per changed **part** across
+    /// every root it holds, and a welded child is a part that shares its root's
+    /// body slot, so the pass can name more entries than the bound while the
+    /// worker holds every one of them. The frame reads this and sends bounded
+    /// chunks that cover every changed part rather than one batch the bound
+    /// refuses whole. It is a figure and not a call: the worker answers it from
+    /// the settings this handle was started with, so it cannot disagree with the
+    /// admission the same handle makes.
+    #[must_use]
+    pub fn contact_event_batch_cap(&self) -> usize {
+        self.share.contact_batch_cap
     }
 
     /// `PhysicsActor.MovedByKeyframedMotion` (`JoltPrim.Kinematic.cs`
@@ -6997,5 +7172,340 @@ mod tests {
 
     fn drop_bits(line: &str, key: &str) -> u32 {
         u32::from_str_radix(drop_token(line, key), 16).expect("hex")
+    }
+
+    /// The contact-subscription batch admits at most the scene's box slots
+    /// (`physics.contact-batch`, Q932): a batch past it is refused before any
+    /// setter runs and stores nothing, a batch at the cap runs and counts every
+    /// entry that found its prim, and an entry naming a local the scene does not
+    /// hold is not counted.
+    ///
+    /// C# has no batch API to bound — `JoltPrim.SubscribeEvents` and
+    /// `UnSubscribeEvents` (`JoltPrim.cs` 2286–2296 at Pin9 `41f18f983b`) are
+    /// per-prim and one call moves one prim, from
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` — so the batch is
+    /// Ferroan's own surface and the bound is its own.
+    ///
+    /// The bound **is** reachable from a region, and the sentence that said
+    /// otherwise here until Q932 review FIX 2 was wrong. It counts the scene's
+    /// box slots and the entries count parts, and a welded child takes an entry
+    /// without taking a slot, so the frame's batch — the parts whose gate moved,
+    /// a subset of the placed set — can name more entries than the bound while
+    /// the worker holds every one of them. The case below pins that arithmetic
+    /// and the frame now chunks at [`Physics::contact_event_batch_cap`] instead
+    /// of sending one batch. The reasoning is
+    /// [`Physics::set_scene_prim_contact_events`]'s and the shape is
+    /// `the_material_batches_stop_at_the_scene_box_slots` in `materials.rs`,
+    /// which the five setter batches share one admission with.
+    #[test]
+    fn the_contact_subscription_batch_stops_at_the_scene_box_slots() {
+        // `MaxBodies = 4`: terrain holds one slot, so the box slots are 3, as
+        // the material batch's own test reads them from the same table.
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n",
+        )
+        .expect("ini");
+        let physics = Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        let static_prim = |local: u32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [10.0, 40.0, 30.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: local,
+            friction: 0.7,
+            restitution: 0.3,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![static_prim(7001), static_prim(7002)])
+                .expect("sync"),
+            2
+        );
+        let slots = 3usize;
+
+        // One entry past the cap: refused before any setter runs, and the
+        // readout names the route that tripped it rather than the material one
+        // beside it, which shares the admission.
+        let refused = physics
+            .set_scene_prim_contact_events(vec![(7001u32, true); slots + 1])
+            .expect_err("oversized contact batch");
+        assert!(
+            matches!(refused, crate::native::NativeError::Bounds),
+            "{refused:?}"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("physics.contact-batch"),
+            "the refusal left no readout under its own id"
+        );
+
+        // At the cap the batch runs, and an entry whose gate already stood at
+        // the value asked for counts as found: most of a refresh pass is those,
+        // the frame's own diff having run first.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![
+                    (7001u32, true),
+                    (7002u32, true),
+                    (7001u32, true),
+                ])
+                .expect("contact batch at the cap"),
+            slots,
+            "three entries, two prims, every one of them found"
+        );
+
+        // A local the scene holds neither as a part nor as a welded child is
+        // not counted, and the one it does hold is.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(9999u32, true), (7001u32, false)])
+                .expect("contact batch"),
+            1,
+            "9999 is in no table, so only 7001's flip is answered"
+        );
+    }
+
+    /// The same setter's **welded-child** arm, which the batch bound above never
+    /// reaches: both of its parts are solo and the one local it does not hold is
+    /// in no table at all. A child the drain has welded has left `prims` for its
+    /// root's `children`, so its gate is moved by the second arm and not the
+    /// first, and the frame's route collects a member's own local too —
+    /// `sync_prim_bodies` zips a group's stored and new descriptors and takes
+    /// every part whose gate moved — so a group whose root's script changed state
+    /// moves its members' gates through this arm. The pin's shape is the one the
+    /// setter's doc records: the child subscribes its own actor and the pair it
+    /// is named in belongs to the linkset, which is
+    /// `JoltPrim.SubscribeEvents` (`JoltPrim.cs` 2286-2296 at Pin9
+    /// `41f18f983b`) flipping a gate where the part stands.
+    ///
+    /// What this witnesses is that the arm is **reached and answered**: a welded
+    /// child is counted where a local in no table is not. What it cannot witness
+    /// is **which entry** the arm wrote, and the case says so rather than
+    /// implying more. The child's descriptor gate is read only inside
+    /// `RegionScene::frame_prims`, which is `pub(crate)` and reaches a test only
+    /// through the dispatch, and the root's body record only through a contact
+    /// the Persist gate forwards; no readout at this crate's public seam carries
+    /// either — `ScenePrimState`, `PrimBodyState` and `PrimRead` each name the
+    /// part's pose, mass and cook and no subscription — so a setter that wrote
+    /// the root's descriptor for the child, or one that moved the root's body
+    /// record with it, would leave this case green. A readout that could tell the
+    /// two apart is a production change to a shared crate and is not this row's.
+    #[test]
+    fn a_welded_child_is_answered_by_the_contact_subscription_seam() {
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n",
+        )
+        .expect("ini");
+        let physics = Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        let physical = |local: u32, at: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.7,
+            restitution: 0.3,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![physical(7001, 128.0), physical(7002, 130.0)]
+                )
+                .expect("sync"),
+            2
+        );
+        // The link as `LinkChild` takes it and the heartbeat that welds it. Until
+        // that drain runs the child keeps the body it has and is still its own
+        // entry, so the arm below is the one a welded child takes and not a solo
+        // part's; the readout is what tells the two apart.
+        assert!(physics.link_scene_prim(7002, 7001).expect("link"));
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let welded = physics
+            .scene_prim_state(7002)
+            .expect("read")
+            .expect("the child is in the scene");
+        assert!(welded.welded && !welded.body, "the drain did not weld it");
+
+        // A welded child is found and answered: the arm resolves `linked_to`, the
+        // root's entry and the child inside it, and every one of those three
+        // answers `PrimSet::found`.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(7002u32, true)])
+                .expect("contact batch"),
+            1,
+            "a welded child the drain moved into its root's children table"
+        );
+        // The same child asked again is answered too — the unchanged skip counts
+        // as found, as the setter's own doc says, most of a refresh pass being
+        // those — while a local the scene holds neither as a part nor as a welded
+        // child is not.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(7002u32, true), (9999u32, true)])
+                .expect("contact batch"),
+            1,
+            "9999 is in no table, so only the child's answer is counted"
+        );
+    }
+
+    /// Four parts over three box slots: the bound refuses the four together and
+    /// answers them split, which is the arithmetic Q932 review FIX 2 turns on.
+    ///
+    /// The review's own measurement at its own figures. `physics.contact-batch`
+    /// admits a batch against the scene's **body slots** — `[Jolt] MaxBodies`
+    /// less the one the terrain holds — and the entries count **parts**, and the
+    /// two are different numbers for a linkset: a welded child has left `prims`
+    /// for its root's `children` and takes no slot, yet the frame's refresh
+    /// collects one entry per changed part across every root it holds. Two prims
+    /// welded and two more placed is four entries against three slots, every one
+    /// of which the worker answers on its own, and the review measured the four
+    /// sent together coming back `Bounds` "before any write".
+    ///
+    /// This is the seam's half of that. The frame's half — that it chunks at
+    /// [`Physics::contact_event_batch_cap`] and that the chunks cover every
+    /// changed part — is `four_gates_over_three_body_slots_reach_the_worker_as_chunks`
+    /// in `ferroan-scene`'s `frame/tests/contact_subscription.rs`, which witnesses
+    /// the answer through the worker's own delivery post rather than through a
+    /// count, because a count here cannot say which entry was written.
+    #[test]
+    fn four_parts_over_three_box_slots_are_answered_in_chunks() {
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n",
+        )
+        .expect("ini");
+        let physics = Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        let physical = |local: u32, at: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.7,
+            restitution: 0.3,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        };
+        // The review's own order, and each half placed and welded before the next
+        // is placed: four unbodied prims is four bodies against the three slots
+        // `[Jolt] MaxBodies = 4` leaves beside the terrain, and
+        // `physics.scene-bodies` would refuse the second pair before this case's
+        // arithmetic was reached at all.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![physical(7001, 128.0), physical(7002, 130.0)]
+                )
+                .expect("sync"),
+            2
+        );
+        assert!(physics.link_scene_prim(7002, 7001).expect("link"));
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![physical(7003, 140.0), physical(7004, 142.0)]
+                )
+                .expect("sync"),
+            2
+        );
+        assert!(physics.link_scene_prim(7004, 7003).expect("link"));
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+
+        // Two bodies and four parts. The readout is what tells the two numbers
+        // apart, and a child the drain has not moved is still its own body, so
+        // without this the case would be measuring four solos against three
+        // slots — a different claim, and one the bound refuses for a different
+        // reason.
+        let slots = 3usize;
+        assert_eq!(
+            physics.contact_event_batch_cap(),
+            slots,
+            "the figure the frame chunks at is not the figure the admission measures \
+             against, so the chunks and the bound disagree about what fits"
+        );
+        for child in [7002u32, 7004] {
+            let state = physics
+                .scene_prim_state(child)
+                .expect("read")
+                .expect("the child is in the scene");
+            assert!(
+                state.welded && !state.body,
+                "{child} is neither welded nor bodyless, so it holds a slot of its own \
+                 and the four entries below are four slots, not four parts over three"
+            );
+        }
+
+        // All four together: refused, and refused before any setter runs, which
+        // is the review's "before any write" and the reason the frame's chunks
+        // are its own and not the bound's.
+        let refused = physics
+            .set_scene_prim_contact_events(vec![
+                (7001u32, true),
+                (7002, true),
+                (7003, true),
+                (7004, true),
+            ])
+            .expect_err("four entries against three box slots");
+        assert!(
+            matches!(refused, crate::native::NativeError::Bounds),
+            "{refused:?}"
+        );
+
+        // Split at the bound, and every part still covered: the chunk at the cap
+        // and the chunk past it both run, and between them all four are answered.
+        // This is the pair of calls the frame's dispatch makes for this pass.
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(7001u32, true), (7002, true), (7003, true)])
+                .expect("the chunk at the bound"),
+            slots,
+            "three entries over two welded pairs, every one of them found"
+        );
+        assert_eq!(
+            physics
+                .set_scene_prim_contact_events(vec![(7004u32, true)])
+                .expect("the chunk past the bound"),
+            1,
+            "the part the first chunk could not carry"
+        );
     }
 }

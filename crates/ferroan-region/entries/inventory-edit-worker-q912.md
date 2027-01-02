@@ -130,22 +130,28 @@ hold each array to the fixture by name rather than to a floor:
 `recorded_edit_cases` takes the names a replay walks and the names it lists
 together and reddens a case that is in neither list or in both, and a listed
 case's reason has to name the item that owes it, so the list cannot widen
-quietly. One case is listed and it is listed beside **Q941** —
+quietly. That list held one case and **Q941** emptied it:
 `link-the-first-add-is-refused`, the recorded case FIX 4's port needs. The pin
 answers a refused first add inside a link with `Scene.AddInventoryItem`'s own
 folder resolution (658-662) and then with `ChangePlacement` (674-688): a
 `getFolder` for the parent (680), `SendRemoveInventoryItems` (681), the
 two-array `SendBulkUpdateInventory` (682) and the alert naming both folders
-(686). None of those has a Ferroan path, so the recorded sequence cannot be
-walked until that port lands, and the three `ChangePlacement` service calls are
-in no arm of `recorded_edit_calls` on purpose: a case that records them fails
-naming the call rather than comparing against a timeline that never heard of it.
-It is the only recorded case that needs the port: 658-662 runs
-`ChangePlacement` on the arm where the *second* add answered and the original
-folder was not zero, and the two recorded copies whose add falls back are kept
-off it from either side — `copy-into-a-nil-folder` by 616's `IsNotZero` leaving
-`originalFolder` nil and `copy-the-service-refuses-the-add` by 652's second add
-answering false. The other two of the array's three newest cases are replayed, and
+(686). None of those had a Ferroan path, so the sequence could not be walked
+while the port was owed, and 681's and 682's were in no arm of
+`recorded_edit_calls`, which failed a case naming a call it did not know rather
+than comparing against a timeline that never heard of it. Q941 built the four in
+`take_drive::placement_notice`, which this road posts off `AddOutcome::Moved`;
+the case is walked with the other six, one `OpDelivery::Placement` per recorded
+`removeInventoryItems` with 681 and 682 riding the one notice and the alert
+compared beside it, and the two deliveries are in the map as the viewer
+deliveries they are and skipped rather than failed. The list stays empty because
+its two assertions stay with it: a case both walked and listed reddens, and a
+listed reason that names no item reddens. 658-662 runs `ChangePlacement` on the
+arm where the *second* add answered and the original folder was not zero, and
+the two recorded copies whose add falls back are kept off it from either side —
+`copy-into-a-nil-folder` by 616's `IsNotZero` leaving `originalFolder` nil and
+`copy-the-service-refuses-the-add` by 652's second add answering false. All
+three of the array's newest cases are replayed, and
 `link-lsl-creation-restricted-to-administrators` is replayed under the settings
 the recording names — `recorded_link_gates` reads its
 `scriptCreatorsAreAdminsOnly` flag and builds the shipped `[Permissions]` state
