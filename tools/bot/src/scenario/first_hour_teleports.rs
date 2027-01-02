@@ -72,8 +72,11 @@
 //!   row is what happens next, `TeleportLandmarkRequest` with a **nil** id, which
 //!   `HandleTeleportLandmarkRequest` turns into the home request at 10750 and
 //!   `EntityTransferModule.TeleportHome` (1679-1757) into a teleport to the grid user's
-//!   own `HomePosition`. [`HOME`] is the place the walk sets home to and lands at, off
-//!   the substitutions' column and not the sentinel.
+//!   own `HomePosition`. **No alert at all** inside the wait is a MISSING and not a
+//!   FAIL: every one of the six paths sends exactly one, so a region that sent none did
+//!   not answer, and the round trip behind it would own the row's answer on a home
+//!   position the region never wrote. [`HOME`] is the place the walk sets home to and
+//!   lands at, off the substitutions' column and not the sentinel.
 //! * **`teleport-offer`.** A viewer sends an offer as `StartLure` (70), not as an
 //!   instant message: `HandleStartLure` (12264-12278) loops `TargetData` and invokes
 //!   `OnStartLure(Info.LureType, Utils.BytesToString(Info.Message),
@@ -275,15 +278,6 @@ const VIA_LURE: u32 = 1 << 2;
 /// other request in a walk that draws none carries, and a nil here would echo back
 /// from a region that read no query id at all.
 const PICKER_QUERY_ID: Uuid = Uuid::from_u128(0x970);
-
-/// No alert at all for the home position.
-///
-/// Every path of `ClientOnSetHome` sends exactly one, so none is a region that did not
-/// answer and not a door it left closed -- but it is the leg **before** the row, and
-/// the row can still be answered by the nil landmark request behind it. It is recorded
-/// as a wrong answer and not as a silence because a MISSING is the one verdict a gaps
-/// line excuses.
-const NO_HOME_ALERT: &str = "the region sent no alert at all for the home position";
 
 /// A place the offer names that is not a place.
 ///
@@ -596,6 +590,18 @@ async fn landmark(
 /// a teleport that worked would record PASS and lose the only witness of the set-home
 /// half. The walker has not moved when the gate closes, so no way back is owed either.
 ///
+/// **The gate has three outcomes and not two.** The sentence the walk's own path sends,
+/// `"Home position set."` (2687), lets the step on. Any other of the six is a wrong
+/// answer and ends the step with the region's own sentence as the note. And **no alert
+/// at all** ends the step too, with [`Heard`] as empty as the wait left it, so the row
+/// is a [`crate::first_hour::Verdict::Missing`] and not a FAIL: the wait ran its whole
+/// [`first_hour::STEP_WAIT`] and the region said nothing, which is the no-answer verdict
+/// and not a verdict about a sentence. A circuit that broke on the way has already put
+/// its cause in [`heard`], and `resolve` ranks an error above an answer, so the third
+/// shape is a FAIL carrying its cause. Writing a wrong answer over the silence -- which
+/// is what this step did before -- bought a FAIL out of a region that never answered,
+/// and a MISSING is the one verdict a gaps line excuses.
+///
 /// The teleport leg is [`landmark_request`] with a nil id, which is
 /// `HandleTeleportLandmarkRequest`'s home request at 10750, and the region resolves
 /// the home from its own grid user -- so no region handle is needed for the leg and
@@ -649,7 +655,21 @@ async fn home(owner: &mut Session, chat: &mut Session, built: &mut Built, handle
             });
         }
         None => {
-            heard.wrong.get_or_insert(NO_HOME_ALERT.to_string());
+            // No alert at all inside the wait, which is the region's silence and not a
+            // door it left closed: [`ClientOnSetHome`] sends exactly one on every one of
+            // its six paths, so a region that sent none did not answer, and a wait that
+            // ran its whole [`first_hour::STEP_WAIT`] with nothing in it is the one shape
+            // [`super::resolve`] reads as MISSING. The step ends here rather than going
+            // on to the round trip that would own the row's answer, because the nil
+            // landmark request behind it can succeed on a region that never wrote the
+            // home position -- [`HOME`] is what the walk asked for and not what the
+            // region stored, and a stale home from an earlier run lands the walker
+            // somewhere and passes.
+            //
+            // A circuit that broke on the way has already put its cause in [`heard`],
+            // and `resolve` ranks an error above an answer, so that third shape is a FAIL
+            // carrying its cause and not this one.
+            return Knock::Heard(heard);
         }
     }
     if heard.wrong.is_some() {
@@ -3673,9 +3693,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_region_that_sets_home_and_sends_no_alert_does_not_answer_the_step() {
-        // Every one of the six paths sends exactly one alert, so none is a region that
-        // did not answer -- and it is recorded as a wrong answer and not as a silence
-        // because MISSING is the one verdict a gaps line excuses.
+        // Every one of the six paths of `ClientOnSetHome` sends exactly one alert, so
+        // none is a region that did not answer and not a door it left closed: the wait
+        // ran its whole [`first_hour::STEP_WAIT`] with no (135) in it, which is the
+        // no-answer verdict and not a verdict about a sentence. The step ends at the
+        // gate rather than going on to the nil landmark request, which would own the
+        // row's answer on a home position the region never wrote -- a stale one from an
+        // earlier run still lands the walker somewhere and passes.
         let harness = harness_with_neighbour();
         let mut stage = stage(
             &harness,
@@ -3696,12 +3720,19 @@ mod tests {
         .await;
         let (verdict, note) = resolve(&heard);
         assert!(
-            matches!(verdict, first_hour::Verdict::Fail),
+            matches!(verdict, first_hour::Verdict::Missing),
             "the home step recorded {verdict:?} ({note}) against a region that sent no alert"
         );
         assert!(
-            note.contains("no alert at all"),
-            "the note does not name the missing alert: {note}"
+            note.contains("no answer within"),
+            "the note does not say the wait ran out: {note}"
+        );
+        // Set home and nothing else: the round trip did not run behind the silence, and
+        // it would have owned the row's answer.
+        assert_eq!(
+            stage.saw.count(),
+            1,
+            "the round trip ran behind an unanswered alert and would have answered the row"
         );
         let request = world::teleport_to(stage.owner.agent(), home_handle(&harness), AWAY);
         stage
