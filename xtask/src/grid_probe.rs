@@ -580,7 +580,7 @@ pub(super) fn vector(text: &str) -> Option<[f32; 3]> {
 /// service cleanup, so never let the next scenario log in before both services
 /// settle. Standalone keeps using the bot's ordinary scenario runner.
 /// `context` is the run's settle context (Q808): the settles after each
-/// scenario recover at most one lost C# region logout per user, and a
+/// scenario recover at most one leftover Presence row per user, and a
 /// cleared row stays in the ledger — the invocation's report drains it
 /// once beside the summary count ([`recovery_readout`]), so a counted
 /// recovery always has its naming line, from any bot run of the invocation.
@@ -684,24 +684,31 @@ pub async fn settle_services(
     .await
 }
 
-/// What the settle that follows a run knows about the run (Q808): whether
-/// its home region is Ferroan, and the sessions the run's logins issued.
-/// A Ferroan-region run relaxes nothing; a C#-region run may clear one
-/// Presence row per user whose logout the C# region lost.
+/// What the settle that follows a run knows about the run (Q808): the
+/// sessions the run's logins issued, and the run directory whose captures
+/// hold the presence calls. A settle may clear one Presence row per user the
+/// service still reports once the run's logout has answered. Q974 dropped the
+/// run-kind branch that kept a Ferroan-region run out of it: the row a
+/// Ferroan run leaves is the service's own order and not the region's
+/// (TB482), and the recovery was always keyed on which sessions this run
+/// logged in, never on who ran the region.
 pub struct SettleContext {
-    /// The run's home region is Ferroan (`--region ferroan`).
-    pub ferroan_region: bool,
     /// The run's shared session ledger, fed by every bot login.
     pub ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
+    /// The run directory whose captures hold the presence calls (Q974), so a
+    /// settle that fails can say what the service was asked and when. `None`
+    /// for a test and for a caller with no run directory; the settle error then
+    /// carries the state it observed and nothing else.
+    pub directory: Option<std::path::PathBuf>,
 }
 
 /// [`settle_services`] for the settle that follows a run (Q808). At the
-/// deadline, a C#-region run whose user is offline with only the Presence
-/// row left clears that one session through the service's own `LogoutAgent`
-/// form, verifies the row is gone and goes on, printing what it cleared.
-/// A Ferroan-region run, a GridUser that is not offline, a row that does
-/// not clear, a session this run did not log in, and a second leftover for
-/// the same user all stay failures.
+/// deadline, a run whose user is offline with only the Presence row left
+/// clears that one session through the service's own `LogoutAgent` form,
+/// verifies the row is gone and goes on, printing what it cleared. A
+/// GridUser that is not offline, a row that does not clear, a session this
+/// run did not log in, and a second leftover for the same user all stay
+/// failures. The run's home region is not among them (Q974).
 pub async fn settle_services_after_run(
     presence_uri: &str,
     griduser_uri: &str,
@@ -804,7 +811,7 @@ impl SettleLimit {
 /// The polling loop of [`settle_services`] under an explicit [`SettleBound`].
 /// The bound-exhaustion tests drive it with a counted bound; production callers
 /// get [`SERVICE_DEADLINE`]. `context` is `Some` only for the settle that
-/// follows a run (Q808), which may clear one lost C# region logout at the
+/// follows a run (Q808), which may clear one leftover Presence row at the
 /// bound.
 async fn settle_services_within(
     presence_uri: &str,
@@ -832,7 +839,11 @@ async fn settle_services_within(
             Err(error) => {
                 return Err(format!(
                     "{error}; {}",
-                    settle_error(grid_offline, presence_empty)
+                    settle_error(
+                        grid_offline,
+                        presence_empty,
+                        &presence_calls_seen(context, user)
+                    )
                 ));
             }
         };
@@ -844,7 +855,11 @@ async fn settle_services_within(
                 Err(error) => {
                     return Err(format!(
                         "{error}; {}",
-                        settle_error(grid_offline, presence_empty)
+                        settle_error(
+                            grid_offline,
+                            presence_empty,
+                            &presence_calls_seen(context, user)
+                        )
                     ));
                 }
             };
@@ -874,18 +889,19 @@ async fn at_settle_deadline(
     presence_empty: bool,
     context: Option<&SettleContext>,
 ) -> Result<(), String> {
+    let calls = presence_calls_seen(context, user);
     let Some(context) = context.filter(|_| grid_offline && !presence_empty) else {
-        return Err(settle_error(grid_offline, presence_empty));
+        return Err(settle_error(grid_offline, presence_empty, &calls));
     };
     match recover_lost_logout(presence_uri, user, context).await {
         Ok(Recovery::Cleared) => Ok(()),
         Ok(Recovery::Kept(reason)) => Err(format!(
             "{}; {reason}",
-            settle_error(grid_offline, presence_empty)
+            settle_error(grid_offline, presence_empty, &calls)
         )),
         Err(error) => Err(format!(
             "{error}; {}",
-            settle_error(grid_offline, presence_empty)
+            settle_error(grid_offline, presence_empty, &calls)
         )),
     }
 }
@@ -905,7 +921,7 @@ enum Recovery {
 /// clear; neither is a second leftover for a user already recovered.
 const RECOVERY_NOT_A_SESSION: &str = "the presence row is not a session this run logged in";
 const RECOVERY_ALREADY_USED: &str =
-    "the harness already recovered one lost C# region logout for this user this run";
+    "the harness already recovered one leftover Presence row for this user this run";
 
 /// How many of one principal's sessions a single recovery probes and clears
 /// (Q812, `grid.recovery-candidates`). Q808 cleared the first session whose
@@ -926,8 +942,8 @@ struct ReportedRow {
     region_id: String,
 }
 
-/// Clear the one Presence row a lost C# region logout left (Q808), keeping to
-/// the next session when the service refuses one (Q812). The pin answers
+/// Clear the one Presence row a logout left behind (Q808), keeping to the
+/// next session when the service refuses one (Q812). The pin answers
 /// `GetAgents` without the session id (`PresenceInfo.ToKeyValuePairs`
 /// carries `UserID` and `RegionID` only, `IPresenceService.cs` 49-57 at
 /// Pin10), so the leftover row is named by probing each session this run
@@ -983,9 +999,6 @@ async fn recover_lost_logout(
     user: &str,
     context: &SettleContext,
 ) -> Result<Recovery, String> {
-    if context.ferroan_region {
-        return Ok(Recovery::Kept("a Ferroan-region run relaxes nothing"));
-    }
     let principal =
         uuid::Uuid::parse_str(user).map_err(|_| "the login principal is not a uuid".to_string())?;
     if !context.ledger.recovery_available(principal) {
@@ -1140,12 +1153,16 @@ fn report_dropped_candidates(total: usize) {
 /// [`cleared_line`] prints. That line is printed on a run that passed and
 /// reaches the public CI log; this text exists only on a failed one, and an
 /// unreadable prefix cannot say whose row the service is holding, which is the
-/// one question the failure has to answer. The redaction scan
-/// (`tools/bot/src/redact_scan.rs`) covers the region and docker logs of a
-/// Ferroan-region run and is not enabled for a C#-region run at all
-/// (`xtask/src/grid.rs` 1700-1702), and a Ferroan-region run never reaches a
-/// recovery ([`recover_lost_logout`]'s first guard), so this cannot put a
-/// session id into a scanned log.
+/// one question the failure has to answer. Q974 lets a Ferroan-region run
+/// reach a recovery too, so this text is no longer kept out of one by the run
+/// kind; what keeps it out of a scanned log is that no scan reads it. The
+/// redaction scan (`tools/bot/src/redact_scan.rs`) covers the region log and,
+/// under docker, the container's host log dir, and a settle writes to neither
+/// -- its error is returned to the harness, which prints it -- and the two
+/// scans that do look for a session id (`tools/bot/src/scenario.rs` 2419 and
+/// `xtask/src/ferrobot.rs` 771) run inside a bot or Ferrobot session, ahead of
+/// every settle. The one that runs after (`xtask/src/grid.rs` 2222) checks
+/// passwords only.
 fn leftover_readout(
     user: &str,
     reported: &[ReportedRow],
@@ -1246,26 +1263,55 @@ fn grid_user_is_offline(grid: &FieldMap) -> bool {
     }
 }
 
-fn settle_error(grid_offline: bool, presence_empty: bool) -> String {
-    format!(
+/// The settle failure, and beside it the presence calls the run's proxies saw
+/// (Q974). `calls` is [`presence_calls_seen`]'s readout, and is empty when the
+/// run bound no presence capture: the line then stays the state it observed and
+/// says nothing it cannot stand behind.
+fn settle_error(grid_offline: bool, presence_empty: bool, calls: &str) -> String {
+    let mut message = format!(
         "logout service state did not settle: GridUser offline={grid_offline}, Presence empty={presence_empty}"
-    )
+    );
+    if !calls.is_empty() {
+        message.push_str("; ");
+        message.push_str(calls);
+    }
+    message
+}
+
+/// The presence calls this run's proxies saw, read from its capture when the
+/// context names a run directory (Q974). An empty string means the run bound no
+/// presence capture; a capture that cannot be read says so in the line rather
+/// than failing the settle a second time.
+///
+/// `user` is the one this settle was waiting for, and the readout marks every
+/// batch that holds it at any position: one `getagents` can read several users
+/// in a single form (`PresenceServerPostHandler.cs` 218-226, `PresenceService.cs`
+/// 208), and the line prints the first of them alone.
+fn presence_calls_seen(context: Option<&SettleContext>, user: &str) -> String {
+    match context.and_then(|context| context.directory.as_deref()) {
+        Some(directory) => super::login_capture::presence_call_readout(directory, Some(user)),
+        None => String::new(),
+    }
 }
 
 /// The report lines for the cleared rows taken from the ledger (Q808): one
-/// line per lost C# region logout the harness cleared. The invocation's
+/// line per leftover Presence row the harness cleared. The invocation's
 /// report drains the ledger once through [`recovery_readout`]; a test also
 /// reads the rows back this way.
 pub fn cleared_lines(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Vec<String> {
     ledger.drain_cleared().iter().map(cleared_line).collect()
 }
 
-/// The summary line when the run recovered at least one lost C# region
-/// logout (Q808); `None` when it recovered none. The count is the
-/// invocation's ledger's, so a second bot run counts with the first.
+/// The summary line when the run recovered at least one leftover Presence
+/// row (Q808); `None` when it recovered none. The count is the invocation's
+/// ledger's, so a second bot run counts with the first. Q974 dropped the
+/// "lost C# region POST" this used to name: a Ferroan-region run now reaches
+/// the recovery too, and there the row is the service's order and not a
+/// region POST that went missing (TB482). The ledger carries no run kind to
+/// word it from, and the cause is not the ledger's to know.
 pub fn recovery_summary(ledger: &ferroan_bot::session_ledger::SessionLedger) -> Option<String> {
     let count = ledger.recovered_count();
-    (count > 0).then(|| format!("presence logouts recovered from a lost C# region POST: {count}"))
+    (count > 0).then(|| format!("presence logouts recovered from a leftover row: {count}"))
 }
 
 /// The recovery readout the invocation's report ends with (Q808): every
@@ -1282,14 +1328,14 @@ pub fn recovery_readout(ledger: &ferroan_bot::session_ledger::SessionLedger) -> 
     lines
 }
 
-/// One report line naming a lost C# region logout the harness cleared
+/// One report line naming a leftover Presence row the harness cleared
 /// (Q808). The session id is a credential — `tools/bot/src/login.rs` keeps
 /// it out of `LoginResponse`'s `Debug` — so the line carries a prefix of it
 /// only; the run's private directory holds the rest.
 fn cleared_line(cleared: &ferroan_bot::session_ledger::ClearedPresence) -> String {
     let tag: String = cleared.session_id.to_string().chars().take(8).collect();
     format!(
-        "harness: cleared the presence row a lost C# region logout left for {} (session {tag}...): the service's own LogoutAgent form removed it and the row is verified gone",
+        "harness: cleared the leftover presence row for {} (session {tag}...): the service's own LogoutAgent form removed it and the row is verified gone",
         account_name(cleared.principal)
     )
 }
@@ -1985,8 +2031,8 @@ mod tests {
         let logins = Arc::new(Mutex::new(Vec::new()));
         let attempted = logins.clone();
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let runner = tokio::spawn(async move {
             run_scenarios(
@@ -3393,7 +3439,7 @@ mod tests {
         String::from_utf8(request).unwrap()
     }
 
-    // ---- Q808: the settle after a run and the lost C# region logout ----
+    // ---- Q808: the settle after a run and the leftover Presence row ----
 
     use std::sync::{Arc, Mutex};
 
@@ -3684,8 +3730,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -3719,10 +3765,25 @@ mod tests {
         let _ = stub.await;
     }
 
-    /// A Ferroan-region run relaxes nothing: the row stays a failure and the
-    /// harness posts no clear.
+    /// The settle that reaches its deadline clears the leftover row, counts it
+    /// and goes on, driven through the whole path and not through
+    /// [`recover_lost_logout`] alone (Q974).
+    ///
+    /// This is the shape a Ferroan-region run used to stop at. The recovery's
+    /// first guard returned `Kept("a Ferroan-region run relaxes nothing")` for
+    /// any run whose home region is Ferroan, so the settle failed with that
+    /// reason beside the state it observed and posted no clear at all -- and
+    /// the row a Ferroan run leaves is not the region's to lose. Ours awaits
+    /// the arrival report and the logout one after another on the same
+    /// per-agent task under `agent.lock_lifecycle()`, while the pinned service
+    /// writes both of its static caches from a row it read and a report or a
+    /// read landing across the `LogoutAgent` leaves one the store no longer
+    /// has (TB482, reproduced with the region's writes already in order). What
+    /// decides whether the row is the harness's to clear is therefore the
+    /// ownership check -- a session this run logged the user in with -- and not
+    /// the run kind, so the run kind is no longer part of the settle's context.
     #[tokio::test]
-    async fn a_ferroan_region_run_leaves_the_row_a_failure() {
+    async fn a_settle_that_reaches_its_deadline_clears_the_row_and_counts_it() {
         let left = session(0x808_0000_0000_0000_0000_0000_0000_0002);
         let state = Arc::new(Mutex::new(StubState {
             offline: true,
@@ -3731,10 +3792,120 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: true,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
+        settle_services_within(
+            &uri,
+            &uri,
+            crate::live::ESTATE_OWNER,
+            // One poll, then the state the loop observed: a loaded host cannot
+            // spend the bound on the first post and answer with the transport
+            // error instead (Q940). The stub still holds the row after that
+            // poll, so the bound is what this test drives the settle to, and a
+            // wall-clock window would spend the whole of it sleeping 100 ms
+            // between polls before it got there.
+            SettleBound::Polls(1),
+            Some(&context),
+        )
+        .await
+        .expect("the row this run logged the user in with cleared, so the settle goes on");
+        let seen = state.lock().unwrap().seen.clone();
+        let logout = seen
+            .iter()
+            .find(|body| body.contains("METHOD=logout"))
+            .expect("the settle posted the service's LogoutAgent form");
+        assert!(logout.contains(&format!("SessionID={left}")), "{logout}");
+        assert_eq!(context.ledger.recovered_count(), 1);
+        assert_eq!(
+            context.ledger.drain_cleared(),
+            vec![ferroan_bot::session_ledger::ClearedPresence {
+                principal: owner(),
+                session_id: left,
+            }]
+        );
+        stub.abort();
+        let _ = stub.await;
+    }
+
+    /// A failed settle names the presence calls its run directory holds, in the
+    /// order the run's proxies saw them (Q974). The clause is wired through the
+    /// real path rather than left to the readout's own tests: the directory is
+    /// the `SettleContext` field `grid.rs` passes, the capture is the file a
+    /// Ferroan run's presence calls land in when the run bound no `--rust login`
+    /// proxy, and the settle is the one that failed on 31 December with nothing
+    /// to show but a state. The poll is a batch of two with the settling user
+    /// **last**, so the mark in the failure is the only thing that says the batch
+    /// asked about the user being settled -- and so this test, and not the
+    /// readout's, witnesses the settle handing its own user to the readout.
+    #[tokio::test]
+    async fn a_failed_settle_names_the_presence_calls_the_run_directory_holds() {
+        let left = session(0x808_0000_0000_0000_0000_0000_0000_0004);
+        // The second user in the poll's batch, and never the one this settle was
+        // waiting for.
+        let other = "eeeeeeee-0000-4000-8000-000000000009";
+        let state = Arc::new(Mutex::new(StubState {
+            offline: true,
+            store: vec![stub_row(&left.to_string(), crate::live::ESTATE_OWNER)],
+            ..Default::default()
+        }));
+        let (uri, stub) = spawn_stub(state.clone()).await;
+        // A report, the settle's own poll and a logout, in that order: the shape
+        // a leftover row arrives in, and the one the readout has to be readable
+        // from. The poll is a read and is listed beside the writes, with the
+        // time it arrived, because a read writes both caches too. It is a batch
+        // of two with the settling user **last**, which is the shape a viewer's
+        // online-notification request leaves (`PresenceModule.cs` 116 and 124)
+        // and not the single-term form the settle's own poll posts, so the mark
+        // in the failure is the only thing that says the batch asked about the
+        // user being settled, and this test, and not the readout's, witnesses
+        // the settle handing its own user to the readout. The two marks the
+        // clause carries are two different keys, the report under its `UserID`
+        // and the poll under the `uuids` list, and that key is the one the
+        // refused `login` carries (`PresenceServerPostHandler.cs` 105-127, which
+        // `fixtures/presence/service.json` step 0 records) and not one the
+        // connector posts on a report (`PresenceServicesConnector.cs` 199-210,
+        // which sends a session and a region): the form is richer than the wire
+        // in the way a scan over all five keys rather than over the one a batch
+        // is spelled with exists to cover. The logout carries a session and no
+        // user, which is the form the connector posts for one
+        // (`PresenceServicesConnector.cs` 124-134) and the only key its handler
+        // reads (`PresenceServerPostHandler.cs` 129-143); a `UserID` beside it
+        // would be a form nothing posts, and it would mark the entry through a
+        // key the scan covers and contradict the row's claim that a logout
+        // carries no mark.
+        let dir = ferroan_testkit::TempDir::new("settle-presence-calls");
+        std::fs::write(
+            dir.path().join("proxy-robust-private.cap"),
+            ferroan_capture::write_capture(&[
+                presence_call(
+                    0,
+                    &format!(
+                        "METHOD=report&SessionID={left}&UserID={}&RegionID={REGION}",
+                        crate::live::ESTATE_OWNER
+                    ),
+                ),
+                presence_call(
+                    412,
+                    &format!(
+                        "METHOD=getagents&uuids[]={other}&uuids[]={}",
+                        crate::live::ESTATE_OWNER
+                    ),
+                ),
+                presence_call(900, &format!("METHOD=logout&SessionID={left}")),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let context = SettleContext {
+            ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: Some(dir.path().to_path_buf()),
+        };
+        // Nothing recorded in the ledger, so the recovery probes no session and
+        // the settle fails with the reason that says so: Q974 removed the
+        // run-kind guard this test used to fail on, and an unknown session is
+        // the refusal that is left. The clause under test is the one beside it.
         let error = settle_services_within(
             &uri,
             &uri,
@@ -3747,20 +3918,55 @@ mod tests {
         )
         .await
         .unwrap_err();
+        // The state it always said, and the order it now says beside it.
         assert!(error.contains("did not settle"), "{error}");
         assert!(
-            error.contains("Ferroan-region run relaxes nothing"),
+            error.contains("the presence row is not a session this run logged in"),
             "{error}"
         );
-        let seen = state.lock().unwrap().seen.clone();
         assert!(
-            seen.iter()
-                .all(|body| !body.contains("METHOD=logout") && !body.contains("SessionID=")),
-            "a Ferroan-region run posted a clear: {seen:?}"
+            error.contains("presence calls the proxy saw in proxy-robust-private.cap"),
+            "{error}"
         );
-        assert_eq!(context.ledger.recovered_count(), 0);
+        assert!(error.contains("2 of 3 changed state"), "{error}");
+        assert!(error.contains("+0ms report session="), "{error}");
+        assert!(error.contains("+900ms logout session="), "{error}");
+        assert!(error.contains("+412ms getagents user="), "{error}");
+        // The whole clause rather than the fragments above, because the mark is
+        // the half of it this test exists for: the report is marked under its
+        // own `UserID`, the poll is marked with the settling user last and its
+        // `user=` another user, and the logout between them carries none.
+        let left8 = &left.to_string()[..8];
+        let owner8 = &crate::live::ESTATE_OWNER[..8];
+        assert!(
+            error.contains(&format!(
+                "presence calls the proxy saw in proxy-robust-private.cap, in \
+                 the order they arrived: 2 of 3 changed state — +0ms report \
+                 session={left8} user={owner8} region=00000000 settling=\
+                 {owner8}; +412ms getagents user=eeeeeeee settling={owner8}; \
+                 +900ms logout session={left8}"
+            )),
+            "{error}"
+        );
+        // A session id is a credential, so the line carries a prefix of it and
+        // no more, even in a failure the harness prints in full.
+        assert!(!error.contains(&left.to_string()), "{error}");
         stub.abort();
         let _ = stub.await;
+    }
+
+    /// One presence call as this run's proxy records it: the request line, the
+    /// length the parser needs and the form the service answers.
+    fn presence_call(time_ms: u64, form: &str) -> ferroan_capture::Record {
+        ferroan_capture::Record {
+            kind: ferroan_capture::Kind::HttpRequest,
+            time_ms,
+            bytes: format!(
+                "POST /presence HTTP/1.1\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            )
+            .into_bytes(),
+        }
     }
 
     /// GridUser not offline stays a failure, and the recovery never runs.
@@ -3774,8 +3980,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let error = settle_services_within(
@@ -3822,8 +4028,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let error = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -3889,8 +4095,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), behind);
         context.ledger.record(owner(), left);
@@ -3942,8 +4148,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let early = std::time::UNIX_EPOCH;
         context.ledger.record_at(owner(), older, early);
@@ -4003,8 +4209,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4067,8 +4273,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         // Login order, so the newest-first walk meets the ghost before the row
         // behind it.
@@ -4157,8 +4363,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let early = std::time::UNIX_EPOCH;
         let late = early + Duration::from_secs(42);
@@ -4222,8 +4428,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let base = std::time::UNIX_EPOCH;
         for index in 0..total {
@@ -4312,8 +4518,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let base = std::time::UNIX_EPOCH;
         for (index, value) in sessions.iter().enumerate() {
@@ -4364,8 +4570,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
             .await
@@ -4386,8 +4592,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), other);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4419,8 +4625,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let result = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4451,8 +4657,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), left);
         let first = recover_lost_logout(&uri, crate::live::ESTATE_OWNER, &context)
@@ -4514,8 +4720,8 @@ mod tests {
         }));
         let (uri, stub) = spawn_stub(state.clone()).await;
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
+            directory: None,
         };
         context.ledger.record(owner(), older);
         context.ledger.record(owner(), newest);
@@ -4703,8 +4909,8 @@ mod tests {
         let ledger = Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
         ledger.record(principal_uuid, session_uuid);
         let context = SettleContext {
-            ferroan_region: false,
             ledger: Arc::clone(&ledger),
+            directory: None,
         };
         let result = recover_lost_logout(&uri, &principal, &context)
             .await
@@ -4729,8 +4935,8 @@ mod tests {
         let refusal_ledger = Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
         refusal_ledger.record(principal_uuid, session_uuid);
         let refusal_context = SettleContext {
-            ferroan_region: false,
             ledger: Arc::clone(&refusal_ledger),
+            directory: None,
         };
         let second_result = recover_lost_logout(&uri, &principal, &refusal_context)
             .await
@@ -4779,8 +4985,8 @@ mod tests {
         let ledger = std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
         ledger.record(owner(), left);
         let context = SettleContext {
-            ferroan_region: false,
             ledger: std::sync::Arc::clone(&ledger),
+            directory: None,
         };
         let output = run_scenarios(
             "login",
@@ -4800,9 +5006,7 @@ mod tests {
         let readout = recovery_readout(&ledger);
         assert_eq!(readout.len(), 2, "{readout:?}");
         assert!(
-            readout[0].contains(
-                "harness: cleared the presence row a lost C# region logout left for Test User"
-            ),
+            readout[0].contains("harness: cleared the leftover presence row for Test User"),
             "{readout:?}"
         );
         assert!(
@@ -4816,11 +5020,11 @@ mod tests {
         );
         assert_eq!(
             readout[1],
-            "presence logouts recovered from a lost C# region POST: 1"
+            "presence logouts recovered from a leftover row: 1"
         );
         assert_eq!(
             recovery_readout(&ledger),
-            vec!["presence logouts recovered from a lost C# region POST: 1".to_string()],
+            vec!["presence logouts recovered from a leftover row: 1".to_string()],
             "the naming line drained once; the count is the ledger's and stays"
         );
         let seen = state.lock().unwrap().seen.clone();
@@ -4842,12 +5046,12 @@ mod tests {
         let readout = recovery_readout(&ledger);
         assert_eq!(readout.len(), 2, "{readout:?}");
         assert!(
-            readout[0].starts_with("harness: cleared the presence row"),
+            readout[0].starts_with("harness: cleared the leftover presence row"),
             "{readout:?}"
         );
         assert_eq!(
             readout[1],
-            "presence logouts recovered from a lost C# region POST: 1"
+            "presence logouts recovered from a leftover row: 1"
         );
     }
 
@@ -4872,13 +5076,13 @@ mod tests {
         );
         assert_eq!(
             recovery_summary(&ledger).as_deref(),
-            Some("presence logouts recovered from a lost C# region POST: 1")
+            Some("presence logouts recovered from a leftover row: 1")
         );
         ledger.mark_recovered(chat, session(0x808_0000_0000_0000_0000_0000_0000_000c));
         ledger.mark_recovered(stranger, session(0x808_0000_0000_0000_0000_0000_0000_000d));
         assert_eq!(
             recovery_summary(&ledger).as_deref(),
-            Some("presence logouts recovered from a lost C# region POST: 3")
+            Some("presence logouts recovered from a leftover row: 3")
         );
         let lines = cleared_lines(&ledger);
         assert_eq!(lines.len(), 2);

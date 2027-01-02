@@ -48,7 +48,6 @@ const STEP: Duration = Duration::from_millis(100);
 /// `Client_OnRequestWearables` sleeps four seconds before it answers.
 const WEARABLES_WAIT: Duration = Duration::from_secs(12);
 const REPLY_WAIT: Duration = Duration::from_secs(10);
-const BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (mut session, _) = enter_prepared(
@@ -192,7 +191,8 @@ async fn fetch(http: &reqwest::Client, session: &Session, asset: Uuid) -> Result
 }
 
 /// One HTTP exchange with the status kept. The body is read through
-/// `read_limited`, which stops at `BODY_LIMIT` before buffering more.
+/// [`super::read_capped`], which stops at the scenario's `BODY_LIMIT` before
+/// buffering more and reports the bound under `bot.cap-body` when it is crossed.
 async fn exchange(
     http: &reqwest::Client,
     method: &'static str,
@@ -224,17 +224,7 @@ async fn exchange(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let bytes = match crate::body::read_limited(response, BODY_LIMIT).await {
-        Ok(bytes) => bytes,
-        Err(crate::body::BodyError::Transport) => {
-            return Err(format!("reading the {method} reply failed"));
-        }
-        Err(crate::body::BodyError::TooLarge(got)) => {
-            return Err(format!(
-                "{method} reply passed {BODY_LIMIT} bytes (at least {got})"
-            ));
-        }
-    };
+    let bytes = super::read_capped(response, method).await?;
     crate::trace::note_exchange(crate::trace::Exchange {
         method,
         url,
