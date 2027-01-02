@@ -26,15 +26,20 @@
 //!
 //! - **The cross-region leg's grid call.** `SourceHop` is region code
 //!   (`crates/ferroan-region/src/source_hop.rs`) and ferroan-client holds no
-//!   region directory, so [`hop`] installs a closure that restates
-//!   `SourceHop.locate`'s three lines -- the directory read, `handle_world` and
-//!   `grid_corner`, all private to that crate -- and the position leg's
-//!   `GetRegionByPosition`. The recording carries that leg's **arguments** and
-//!   not its answer, and the note beside `landmark-far` records that nothing
-//!   answers it, so the closure always takes the miss. What the call log
-//!   witnesses is that the leg was asked, at the corner the destination handle's
-//!   world location reduces to; the miss path is witnessed by the wire, which
-//!   holds the sentence and the offline tile and no `TeleportStart`.
+//!   region directory, so [`hop`] installs a closure that stands in for
+//!   `SourceHop.locate`. Three of its parts are the region's and none is a
+//!   restatement: [`destination_corner`] reduces the handle and the position as
+//!   `GetTeleportDestinationRegion` (847-876 at Pin10) does, the recording's own
+//!   `answer.position` is the answer to the call it logs, and
+//!   [`report_unknown_region`] sends the failure and the offline tile the
+//!   region's miss branch sends. Before Q949's review the fixture held that
+//!   leg's **arguments** and not its answer, and the closure concluded the miss
+//!   from the shape of the call -- so a hop that stopped sending the tile would
+//!   still have passed. What is left unwitnessed is the directory read, which
+//!   the closure has no equivalent of, and a position answer that is a row: all
+//!   28 cases record a null, the two rows that reach the leg included, so the
+//!   miss is the only shape the fixture can produce and [`hop`] names a row as
+//!   the one thing it cannot finish.
 //! - **The scene.** `teleport_scene` posts `SceneCall::Teleport` and takes the
 //!   landing back from `SceneReply::Moved`, so [`scene`] stands in for the
 //!   frame and has to apply `flatten_look` itself, because the frame's own rule
@@ -54,22 +59,41 @@
 //!   `poll_future`), drops the future so [`Slot`] frees its count, and stores
 //!   the panic in a `JoinHandle` nobody holds. The seat's queue stays empty and
 //!   the viewer hears nothing; the four rows print their own panic on stderr,
-//!   which is the only trace the unwind leaves. Production answers those four
-//!   with a `Failed` variant instead, which is the connector's catch and so
-//!   reaches a miss's own sentence; the map door's `Failed` is silence either
-//!   way, which is what makes `map-grid-throws` the one row of the four that
-//!   production matches. [`a_leg_that_throws_leaves_the_seat_unanswered`] is
-//!   the witness for the model.
+//!   which is the only trace the unwind leaves.
+//!
+//!   That is one of the **two readings of one recorded word**, and the other is
+//!   production's: a connector catches its own transport failure and answers the
+//!   null its handler reads, so the handler's miss sentence goes out. Both are
+//!   real and they are not the same fault condition, so [`Leg::read`] takes which
+//!   one to answer, [`gap`] names the rows the two tell apart, and each has its
+//!   own witness -- [`a_leg_that_throws_leaves_the_seat_unanswered`] for the
+//!   pin's and [`a_caught_error_answers_the_twin_row`] for production's, the
+//!   second against the twin row's recording and not against a round trip.
+//!   Production's reading differs from the pin's on the wire for three of the four
+//!   (`landmark-asset-throws`, `landmark-grid-throws` and `home-grid-user-throws`
+//!   each send the sentence their twin recorded) and on the seat for all four,
+//!   because the caught error reaches the seat and is answered and the unwound
+//!   leg never was. `map-grid-throws` is the one whose wire production matches:
+//!   the map door suppresses the reply for anything but a row that answered a
+//!   handle that is not zero, so its `Failed` is the silence the pin left.
 //! - **The pin's second asset leg.** `landmark-user-asset-server` and
 //!   `landmark-no-asset-server-uri` turn on `FindAssetInUserAssetServer`
 //!   (10763-10780), which asks the client's own asset service through the
-//!   three-argument `Get`. [`LandmarkAssetSource::landmark_asset`] carries no
-//!   uri and `asset_server_uri` is a region configuration field, so
-//!   `circuit_landmarks.rs` discloses the leg as un-ported. [`StubAssets`]
-//!   mirrors both legs and honours the recorded `assetServerUri` word, which is
-//!   what makes the two rows' call logs match exactly; in production
-//!   `landmark-user-asset-server` reads as `Missing` and answers the first
-//!   sentence.
+//!   three-argument `Get` when the first read answers null.
+//!   [`LandmarkAssetSource::landmark_asset`] carries no uri and `asset_server_uri`
+//!   is a region configuration field, so production asks once and
+//!   `circuit_landmarks.rs` discloses the leg as un-ported. [`StubAssets`] asks
+//!   the one leg production's source asks and hands the answer to
+//!   [`landmark_asset_outcome`], the reduction the region's source runs, so the
+//!   decision underneath the recording is the decision production runs and not a
+//!   second copy of it -- which is what Q949's first fix was about, a stub that
+//!   answered both legs keeping the call log exact on a row production answers
+//!   differently. The consequence is that two rows no longer match their own
+//!   recording: [`gap`] names them and the expectation for both is
+//!   `landmark-missing`'s, whose first and second legs are both absent and whose
+//!   recorded `TeleportFailed` is therefore the packet production's first-miss
+//!   arm sends. `landmark-no-asset-server-uri` carries `assetServerUri: false`,
+//!   the pin never reaches the second leg, and the row matches as it did.
 //! - **`sent` against `buffers`.** The pin's split is its own throttle engine's:
 //!   the door-65 cases settle `m_asyncPacketProcess` alone and the door-309
 //!   cases also settle `ThrottleJobs`, which is why `map-here`'s reply is in
@@ -79,12 +103,17 @@
 //!   bucket holds it, so the recorded category is that bucket's number; no
 //!   bucket holds it, the recorded category is `Unknown`. All 28 rows agree
 //!   under that rule, and [`Drive::buckets`] is the evidence.
-//! - **The door's own ack.** The recorded request is reliable, so `handle`
+//! - **The door's own ack.** The recorded request is reliable, so `handle_packet`
 //!   pushes its sequence into `pending_acks` and a later `maintain` would emit a
-//!   `PacketAck`; OpenSim's view acks only a packet carrying `AckImmediate`,
-//!   which 65 and 309 do not. The replay clears `pending_acks` after the request
-//!   and asserts that neither door left a `PacketAck` or a `StartPingCheck`
-//!   behind, so a stray one cannot be filtered out of the wire unnoticed.
+//!   `PacketAck`. The pin queues one too -- `LLUDPServer.PacketReceived`
+//!   enqueues the sequence of every ordinary reliable packet at 1380, and
+//!   `SendAcks` emits it with the next periodic send -- but it queues it in the
+//!   transport, and the oracle enters the reference at
+//!   `LLClientView.ProcessInPacket` (12990), below it, so the recording never
+//!   holds an ack. The replay clears `pending_acks` after the request to put the
+//!   two entries back into line and asserts that neither door left a `PacketAck`
+//!   or a `StartPingCheck` behind, so a stray one cannot be filtered out of the
+//!   wire unnoticed.
 //! - **The seat at the door.** The seat stands in for the scene's presence, and
 //!   where it is read depends on the leg. The home leg reads it once, at the
 //!   door (`teleport_home`'s `(Some(home), Some(tx))`), so `home-no-presence`
@@ -123,12 +152,15 @@ use crate::circuit::{
     CircuitExpect, LoginScene, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneReply, State,
 };
 use crate::server_teleport::{
-    HomeInfo, HomeOutcome, HomeSource, LandmarkAssetOutcome, LandmarkAssetSource,
-    LandmarkRegionOutcome, LandmarkRegionSource, RegionHandleOutcome, RegionHandleSource,
-    ServerTeleportCommand, ServerTeleportHub,
+    GridRow, HomeOutcome, HomeSource, HomeUser, LandmarkAssetOutcome, LandmarkAssetSource,
+    LandmarkRegionOutcome, LandmarkRegionSource, Read, RegionHandleOutcome, RegionHandleSource,
+    ServerTeleportCommand, ServerTeleportHub, home_outcome, landmark_asset_outcome,
+    landmark_region_outcome, region_handle_outcome,
 };
-use crate::source_hop::{HopOut, HopPose, HopRequest, NOT_FOUND, SourceHop, region_loc};
-use crate::teleport::TeleportRegion;
+use crate::source_hop::{
+    HopOut, HopPose, HopRequest, SourceHop, destination_corner, region_loc, report_unknown_region,
+};
+use crate::teleport::{HOME_NO_USER, LANDMARK_NO_ASSET, LANDMARK_NO_REGION, TeleportRegion};
 use crate::throttle;
 
 /// How many `drain_hop` frames the hop settle allows. Each command the closure
@@ -170,8 +202,9 @@ enum Door {
     Map,
 }
 
-/// One service leg's answer. `Throws` is the pin's exception leaving the
-/// handler; see the header's third item.
+/// One service leg's answer. `Throws` is one recorded word with two readings --
+/// the pin's exception leaving the handler, and a connector catching it -- and
+/// [`Leg::read`] is where the two are told apart.
 #[derive(Clone)]
 enum Leg<T> {
     Found(T),
@@ -180,15 +213,31 @@ enum Leg<T> {
 }
 
 impl<T: Clone> Leg<T> {
-    /// The leg's answer, or `None` for a null, counting the throws so the drive
-    /// can witness that a task ran and unwound rather than never started.
-    fn answer(&self, threw: &AtomicUsize, what: &str) -> Option<T> {
+    /// The leg's answer as the [`Read`] a production source reduces: the value
+    /// the service answered, the connector's null, or -- on a leg the rig threw
+    /// and a connector would have caught -- the outage the region's log carries.
+    ///
+    /// `Throws` is one recorded word and the two readings of it are the two
+    /// fault conditions Q949's discussion keeps apart. The pin's exception left
+    /// the handler and `JobEngine.ProcessRequests` caught it per job, so the
+    /// viewer heard nothing: `caught == false` panics inside the read's own task
+    /// and the leg never answers. A real connector catches its own transport
+    /// failure into the null its handler reads (`GridServicesConnector.cs`
+    /// 229-248, `AssetServicesConnector.cs` 127-140): `caught == true` returns
+    /// [`Read::Outage`] and the handler's own sentence goes out. The first
+    /// reading is the recording's verdict and the second is production's, and
+    /// [`gap`] names the rows the two tell apart.
+    fn read(&self, caught: bool, threw: &AtomicUsize, what: &str) -> Read<T> {
         match self {
-            Self::Found(value) => Some(value.clone()),
-            Self::Absent => None,
+            Self::Found(value) => Read::Answered(value.clone()),
+            Self::Absent => Read::Null,
             Self::Throws => {
                 threw.fetch_add(1, Ordering::AcqRel);
-                panic!("{what}");
+                if caught {
+                    Read::Outage(what.to_owned())
+                } else {
+                    panic!("{what}");
+                }
             }
         }
     }
@@ -207,37 +256,22 @@ impl<T: Clone> Leg<T> {
     }
 }
 
-/// One grid row, as `answer.region` records it: the handle the teleport goes to
-/// and the rectangle the landmark's position is reduced against, which is the
-/// pin's own pair (`EntityTransferModule.cs` 1660-1663). The rectangle is not
-/// decoration -- `landmark-offset-not-position` is the row that turns it apart,
-/// a 512 m row whose asset handle sits 128 m east of it, and a stub that answers
-/// zeros makes the compare refuse and the landmark's own position ride through.
-#[derive(Clone)]
-struct Row {
-    region_id: Uuid,
-    handle: u64,
-    world_x: u32,
-    world_y: u32,
-    size_x: f32,
-    size_y: f32,
-}
-
-/// One `GridUserInfo`, as `answer.gridUser` records it.
-#[derive(Clone, Copy)]
-struct GridUser {
-    home_region_id: Uuid,
-    position: [f32; 3],
-    look_at: [f32; 3],
-}
-
 /// Every answer one case's legs gave.
 #[derive(Clone)]
 struct Answer {
     asset: Leg<Vec<u8>>,
     user_asset: Leg<Vec<u8>>,
-    region: Leg<Row>,
-    grid_user: Leg<GridUser>,
+    region: Leg<GridRow>,
+    /// `IGridService.GetRegionByPosition`'s answer at the corner the
+    /// cross-region leg reduces the destination handle to -- the read
+    /// `EntityTransferModule.GetTeleportDestinationRegion` (847-876) makes
+    /// before its first guard (795-816) can send anything. Null on all 28 cases,
+    /// and recorded rather than inferred: the first generation of this fixture
+    /// held the corner's coordinates in `calls` and not the answer, so the
+    /// destination leg below could restate the miss the guard produces without
+    /// ever having asked.
+    position: Leg<GridRow>,
+    grid_user: Leg<HomeUser>,
     /// The asset body's own `Type` field. Neither leg reads it, which is what
     /// `the_wrong_type_rows_carry_the_same_landmark_as_the_right_type_ones`
     /// witnesses; it is carried so that witness can name the pair.
@@ -409,11 +443,9 @@ impl Case {
     fn asked_region(&self) -> Option<Uuid> {
         match self.door {
             Door::Map => self.region_id,
-            Door::Landmark if self.home() => self
-                .answer
-                .grid_user
-                .found()
-                .map(|user| user.home_region_id),
+            Door::Landmark if self.home() => {
+                self.answer.grid_user.found().map(|user| user.region_id)
+            }
             Door::Landmark => self
                 .answer
                 .body()
@@ -573,6 +605,11 @@ fn one_case(row: &Value, value: &Value) -> Case {
             asset: asset_leg(&answer["asset"]),
             user_asset: asset_leg(&answer["userAsset"]),
             region: region_leg(&answer["region"], &answer["regionThrows"]),
+            // The cross-region leg's own answer, read by the same parser as the
+            // region's and with a false throw word: `Spec` arranges none on this
+            // leg and the oracle's dispatch answers the row before anything here
+            // can unwind.
+            position: region_leg(&answer["position"], &Value::Bool(false)),
             grid_user: grid_user_leg(&answer["gridUser"], &answer["gridUserThrows"]),
             asset_type: string_or_null(&answer["asset"], "type"),
             uri: row["assetServerUri"]
@@ -681,14 +718,14 @@ fn asset_leg(value: &Value) -> Leg<Vec<u8>> {
     }
 }
 
-fn region_leg(value: &Value, throws: &Value) -> Leg<Row> {
+fn region_leg(value: &Value, throws: &Value) -> Leg<GridRow> {
     if throws.as_bool().expect("a recorded region throw word") {
         return Leg::Throws;
     }
     if value.is_null() {
         return Leg::Absent;
     }
-    Leg::Found(Row {
+    Leg::Found(GridRow {
         region_id: uuid_of(string(value, "regionId"), "regionId"),
         handle: handle_of(string(value, "regionHandleBits")),
         world_x: u32::try_from(number(value, "regionLocX")).expect("a region location fits a u32"),
@@ -698,15 +735,15 @@ fn region_leg(value: &Value, throws: &Value) -> Leg<Row> {
     })
 }
 
-fn grid_user_leg(value: &Value, throws: &Value) -> Leg<GridUser> {
+fn grid_user_leg(value: &Value, throws: &Value) -> Leg<HomeUser> {
     if throws.as_bool().expect("a recorded grid user throw word") {
         return Leg::Throws;
     }
     if value.is_null() {
         return Leg::Absent;
     }
-    Leg::Found(GridUser {
-        home_region_id: uuid_of(string(value, "homeRegionId"), "homeRegionId"),
+    Leg::Found(HomeUser {
+        region_id: uuid_of(string(value, "homeRegionId"), "homeRegionId"),
         position: bits(value, "homePositionBits"),
         look_at: bits(value, "homeLookAtBits"),
     })
@@ -916,8 +953,22 @@ fn pair(text: &str) -> (i64, i64) {
 }
 
 // ---------------------------------------------------------------------------
-// The four rules restated from the crates that hold them
+// The one rule a private module holds
 // ---------------------------------------------------------------------------
+//
+// This section held four. Three of them -- `handle_world`, `grid_corner` and
+// the corner reduction that used both -- were ferroan-region's private
+// `source_hop` functions restated here so that the destination leg could log
+// the call the pin logged. They moved to `crate::source_hop`, where production
+// runs them too: `EntityTransferModule.GetTeleportDestinationRegion` (847-876
+// at Pin10) reduces a destination handle and the position's own offset to the
+// corner `IGridService.GetRegionByPosition` is asked about, and a replay that
+// restates that reduction instead of calling it can log a corner production
+// would never have asked about, or ask about a different one on the legacy-HG
+// path where y is zero and the position does not ride along.
+//
+// `flatten_look` is the one left, because `crates/ferroan-scene/src/lib.rs`
+// declares `mod frame;` privately and the dependency runs the other way.
 
 /// `TerrainFrame`'s `flatten_look`, reached from `Request::Teleport` at
 /// `frame.rs` 19174 and carried out by `TeleportStored` at 19240. Restated
@@ -929,33 +980,6 @@ fn flatten_look(mut look_at: [f32; 3]) -> [f32; 3] {
         look_at[1] = 0.0;
     }
     look_at
-}
-
-/// `source_hop::handle_world`, private to ferroan-region: a handle's two halves
-/// are world metres.
-fn handle_world(handle: u64) -> (u32, u32) {
-    ((handle >> 32) as u32, handle as u32)
-}
-
-/// `source_hop::grid_corner`, private to ferroan-region: a world metre plus an
-/// offset, cut to the 256 m grid line.
-fn grid_corner(world: u32, offset: f32) -> Option<i32> {
-    let metres = f64::from(world) + f64::from(offset);
-    if !metres.is_finite() || metres < 0.0 || metres > f64::from(u32::MAX) {
-        return None;
-    }
-    i32::try_from((metres as u32) & 0xffff_ff00).ok()
-}
-
-/// `EntityTransferModule.GetRegionContainingWorldLocation` (2706-2722) for one
-/// destination: the handle's world location each axis advanced by the position's
-/// own offset, and `None` when either axis leaves the range the pin refuses.
-fn corner(handle: u64, position: [f32; 3]) -> Option<(i32, i32)> {
-    let (world_x, world_y) = handle_world(handle);
-    Some((
-        grid_corner(world_x, position[0])?,
-        grid_corner(world_y, position[1])?,
-    ))
 }
 
 /// The pin's `TeleportFlags` names, in the order the two recorded words list
@@ -1023,37 +1047,33 @@ impl Recorder {
     }
 }
 
-/// `m_assetService.Get` and `FindAssetInUserAssetServer`'s three-argument `Get`
-/// (`LLClientView.cs` 10717, 10763-10780), which the pin runs in that order and
-/// stops at the first answer.
+/// `m_assetService.Get` (`LLClientView.cs` 10717), the one read production's
+/// [`GridLandmarkAssetSource`] makes.
+///
+/// The pin's handler runs a second read when the first answers null:
+/// `FindAssetInUserAssetServer` (10763-10780) asks the client's own asset
+/// service through the three-argument `Get`, and the fixture holds that leg on
+/// two rows. This stub does not ask it, and that is Q949's first fix rather
+/// than an omission. A stub that made a call production's source does not make
+/// would keep the call log exact on a row production answers differently, which
+/// is how the replay came to pass while the viewer heard the wrong sentence; so
+/// the stub asks what the source asks, and the gap the second leg leaves is
+/// reported by [`gap`] and not absorbed here.
 struct StubAssets {
     asset: Leg<Vec<u8>>,
-    user_asset: Leg<Vec<u8>>,
-    /// The circuit's `AssetServerURI`. `None` is the empty `ServiceURLs` that
-    /// `landmark-no-asset-server-uri` records, and the second leg is then never
-    /// reached at all (10773).
-    uri: Option<String>,
     recorder: Recorder,
     threw: Arc<AtomicUsize>,
+    /// Whether a leg the rig threw answers the outage instead of unwinding: the
+    /// pin's reading and production's, see [`Leg::read`].
+    caught: bool,
 }
 
 impl StubAssets {
-    fn ask(&self, landmark_id: Uuid, second: bool) -> Option<Vec<u8>> {
-        let leg = if second {
-            &self.user_asset
-        } else {
-            &self.asset
-        };
-        let entry = if second {
-            format!(
-                "IAssetService.Get(\"{landmark_id}\", \"{uri}\", false)",
-                uri = self.uri.as_deref().expect("the second leg carries a uri")
-            )
-        } else {
-            format!("IAssetService.Get(\"{landmark_id}\")")
-        };
-        self.recorder.note(entry);
-        leg.answer(
+    fn ask(&self, landmark_id: Uuid) -> Read<Vec<u8>> {
+        self.recorder
+            .note(format!("IAssetService.Get(\"{landmark_id}\")"));
+        self.asset.read(
+            self.caught,
             &self.threw,
             "the asset service threw at 10717, outside the try at 10742, so the \
              exception leaves HandleTeleportLandmarkRequest and \
@@ -1068,32 +1088,24 @@ impl LandmarkAssetSource for StubAssets {
         landmark_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = LandmarkAssetOutcome> + Send + '_>> {
         Box::pin(async move {
-            match self.ask(landmark_id, false) {
-                Some(body) => decode_outcome(&body),
-                None => match self.uri.as_deref() {
-                    // `FindAssetInUserAssetServer` (10763-10780) returns null at
-                    // 10773 without asking when the circuit's `ServiceURLs` are
-                    // empty, and the first sentence is the one that goes out.
-                    None => LandmarkAssetOutcome::Missing,
-                    Some(_) => match self.ask(landmark_id, true) {
-                        Some(body) => decode_outcome(&body),
-                        None => LandmarkAssetOutcome::Missing,
-                    },
-                },
-            }
+            // The decision, and production's: `landmark_asset_outcome` is the
+            // reduction `GridLandmarkAssetSource` answers its caller with, over
+            // the one leg this source asks. The replay used to carry a second
+            // copy of it, which is how one run could answer a body that decodes
+            // and a null two different ways.
+            landmark_asset_outcome(landmark_id, self.ask(landmark_id))
         })
     }
 }
 
-/// One asset leg's answer reduced the way `GridLandmarkAssetSource` reduces it
-/// (`crates/ferroan-region/src/viewer_reads.rs`): a body that decodes is
-/// `Parsed`, one that does not is `Unreadable`, and a null is `Missing`. The
-/// oversize and text-byte bounds are the region's, and the recording's bodies
-/// are four lines each.
-fn decode_outcome(body: &[u8]) -> LandmarkAssetOutcome {
-    match parsed(body) {
-        Some(asset) => LandmarkAssetOutcome::Parsed(asset),
-        None => LandmarkAssetOutcome::Unreadable,
+/// A grid row read for its handle alone, which is what the two sources that do
+/// not reduce a rectangle ask for: the map door's `RegionHandleSource` and the
+/// home leg's second read. The row, the null and the outage all carry through.
+fn map_handle(answer: Read<GridRow>) -> Read<u64> {
+    match answer {
+        Read::Answered(row) => Read::Answered(row.handle),
+        Read::Null => Read::Null,
+        Read::Outage(text) => Read::Outage(text),
     }
 }
 
@@ -1103,10 +1115,11 @@ fn decode_outcome(body: &[u8]) -> LandmarkAssetOutcome {
 /// `ServiceThrottleModule.OnRegionHandleRequest` (107-134) for the map door.
 #[derive(Clone)]
 struct StubGrid {
-    region: Leg<Row>,
+    region: Leg<GridRow>,
     scope: Uuid,
     recorder: Recorder,
     threw: Arc<AtomicUsize>,
+    caught: bool,
 }
 
 impl StubGrid {
@@ -1117,19 +1130,27 @@ impl StubGrid {
         ));
     }
 
-    fn row(&self, asked: Uuid) -> Option<Row> {
-        let row = self.region.answer(
+    fn row(&self, asked: Uuid) -> Read<GridRow> {
+        let answer = self.region.read(
+            self.caught,
             &self.threw,
             "GetRegionByUUID threw and nothing between it and the packet engine \
              caught, so the handler's own sentence is never reached",
         );
-        if let Some(row) = &row {
+        if let Read::Answered(row) = &answer {
             assert_eq!(
                 row.region_id, asked,
                 "the row answered is the row that was asked for"
             );
         }
-        row
+        answer
+    }
+
+    /// The row as the handle read, which is what the map door's source asks
+    /// [`GridClient::region_handle_by_uuid`] for: the same reply, read for its
+    /// handle alone and not for its rectangle.
+    fn row_handle(&self, asked: Uuid) -> Read<u64> {
+        map_handle(self.row(asked))
     }
 }
 
@@ -1140,16 +1161,10 @@ impl LandmarkRegionSource for StubGrid {
     ) -> Pin<Box<dyn Future<Output = LandmarkRegionOutcome> + Send + '_>> {
         Box::pin(async move {
             self.asked(region_id);
-            match self.row(region_id) {
-                Some(row) => LandmarkRegionOutcome::Found {
-                    handle: row.handle,
-                    world_x: row.world_x,
-                    world_y: row.world_y,
-                    size_x: row.size_x,
-                    size_y: row.size_y,
-                },
-                None => LandmarkRegionOutcome::NotFound,
-            }
+            // The decision, and `GridLandmarkSource`'s: a row is `Found` with
+            // the handle it carries and the rectangle the landmark's own position
+            // is reduced against, a null is the miss at 1653.
+            landmark_region_outcome(region_id, self.row(region_id))
         })
     }
 }
@@ -1163,15 +1178,15 @@ impl RegionHandleSource for StubGrid {
         Box::pin(async move {
             assert_eq!(scope, self.scope, "the map door passes the null scope");
             self.asked(region_id);
-            match self.row(region_id) {
-                // `ServiceThrottleModule` 127-128 sends the reply only for a row
-                // that answered and a handle that is not zero: a handle is
-                // derived from the row's location, so a zero handle is a row at
-                // the world origin and the destination is nowhere. A held row
-                // and a zero handle are two answers that reach one silence.
-                Some(row) if row.handle != 0 => RegionHandleOutcome::Found(row.handle),
-                Some(_) | None => RegionHandleOutcome::NotFound,
-            }
+            // The decision, and `GridRegionHandleSource`'s:
+            // `ServiceThrottleModule` 127-128 sends the reply only for a row that
+            // answered and a handle that is not zero, so a held row, a zero handle
+            // and a null are one silence. This stub used to carry that test
+            // itself, which is the control Q949's first fix names -- deleting the
+            // production guard left every replay row green, because the row the
+            // map door answered here was reduced by this file and not by the
+            // region's source.
+            region_handle_outcome(region_id, self.row_handle(region_id))
         })
     }
 }
@@ -1179,44 +1194,63 @@ impl RegionHandleSource for StubGrid {
 /// `EntityTransferModule.TeleportHome`'s two reads (1722, 1742), which the
 /// region's home source makes and answers as one [`HomeOutcome`].
 struct StubHome {
-    grid_user: Leg<GridUser>,
-    region: Leg<Row>,
+    grid_user: Leg<HomeUser>,
+    region: Leg<GridRow>,
     scope: Uuid,
     recorder: Recorder,
     threw: Arc<AtomicUsize>,
+    caught: bool,
+}
+
+impl StubHome {
+    /// The second read, as the handle the first named: `TeleportHome` asks
+    /// `GetRegionByUUID(UUID.Zero, uinfo.HomeRegionID)` at 1742 and reads
+    /// `regionInfo.RegionHandle` at 1753, so the row's rectangle is not its.
+    fn home_row(&self, asked: Uuid) -> Read<u64> {
+        let answer = self.region.read(
+            self.caught,
+            &self.threw,
+            "GetRegionByUUID threw on the home leg",
+        );
+        if let Read::Answered(row) = &answer {
+            assert_eq!(
+                row.region_id, asked,
+                "the row answered is the row that was asked for"
+            );
+        }
+        map_handle(answer)
+    }
 }
 
 impl HomeSource for StubHome {
     fn home(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = HomeOutcome> + Send + '_>> {
         Box::pin(async move {
-            self.recorder
-                .note(format!("IGridUserService.GetGridUserInfo(\"{agent}\")"));
-            let user = match self.grid_user.answer(
-                &self.threw,
-                "GetGridUserInfo threw, the packet engine swallowed it and \
-                 TeleportHome left uncaught",
-            ) {
-                Some(user) => user,
-                None => return HomeOutcome::NoUser,
-            };
-            if user.home_region_id.is_nil() {
-                return HomeOutcome::NoHomeSet;
-            }
-            self.recorder.note(format!(
-                "IGridService.GetRegionByUUID({}, {})",
-                self.scope, user.home_region_id
-            ));
-            match self
-                .region
-                .answer(&self.threw, "GetRegionByUUID threw on the home leg")
-            {
-                Some(row) if row.region_id == user.home_region_id => HomeOutcome::Found(HomeInfo {
-                    handle: row.handle,
-                    position: user.position,
-                    look_at: user.look_at,
-                }),
-                Some(_) | None => HomeOutcome::NoRegion,
-            }
+            // The two reads and the three refusals between them are
+            // `home_outcome`'s and not written out here, as
+            // [`GridHomeSource`]'s are not: the first leg answers a [`HomeUser`]
+            // or the connector's null, and the second is reached only for a home
+            // region the first named.
+            home_outcome(
+                agent,
+                async move {
+                    self.recorder
+                        .note(format!("IGridUserService.GetGridUserInfo(\"{agent}\")"));
+                    self.grid_user.read(
+                        self.caught,
+                        &self.threw,
+                        "GetGridUserInfo threw, the packet engine swallowed it and \
+                         TeleportHome left uncaught",
+                    )
+                },
+                move |region_id| async move {
+                    self.recorder.note(format!(
+                        "IGridService.GetRegionByUUID({}, {region_id})",
+                        self.scope
+                    ));
+                    self.home_row(region_id)
+                },
+            )
+            .await
         })
     }
 }
@@ -1254,33 +1288,60 @@ fn scene(posts: Recorder) -> LoginScene {
 }
 
 /// `SourceHop`'s destination leg, standing in for the region's `perform`.
+///
+/// Three parts of it are the region's and none is a restatement.
+/// [`destination_corner`] reduces the handle and the position exactly as
+/// `GetTeleportDestinationRegion` (847-876 at Pin10) does, so the call logged
+/// is the call production would log -- the same corner, and no call at all on
+/// the legacy-HG path where y is zero. `answer.position` is the recording's own
+/// answer to that call rather than a conclusion drawn from the call's shape.
+/// And [`report_unknown_region`] is the region's own miss branch, so the failure
+/// and the offline tile are the two packets production sends and not two this
+/// replay builds to match what the recording happened to hold: before Q949's
+/// review found the answer missing from the fixture, a hop that stopped sending
+/// the tile at all would still have passed.
 fn hop(
     recorder: Recorder,
     scope: Uuid,
+    answer: Leg<GridRow>,
     seen: Arc<AtomicUsize>,
     running: Arc<AtomicUsize>,
 ) -> SourceHop {
     SourceHop::new(move |request: HopRequest, out: HopOut| {
         let recorder = recorder.clone();
+        let answer = answer.clone();
         let running = Arc::clone(&running);
         seen.fetch_add(1, Ordering::AcqRel);
         running.fetch_add(1, Ordering::AcqRel);
         Box::pin(async move {
-            if let Some((x, y)) = corner(request.region_handle, request.position) {
+            if let Some(corner) = destination_corner(request.region_handle, request.position) {
                 recorder.note(format!(
-                    "IGridService.GetRegionByPosition({scope}, {x}, {y})"
+                    "IGridService.GetRegionByPosition({scope}, {x}, {y})",
+                    x = corner.x,
+                    y = corner.y
                 ));
             }
-            // Both recorded cross-region rows reach the miss: the recording
-            // carries this leg's arguments and not its answer, and the note
-            // beside `landmark-far` records that nothing answers it.
-            let _ = out.teleport_failed(NOT_FOUND).await;
-            let _ = out
-                .map_block(crate::source_hop::offline_map_block(
-                    request.agent_id,
-                    request.region_handle,
-                ))
-                .await;
+            // The recorded answer to the call above. Null on all 28 cases and on
+            // both rows that reach it, which is the whole of what those two
+            // witness: the connector's null is what `EntityTransferModule.cs`
+            // 795 tests, and the guard's two packets go out at 801 and 814. An
+            // outage takes the same miss, because the region's `locate` folds a
+            // failed grid read into the same `None`.
+            let read = match answer {
+                Leg::Found(row) => Read::Answered(row),
+                Leg::Absent => Read::Null,
+                Leg::Throws => Read::Outage("GetRegionByPosition threw".to_owned()),
+            };
+            match read {
+                Read::Answered(row) => panic!(
+                    "a recorded position row {region} would need the rest of the \
+                     region's destination leg and no case arranges one",
+                    region = row.region_id
+                ),
+                Read::Null | Read::Outage(_) => {
+                    report_unknown_region(&out, request.agent_id, request.region_handle).await;
+                }
+            }
             running.fetch_sub(1, Ordering::AcqRel);
         })
     })
@@ -1441,7 +1502,11 @@ async fn settle_hops(
     false
 }
 
-async fn replay(setup: &Setup, case: &Case) -> Drive {
+/// One case driven through the door it arrives on, with `caught` picking which
+/// reading of a thrown leg the stubs answer: the pin's, which unwinds inside the
+/// read's own task and leaves the viewer nothing, or a connector's, which
+/// answers the outage and sends the miss's own sentence. See [`Leg::read`].
+async fn replay_with(setup: &Setup, case: &Case, caught: bool) -> Drive {
     let calls = Recorder::default();
     let posts = Recorder::default();
     let threw = Arc::new(AtomicUsize::new(0));
@@ -1466,6 +1531,7 @@ async fn replay(setup: &Setup, case: &Case) -> Drive {
             source_hop: Some(hop(
                 calls.clone(),
                 setup.scope,
+                case.answer.position.clone(),
                 Arc::clone(&seen),
                 Arc::clone(&running),
             )),
@@ -1490,15 +1556,15 @@ async fn replay(setup: &Setup, case: &Case) -> Drive {
         scope: setup.scope,
         recorder: calls.clone(),
         threw: Arc::clone(&threw),
+        caught,
     };
     state.landmark_source = Some(Arc::new(grid.clone()));
     state.region_handle_source = Some(Arc::new(grid));
     state.landmark_asset_source = Some(Arc::new(StubAssets {
         asset: case.answer.asset.clone(),
-        user_asset: case.answer.user_asset.clone(),
-        uri: case.answer.uri.then(|| setup.uri.clone()),
         recorder: calls.clone(),
         threw: Arc::clone(&threw),
+        caught,
     }));
     state.home_source = Some(Arc::new(StubHome {
         grid_user: case.answer.grid_user.clone(),
@@ -1506,6 +1572,7 @@ async fn replay(setup: &Setup, case: &Case) -> Drive {
         scope: setup.scope,
         recorder: calls.clone(),
         threw: Arc::clone(&threw),
+        caught,
     }));
     let reads = [
         Arc::clone(&state.landmark_asset_reads),
@@ -1523,8 +1590,18 @@ async fn replay(setup: &Setup, case: &Case) -> Drive {
     };
     let io = FakeIo::default();
     handle_packet(&mut state, &io, &expect, &case.request).await;
-    // The header's sixth item: OpenSim's view acks only an `AckImmediate`
-    // packet, and neither door is one.
+    // The header's sixth item, and where the drive enters the reference:
+    // `handle_packet` stands in for `LLClientView.ProcessInPacket` (12990), the
+    // entryway from the client, and not for the transport above it. The
+    // transport is where Pin10 queues an acknowledgement for an ordinary
+    // reliable packet -- `LLUDPServer.PacketReceived` at 1380, `PendingAcks`
+    // before the packet ever reaches the client -- so entering at
+    // `ProcessInPacket` is below it and the drive queues nothing. Ferroan's
+    // circuit does both jobs, and `handle` pushes the sequence into
+    // `pending_acks` as the transport would have, so the clear puts the two
+    // entries back into line. Neither door is an `AckImmediate` packet, and the
+    // assertion below keeps a stray acknowledgement from being filtered out of
+    // the wire unnoticed.
     state.pending_acks.clear();
     if dropped {
         // `landmark-no-presence`: the serve is over, and with it the seat the
@@ -1578,6 +1655,19 @@ async fn replay(setup: &Setup, case: &Case) -> Drive {
         threw: threw.load(Ordering::Acquire),
         transit: state.in_transit,
     }
+}
+
+/// One case driven the way the recording was taken: a leg the rig threw unwinds,
+/// which is what the pinned handler's exception did.
+async fn replay(setup: &Setup, case: &Case) -> Drive {
+    replay_with(setup, case, false).await
+}
+
+/// The same case driven the way production's connector answers the same
+/// arrangement: the leg is reached, the read returns the outage and the handler's
+/// own sentence goes out. [`a_caught_error_answers_the_twin_row`] is the witness.
+async fn replay_caught(setup: &Setup, case: &Case) -> Drive {
+    replay_with(setup, case, true).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1812,6 +1902,109 @@ fn posts_of(case: &Case) -> Vec<&'static str> {
 }
 
 // ---------------------------------------------------------------------------
+// The rows production answers differently
+// ---------------------------------------------------------------------------
+
+/// How many service calls production's one-leg asset source makes on a row whose
+/// [`Gap`] `replaces` is set: the read at `LLClientView.cs` 10717, and not the
+/// pin's retry against the client's own asset service at 10724.
+const PRODUCTION_ASSET_CALLS: usize = 1;
+
+/// One row whose recording holds the pin's verdict and production's answer is
+/// something else: the row whose recording carries production's expectation, the
+/// sentence that arm sends, and whether the drive compares against it.
+///
+/// Two arrangements put a row on a different answer than the pin left, and both
+/// are disclosed where the stub holds them rather than absorbed there.
+///
+/// **The pin's second asset leg** (`replaces: true`). The pin's handler reads the
+/// landmark once (10717) and, when that answers null, asks the client's own
+/// asset service through the three-argument `Get`
+/// (`FindAssetInUserAssetServer`, 10763-10780) and teleports to what it finds.
+/// `GridLandmarkAssetSource` in ferroan-region carries no uri -- `AssetServerURI`
+/// is a region configuration field and the trait's one argument is the
+/// identifier -- so it asks once and answers `Missing`, which
+/// `teleport_landmark_asset_resolved` turns into a `TeleportFailed`. The fixture
+/// holds both legs on exactly the two rows whose circuit carries an
+/// `AssetServerURI` and whose first leg is absent:
+///
+/// - `landmark-missing`, whose second leg is absent too. The pin's consequence
+///   is the miss's own, so the row names itself as its twin and only the call log
+///   moves: two calls recorded, one made.
+/// - `landmark-user-asset-server`, whose second leg carries the landmark. The
+///   pin's teleport proceeds and production's answers `Missing`, so the whole of
+///   the recorded consequence moves -- the third call, the two packets, the
+///   landing's post and the seat's second command -- and what production leaves
+///   is the miss's own.
+///
+/// **A leg that threw** (`replaces: false`). The rig's proxy throws straight out
+/// of the handler, so the exception leaves it, `JobEngine.ProcessRequests` catches
+/// it per job and the viewer hears nothing; a real connector catches its own
+/// transport failure into the null its handler reads
+/// (`GridServicesConnector.cs` 229-248, `AssetServicesConnector.cs` 127-140).
+/// The row's own recording stays the expectation, because the panic **is** the
+/// pin's verdict and the row is driven against it; the twin is named so the
+/// sentence production sends in the pin's place is compared with the one the
+/// pin's own miss recorded, and the seat's count moves with it, because the
+/// caught error reaches the seat and is answered and the unwound leg never was.
+/// [`a_caught_error_answers_the_twin_row`] drives those four. `map-grid-throws`
+/// is the one of them whose wire production matches: the map door suppresses the
+/// reply for anything but a row that answered a handle that is not zero, so its
+/// `Failed` is the silence the pin left.
+#[derive(Clone, Copy)]
+struct Gap {
+    /// The row whose recording carries production's expectation. Every twin
+    /// shares its row's request bytes, landmark identifier, agent, session,
+    /// presence and door, so the packets are the same packets and not a near
+    /// match, and the expectation stays a recording and not a round trip.
+    twin: &'static str,
+    /// The production constant the twin's recorded reason must be, and `None`
+    /// where production sends nothing and there is no sentence to name.
+    reason: Option<&'static str>,
+    /// Whether the twin's recording **replaces** the row's own expectation in
+    /// [`every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it`].
+    replaces: bool,
+}
+
+fn gap(name: &str) -> Option<Gap> {
+    Some(match name {
+        // The second asset leg, and the miss it leaves behind.
+        "landmark-missing" => Gap {
+            twin: "landmark-missing",
+            reason: Some(LANDMARK_NO_ASSET),
+            replaces: true,
+        },
+        "landmark-user-asset-server" => Gap {
+            twin: "landmark-missing",
+            reason: Some(LANDMARK_NO_ASSET),
+            replaces: true,
+        },
+        // The leg the rig threw and a connector catches.
+        "landmark-asset-throws" => Gap {
+            twin: "landmark-missing",
+            reason: Some(LANDMARK_NO_ASSET),
+            replaces: false,
+        },
+        "landmark-grid-throws" => Gap {
+            twin: "landmark-region-not-found",
+            reason: Some(LANDMARK_NO_REGION),
+            replaces: false,
+        },
+        "home-grid-user-throws" => Gap {
+            twin: "home-grid-user-null",
+            reason: Some(HOME_NO_USER),
+            replaces: false,
+        },
+        "map-grid-throws" => Gap {
+            twin: "map-unknown",
+            reason: None,
+            replaces: false,
+        },
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // The tests
 // ---------------------------------------------------------------------------
 
@@ -1827,8 +2020,28 @@ async fn every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it() {
     for case in &cases {
         let drive = replay(&setup, case).await;
 
+        // The row's own gap, and the row whose recording carries production's
+        // expectation. Every expectation below is the twin's on the rows whose
+        // gap `replaces`; the call log is the one leg production's source asks on
+        // those rows too. See [`Gap`].
+        let entry = gap(&case.name);
+        let twin = match entry {
+            None
+            | Some(Gap {
+                replaces: false, ..
+            }) => case,
+            Some(Gap { twin, .. }) => cases
+                .iter()
+                .find(|row| row.name == twin)
+                .unwrap_or_else(|| panic!("{}: the recording carries the twin {twin}", case.name)),
+        };
+        let calls: &[String] = match entry {
+            Some(Gap { replaces: true, .. }) => &case.calls[..PRODUCTION_ASSET_CALLS],
+            _ => &case.calls,
+        };
+
         // The wire, position by position.
-        let expected = case.expected();
+        let expected = twin.expected();
         assert_eq!(
             drive.datagrams.len(),
             expected.len(),
@@ -1858,7 +2071,7 @@ async fn every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it() {
         for (index, want) in expected.iter().enumerate() {
             compare(
                 &format!("{} packet {index}", case.name),
-                case,
+                twin,
                 want,
                 &drive.datagrams[index],
                 &drive.buckets,
@@ -1866,12 +2079,12 @@ async fn every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it() {
         }
 
         // The service calls, in the order the pin made them.
-        assert_eq!(drive.calls, case.calls, "{}: the service calls", case.name);
+        assert_eq!(drive.calls, calls, "{}: the service calls", case.name);
 
         // The seat's traffic, and the reads it cost.
         assert_eq!(
             drive.served,
-            case.served(),
+            twin.served(),
             "{}: the seat answered",
             case.name
         );
@@ -1896,19 +2109,19 @@ async fn every_recorded_lookup_outcome_reaches_the_wire_as_the_pin_left_it() {
             .iter()
             .map(|entry| entry.split('(').next().expect("a post names itself"))
             .collect();
-        assert_eq!(posts, posts_of(case), "{}: the scene posts", case.name);
+        assert_eq!(posts, posts_of(twin), "{}: the scene posts", case.name);
 
         // The hop's own counters, when a hop ran.
         assert_eq!(
             drive.hops_seen,
-            usize::from(case.hopped()),
+            usize::from(twin.hopped()),
             "{}: the destination leg ran once",
             case.name
         );
         assert_eq!(drive.hops_running, 0, "{}: the leg ended", case.name);
         assert_eq!(
             drive.transit,
-            case.in_transit(),
+            twin.in_transit(),
             "{}: the transit flag",
             case.name
         );
@@ -1958,6 +2171,159 @@ async fn a_leg_that_throws_leaves_the_seat_unanswered() {
         assert_eq!(drive.datagrams.len(), 0, "{name}: silence");
         assert_eq!(drive.posts, Vec::<String>::new(), "{name}: no scene post");
     }
+}
+
+/// The other reading of the same four rows, and the one production takes: the leg
+/// is reached, the read answers the outage a connector catches into instead of
+/// unwinding, and the reduction sends what the twin row's own miss sent.
+///
+/// The two fault conditions are different and the recording witnesses only the
+/// first. The pin's exception left the handler and `JobEngine.ProcessRequests`
+/// caught it per job, so the viewer heard nothing; a connector catches its own
+/// transport failure and answers the null its handler reads, so the viewer hears
+/// the miss's sentence. [`Gap`] names the rows the two tell apart and
+/// [`a_leg_that_throws_leaves_the_seat_unanswered`] is the first's witness; this
+/// is the second's, and every expectation in it is the twin's recording. The four
+/// rows share their twin's request bytes, landmark identifier, agent, session,
+/// presence and door, so the packets are the same packets, and the sentence each
+/// arm sends is the constant the table names, compared here against the reason
+/// the twin recorded and not against a Ferroan round trip.
+#[tokio::test]
+async fn a_caught_error_answers_the_twin_row() {
+    let value = round();
+    let setup = setup_of(&value);
+    let cases = every_case(&value);
+    let mut driven = 0;
+    for case in &cases {
+        let entry = match gap(&case.name) {
+            Some(entry) if !entry.replaces => entry,
+            // The second-leg rows are driven by the test above, against their own
+            // recording with the twin standing in for the expectation.
+            _ => continue,
+        };
+        let twin = cases
+            .iter()
+            .find(|row| row.name == entry.twin)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: the recording carries the twin {}",
+                    case.name, entry.twin
+                )
+            });
+        let drive = replay_caught(&setup, case).await;
+
+        // The leg ran and the connector caught it, rather than the packet engine
+        // catching the handler.
+        assert!(drive.threw > 0, "{}: the leg ran", case.name);
+        assert_eq!(
+            drive.calls, case.calls,
+            "{}: production asks the calls the pin asked",
+            case.name
+        );
+
+        // The wire: the twin row's, position by position.
+        let expected = twin.expected();
+        assert_eq!(
+            drive.datagrams.len(),
+            expected.len(),
+            "{}: production left {} packet(s) and the circuit left {}\n  recorded [{}]\n  circuit  [{}]\n  pings {} acks {}",
+            case.name,
+            expected.len(),
+            drive.datagrams.len(),
+            expected
+                .iter()
+                .map(|row| row.kind.name())
+                .collect::<Vec<_>>()
+                .join(", "),
+            drive
+                .datagrams
+                .iter()
+                .map(|bytes| format!("{:?}", parse_packet(bytes).expect("a datagram parses").id))
+                .collect::<Vec<_>>()
+                .join(", "),
+            drive.pings,
+            drive.acks
+        );
+        assert_eq!(drive.acks, 0, "{}: no ack was appended", case.name);
+        assert_eq!(drive.pings, 0, "{}: no ping was due", case.name);
+        for (index, want) in expected.iter().enumerate() {
+            compare(
+                &format!("{} packet {index} on the caught error", case.name),
+                twin,
+                want,
+                &drive.datagrams[index],
+                &drive.buckets,
+            );
+        }
+
+        // The seat: the caught error reaches it and is answered, which the
+        // unwound leg never was. This is the one axis the two readings differ on
+        // for all four rows, the map row included.
+        assert_eq!(
+            drive.served,
+            twin.served(),
+            "{}: the seat answered the outage {}'s read answered",
+            case.name,
+            twin.name
+        );
+        assert_eq!(
+            drive.reads,
+            (0, 0, 0, 0),
+            "{}: every read freed its slot",
+            case.name
+        );
+
+        // The scene posts and the hop counters, which a failure leaves alone.
+        let posts: Vec<&str> = drive
+            .posts
+            .iter()
+            .map(|entry| entry.split('(').next().expect("a post names itself"))
+            .collect();
+        assert_eq!(posts, posts_of(twin), "{}: the scene posts", case.name);
+        assert_eq!(
+            drive.hops_seen,
+            usize::from(twin.hopped()),
+            "{}: the destination leg ran once",
+            case.name
+        );
+        assert_eq!(drive.hops_running, 0, "{}: the leg ended", case.name);
+        assert_eq!(
+            drive.transit,
+            twin.in_transit(),
+            "{}: the transit flag",
+            case.name
+        );
+
+        // The sentence, by name: production's constant against the reason the
+        // twin recorded, and nothing at all where production sends nothing.
+        match entry.reason {
+            Some(reason) => {
+                let failed = twin
+                    .sent
+                    .iter()
+                    .find(|row| row.kind == Kind::Failed)
+                    .unwrap_or_else(|| {
+                        panic!("{}: the twin {} records a failure", case.name, twin.name)
+                    });
+                assert_eq!(
+                    failed.reason.as_deref(),
+                    Some(reason),
+                    "{}: the arm an outage reaches sends what {} recorded",
+                    case.name,
+                    twin.name
+                );
+            }
+            None => assert!(
+                twin.expected().is_empty(),
+                "{}: the twin {} left nothing either, so production's silence is \
+                 the pin's and not a second verdict",
+                case.name,
+                twin.name
+            ),
+        }
+        driven += 1;
+    }
+    assert_eq!(driven, 4, "the four rows whose leg threw");
 }
 
 /// The section's own shape: two doors and the packets they name, three answers,
@@ -2122,6 +2488,102 @@ fn the_recording_holds_two_doors_and_four_services() {
                 case.name
             );
         }
+    }
+
+    // The gap table against the recording's own words. Which rows carry the
+    // second asset leg's precondition, which carry a leg that threw, which of
+    // the two the table replaces and which it only reports, and whether every
+    // twin is the row its gap claims: same request bytes, same viewer, same
+    // landmark, same door and same presence, so the packets the twin recorded are
+    // the packets production's arm sends and not a near match. A row the fixture
+    // grows with either arrangement reddens here rather than passing on one leg.
+    let second_leg = cases
+        .iter()
+        .filter(|case| {
+            case.door == Door::Landmark
+                && !case.home()
+                && case.answer.asset.found().is_none()
+                && !case.answer.asset.threw()
+                && case.answer.uri
+        })
+        .map(|case| case.name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        second_leg,
+        BTreeSet::from(["landmark-missing", "landmark-user-asset-server"]),
+        "the two landmark rows whose circuit carries an AssetServerURI and whose \
+         first leg is absent, which is `FindAssetInUserAssetServer`'s precondition \
+         at 10770"
+    );
+    let thrown = cases
+        .iter()
+        .filter(|case| case.answer.threw())
+        .map(|case| case.name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        thrown,
+        BTreeSet::from([
+            "landmark-asset-throws",
+            "landmark-grid-throws",
+            "home-grid-user-throws",
+            "map-grid-throws",
+        ]),
+        "the four rows whose leg unwound"
+    );
+    let named_by = |replaces: bool| {
+        cases
+            .iter()
+            .filter(|case| gap(&case.name).is_some_and(|entry| entry.replaces == replaces))
+            .map(|case| case.name.as_str())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(named_by(true), second_leg, "only the second leg replaces");
+    assert_eq!(named_by(false), thrown, "only an unwound leg reports");
+
+    for case in &cases {
+        let Some(entry) = gap(&case.name) else {
+            continue;
+        };
+        let twin = cases
+            .iter()
+            .find(|row| row.name == entry.twin)
+            .unwrap_or_else(|| panic!("{}: the table names the twin {}", case.name, entry.twin));
+        assert_eq!(
+            twin.request, case.request,
+            "{}: the twin's request bytes",
+            case.name
+        );
+        assert_eq!(
+            twin.agent_id, case.agent_id,
+            "{}: the twin's viewer",
+            case.name
+        );
+        assert_eq!(
+            twin.session_id, case.session_id,
+            "{}: the twin's session",
+            case.name
+        );
+        assert_eq!(
+            twin.landmark_id, case.landmark_id,
+            "{}: the twin's landmark",
+            case.name
+        );
+        assert_eq!(
+            twin.region_id, case.region_id,
+            "{}: the twin's region",
+            case.name
+        );
+        assert_eq!(twin.door, case.door, "{}: the twin's door", case.name);
+        assert_eq!(
+            twin.presence, case.presence,
+            "{}: the twin's presence",
+            case.name
+        );
+        assert_eq!(
+            twin.active, case.active,
+            "{}: the twin's client state",
+            case.name
+        );
     }
 }
 
