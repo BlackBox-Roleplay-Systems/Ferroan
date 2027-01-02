@@ -200,6 +200,7 @@ async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>, fi
                 seeds_sent: Arc::new(AtomicBool::new(false)),
                 circuit_open: Arc::new(AtomicBool::new(true)),
                 look: Arc::new(AvatarLook {
+                    outfit: Default::default(),
                     first_name: first.to_owned(),
                     last_name: VIEWER_LAST.to_owned(),
                     title: String::new(),

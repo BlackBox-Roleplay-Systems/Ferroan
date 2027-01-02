@@ -781,6 +781,7 @@ fn stand_in(
 ) -> Arc<ViewerFeed> {
     let (feed, _) = open_viewer_flags(scene, agent, true, 1 << 7);
     scene.viewers.get_mut(&agent).expect("the viewer").link.look = Arc::new(AvatarLook {
+        outfit: Default::default(),
         first_name: first.to_owned(),
         last_name: last.to_owned(),
         title: String::new(),

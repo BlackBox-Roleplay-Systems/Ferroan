@@ -58,6 +58,7 @@ fn the_npc_chat_drop_leaves_exactly_one_readout() {
             group_title: "- NPC -".to_owned(),
             group_id: Uuid::from_u128(63115),
             appearance: NpcAppearance {
+                outfit: Default::default(),
                 visual_params: vec![9, 8, 7],
                 texture: vec![6, 5],
                 height: 1.85,

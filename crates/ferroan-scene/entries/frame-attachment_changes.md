@@ -35,7 +35,21 @@ A presence whose rows **were** read records nothing, and
 `note_attachment_change` is what holds that line: it answers without recording
 unless `Avatar::attachments_unread` stands
 (`src/frame/inbound.rs`), because such a presence's model already carries the
-change and its save writes the model. Every call site sits beside the `changed`
+change and its save writes the model. Since Q899's review round that line and
+the write-back above it are the whole of what the flag decides: the arrival's
+`None` leg no longer leaves the model empty but **seeds** it from the records the
+viewer link's look carries (`AppearanceAttachments::seed`,
+`src/frame/scene_detach.rs`), as `Scene.cs` 3436 seats the circuit's appearance
+into the presence it creates. A presence
+recording a wear therefore records it on top of an admitted base, and the two
+owner doors — which read the model and not the look's snapshot — see the
+admission and the session's changes in one list from the first frame. The delta
+is still what the save carries across that leg, because the rows are still
+unread and the worker still keeps the rows it read.
+[outfit-q899.md](outfit-q899.md) carries the seed, the gate that fell with it and
+the eleven cases beside them.
+
+Every call site sits beside the `changed`
 answer the pin's own save queue sits beside — `AttachmentsModule.cs`
 1415–1421 for the wear and 858–861 and 970–972 for the two take-offs that can
 lift a record — so a change that lifted nothing records nothing and the two
@@ -52,7 +66,9 @@ rows loads the model with them, replays the stretch onto that model with
 `AttachmentChanges::reconcile` — every change back in through the same two writes
 the wearer's own doors made, `set_attachment` at the point the wear was given and
 `detach_attachment` for a take-off — and only then clears `attachments_unread`
-and empties the list. The replay is what closes the window a second arrival opens:
+and empties the list. A read that answered and carried no rows loads nothing at
+all, which is a valid record whose last attachment was removed, and the stretch
+is replayed over that nothing. The replay is what closes the window a second arrival opens:
 a save that has not fired yet has not written its rows, so a wearer who replaced
 the stored item at a point would otherwise have the stored item put back over
 their own and the record of the replace dropped with it. It is idempotent, which

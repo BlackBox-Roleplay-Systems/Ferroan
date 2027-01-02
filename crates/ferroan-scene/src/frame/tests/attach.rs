@@ -163,6 +163,7 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         seeds_sent: Arc::new(AtomicBool::new(true)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Dee".to_owned(),
             last_name: "Wear".to_owned(),
             title: String::new(),
@@ -2093,7 +2094,7 @@ fn stored_row(point: i32, tail: u128) -> crate::attachments::StoredAttachment {
 
 /// The scene the region's call order leaves before it posts: a viewer attached
 /// for the wearer and no presence, because `frame.attach`
-/// (`crates/ferroan-region/src/circuit_dispatch.rs` 524) registers the viewer
+/// (`crates/ferroan-region/src/circuit_dispatch.rs` 525) registers the viewer
 /// and the arrival the circuit raises inside `serve_login` builds the presence.
 fn pre_arrival_scene() -> Scene {
     let mut scene = object_scene(vec![], attach_interest());
@@ -2198,7 +2199,7 @@ fn an_arrival_drains_the_rows_the_region_posted() {
 }
 
 /// An arrival for an agent nobody posted wears nothing, which is the shape a
-/// refused post leaves: `circuit_dispatch.rs` 537 warns and moves on, and the
+/// refused post leaves: `circuit_dispatch.rs` 538 warns and moves on, and the
 /// arriving presence keeps the constructor's empty attachment half.
 #[test]
 fn an_arrival_with_no_posted_rows_wears_nothing() {
@@ -2341,13 +2342,17 @@ fn armed_by_wear_save(
         .expect("the save the wearer's own door armed")
 }
 
-/// A post of `None` is a login `getavatar` that failed, and the presence then
-/// wears nothing *because it knows nothing* (Q571g's third FIX). The arrival
-/// marks it, and the save the presence arms carries `None` and not an empty
-/// list: the service's write deletes every stored row the written appearance
-/// does not carry (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so an empty
-/// list here would take a resident's saved attachments off at the first save
-/// after one transient service failure at the login.
+/// A post of `None` says no read answered — a login `getavatar` that failed
+/// (Q571g's third FIX), or a grid that configures no avatar service (Q899
+/// FIX 1) — and the presence then wears only what it knows. This rig's viewer
+/// link carries the look `open_stored_viewer` builds, whose outfit is the
+/// default, so what it knows is nothing and the arrival's seed (Q899 FIX 1)
+/// lays nothing over the constructor's empty half. The arrival marks the
+/// presence, and the save it arms carries `None` and not an empty list: the
+/// service's write deletes every stored row the written appearance does not
+/// carry (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so an empty list here
+/// would take a resident's saved attachments off at the first save after one
+/// transient service failure at the login.
 #[test]
 fn an_arrival_with_no_rows_to_read_arms_a_save_that_carries_none() {
     let (mut scene, mut save_rx) = pre_arrival_scene_with_save();
@@ -2621,15 +2626,19 @@ fn a_presence_whose_rows_were_read_records_no_change_beside_its_rows() {
         job.attachments,
         Some(vec![
             WornAttachment {
-                point: 1,
-                item: worn_item()
-            },
-            WornAttachment {
                 point: 4,
                 item: stored_row_item(0x00a1)
             },
+            WornAttachment {
+                point: 1,
+                item: worn_item()
+            },
         ]),
-        "and the wear reaches the write as a row of the model, in key order"
+        "and the wear reaches the write as a row of the model, in the order the \
+         keys were first reached: `GetAttachments()` (568-580) walks the \
+         dictionary and not the points, `AppendAttachment` (582-605) adds an \
+         absent key at the end, and the arrival's point-4 row was reached before \
+         the point-1 wear this test posts (Q899 FIX 7)"
     );
 }
 
@@ -2706,7 +2715,7 @@ fn a_rearrival_that_reads_the_rows_ends_the_record_with_them() {
 /// left the service's rows alone, so the wearer's stored item A is still at
 /// point 5; the wearer replaces it with their own B, and before the save
 /// deadline a second arrival reads A back. The reader emits a point's clear row
-/// before that point's appends (`crates/ferroan-region/src/avatar.rs` 187, over
+/// before that point's appends (`crates/ferroan-region/src/avatar.rs` 389–400, over
 /// `IAvatarService.ToAvatarAppearance` 406 at Pin10 `7dbaf74dd6`), so the rows
 /// below are the pair a real reply carries and not one row.
 ///

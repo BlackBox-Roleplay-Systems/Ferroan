@@ -18,8 +18,11 @@ the children. The appearance model is `AvatarAppearance`'s — a point holding a
 list of records, an append at the stripped point and a replace at the point as
 given, the `0x80` bit picking between them, the nil item lifting the key as
 given, and an item already worn with an asset at the same stripped point
-refused — over a sorted map where the pin's dictionary walks insertion order, a
-divergence `docs/found/Q571d.md` records with what does not read it. The four
+refused — over the pin's own entry array carried beside a sorted map. The sorted
+map was the divergence `docs/found/Q571d.md` records with what does not read it:
+the pin's dictionary enumerates by slot and hands a freed slot back last-in
+first-out, and not in key order, a rule Q899 measured on the pin's runtime and
+gave the model the dictionary's own `slots` and `free` beside its map. The four
 scene doors are in `stored_scene.rs`: `detach_to_ground` (the three root writes,
 the root's state byte 478 clears above the tree skip, the every-part clear 489
 makes under it, and the physics mark), `clear_from_item` (the runtime group's
@@ -51,6 +54,7 @@ covers on the doors themselves; the four keys the recording carries and this
 side cannot read are named with their reasons in `DETACH_SKIPPED` in that test
 file, and the divergences behind them in
 [docs/found/Q571d.md](../../../docs/found/Q571d.md); the
-model's own eleven cases are in `scene_detach.rs`. The inventory form (packets
+model's own cases are in `scene_detach.rs`, sixteen of them, and the last reads
+the entry array and not the map's keys. The inventory form (packets
 113 and 397), its asset rewrite, its deferred tail and the 30 ms wait are
 proposed as a second part and are not wired.

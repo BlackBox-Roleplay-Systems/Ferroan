@@ -66,88 +66,168 @@ use std::collections::BTreeMap;
 
 use super::attachment_changes::AttachmentChange;
 use super::*;
-
-/// One `AvatarAttachment` (`Source/OpenSim.Framework/AvatarAttachment.cs`
-/// 33–51 at Pin10 `7dbaf74dd6`): the point, the item and the asset. The
-/// pin's copy constructor (39–44) carries all three and `GetAttachments`
-/// (568–580) copies every entry into a new list, so the model hands out
-/// copies and not references; the asset is the baked id the inventory form
-/// rewrites (`UpdateKnownItem` 1096) and the ground form drops with the
-/// record, and it is carried here because [`AppearanceAttachments::set_attachment`]'s
-/// already-attached refusal (661–665) reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct AttachmentRecord {
-    /// The point the record was appended or replaced at: the stripped point
-    /// on an append (678–679) and the point as given on a replace (683),
-    /// which carries no `0x80` bit, so both are the map's key.
-    pub(super) point: i32,
-    /// `AvatarAttachment.ItemID`, the inventory item the attachment is.
-    pub(super) item: Uuid,
-    /// `AvatarAttachment.AssetID`, the baked asset id. Zero on a record the
-    /// service's stored row produced, which is why the refusal at 661 tests
-    /// it and not the record alone.
-    pub(super) asset: Uuid,
-}
-
-impl AttachmentRecord {
-    fn new(point: i32, item: Uuid, asset: Uuid) -> Self {
-        Self { point, item, asset }
-    }
-}
+// Q899 moved the record out of this module: the appearance a look carries and
+// this model are the pin's one `AvatarAttachment`, and one Rust type keeps
+// them that way.
+use crate::outfit::AttachmentRecord;
 
 /// `AvatarAppearance.m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
 /// 562–774 at Pin10): the worn attachments, by point, each point a list in
 /// insertion order. The pin's dictionary is a `Dictionary<int,
-/// List<AvatarAttachment>>` whose enumeration order is its insertion order,
-/// and every lookup below — [`Self::get_attachment_for_item`],
-/// [`Self::get_attachpoint`] and [`Self::detach_attachment`] — answers the
-/// FIRST match it meets in that order; Ferroan walks a [`BTreeMap`'s keys in
-/// order, so the two agree whenever an item id sits at one point, which is
-/// the state the pin's own writers reach, and disagree only where the same
-/// item was appended at two points (docs/found/Q571d.md).
+/// List<AvatarAttachment>>`, and every lookup below — [`Self::get_attachments`],
+/// [`Self::get_attachment_for_item`], [`Self::get_attachpoint`] and
+/// [`Self::detach_attachment`] — answers the FIRST match it meets in the
+/// dictionary's enumeration order.
+///
+/// That order is neither the keys' numeric order nor, once a removal has freed
+/// a slot, the order the keys were first inserted. It is the order of the
+/// dictionary's own entry array: a key the dictionary creates takes the slot at
+/// the head of its free list when a removal left one and a new slot at the end
+/// when none did, and a `Remove` hands its slot back to that list, most
+/// recently freed first. Measured on the pin's own runtime rather than reasoned
+/// from the source and recorded in docs/found/Q899.md: `add 4,6,8` enumerates
+/// `4,6,8`; `remove 6` and then re-add 6 answers `4,6,8` and not `4,8,6`;
+/// `remove 4,8` and then re-add `4,8` answers `8,6,4`, the two keys having
+/// swapped because the free list is last-in first-out and 4 took the slot 8
+/// left; an indexer store on a key the dictionary already holds leaves its slot
+/// alone; and `Clear` resets the free list along with everything else.
+///
+/// A [`BTreeMap`] walks its keys in numeric order and in none of those, so the
+/// two part company wherever a later point was reached before an earlier one:
+/// point 6 attached before point 4 enumerates 6, 4 on the pin and 4, 6 on a
+/// sorted map. [`Self::slots`] is therefore the pin's enumerator and
+/// [`Self::points`] only the lookup, and Q899's FIX 7 gave the difference a
+/// consumer — `crate::outfit::worn_attachments` projects the model through
+/// [`Self::get_attachments`] onto the look, and
+/// [`crate::appearance_data::pack`] writes that sequence into the row — so the
+/// sequence is now the pinned one and not the sorted one
+/// (docs/found/Q571d.md named it before it had a consumer).
+///
+/// The invariant the three fields keep is that **every key `points` holds sits
+/// in `slots` exactly once, at the slot the pin's free list would give it**.
+/// The writers below maintain it: [`Self::append`] and [`Self::replace`] take a
+/// slot for a key they create, through [`Self::take_slot`], and the nil-item
+/// branch of [`Self::set_attachment`], [`Self::detach_attachment`],
+/// [`Self::remove_attachment`] and [`Self::clear`] free one, through
+/// [`Self::release`]. C#'s indexer store (`m_attachments[point] = …`, 615)
+/// replaces an existing key's value and leaves its slot, which is why
+/// [`Self::replace`] takes one only for a key it does not already hold.
 ///
 /// The pin locks `m_attachments` around every method (570, 588, 613, 643,
 /// 697, 712, 726, 749, 772); the frame loop owns the scene, so the lock is
 /// structural here and the methods take `&mut self` instead, the way
 /// [`super::inbound::AttachmentList`] does for the presence-side list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct AppearanceAttachments {
+pub(crate) struct AppearanceAttachments {
     points: BTreeMap<i32, Vec<AttachmentRecord>>,
+    /// The pin's entry array and so the pin's enumeration: one slot per key the
+    /// dictionary ever held, `None` where a removal freed the slot for reuse.
+    /// [`Self::ordered`] walks it in order.
+    slots: Vec<Option<i32>>,
+    /// The freed slots, most recently freed first — the pin's `freeList`.
+    /// [`Self::take_slot`] takes the head of it and [`Self::release`] pushes
+    /// onto it.
+    free: Vec<usize>,
 }
 
 impl AppearanceAttachments {
     /// `AvatarAppearance.GetAttachments` (568–580): a copy of every record,
-    /// point by point in key order and insertion order inside a point. The
-    /// pin's own doc remark ("There may be duplicate attachpoints", 566) is
-    /// the append path's, and the copy keeps it.
+    /// point by point in the pin's enumeration order — [`Self::slots`], the
+    /// order of the dictionary's entry array — and insertion order inside a
+    /// point. The pin's own doc remark ("There may be duplicate attachpoints",
+    /// 566) is the append path's, and the copy keeps it.
     ///
     /// [`TerrainFrame::stored_attachment_rows`] projects a presence's model
     /// through it, which is the region's read-back of the rows its arrival
     /// drained (Q571e). The ground detach still reads the model through
     /// [`Self::detach_attachment`] alone, and P2.13c's attach form and the
     /// region's `attachments show` walk over it are owed (docs/found/Q571d.md).
-    pub(super) fn get_attachments(&self) -> Vec<AttachmentRecord> {
-        self.points.values().flatten().copied().collect()
+    pub(crate) fn get_attachments(&self) -> Vec<AttachmentRecord> {
+        self.ordered().flatten().copied().collect()
+    }
+
+    /// The points' lists in [`Self::slots`] order, skipping a slot a removal
+    /// freed and a key the map has lost. The invariant above says neither
+    /// happens while the three fields agree, and the skip is what makes a break
+    /// of it cost a missing record rather than a panic on a frame thread.
+    fn ordered(&self) -> impl Iterator<Item = &Vec<AttachmentRecord>> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref())
+            .filter_map(|point| self.points.get(point))
+    }
+
+    /// The slot a key the dictionary is about to create takes: the head of
+    /// [`Self::free`] when a removal left one, and a new slot at the end when
+    /// none did. This is `Dictionary.Insert`'s `freeCount > 0` branch read
+    /// ahead of its `count == entries.Length` one, and the order of the two is
+    /// why a growth can never lose a pending slot: `Insert` only ever reaches
+    /// the resize with the free list empty.
+    ///
+    /// The bound on [`Self::slots`] is the pin's entry array's, and neither
+    /// field takes a size from outside. Three doors write it and every one is
+    /// charged. The wear door hands [`Self::set_attachment`] a `u8` point
+    /// (`frame/scene_attachments.rs` 1445, the pin's `byte point`), so its keys
+    /// are at most 256 distinct values and `SetAttachment` refuses 0 (640–641);
+    /// the stored rows [`Self::load`] reads are bounded by `avatar.rows` and
+    /// cost two keys a row at the most, the clear's point as given and the
+    /// append's `| 0x80`; and [`Self::seed`] lays what `Request::Arrive`'s
+    /// `None` leg reads off the viewer link's look, which is
+    /// `login_attachments`' admitted branch and is charged the same `avatar.rows`
+    /// over the array's own length before it answers
+    /// (`crates/ferroan-region/src/avatar.rs`). A point the model has never held
+    /// costs one slot, a hole costs its `Option`, and [`Self::free`] never
+    /// outgrows [`Self::slots`]. No new limit id.
+    fn take_slot(&mut self, point: i32) {
+        match self.free.pop() {
+            Some(index) => self.slots[index] = Some(point),
+            None => self.slots.push(Some(point)),
+        }
+    }
+
+    /// The slot a lifted key leaves: `None` in place and its index pushed onto
+    /// the head of [`Self::free`], which is `Dictionary.Remove`'s
+    /// `entries[freed].next = freeList; freeList = freed`. The scan is over a
+    /// list no longer than the points above, and the pin pays its own hash
+    /// lookup for the same key; a key the map has already lost frees nothing,
+    /// which is the nil-item branch answering `false` at 646.
+    fn release(&mut self, point: i32) {
+        if let Some(index) = self.slots.iter().position(|held| *held == Some(point)) {
+            self.slots[index] = None;
+            self.free.push(index);
+        }
     }
 
     /// `AvatarAppearance.AppendAttachment` (582–605): add the record at its
     /// own point, or skip it when that point already carries the same item.
     /// A point with no entry is created with the record alone, which is the
-    /// `GetValueRefOrAddDefault` branch's `new List { attach }` (590–594).
+    /// `GetValueRefOrAddDefault` branch's `new List { attach }` (590–594) — and
+    /// that branch is what puts the key IN the dictionary, so a point this call
+    /// creates takes a slot in [`Self::slots`] too: the head of [`Self::free`]
+    /// when a removal left one, and the end of the entry array when none did.
     fn append(&mut self, record: AttachmentRecord) {
+        let fresh = !self.points.contains_key(&record.point);
         let list = self.points.entry(record.point).or_default();
         if list.iter().any(|prev| prev.item == record.item) {
             return;
         }
         list.push(record);
+        if fresh {
+            self.take_slot(record.point);
+        }
     }
 
     /// `AvatarAppearance.ReplaceAttachment` (607–617): the record alone at
     /// its own point, whatever the point carried before. The pin's
     /// `m_attachments[attach.AttachPoint] = new List<AvatarAttachment>() {
     /// attach }` (615) is an indexer store, so an existing list is dropped
-    /// and not appended to.
+    /// and not appended to, and an existing key keeps its slot in the
+    /// enumeration while a new one takes the head of the free list or, with no
+    /// slot free, the end of the entry array.
     fn replace(&mut self, record: AttachmentRecord) {
+        if !self.points.contains_key(&record.point) {
+            self.take_slot(record.point);
+        }
         self.points.insert(record.point, vec![record]);
     }
 
@@ -171,6 +251,7 @@ impl AppearanceAttachments {
             return false;
         }
         if item.is_nil() {
+            self.release(point);
             return self.points.remove(&point).is_some();
         }
         // The comment at 648–653 is the login replay's reason: the asset ids
@@ -196,6 +277,34 @@ impl AppearanceAttachments {
         true
     }
 
+    /// The appearance the pin builds at the presence's construction and the
+    /// wearer's own writes then land in: `Scene.cs` 3436 hands
+    /// `CreateAndAddChildScenePresence` the circuit's `aCircuit.Appearance` and
+    /// `ScenePresence.cs` 1239 assigns it, so the dictionary this model stands
+    /// for is that appearance's and not an empty one (Q899 FIX 1 and FIX 3).
+    /// `Unpack`'s attachment loop appends every element with the point as
+    /// written and no strip (1055), so the records go in through
+    /// [`Self::append`] in the order they arrive, and an element naming an item
+    /// the point already holds is dropped there (206) as `AppendAttachment`
+    /// drops one at 596–600.
+    ///
+    /// The [`Self::clear`] in front is the pin's own: `new AvatarAppearance(map)`
+    /// unpacks into a dictionary its constructor built, so a presence re-admitted
+    /// starts from this session's records and not from the last session's beside
+    /// them. The caller is [`Request::Arrive`]'s `None` leg alone, and it lays the
+    /// base `login_attachments` answers when no read answered at all — the
+    /// admitted appearance's records projected through `AppendAttachment`. A leg a
+    /// read answered takes the other through [`Self::load`], or through nothing at
+    /// all when the read carried no rows, which is the answer the pin's fresh
+    /// appearance holds when no `_ap_` key matched one of its own; the two are the
+    /// records the circuit seats and [`Scene::owned_appearance`] copies.
+    pub(super) fn seed(&mut self, records: &[AttachmentRecord]) {
+        self.clear();
+        for record in records {
+            self.append(*record);
+        }
+    }
+
     /// `IAvatarService.ToAvatarAppearance`'s `_ap_` read (397–413), the login
     /// replay Q571e lands: the rows the region parsed off the `getavatar`
     /// reply go in through [`Self::set_attachment`] in the order they were
@@ -208,14 +317,24 @@ impl AppearanceAttachments {
     /// The pin clears the raw point before each key's appends (406,
     /// `SetAttachment(point, UUID.Zero, UUID.Zero)`), and the removal lifts
     /// the appends an earlier key left at the same raw point: the "empty and
-    /// extended slots" fixture keeps `…0032` alone at point 5, and the clear
-    /// lands on a presence that already holds rows too, because
-    /// `Request::Arrive` replays onto the existing model. The rows carry the
-    /// clear so the replay lifts what the pin lifts, and the answers are
-    /// dropped as the pin's reader drops them; a repeated replay lands the
-    /// same model, because each key's clear lifts the pass before it before
-    /// its own appends land again.
-    pub(super) fn load(&mut self, rows: &[crate::attachments::StoredAttachment]) {
+    /// extended slots" fixture keeps `…0032` alone at point 5. Q899's arrival
+    /// empties the model before it replays, so on that one path the row's own
+    /// clear has nothing left to lift and is kept anyway: the pin's reader
+    /// issues it at 406 whatever the model holds, [`load`] is this model's
+    /// method and not the arrival's, and this module's own replay tests call it
+    /// over a model that already holds rows. The answers are dropped as the
+    /// pin's reader drops them; a repeated replay lands the same model, because
+    /// each key's clear lifts the pass before it before its own appends land
+    /// again.
+    ///
+    /// A key's clear also frees its slot, and its own append then takes the
+    /// head of the free list back: the key's own slot when the clear named the
+    /// point the append lands at, which is every row whose raw point is under
+    /// 128 and so strips back to itself at 411, and a slot some earlier clear
+    /// left when it did not. A row carrying several ids appends them all at
+    /// one point after one clear, so only the first of them takes a slot and
+    /// the rest find the key already there.
+    pub(crate) fn load(&mut self, rows: &[crate::attachments::StoredAttachment]) {
         for row in rows {
             match row.item {
                 None => {
@@ -229,38 +348,46 @@ impl AppearanceAttachments {
     }
 
     /// `AvatarAppearance.GetAttachmentForItem` (695–708): the record whose
-    /// item matches, first in key order, or `None`. The pin returns the
-    /// stored reference and this returns a copy, as `GetAttachments` (576)
-    /// does for every caller that keeps one.
+    /// item matches, first in the pin's enumeration order, or `None`. The pin
+    /// returns the stored reference and this returns a copy, as `GetAttachments`
+    /// (576) does for every caller that keeps one.
     pub(super) fn get_attachment_for_item(&self, item: Uuid) -> Option<AttachmentRecord> {
-        self.points
-            .values()
+        self.ordered()
             .flatten()
             .find(|record| record.item == item)
             .copied()
     }
 
     /// `AvatarAppearance.GetAttachpoint` (710–722): the POINT the matching
-    /// record sits under — the map's key, which on an append is the stripped
-    /// point and on a replace the point as given — and 0 when no record
-    /// matches, the pin's `return 0` (721).
+    /// record sits under — the slot's key in [`Self::slots`], which on an
+    /// append is the stripped point and on a replace the point as given — and
+    /// 0 when no record matches, the pin's `return 0` (721). The walk is the
+    /// enumeration's and not the map's, so the point answered is the one the
+    /// pin's own `foreach` meets first.
     ///
     /// No caller reaches it at this part; the pin's are the attach form's
     /// point read and the outfit rebuild, both later rows, so the gate keeps
     /// a non-test build quiet (docs/found/Q571d.md).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn get_attachpoint(&self, item: Uuid) -> i32 {
-        self.points
+        self.slots
             .iter()
-            .find(|(_, list)| list.iter().any(|record| record.item == item))
-            .map_or(0, |(point, _)| *point)
+            .flatten()
+            .find(|point| {
+                self.points
+                    .get(point)
+                    .is_some_and(|list| list.iter().any(|record| record.item == item))
+            })
+            .copied()
+            .unwrap_or(0)
     }
 
     /// `AvatarAppearance.DetachAttachment` (724–745): lift the record whose
-    /// item matches — the first in key order — and the point's entry with it
-    /// once the list runs empty (736–738). The answer is the point the lifted
-    /// record sat at, or `None` when there was no record; `is_some()` is the
-    /// `changed` the ground form's save queue reads (`AttachmentsModule.cs`
+    /// item matches — the first in the pin's enumeration order — and the
+    /// point's entry with it once the list runs empty (736–738). The answer is
+    /// the point the lifted record sat at, or `None` when there was no record;
+    /// `is_some()` is the `changed` the ground form's save queue reads
+    /// (`AttachmentsModule.cs`
     /// 859–861) and, from Q887, the point the explicit change record carries
     /// beside the item. The pin's method answers `bool` alone, and the point is
     /// the map key the search above already found, so carrying it out costs no
@@ -268,10 +395,11 @@ impl AppearanceAttachments {
     /// [`Self::set_attachment`] refuses it (640–641) and the login replay goes
     /// through the same refusal.
     pub(super) fn detach_attachment(&mut self, item: Uuid) -> Option<i32> {
-        let (&point, _) = self
-            .points
-            .iter()
-            .find(|(_, list)| list.iter().any(|record| record.item == item))?;
+        let point = *self.slots.iter().flatten().find(|held| {
+            self.points
+                .get(held)
+                .is_some_and(|list| list.iter().any(|record| record.item == item))
+        })?;
         // The key the search above found is still there — nothing runs
         // between the two reads — but `expect` is denied outside
         // `cfg(test)` (Cargo.toml 42, allowed only under test at
@@ -285,6 +413,7 @@ impl AppearanceAttachments {
         }
         if list.is_empty() {
             self.points.remove(&point);
+            self.release(point);
         }
         Some(point)
     }
@@ -306,6 +435,7 @@ impl AppearanceAttachments {
         list.remove(index);
         if list.is_empty() {
             self.points.remove(&point);
+            self.release(point);
         }
         true
     }
@@ -320,11 +450,19 @@ impl AppearanceAttachments {
     /// ends the attachment physics, and never reaches the appearance. The two
     /// are separate clears in the pin and stay separate here — this one is
     /// `avatar.appearance_attachments`, and the presence's list is
-    /// [`Scene::clear_attachments`], which Q571h's three exits reach. No
-    /// Ferroan caller yet, so the gate keeps a non-test build quiet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`Scene::clear_attachments`], which Q571h's three exits reach. Its other
+    /// caller is [`Self::seed`], where the empty dictionary is not the pin's
+    /// `ClearAttachments` but the one `new AvatarAppearance(map)` unpacks into
+    /// (Q899).
+    ///
+    /// The slots go with the records and the free list with them: measured on
+    /// .NET 10.0.15, a `Clear` leaves a slot an earlier `Remove` had freed
+    /// unclaimed, so the next key the dictionary creates takes a new slot at
+    /// the front of the entry array and not the hole (docs/found/Q899.md).
     pub(super) fn clear(&mut self) {
         self.points.clear();
+        self.slots.clear();
+        self.free.clear();
     }
 }
 
@@ -755,6 +893,14 @@ mod tests {
         Uuid::from_u128(0x1_0000u128 + seed)
     }
 
+    /// The points a model answers, in the order it answers them.
+    fn points(worn: &AppearanceAttachments) -> Vec<i32> {
+        worn.get_attachments()
+            .iter()
+            .map(|record| record.point)
+            .collect()
+    }
+
     /// Q571e's login replay writes the append rows at the append bit and in
     /// the order they were read, so the model holds one record per row and
     /// each point keeps its value's own id order (`IAvatarService.cs`
@@ -1102,17 +1248,22 @@ mod tests {
         assert_eq!(worn.get_attachpoint(item(7)), 0);
     }
 
-    /// `GetAttachments` walks the points in the map's own order (568–580).
-    /// The pin's dictionary walks its keys in the order they were inserted,
-    /// minus the slots a removal frees for reuse; Ferroan's is the sorted
-    /// one, so the two disagree whenever the points are first worn out of
-    /// ascending order, which docs/found/Q571d.md records. Nothing at this
-    /// part reads the order: the lift at 724 takes the first record whose
-    /// item matches and an item sits at one point only, the report at 223–251
-    /// prints the presence's list and not this one, and the bound at 703
-    /// counts.
+    /// `GetAttachments` walks the points in the pin's enumeration order
+    /// (568–580), which is the order of the dictionary's own entry array: the
+    /// order the keys were first reached, while no removal has freed a slot for
+    /// reuse. Ferroan's map walks in sorted key order and so the two disagree
+    /// whenever the points are first worn out of ascending order;
+    /// docs/found/Q571d.md recorded that divergence and Q899 FIX 7 closed it,
+    /// because `crate::appearance_data::pack` now writes this sequence into the
+    /// appearance row (`AvatarAppearance.cs` 859–866) and the pin's own `Unpack`
+    /// (1049–1062) appends it back in the order it reads.
+    /// Nothing else at this part reads the order: the lift at 724 takes the
+    /// first record whose item matches and an item sits at one point only, the
+    /// report at 223–251 prints the presence's list and not this one, and the
+    /// bound at 703 counts. None of the three rows lifts a point either, so the
+    /// free list stays empty and this test does not reach it; the next one does.
     #[test]
-    fn the_records_walk_in_key_order() {
+    fn the_records_walk_in_the_order_the_keys_were_first_reached() {
         let mut worn = AppearanceAttachments::default();
         assert!(worn.set_attachment(6, item(8), asset(8)));
         assert!(worn.set_attachment(4, item(7), asset(7)));
@@ -1120,16 +1271,91 @@ mod tests {
         let records = worn.get_attachments();
         assert_eq!(
             records.iter().map(|record| record.item).collect::<Vec<_>>(),
-            vec![item(7), item(9), item(8)],
-            "the sorted points 4, 5 and 6, not the order they were worn in"
+            vec![item(8), item(7), item(9)],
+            "point 6 was reached first, so the pin enumerates it first"
         );
         assert_eq!(
             records
                 .iter()
                 .map(|record| record.point)
                 .collect::<Vec<_>>(),
-            vec![4, 5, 6],
-            "the append's record carries the stripped point"
+            vec![6, 4, 5],
+            "the append's record carries the stripped point, not the raw 0x85"
+        );
+    }
+
+    /// The pin's free list, which is what puts a lifted point back where it was.
+    ///
+    /// A `Remove` hands the dictionary's slot back and the next key it creates
+    /// takes the head of that list, so a point lifted and worn again returns to
+    /// the slot it left rather than to the end, and two points lifted and worn
+    /// again swap places. Both figures are measured on the pin's own runtime
+    /// rather than reasoned from `Dictionary`'s source and recorded in
+    /// docs/found/Q899.md; [`AppearanceAttachments`] carries the list as
+    /// [`Self::slots`] and [`Self::free`]. The move case separates a model that
+    /// pushes a re-added point to the end from one that keeps the key's slot, and
+    /// the swap case separates a list that fills the first hole from the pin's
+    /// last-in first-out one: the two orders answer `4, 6, 8` and `8, 6, 4` on
+    /// the same three removals and re-additions.
+    #[test]
+    fn a_lift_returns_its_point_to_its_own_slot_and_a_pair_of_lifts_swap() {
+        // The move: an item lifted off point 6 and worn again at 12 lands where 6
+        // was, between 4 and 8, and a model that pushed it to the end answers
+        // 4, 8, 10, 12 instead.
+        let mut worn = AppearanceAttachments::default();
+        for (point, seed) in [(4, 1), (6, 2), (8, 3), (10, 4)] {
+            assert!(worn.set_attachment(point, item(seed), asset(seed)));
+        }
+        assert_eq!(points(&worn), vec![4, 6, 8, 10]);
+        assert_eq!(worn.detach_attachment(item(2)), Some(6));
+        assert_eq!(points(&worn), vec![4, 8, 10], "the lift leaves the slot");
+        assert!(worn.set_attachment(12 | 0x80, item(2), asset(2)));
+        assert_eq!(
+            points(&worn),
+            vec![4, 12, 8, 10],
+            "the re-wear took the slot 6 left"
+        );
+
+        // Last in, first out: 4 and 8 both leave and 8 leaves last, so 4 takes
+        // the slot 8 left and 8 takes the slot 4 left, and the two swap. A list
+        // that filled the first hole answers 4, 6, 8 here.
+        let mut swapped = AppearanceAttachments::default();
+        for (point, seed) in [(4, 1), (6, 2), (8, 3)] {
+            assert!(swapped.set_attachment(point, item(seed), asset(seed)));
+        }
+        assert!(swapped.remove_attachment(4, item(1)));
+        assert!(swapped.remove_attachment(8, item(3)));
+        assert_eq!(points(&swapped), vec![6]);
+        assert!(swapped.set_attachment(4 | 0x80, item(1), asset(1)));
+        assert!(swapped.set_attachment(8 | 0x80, item(3), asset(3)));
+        assert_eq!(
+            points(&swapped),
+            vec![8, 6, 4],
+            "the free list is last-in first-out, so 4 and 8 traded slots"
+        );
+
+        // A clear resets the list with everything else, so the holes two removals
+        // left go with it and the entry array starts again. 6 and 10 both leave
+        // and 10 leaves last; after the clear, 6 and 10 are new keys and take the
+        // two slots at the front while 8 keeps the one it never gave up. A model
+        // that kept the freed slots answers 10, 8, 6 here, because 10 would take
+        // slot 2 and 6 slot 0.
+        let mut reset = AppearanceAttachments::default();
+        for (point, seed) in [(6, 1), (8, 2), (10, 3)] {
+            assert!(reset.set_attachment(point, item(seed), asset(seed)));
+        }
+        assert!(reset.remove_attachment(6, item(1)));
+        assert!(reset.remove_attachment(10, item(3)));
+        assert_eq!(points(&reset), vec![8]);
+        reset.clear();
+        assert!(reset.get_attachments().is_empty());
+        assert!(reset.set_attachment(6, item(1), asset(1)));
+        assert!(reset.set_attachment(10, item(3), asset(3)));
+        assert!(reset.set_attachment(8, item(2), asset(2)));
+        assert_eq!(
+            points(&reset),
+            vec![6, 10, 8],
+            "the clear left no slot to reuse, so 8 holds the slot it never gave up"
         );
     }
 }

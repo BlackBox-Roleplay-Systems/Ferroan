@@ -1541,6 +1541,7 @@ mod tests {
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Seam".to_string(),
                 last_name: "Test".to_string(),
                 title: String::new(),
@@ -2334,6 +2335,7 @@ mod tests {
                 group_title: String::new(),
                 group_id: Uuid::nil(),
                 appearance: ferroan_scene::npc::NpcAppearance {
+                    outfit: Default::default(),
                     visual_params: vec![7, 7],
                     texture: vec![8],
                     height: 1.9,

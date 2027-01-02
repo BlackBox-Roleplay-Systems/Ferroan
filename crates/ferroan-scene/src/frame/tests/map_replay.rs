@@ -600,6 +600,7 @@ fn map_seat(frame: &TerrainFrame, agent: Uuid) {
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "testfirstname".to_owned(),
             last_name: "testlastname".to_owned(),
             title: String::new(),

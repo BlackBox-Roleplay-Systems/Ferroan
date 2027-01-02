@@ -710,7 +710,10 @@ mod scene_script_state;
 // arm and the two viewer packets' sends. The inventory form, its two helpers
 // and the deferred tail are Q571h's, and they live in `scene_attachment_save`
 // below.
-mod scene_detach;
+// Q899 widened from private: `crate::outfit` builds the appearance's
+// attachment half from the stored rows through the presence's own model,
+// so the clear rule has one implementation.
+pub(crate) mod scene_detach;
 // Q571h's (P2.13f1) own module, not a Q795 move and the row's own ask: the
 // three ways a worn attachment leaves an avatar — `DeRezAttachments` 546,
 // `DeleteAttachmentsFromScene` 576 and `DetachSingleAttachmentToInv` 916 —
@@ -3184,7 +3187,7 @@ pub struct ViewerLink {
     /// flag the pin reads at `PermissionsModule.cs` 1272 and `Scene.Inventory.cs`
     /// 2962, and Q876's third review finding removed the pushed field that stood
     /// here. The rule the region installs on the parcel map
-    /// (`ferroan-region`'s `main.rs` 316–323) is a different predicate —
+    /// (`ferroan-region`'s `main.rs` 317–324) is a different predicate —
     /// [`Scene::is_god_mode`] — and that method's doc names where the two part.
     pub rights: DeleteRights,
     /// The viewer's `GodController` (Q858): `ScenePresence.IsViewerUIGod`,
@@ -3267,7 +3270,7 @@ impl LiveGodFlags {
 /// `Scene.Inventory.cs` 2962, so neither can disagree with the
 /// other. A second source for the same predicate is what made the dead one
 /// invisible, and the rule the region installs on the parcel map
-/// (`ferroan-region`'s `main.rs` 324–331) is exactly such a second source:
+/// (`ferroan-region`'s `main.rs` 325–332) is exactly such a second source:
 /// [`Scene::is_god_mode`] answers from settings alone and does not move when a
 /// viewer toggles, which is the disagreement this review's delete finding
 /// reproduced.
@@ -5576,6 +5579,15 @@ pub(crate) enum Request {
         part: Uuid,
         root: Uuid,
         reply: oneshot::Sender<usize>,
+    },
+    /// The look one presence carries, read back after the arrival built it
+    /// (Q899). The answer is the region's witness that the `getavatar` read
+    /// `serve_agent` made is the one the look holds beside the seven fields
+    /// the viewer packets read — [`AvatarLook::outfit`] and not the
+    /// presence's live model, which [`Request::StoredAttachmentRows`] answers.
+    PresenceLook {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Arc<AvatarLook>>>,
     },
     /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
     /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
@@ -9976,13 +9988,17 @@ impl TerrainFrame {
     /// post for the agent replaces the first, as the pin holds one appearance
     /// per presence, and a frame that has stopped refuses it.
     ///
-    /// `None` says the rows could not be read — a login `getavatar` that failed
-    /// (Q571g) — and the presence then wears nothing and remembers that it does
-    /// not know: [`TerrainFrame::queue_save`] sends the next save with no rows
-    /// so the worker keeps the resident's stored ones rather than replacing them
-    /// with a list this presence never saw. An empty vector is the different
-    /// answer — read, and nothing worn — and the save writes that one as an
-    /// empty row set.
+    /// `None` says no read answered — a login `getavatar` that failed (Q571g),
+    /// or a grid that configures no avatar service for the URI to fetch (Q899
+    /// FIX 1) — and the presence then wears the records its viewer link's look
+    /// carries and remembers that it does not know: [`TerrainFrame::arrive`]
+    /// seeds the model from those records, every wear and take-off the session
+    /// makes lands in that same list whatever the flag holds, and
+    /// [`Scene::queue_save`] sends the next save with no rows so the
+    /// worker keeps the resident's stored ones rather than replacing them with
+    /// a list this presence never saw. An empty vector is the different answer
+    /// — read, and nothing worn — and the save writes that one as an empty row
+    /// set.
     pub fn stored_attachments(
         &self,
         agent: Uuid,
@@ -10034,6 +10050,25 @@ impl TerrainFrame {
     ) -> Result<Pending<Vec<crate::attachments::StoredAttachment>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::StoredAttachmentRows { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The look one presence's arrival built, read back after
+    /// [`TerrainFrame::arrive`] (Q899) — an NPC's seat, else its viewer's link,
+    /// in [`Scene::presence_look`]'s order and without
+    /// [`Scene::root_look`]'s child test. The region's witness that the
+    /// `getavatar` read it made is the one the look holds beside the seven
+    /// fields the viewer packets read, [`AvatarLook::outfit`] and not the
+    /// presence's live model: [`TerrainFrame::stored_attachment_rows`] answers
+    /// the `_ap_` rows the arrival posted to the presence, which the two are
+    /// not kept in step over (`frame/inbound.rs`'s Q899 divergence note). An
+    /// agent the frame holds no presence for answers `None`.
+    pub fn presence_look(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<Option<Arc<AvatarLook>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PresenceLook { agent, reply })?;
         Ok(answer)
     }
 
@@ -15322,7 +15357,7 @@ impl Drop for TerrainFrame {
 /// Q876 deleted this helper: its twelve handlers went through
 /// [`Scene::permission_facts`], whose `friend_grant` reads
 /// `DeleteRights::friend_roots` — a set the region's attach leaves empty in
-/// production (`frame.rs` 2868 and 2935), so the answer is the same one today
+/// production (`frame.rs` 2876 and 2943), so the answer is the same one today
 /// and the door's is the one that will change when a friendship service is
 /// wired. `Scene::allows_script_reset` and `Scene::allows_script_edit` arrived
 /// on `main` after that deletion (Q846) and still construct their own actor, so
@@ -15828,15 +15863,64 @@ fn answer(
             // Q571e: the stored `_ap_` rows the region posted for this viewer
             // land in the presence the pin builds its appearance into, and the
             // entry leaves either way so the map holds nothing for an agent no
-            // longer in flight. An arrival for an agent the scene already holds
-            // replays the rows rather than replacing the model: each key's
-            // clear lifts the appends the pass before it left at that raw
-            // point, so a point the new reply clears does not stay populated,
-            // and a point the reply does not name keeps its records
-            // (`AppearanceAttachments::load`).
+            // longer in flight. Q899 gave the drain the whole of the rule the
+            // presence's one list follows, and the post is what makes the
+            // arrival a login: a read that **really returned an answer** is the
+            // whole of what the resident wears and the session's own changes ride
+            // on top of it, and no answer — a failed `getavatar`, no avatar
+            // service configured, a read still behind the previous session's
+            // write — lays the circuit's admitted records as the base and marks
+            // the list unread. The base and the answer are the two halves of one
+            // question because the pin has one appearance and not two:
+            // `AttachmentsModule.cs` 1414 and 859 write the presence's own
+            // object, `BotManager.cs` 1610 copies it, and neither knows anything
+            // about a read.
+            //
+            // The read leg replaces rather than replays onto what the model
+            // holds, which is what Q571e's re-arrival note gave before Q899:
+            // each key's clear lifts the appends the pass before it left at that
+            // raw point, so a point the new reply clears does not stay
+            // populated, and a point the reply does not name no longer keeps its
+            // records either — a read that answered is the whole of what the
+            // resident wears, and the appearance the circuit carried is not part
+            // of it. A late read is the case that shows the difference: a hat
+            // worn while the list was unread is a change of the session's own,
+            // and the read that arrives after it replaces the admitted base and
+            // keeps the hat (`AttachmentChanges::reconcile` below), not the base
+            // with the hat beside it.
+            //
+            // An answer that carries **no rows** is the same leg and not a third
+            // one, and the pin says so. `ToAvatarAppearance`
+            // (`IAvatarService.cs` 274–279) builds a fresh `new AvatarAppearance()`
+            // at 276 and returns it untouched only when the row's `Data` is empty
+            // at 278; otherwise it clears the wearables at 281 and adds an
+            // attachment for every `_ap_` key it finds at 397–413, so a valid
+            // record whose last attachment was removed answers no rows, and
+            // `fixtures/avatar/appearance.json` records `attachments: []` for the
+            // thirteen reads whose fields carry no `_ap_` key and record an
+            // appearance. `login_attachments` answers the same nothing for the
+            // same `Some`, the fall-through to the admission being the `None`
+            // below and not the empty vector.
+            // Seeding here instead is the review's FIX: the model wore an item the
+            // service had reported gone, the flag below marked it read, and the
+            // next appearance save put it back into storage through
+            // `crates/ferroan-region/src/appearance_save.rs` 385's `if let
+            // Some(rows)`, the write-back `AvatarService.SetAvatar` 112 carries
+            // out by deleting every row the written appearance does not hold.
+            //
+            // The admitted records are read in the `None` arm and not above the
+            // `match`: one leg lays this base, and the arrival of an agent the
+            // region never posted rows for is the common one, so the leg that
+            // answers does not pay for a clone it has no use for.
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
                 match rows {
                     Some(rows) => {
+                        // The clear is the pin's own and the load is its reader's;
+                        // an answer carrying no rows loads nothing and leaves the
+                        // model empty, which is the answer the pin's fresh
+                        // appearance holds when no `_ap_` key matched one of its
+                        // own.
+                        avatar.appearance_attachments.clear();
                         avatar.appearance_attachments.load(&rows);
                         // Q887's review FIX 1: the rows are what the service
                         // still holds, and a save that has not fired yet has not
@@ -15858,18 +15942,67 @@ fn answer(
                         // failed read brings back (`AttachmentChanges::clear`).
                         avatar.attachment_changes.clear();
                     }
-                    // Q571g: the region's login `getavatar` failed, so this
-                    // presence wears nothing because it knows nothing, not
-                    // because the resident wears nothing. The flag is what the
-                    // next appearance save reads, and without it the save would
-                    // write an empty row set over the resident's stored ones —
-                    // `AvatarService.SetAvatar` deletes every row the written
-                    // appearance does not carry (`AvatarService.cs` 112 at
-                    // Pin10 `7dbaf74dd6`), so one transient service failure at
-                    // the login would take the saved attachments off at the next
-                    // save. The flag is written both ways: a re-arrival that
-                    // reads the rows wears them and saves them again.
-                    None => avatar.attachments_unread = true,
+                    // Q571g: no read answered — the region's login `getavatar`
+                    // failed, no avatar service is configured, or a row write
+                    // was still in flight when the circuit was admitted (Q917
+                    // FIX 6) — so this presence wears what its circuit admitted
+                    // and not what the resident wears, because it knows nothing.
+                    //
+                    // Q899 FIX 1 and FIX 3 are the records that admits. They come
+                    // off the viewer link the region attached, which carries
+                    // exactly the ones the circuit was admitted with, because
+                    // `login_attachments` answers the service's rows when the read
+                    // really returned one, answers nothing when it returned one
+                    // carrying no rows, and answers the admitted appearance's
+                    // records when no read answered at all, and
+                    // `circuit_dispatch.rs`'s `outfit` puts that answer on the
+                    // look. Seeding here is the pin's `Scene.cs` 3436 handing
+                    // `CreateAndAddChildScenePresence` the appearance and
+                    // `ScenePresence.cs` 1239 assigning it, read on the Ferroan
+                    // side one post later — and it is what makes the
+                    // two owner copies below see the admission on a leg no read
+                    // answered (FIX 1) and see the session's own wear written into
+                    // it from the first frame (FIX 3), every wear and take-off the
+                    // session makes landing in this list whatever the flag holds.
+                    //
+                    // The seed replaces rather than joins, so a leg that answers
+                    // nothing twice — a reconnect the region posts `None` for —
+                    // wears the appearance its circuit carried this time and not
+                    // the one the session before it left. An agent with no viewer
+                    // link seeds the empty list the pin's parameterless
+                    // constructor holds, which is why the records below are read
+                    // with an `unwrap_or_default` and not behind an `if let`: the
+                    // leg with no look to take them from replaces the model with
+                    // nothing rather than leaving whatever it held in place.
+                    //
+                    // The flag is what the next appearance save reads, and
+                    // without it the save would write an empty row set over the
+                    // resident's stored ones — `AvatarService.SetAvatar` deletes
+                    // every row the written appearance does not carry
+                    // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so one
+                    // transient service failure at the login would take the
+                    // saved attachments off at the next save. Since Q899 it
+                    // decides the write-back and the recording of the wearer's
+                    // own changes and nothing else: the two owner copies read
+                    // the list whatever it holds. It is written both ways: a
+                    // re-arrival that reads the rows wears them and saves them
+                    // again.
+                    //
+                    // Nothing is replayed onto the base here, because the base
+                    // is the one the wear already wrote into: a change this
+                    // presence records is a change it already made to this same
+                    // list, and the stretch is cleared by the next read leg,
+                    // which replays it onto the rows that read brought, or onto
+                    // nothing at all when the read brought none.
+                    None => {
+                        let admitted = scene
+                            .viewers
+                            .get(&agent)
+                            .map(|viewer| viewer.link.look.outfit.attachments.clone())
+                            .unwrap_or_default();
+                        avatar.appearance_attachments.seed(&admitted);
+                        avatar.attachments_unread = true;
+                    }
                 }
             }
             // `AddToPhysicalScene` (`ScenePresence.cs` 5550-5552) hands
@@ -16018,7 +16151,7 @@ fn answer(
             // The teleport word both gates below read is Q865's load above. The
             // circuit attached the viewer and carried that word on the link
             // before it raised this arrival (`ferroan-region`
-            // `circuit_dispatch.rs` 1650, then `serve_login` below it), so the
+            // `circuit_dispatch.rs` 1730, then `serve_login` below it), so the
             // gate reads the login it is; an agent with no viewer -- a created
             // NPC -- reads 0 and casts nothing, which is what the pin's own flag
             // gate answers for a word with no `ViaLogin | ViaRegionID` in it.
@@ -16135,8 +16268,8 @@ fn answer(
             link.feed.set_viewer(agent);
             // Q876: the arrival carries the region's fetch of the group service
             // — `config.groups.memberships(agent)` at `ferroan-region`'s
-            // `circuit_dispatch.rs` 767–779, into `DeleteRights { groups }` at
-            // 894–897 — and that fetch is the copy the object-permission
+            // `circuit_dispatch.rs` 827–839, into `DeleteRights { groups }` at
+            // 974-977 — and that fetch is the copy the object-permission
             // facts' service slot reads until a role change pushes another.
             // Read before `link` moves into the viewer, and stamped after the
             // insert, because the note refuses an agent with no open viewer.
@@ -17974,6 +18107,27 @@ fn answer(
             };
             let _ = reply.send(offered);
         }
+        Request::PresenceLook { agent, reply } => {
+            // The two doors a presence carries a look through, in the order
+            // `Scene::presence_look` reads them: a seated NPC's, else an open
+            // viewer's link. This is that reader's owned half rather than a
+            // third implementation of it, and not `Scene::root_look`'s, which
+            // adds the `!ownerSP.IsChildAgent` the two bot doors and the outfit
+            // save apply and answers a view child no look at all. Both doors
+            // already hold an `Arc`, so the answer is a clone of one and not a
+            // copy of a struct. An agent the frame holds no presence for answers
+            // `None`, as a view child seated before any attach does.
+            let seat = scene
+                .presences
+                .get(&agent)
+                .and_then(|avatar| avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look)));
+            let _ = reply.send(seat.or_else(|| {
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| Arc::clone(&viewer.link.look))
+            }));
+        }
         Request::PresenceRows { reply, slot } => {
             let _ = reply.send(PresenceRead {
                 rows: scene.presence_rows(),
@@ -19105,6 +19259,31 @@ fn answer(
             // `Request::Arrive` drains it into the presence the arrival builds.
             // One posted for an agent that never arrives leaves with its
             // departure, which takes the viewer and the presence beside it.
+            //
+            // That second sentence is the whole of Q988, split off Q899 by
+            // the manager on 1 January: **the drain is the only reader of this
+            // map**, so a read that succeeds while the owner is already seated
+            // waits here for another arrival and the live presence keeps the
+            // list it was seeded with. The leg that reaches it is the
+            // appearance save's late read -- the login's `getavatar` failed,
+            // `crates/ferroan-region/src/appearance_save.rs` 326 reads the
+            // service again, 387 folds the session's changes into the rows it
+            // read, and the completion at 183 reports the wearable resolutions
+            // and nothing of the attachment half -- and the independent review
+            // of 1 January 16:21 measured what those rows answer once the owner
+            // is seated: the saved outfit and the clone held the admitted point
+            // 6 and not the service's point 4 after a wear, and point 6 still
+            // there after a removal. Neither is worse than origin/main's, whose
+            // copy of this arm is byte-identical to it (`ce5da3e5be`,
+            // `frame.rs` 19021–19028) and whose map has the one reader too --
+            // its drain at `frame.rs` 15761 against this branch's 15815. Q988
+            // applies a successful answer to the presence
+            // that is there now, replays the session's own wears and removals
+            // over it, and binds the answer to the session and not only to the
+            // agent id. The pin reaches no such leg to be compared against --
+            // a failed read throws into the `catch` at `LLLoginService.cs`
+            // 691–696 that logs the agent out -- while `AttachmentsModule.cs`
+            // 1414 and 859 write the presence the session is already on.
             scene.pending_attachments.insert(agent, rows);
         }
         #[cfg(test)]
@@ -22483,6 +22662,9 @@ impl Scene {
         let local_id = self.local_ids.allocate();
         avatar.npc = Some(NpcSeat {
             look: Arc::new(AvatarLook {
+                // `NPCModule.cs` 211's `new AvatarAppearance(appearance, true)`
+                // copies the two legs beside the four fields as well (Q899).
+                outfit: input.appearance.outfit.clone(),
                 first_name: input.first_name.clone(),
                 last_name: input.last_name.clone(),
                 title: String::new(),
@@ -22607,7 +22789,10 @@ impl Scene {
         // `npc.Appearance = new AvatarAppearance(appearance, true)`
         // (137–139): the look's appearance fields are replaced as a whole — a
         // viewer already holding the old `Arc` keeps the old bytes — while the
-        // name and the title the presence carries beside them stay.
+        // name and the title the presence carries beside them stay. The `true`
+        // is the pin's `copyWearables`, and the copy it makes carries the two
+        // legs beside the four fields (259–275 and 291–294, Q899), so the
+        // outfit is replaced with them and not carried over.
         if let Some(avatar) = self.presences.get_mut(&agent)
             && let Some(seat) = avatar.npc.as_mut()
         {
@@ -22616,6 +22801,7 @@ impl Scene {
             look.texture = appearance.texture.clone();
             look.height = appearance.height;
             look.hover = appearance.hover;
+            look.outfit = appearance.outfit.clone();
             seat.look = Arc::new(look);
         }
         // `RezAttachments(npc)` (142–143), gated as above.
@@ -23883,9 +24069,13 @@ impl Scene {
         // 507–514: the owner's own appearance, cloned. The pin reads
         // `ownerSP.Appearance` when the owner is seated as a root agent
         // (`!ownerSP.IsChildAgent`); Ferroan's look rides the viewer's link or
-        // the NPC seat, and `root_look` applies the same root test.
+        // the NPC seat, and `root_look` applies the same root test. The clone
+        // reads the presence's live wearable rows beside that look and not the
+        // look's own snapshot (Q899 FIX 2, [`Self::owned_appearance`]), because
+        // the pin's 513 copies an appearance the viewer's own packets have since
+        // written.
         if let Some(look) = self.root_look(owner) {
-            return crate::bot::look_appearance(&look);
+            return self.owned_appearance(owner, &look);
         }
         // 515–527: the avatar service, for an owner who is a child agent or not
         // present. Ferroan holds no `IAvatarService` door yet, so the pin's
@@ -23909,6 +24099,86 @@ impl Scene {
             return Some(Arc::clone(&viewer.link.look));
         }
         avatar.npc.as_ref().map(|seat| Arc::clone(&seat.look))
+    }
+
+    /// The appearance the pin's two owner doors copy off the presence —
+    /// `BotManager.cs` 507–514's clone of `ownerSP.Appearance` for a bot create
+    /// and 1610's `new AvatarAppearance(ownerSP.Appearance, true)` for the
+    /// outfit save (Q899 FIX 2).
+    ///
+    /// [`Self::root_look`] answers the look the arrival seated, and the pin has
+    /// no such object: its presence holds one appearance for the whole session,
+    /// so `AgentIsNowWearing` merges into it (`AvatarFactoryModule.cs` 1331) and
+    /// assigns the merged result back (1344), and the save copies that same
+    /// object at `BotManager.cs` 1610. Ferroan keeps the arrival's snapshot on
+    /// the look and the live rows in [`Self::now_wearing`], so copying the look
+    /// alone copies the outfit the resident *arrived* wearing: a shirt the
+    /// viewer replaced is replaced in the window and not here, and the next
+    /// outfit save and every bot cloned from the owner wears the old one back.
+    ///
+    /// The window is the live half and the look is the fallback. An entry stands
+    /// for every viewer the region seeded between its attach and its arrival, so
+    /// a seated root viewer always has one; what has none is an NPC seat, which
+    /// no circuit seeds, and a viewer whose entry
+    /// [`take_or_hold_departed_outfit`](Self::take_or_hold_departed_outfit) took
+    /// with the presence, and both answer the look they arrived in rather than
+    /// nothing.
+    ///
+    /// The records answer the same way and from the presence's other live half:
+    /// its own [`crate::frame::scene_detach::AppearanceAttachments`] model,
+    /// which `AttachmentsModule`'s wear (1414) and ground take-off (859) write
+    /// and the look never sees again (Q899 FIX 3). A hat the viewer attached is
+    /// attached in the model and not in the snapshot, and a hat the viewer took
+    /// off is still in the snapshot, so without the overlay the take-off
+    /// reappears in the saved outfit and in every bot cloned from the owner.
+    ///
+    /// One gate stands in front of it. The presence must be a **viewer**,
+    /// because nothing rezzes or writes an NPC's records until Q899b and an
+    /// overlay would erase the ones its seat look carries — the rejection
+    /// `docs/found/Q899.md`'s third bullet records, and the half of it this
+    /// answers: the seat keeps the rejection until Q899b gives it records of its
+    /// own.
+    ///
+    /// `attachments_unread` is not a gate, and since Q899 it decides nothing
+    /// here. It used to stand in front of the model, and on the leg the login's
+    /// `getavatar` failed (Q571g) it stood the model down in favour of the
+    /// snapshot — which threw away every wear and take-off the session had made,
+    /// because those write the model and the look never sees them again (FIX 3).
+    /// The reason it was there was that the model held nothing on that leg: the
+    /// region posted no rows, the arrival drained nothing, and the model stayed
+    /// at the constructor's empty half while the look held the admitted
+    /// appearance `login_attachments` fell through to
+    /// (`crates/ferroan-region/src/avatar.rs`) — the same `AvatarData` the pin
+    /// packs its own presence from at `LLLoginService.cs` 1070–1073 over
+    /// `AvatarService.cs` 57–60, and the same one `AvatarServerPostHandler.cs`
+    /// 106 answers. The model now starts from those same admitted records
+    /// (`Request::Arrive`'s seed), so the two answers agree on the base and the
+    /// model is the wider of the two wherever the session wrote into it. The pin
+    /// reaches no such leg at all: a failed read throws, its `catch` at 691–696
+    /// logs the agent out, and it has one object to copy either way.
+    ///
+    /// What the flag still decides is two things, and neither is this read. The
+    /// first is the write-back, at [`Self::queue_save`]: a presence that never
+    /// read carries `None` rather than a list, because `AvatarService.SetAvatar`
+    /// deletes every stored row the written appearance does not carry
+    /// (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`). The second is the record
+    /// of the wearer's own changes: [`Self::note_attachment_change`] records none
+    /// once the rows are read, because the model carries the change and the save
+    /// writes the model, and [`Self::admits_attachment_change`]'s bound stands in
+    /// front of the three doors that change an unread presence's outfit
+    /// (`frame/attachment_changes.rs`). Whether the stored rows were read decides
+    /// those and not this read.
+    fn owned_appearance(&self, owner: Uuid, look: &AvatarLook) -> crate::npc::NpcAppearance {
+        let mut appearance = crate::bot::look_appearance(look);
+        if let Some(rows) = self.now_wearing.get(owner) {
+            appearance.outfit.wearables = rows;
+        }
+        if self.viewers.contains_key(&owner)
+            && let Some(avatar) = self.presences.get(&owner)
+        {
+            appearance.outfit.attachments = avatar.appearance_attachments.get_attachments();
+        }
+        appearance
     }
 
     /// The name the collision refusal logs (`NPCModule.cs` 173–174's
@@ -24572,6 +24842,13 @@ impl Scene {
         // here, and neither are the clamped X and Y (D171).
         let (_size, height) = apply_size(input.size);
         viewer.link.look = Arc::new(AvatarLook {
+            // Carried, not changed: the pin's viewer-side `SetAppearance` has
+            // no `SetWearable` caller (`LLClientView.cs` — the three callers of
+            // `SetWearable` are the remote-admin plugin, `ChildAgentDataUpdate`
+            // and the avatar service), so an `AgentSetAppearance` packet moves
+            // the size, the visual parameters and the texture and leaves what
+            // the avatar wears as it was (Q899).
+            outfit: current.outfit.clone(),
             first_name: current.first_name.clone(),
             last_name: current.last_name.clone(),
             title: current.title.clone(),
@@ -25209,7 +25486,7 @@ impl Scene {
         // the record at all. An agent with no entry carries none, and the
         // worker writes the stored rows back untouched; every viewer who
         // arrived has one, because the region posts the stored rows between
-        // the attach and the arrival (`circuit_dispatch.rs` 1356-1360), so an
+        // the attach and the arrival (`circuit_dispatch.rs` 1436-1440), so an
         // `AgentSetAppearance`-only change carries the seeded outfit like any
         // other. The three are read together, under one lock inside the
         // window, so a fold landing between them cannot pair one session's
@@ -40200,7 +40477,7 @@ impl Scene {
 
     /// `SceneObjectPart.GetWorldPosition`: the root is its own group position
     /// and a child is the root's position plus its offset turned by the root's
-    /// rotation — the rule `link.rs` 986-1004 and `inventory_rez.rs`
+    /// rotation — the rule `link.rs` 1006-1024 and `inventory_rez.rs`
     /// 496-510 already run, and the one the pin's `OBJECT_POS` reads
     /// (`LSLSystemAPI.cs` 11445).
     fn world_position(root: &ObjectPart, part: &ObjectPart) -> [f32; 3] {
@@ -40792,9 +41069,16 @@ impl Scene {
     /// `!ownerSP.IsChildAgent`, which is the same flag
     /// [`Self::presence_is_root`] answers, so the save path reads its look
     /// through the presence rule it already applied to the owner.
+    ///
+    /// The appearance it copies is [`Self::owned_appearance`]'s and not
+    /// [`crate::bot::look_appearance`]'s (Q899 FIX 2): the pin's 1610 copies the
+    /// presence's own appearance, which the viewer's `AgentIsNowWearing`
+    /// rewrote at `AvatarFactoryModule.cs` 1344, so the save reads the live rows
+    /// and the look is only where a presence the window holds no entry for — an
+    /// NPC seat — answers.
     fn save_outfit_look(&self, owner: Uuid) -> Option<crate::npc::NpcAppearance> {
         self.root_look(owner)
-            .map(|look| crate::bot::look_appearance(&look))
+            .map(|look| self.owned_appearance(owner, &look))
     }
 
     /// `BotManager.SaveOutfitToDatabase` (`BotManager.cs` 1594-1625) with the
@@ -46349,7 +46633,7 @@ fn note_parcel_crossings(scene: &mut Scene) {
 /// avatar: [`character::work_for`] creates one for each stepping presence that
 /// holds none on the next heartbeat (`frame/character.rs` 924-964), and a
 /// refused post drops the unplaced ones again so the reconcile asks
-/// (`frame.rs` 17588, [`character::forget_unplaced`]). Gating on the seat alone
+/// (`frame.rs` 20428–20430, [`character::forget_unplaced`]). Gating on the seat alone
 /// therefore left the window between an arrival and its first heartbeat to the
 /// stand-in, and `walk::integrate` sets `position[2] = terrain + AVATAR_SIZE_Z`
 /// on its standing branch (`walk.rs` 82, 94) — 27.1 over a 25.0 m cell against the 26.06
@@ -46589,6 +46873,10 @@ mod tests {
     // beside it carries, as Q532's `ossl_health` and `ossl_health_replay` set.
     mod ossl_wind;
     mod ossl_wind_replay;
+    // Q899 FIX 2's two owner doors over a seated viewer: the outfit save and the
+    // bot clone read the presence's live wearable rows and not the look the
+    // arrival seated.
+    mod outfit_save_q899;
     mod parcel_experience_entries;
     mod parcel_freeze_eject_replay;
     mod parcel_join;
@@ -47130,6 +47418,7 @@ mod tests {
     /// fixture's rows carry the heights the pin ran.
     fn look_of_height(first_name: &str, height: f32) -> Arc<AvatarLook> {
         Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first_name.to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -53869,6 +54158,7 @@ mod tests {
 
     fn look_of(first_name: &str) -> Arc<AvatarLook> {
         Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: first_name.to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -58063,7 +58353,7 @@ mod tests {
     /// `viewers` entry, so it has no UDP session and no caps. The grid presence
     /// and grid-user reports are unreachable for it structurally: both report
     /// call sites sit inside a circuit's login loop
-    /// (`crates/ferroan-region/src/main.rs` 2080, 2128) and a presence with no
+    /// (`crates/ferroan-region/src/main.rs` 2081, 2129) and a presence with no
     /// viewer has no circuit to reach them, which is what the two detectors
     /// also do by hand — `PresenceDetector.OnMakeRootAgent` and
     /// `ActivityDetector`'s each return on `sp.IsNPC` before reporting
@@ -58269,6 +58559,7 @@ mod tests {
             group_title: "- NPC -".to_owned(),
             group_id: Uuid::from_u128(62801),
             appearance: crate::npc::NpcAppearance {
+                outfit: Default::default(),
                 visual_params: vec![9, 8, 7],
                 texture: vec![6, 5],
                 height: 1.85,
@@ -58279,6 +58570,7 @@ mod tests {
 
     fn small_appearance() -> crate::npc::NpcAppearance {
         crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![7, 7],
             texture: vec![8],
             height: 1.9,
@@ -59290,6 +59582,7 @@ mod tests {
             &mut scene,
             npc,
             &crate::npc::NpcAppearance {
+                outfit: Default::default(),
                 visual_params: vec![0; 1024 * 1024 + 1],
                 texture: Vec::new(),
                 height: 1.9,
@@ -59342,6 +59635,101 @@ mod tests {
         at_title.group_title = "x".repeat(255);
         let at_title_id = Uuid::from_u128(62828);
         assert_eq!(create_npc(&mut scene, at_title), Some(at_title_id));
+    }
+
+    /// `count` distinct worn items spread over layers of five, the shape
+    /// `AvatarWearable.Add` gives a look that large: a layer holds five
+    /// (`AvatarWearable.cs` 160–161) and a repeated item keeps its first place
+    /// (155–158), so every id here is its own and the layers are built through
+    /// [`crate::outfit::wearable_layers`], which is the pin's `Add` and not a
+    /// `Vec` pushed into.
+    fn worn_outfit(count: usize) -> crate::outfit::Outfit {
+        let mut layers: Vec<Vec<crate::outfit::AppearanceItem>> = Vec::new();
+        let mut start = 0;
+        while start < count {
+            let end = (start + 5).min(count);
+            layers.push(
+                (start..end)
+                    .map(|index| crate::outfit::AppearanceItem {
+                        item: Uuid::from_u128(index as u128 + 1),
+                        asset: Uuid::from_u128(index as u128 + 100_000),
+                    })
+                    .collect(),
+            );
+            start = end;
+        }
+        crate::outfit::Outfit {
+            wearables: crate::outfit::wearable_layers(&layers),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// Q899: the third leg of the appearance bound. The test above stages the two
+    /// byte fields and an empty outfit, so the term [`crate::npc`] adds at
+    /// `npc.rs` 529 — `Outfit::bytes`, 32 per worn item — has no test of its own,
+    /// and a bound that stopped charging the ids would stay green. 1 MiB is
+    /// 32,768 worn items, so a create whose ids alone sit exactly there is
+    /// admitted and one item past it is refused; both doors charge the total, so
+    /// the same look that was admitted on the create is refused on the change.
+    #[test]
+    fn the_outfit_leg_of_the_appearance_bound_refuses_at_both_doors() {
+        let _lock = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let before = crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse");
+        let at_bound = crate::npc::APPEARANCE_BYTES as usize / 32;
+
+        let mut seated = npc_input(
+            Some(Uuid::from_u128(62840)),
+            "Out",
+            "Npc",
+            [130.0, 132.0, 25.0],
+        );
+        seated.appearance.visual_params = Vec::new();
+        seated.appearance.texture = Vec::new();
+        seated.appearance.outfit = worn_outfit(at_bound);
+        let seated_id = Uuid::from_u128(62840);
+        assert_eq!(
+            create_npc(&mut scene, seated),
+            Some(seated_id),
+            "the ids alone at the bound are admitted, both byte fields empty"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse"),
+            before,
+            "and an admitted create is silent"
+        );
+
+        let over_look = crate::npc::NpcAppearance {
+            outfit: worn_outfit(at_bound + 1),
+            visual_params: Vec::new(),
+            texture: Vec::new(),
+            height: 1.9,
+            hover: 0.0,
+        };
+        let mut over = npc_input(
+            Some(Uuid::from_u128(62841)),
+            "Over",
+            "Npc",
+            [130.0, 134.0, 25.0],
+        );
+        over.appearance = over_look.clone();
+        let over_id = Uuid::from_u128(62841);
+        assert_eq!(create_npc(&mut scene, over), None);
+        assert!(!scene.presences.contains_key(&over_id));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse"),
+            before + 1,
+            "one item past the bound refuses and reports once"
+        );
+
+        // The change door charges the same total, so the look that was refused
+        // on the create is refused here too, on a presence that does exist.
+        assert!(!set_npc_appearance(&mut scene, seated_id, &over_look));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::NPC_APPEARANCE_BYTES, "refuse"),
+            before + 2,
+            "and the change door reports it under the same id"
+        );
     }
 
     /// Q628: a viewer that logs in after the create sees the NPC —
@@ -59808,6 +60196,7 @@ mod tests {
         let text = |scenario: &str, key: &str| fixture_text(&rows, scenario, key);
         let number = |scenario: &str, key: &str| fixture_number(&rows, scenario, key);
         let appearance = crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![9, 8, 7],
             texture: vec![6, 5],
             height: 1.85,
@@ -60374,6 +60763,7 @@ mod tests {
         open_viewer(scene, agent, true);
         seat_viewer_root(scene, agent, [128.0, 128.0, 25.0]);
         let look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Owner".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -60408,6 +60798,7 @@ mod tests {
     /// A marked appearance for the outfit store, the fixture's tag as the bytes.
     fn marked(marker: u8) -> crate::npc::NpcAppearance {
         crate::npc::NpcAppearance {
+            outfit: Default::default(),
             visual_params: vec![marker],
             texture: Vec::new(),
             height: 1.8,
@@ -60747,6 +61138,7 @@ mod tests {
             assert!(flag(s, "save_reason_null"), "{s}: save_reason_null");
             // The owner's own look changes after the save.
             scene.viewers.get_mut(&owner).unwrap().link.look = Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Owner".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),
@@ -67016,6 +67408,7 @@ mod tests {
                 group_title: "- NPC -".to_owned(),
                 group_id: Uuid::from_u128(63015),
                 appearance: crate::npc::NpcAppearance {
+                    outfit: Default::default(),
                     visual_params: vec![9, 8, 7],
                     texture: vec![6, 5],
                     height: 1.85,
@@ -67139,6 +67532,7 @@ mod tests {
                 group_title: "- NPC -".to_owned(),
                 group_id: Uuid::from_u128(63018),
                 appearance: crate::npc::NpcAppearance {
+                    outfit: Default::default(),
                     visual_params: vec![9, 8, 7],
                     texture: vec![6, 5],
                     height: 1.85,
@@ -67233,7 +67627,7 @@ mod tests {
     /// and `part_rotation` are the two `StandUp`'s non-zero-offset path reads
     /// and no earlier test needed: `StandTarget` and the part's own
     /// `RotationOffset`, which `sit_facts` carries as `stand_offset` and
-    /// `world_rotation` (`stored_scene.rs` 2115–2119, 2137).
+    /// `world_rotation` (`stored_scene.rs` 2119–2123, 2141).
     struct Seat {
         target: [f32; 3],
         rotation: [f32; 4],
@@ -68276,7 +68670,7 @@ mod tests {
     /// map carries. The stand is also what makes the second sit land. Without
     /// it the second `SendSitResponse` still writes the new occupancy (3528,
     /// `AddSittingAvatar`) but `HandleAgentSit`'s own already-sitting gate
-    /// (3797–3801, which `frame.rs` 21448–21460 ports) returns before it moves
+    /// (3797–3801, which `frame.rs` 23168–23177 ports) returns before it moves
     /// the seat, so the presence stays on the first part and the map holds both
     /// entries. The other half of 3585–3600 — the same-part "already sitting
     /// here, ignore" return at 3586–3588 — is not observable in this port and
@@ -84322,7 +84716,7 @@ mod tests {
     /// reddens is `scene_open.rs`'s install and not the read: a door that dropped
     /// the value and kept the constant would leave the test above green while a
     /// region configured for 20 frames still waited for a multiple of 180.
-    /// `crates/ferroan-region/src/main.rs` 916 is the production caller of
+    /// `crates/ferroan-region/src/main.rs` 917 is the production caller of
     /// [`TerrainFrame::with_region_ini`], and the handle's `#[cfg(test)]` copy is
     /// [`TerrainFrame::pose_owner`]'s for the reason its doc gives — the scene
     /// moves to the frame thread and D39 keeps it there.
@@ -89035,7 +89429,7 @@ mod tests {
         let actor = Uuid::from_u128(R_ACTOR);
         // 1692 reads `sp.IsGod || IsEstateManager(sp.UUID)`, and the return
         // context takes both off the one installed map (`ferroan-region`'s
-        // `main.rs` 316–323), so the rule goes on in the scene's own setup
+        // `main.rs` 317–324), so the rule goes on in the scene's own setup
         // rather than through a pushed right (Q876's third review finding).
         let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |map| {
             map.set_god_mode(Arc::new(move |agent| agent == actor));
@@ -90823,7 +91217,7 @@ mod tests {
     /// `CanTakeObject`'s god arm reads `sp.IsGod` (`GodController.cs` 128) at
     /// 999, which Q876's FIX 3 moved onto the viewer's live flag, so the god
     /// attaches a controller with it (`attach_god`); the rule the region installs
-    /// on the parcel map (`ferroan-region`'s `main.rs` 316–323) goes on beside it
+    /// on the parcel map (`ferroan-region`'s `main.rs` 317–324) goes on beside it
     /// because a shipped region installs that too and `derez_objects` still reads
     /// it for the trash decision, though no assertion here turns on it. A pushed
     /// `DeleteRights.is_god` reaches no gate.
@@ -91997,7 +92391,7 @@ mod tests {
     /// not report. `attach_to_agent`'s seat is `add_attachment`, which opens
     /// with the presence read and answers `None` for an agent the scene holds a
     /// viewer for and no presence — the shape the region leaves between
-    /// registering the viewer at `circuit_dispatch.rs` 524 and the arrival the
+    /// registering the viewer at `circuit_dispatch.rs` 525 and the arrival the
     /// circuit raises inside `serve_login`. Of the seat's `return false` sites
     /// three report a limit id and four do not: the three that do would put a
     /// second driver on `region.attachment-point` or `region.attachments`, and
@@ -94147,7 +94541,7 @@ mod tests {
 
     /// Q912 FIX 5's second half: the cancellation window. A copy posts its first
     /// block's answer and then runs the blocks behind it, and the region's
-    /// shutdown aborts the worker (`crates/ferroan-region/src/startup.rs` 3771)
+    /// shutdown aborts the worker (`crates/ferroan-region/src/startup.rs` 4085)
     /// wherever that leaves it. A place the worker alone holds is freed by that
     /// abort while the frame still holds the answer the worker posted, so the
     /// bound counts a job whose alert the viewer has not been told about.
@@ -98835,6 +99229,7 @@ mod tests {
         // The root starts on the default bake so `SetTextureEntries` has a valid
         // entry to convert; the placeholder look would not parse.
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -98914,6 +99309,7 @@ mod tests {
         let (root_feed, _root_open) = open_viewer(&mut scene, root, true);
         let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -99033,6 +99429,7 @@ mod tests {
         let (_root_feed, _root_open) = open_viewer(&mut scene, root, true);
         let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -99086,6 +99483,7 @@ mod tests {
         let other = Uuid::from_u128(80);
         seated_root(&mut scene, root, other);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -99150,6 +99548,7 @@ mod tests {
         let (_root_feed, _) = open_viewer(&mut scene, root, true);
         let (watcher_feed, _) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -99283,6 +99682,7 @@ mod tests {
         broken.truncate(broken.len() / 2);
         assert!(ferroan_types::TextureEntry::from_bytes(&broken).is_err());
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -99339,6 +99739,7 @@ mod tests {
         let watcher = Uuid::from_u128(70);
         let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -99935,6 +100336,7 @@ mod tests {
         let other = Uuid::from_u128(74);
         seated_root(&mut scene, root, other);
         scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Root".to_owned(),
             last_name: "Resident".to_owned(),
             title: String::new(),
@@ -100048,6 +100450,7 @@ mod tests {
         let (_child_feed, _child_open) = open_viewer(&mut scene, child, true);
         let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
         scene.viewers.get_mut(&child).unwrap().link.look = Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Child".to_owned(),
             last_name: "Agent".to_owned(),
             title: String::new(),
@@ -105038,7 +105441,7 @@ mod tests {
         // The C# `GroupPosition` getter answers a child with its root's position
         // and writes that into the child's field before returning it
         // (`SceneObjectPart.cs` 873-897), and the oracle records the column
-        // through the getter (`tools/link-oracle/Program.cs` 1102), so the column
+        // through the getter (`tools/link-oracle/Program.cs` 1380), so the column
         // is the root's for every member that is not the root. The children's own
         // stored coordinates are compared directly on the drag and turn rows
         // below, which is where a restuff has something to say.

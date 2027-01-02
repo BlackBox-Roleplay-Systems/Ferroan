@@ -3442,6 +3442,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
         // update (`ScenePresence.cs` 4189–4206).
         circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),
@@ -3686,6 +3687,7 @@ async fn the_money_answers_match_the_captured_datagrams() {
         seeds_sent: Arc::new(true.into()),
         circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),
@@ -3928,6 +3930,7 @@ async fn the_pay_price_answers_match_the_captured_datagrams() {
         seeds_sent: Arc::new(true.into()),
         circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),
@@ -7220,6 +7223,7 @@ async fn the_dwell_reply_matches_the_captured_datagram() {
         seeds_sent: Arc::new(true.into()),
         circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),
@@ -28404,6 +28408,7 @@ impl UploadWalk {
             seeds_sent: Arc::new(true.into()),
             circuit_open: Arc::new(true.into()),
             look: Arc::new(ferroan_scene::AvatarLook {
+                outfit: Default::default(),
                 first_name: "Test".into(),
                 last_name: "User".into(),
                 title: String::new(),
@@ -28673,6 +28678,7 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
         seeds_sent: Arc::new(true.into()),
         circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
+            outfit: Default::default(),
             first_name: "Test".into(),
             last_name: "User".into(),
             title: String::new(),

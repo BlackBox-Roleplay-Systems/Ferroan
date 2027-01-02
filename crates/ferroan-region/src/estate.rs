@@ -1632,6 +1632,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: Arc::new(AvatarLook {
+                outfit: Default::default(),
                 first_name: "Estate".to_owned(),
                 last_name: "Resident".to_owned(),
                 title: String::new(),

@@ -330,6 +330,7 @@ jobs:
           cargo xtask sit-pose verify
           cargo xtask physics-sit verify
           cargo xtask stand-pose verify
+          cargo xtask outfit verify
           cargo xtask local-teleport verify
           cargo xtask land-restriction verify
           cargo xtask lure-acceptance verify
