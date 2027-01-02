@@ -2032,12 +2032,14 @@ mod tests {
     fn the_notice_a_later_grant_owes_outranks_the_rights_slot_already_held() {
         let _lock = crate::parcels::limits_lock();
         // The pin's own order for the pair, off the recording.
-        let recording: serde_json::Value = serde_json::from_str(
-            include_str!("../../../fixtures/friends-rights/observations.json"),
-        )
+        let recording: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/friends-rights/observations.json"
+        ))
         .expect("the friends-rights recording parses");
         assert_eq!(
-            recording["revision"].as_str().expect("`revision` is a string"),
+            recording["revision"]
+                .as_str()
+                .expect("`revision` is a string"),
             "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
             "the recording was made at the pin [docs/REFERENCES.md] names"
         );
@@ -2091,8 +2093,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            names,
-            written,
+            names, written,
             "the feed delivered the recording's two rows in the recording's order"
         );
         assert_eq!(
