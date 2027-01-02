@@ -138,9 +138,17 @@
 //! is rendered; and the number of rows a note can name is the number in the one
 //! datagram it was read from, bounded by the two picker ids `ferroan-diag` already
 //! reports. The waits this module writes itself spend `first_hour::STEP_WAIT` and no
-//! more, so a step it knocks on cannot spend more than
-//! [`super::people_travel::SETTLE`] plus three of them plus
-//! [`super::people_travel::RETURN_WAIT`].
+//! more. The three doors that travel, and `find-person` which moves nobody and so owes
+//! no way back either, spend at most [`super::people_travel::SETTLE`]'s half second plus
+//! three of them plus [`super::people_travel::RETURN_WAIT`]'s five: three and not two
+//! because the landmark has a landing leg of its own and the offer awaits [`take_offer`]
+//! inside itself. [`relogin`] is the fifth and the one that figure does not cover. It
+//! owes no way back and spends two of them, and what it spends besides is
+//! [`super::enter`]'s HTTP login, bounded by `login.rs`'s `REQUEST_TIMEOUT` of 90 s and
+//! not by this module. That bound belongs to the shared walk and not to this door --
+//! `enter` is the login every other scenario in `tools/bot` goes through, so a tighter
+//! figure here would be a tighter figure for all of them -- and the login fails at once
+//! in every shape this module drives, the harness naming no endpoint.
 
 use std::cell::Cell;
 
@@ -1781,9 +1789,14 @@ mod tests {
     /// and holding it with a run would put 39 s of sleeps into every run of this suite
     /// against a 12 s margin on a loaded host.
     ///
-    /// What the count does not see is [`fetch_witness`]'s own wait, which the relogin
-    /// door spends inside a function of [`super`]'s and not of this file: the relogin is
-    /// measured at one and spends two, and neither is the slowest.
+    /// What the count does not see is the relogin's spend that is not a wait of this
+    /// file: [`super::super::fetch_witness`]'s own wait, the second of the two the door
+    /// spends and the one measured as one, and [`super::super::enter`]'s HTTP login,
+    /// whose 90 s allowance is `login.rs`'s and not the module's. That login is why the
+    /// header states the figure for the four doors that travel and names the relogin
+    /// beside it, and why the count here is of waits and not of seconds: a scan of this
+    /// file can see a wait and cannot see an allowance spent inside a function of
+    /// [`super::super`]'s.
     #[test]
     fn the_budget_carries_the_waits_the_slowest_door_can_spend() {
         let source = include_str!(concat!(
@@ -2583,14 +2596,18 @@ mod tests {
 
     /// How long a loopback region keeps answering.
     ///
-    /// The most a step can spend is [`super::people_travel::SETTLE`]'s half second, three
-    /// waits of [`first_hour::STEP_WAIT`] and [`super::people_travel::RETURN_WAIT`]'s
-    /// five, the bound this module's header states. Three and not two: the landmark door
-    /// spends one on the way out, one on the create and one on its landing leg, and the
-    /// offer door one on the way out, one on the (254) and one inside
-    /// [`super::take_offer`], while a door whose first leg ran out returns without
-    /// spending the rest and the wait after the three is the way back. A wall clock of
-    /// its own and not a fixed one, for the reason [`super::people_travel::tests`] gives.
+    /// The figure is the one this module's header states for the four doors that travel:
+    /// [`super::people_travel::SETTLE`]'s half second, three waits of
+    /// [`first_hour::STEP_WAIT`] and [`super::people_travel::RETURN_WAIT`]'s five. Three
+    /// and not two: the landmark door spends one on the way out, one on the create and
+    /// one on its landing leg, and the offer door one on the way out, one on the (254)
+    /// and one inside [`super::take_offer`], while a door whose first leg ran out returns
+    /// without spending the rest and the wait after the three is the way back. The
+    /// relogin is inside the figure and not covered by it: it spends two waits, the
+    /// logout's and [`super::super::fetch_witness`]'s, and the login between them is an
+    /// HTTP one the region has no part in, failing at once in every shape here because
+    /// the harness names no endpoint. A wall clock of its own and not a fixed one, for
+    /// the reason [`super::people_travel::tests`] gives.
     fn budget() -> Duration {
         super::people_travel::SETTLE
             + 3 * first_hour::STEP_WAIT
