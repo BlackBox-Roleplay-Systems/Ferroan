@@ -2524,9 +2524,9 @@ async fn a_grant_that_moves_nothing_sends_the_rights_and_tells_no_one() {
 /// The feed is filled to exactly one slot free, which is the review's own figure.
 /// Two witnesses and not one, because `ViewerFeed::packet_count` is `#[cfg(test)]`
 /// on ferroan-scene and an integration test in another crate cannot reach it:
-/// `send_avatar_packet` refuses at `owed() >= MAX_AVATAR_PACKETS`, so the loop
+/// `send_avatar_packet` refuses at `queued() >= MAX_AVATAR_PACKETS`, so the loop
 /// cannot overfill, and the two-packet reply answered `false` below proves the
-/// queue is at MAX-1 and not below it — `push_all` measures `owed + len > MAX`,
+/// queue is at MAX-1 and not below it — `push_all` measures `queued + len > MAX`,
 /// and MAX-1+2 is past it where MAX-2+2 is not. `Health(f32::MAX)` is a filler and
 /// not a rights packet, so [`rights_packet`] drops every one of them. The bound is
 /// `ferroan_scene::MAX_AVATAR_PACKETS` and its readout is `REGION_AVATAR_PACKETS`,
@@ -3070,9 +3070,9 @@ async fn a_refused_termination_still_refreshes_the_cache_and_the_row_stays_delet
     );
 
     // The whole feed, and not one slot free: a (300) is one packet and one slot
-    // is enough for it. `push` refuses at `owed() >= MAX_AVATAR_PACKETS`, so
+    // is enough for it. `push` refuses at `queued() >= MAX_AVATAR_PACKETS`, so
     // this loop lands on exactly MAX, and the one-packet reply answered `false`
-    // below says so — `push_all` measures `owed + len > MAX`, which is past the
+    // below says so — `push_all` measures `queued + len > MAX`, which is past the
     // bound at MAX and not at MAX-1.
     for _ in 0..MAX_AVATAR_PACKETS {
         friend_feed.send_avatar_packet(AvatarPacket::Health(f32::MAX));
