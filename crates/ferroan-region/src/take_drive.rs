@@ -571,7 +571,7 @@ async fn folder_lookup(
 /// back (Q941).
 ///
 /// `Err` is a service exception and not a refusal, and the two stay apart
-/// because the pin keeps them apart (Q912 FIX 2). `AddItem` (413–445),
+/// because the pin keeps them apart (Q912 FIX 2). `AddItem` (413–446),
 /// `GetFolderForType` (190–199) and `GetRootFolder` (180–188) each catch
 /// nothing, `MakePostDicRequest` logs and rethrows at 847, and the pin's own
 /// `AddInventoryItem` has no `try` — so a throw from 616's add ends the method
