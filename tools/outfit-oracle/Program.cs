@@ -186,9 +186,9 @@ static class Program
     /// `wearables`.
     ///
     /// Outfit A's layers and records are worn rather than a fresh appearance's,
-    /// so `universal` and `save` differ in exactly one layer and in nothing else,
-    /// which is the consuming test's guard that the two extra layers are the only
-    /// difference.
+    /// so `universal` and `save` differ in the two layers the resize adds — 15
+    /// empty and 16 filled — and in nothing else, which is the consuming test's
+    /// guard that those two layers are the only difference.
     static AvatarAppearance UniversalOutfit()
     {
         AvatarAppearance appearance = Outfit(ShirtA, ShirtAssetA, HudA, HudAssetA);

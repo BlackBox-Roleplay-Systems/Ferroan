@@ -43,7 +43,7 @@ What it records, and where each piece comes from:
   `MAXWEARABLE_PV7` (60) — which is what `Pack` branches on (804, 811-819) and
   what makes `universal` the one case whose document carries `wrbls8`. Layer 15
   (PHYSICS) is left empty by the resize and layer 16 carries the drawn pair, so
-  the case and `save` differ in exactly one layer and in nothing else. It is
+  the case and `save` differ in those two layers and in nothing else. It is
   recorded last of the five, so the four above it keep the indices the consuming
   test's vacuity guard names them by.
 - **Save, change, change back.** Each case is the pin's own wide copy —

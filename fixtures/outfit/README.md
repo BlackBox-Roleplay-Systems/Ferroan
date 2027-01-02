@@ -69,8 +69,8 @@ change_back_matches_save true
   and not a figure the reader computes. `order` is recorded ahead of `universal`
   and the two are the last of the five, so the three cases above them keep the
   indices the consuming test's vacuity guard names them by. Outfit D is outfit A
-  plus one wear, so `universal` and `save` differ in exactly one layer and in
-  nothing else.
+  plus one wear, so `universal` and `save` differ in the two layers the resize
+  adds and in nothing else.
 - **`serial`, `height`, `aphz`, `visual_params`** are the four fields a viewer
   packet reads and the wide copy carries beside them. `height` is the `R` format
   of an `f32`, so it reads `1.9` where the row's own `<real>` reads
