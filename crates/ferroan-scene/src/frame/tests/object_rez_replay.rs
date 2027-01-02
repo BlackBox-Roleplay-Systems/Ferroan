@@ -1547,6 +1547,7 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
         .script_rez(crate::script_rez::ScriptRezRequest {
             caller: SceneOwner::Part(Uuid::from_u128(E2E_HOST)),
             item: "box".to_owned(),
+            item_unpaired_unit: false,
             position: E2E_AT,
             velocity: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],

@@ -371,6 +371,7 @@ mod tests {
         ScriptRezRequest {
             caller: SceneOwner::Part(Uuid::from_u128(PRIM)),
             item: "box".to_owned(),
+            item_unpaired_unit: false,
             position: AT,
             velocity: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],

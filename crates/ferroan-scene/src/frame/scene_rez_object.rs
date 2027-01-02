@@ -139,7 +139,7 @@ fn ll_rez_body(
     requests: &Sender<Request>,
     caller: SceneOwner,
 ) -> Result<LaneOutcome, LaneFault> {
-    let item = text_arg(args, name, 0)?;
+    let (item, item_unpaired_unit) = text_arg(args, name, 0)?;
     let position = vector_arg(args, name, 1)?;
     let velocity = vector_arg(args, name, 2)?;
     let rotation = rotation_arg(args, name, 3)?;
@@ -147,6 +147,7 @@ fn ll_rez_body(
     let request = ScriptRezRequest {
         caller,
         item,
+        item_unpaired_unit,
         position,
         velocity,
         rotation,
@@ -198,19 +199,36 @@ fn outcome(result: ScriptRezAnswer) -> LaneOutcome {
 /// bare lossy read misses an item the prim holds: `ED` is a three-byte lead
 /// only with a second byte in `80..=9F`, so each of those six bytes is its own
 /// invalid part and answers a replacement character of its own — six for the
-/// pair. [`strict_text`](crate::dialog::strict_text) is the pin's rule — the
-/// pair rejoined into the pin's own four bytes, a lone unit answered with
-/// U+FFFD as .NET's decoder answers it, every other byte through — and what
-/// is left lossy matches no stored name either, so the read can still only
-/// refuse where the pin's would have found nothing rather than finding the
-/// wrong item. It never grows (three bytes to three for a lone unit, six to
-/// four for a joined pair), so `ITEM_NAME_BYTES` still bounds what arrives at
+/// pair. [`strict_text_and_unpaired`](crate::dialog::strict_text_and_unpaired)
+/// is the pin's rule — the pair rejoined into the pin's own four bytes, a lone
+/// unit answered with U+FFFD as .NET's decoder answers it, every other byte
+/// through — and the flag it answers beside the text is the one figure the bytes
+/// cannot carry.
+///
+/// **The rule on its own was not enough, and the clause this paragraph carried
+/// until Q450f's second review said so was false.** It claimed that what is left
+/// lossy matches no stored name either, so the read could still only refuse where
+/// the pin's would have found nothing rather than finding the wrong item. A name
+/// the script cut in half renders to the six bytes a genuine U+FFFD name already
+/// is — .NET's own encoder answers a lone half with U+FFFD too, so the pin's
+/// *shout* carries the same six bytes either way, and only `added` and the three
+/// permission lines tell the two runs apart — and the rejoined text matches the
+/// stored row, so the read finds an item the pin's 19524 would not have and takes
+/// the success branch at 6496. The flag closes it: a stored name on this side is
+/// a Rust `String`, which holds no unpaired unit, so a name whose replacements
+/// came from one matches nothing, `find_inventory_item` answers `None`, and
+/// `RezChecked`'s own miss at 6472-6477 supplies the error and the delay. The
+/// set's tenth section `lone` and its eleventh `genuine` are the two witnesses,
+/// the review's own repro being the first of them.
+///
+/// It never grows (three bytes to three for a lone unit, six to four for a
+/// joined pair), so `ITEM_NAME_BYTES` still bounds what arrives at
 /// `script_rez.rs` 598 and no limit row moves. A missing or wrongly typed
 /// argument faults the session: the declared signature fixes it, so one that
 /// is not there is the wiring's bug and not the script's.
-fn text_arg(args: &[LaneArg], name: &str, index: usize) -> Result<String, LaneFault> {
+fn text_arg(args: &[LaneArg], name: &str, index: usize) -> Result<(String, bool), LaneFault> {
     match args.get(index) {
-        Some(LaneArg::String(text)) => Ok(strict_text(text)),
+        Some(LaneArg::String(text)) => Ok(crate::dialog::strict_text_and_unpaired(text)),
         _ => Err(LaneFault {
             message: format!("{name} arrived without its text"),
         }),

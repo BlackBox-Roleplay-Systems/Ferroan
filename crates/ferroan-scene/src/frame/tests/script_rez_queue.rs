@@ -131,6 +131,7 @@ fn request(item: &str, position: [f32; 3]) -> ScriptRezRequest {
     ScriptRezRequest {
         caller: SceneOwner::Part(Uuid::from_u128(HOST)),
         item: item.to_owned(),
+        item_unpaired_unit: false,
         position,
         velocity: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],

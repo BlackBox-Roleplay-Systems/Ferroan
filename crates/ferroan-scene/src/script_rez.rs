@@ -263,6 +263,17 @@ pub struct ScriptRezRequest {
     /// The inventory item's name, compared against the part's task inventory
     /// as `FindInventoryItem` does (`LSLSystemAPI.cs` 19519–19527).
     pub item: String,
+    /// Whether `item`'s replacement characters came from an **unpaired** UTF-16
+    /// unit the engine had split, and not from a genuine U+FFFD. The only
+    /// producer that can answer true is the lane's `text_arg`, which reads
+    /// [`crate::dialog::strict_text_and_unpaired`]; the other four construct a
+    /// request from a name they write out themselves and set it false. The pin
+    /// keeps the distinction for free because it never decodes — its string
+    /// holds U+D83D where the stored name holds U+FFFD and 19524 compares units
+    /// — while a Rust `String` on this side holds no unpaired unit at all, so a
+    /// name carrying one matches no row and [`find_inventory_item`] misses as
+    /// the pin's does.
+    pub item_unpaired_unit: bool,
     /// `pos`, the rez position in region coordinates.
     pub position: [f32; 3],
     /// `vel`, applied as an impulse to a physical root and nowhere else
@@ -610,7 +621,8 @@ pub fn checked(
             request.position,
         ));
     }
-    let Some(item) = find_inventory_item(&host.items, &request.item) else {
+    let Some(item) = find_inventory_item(&host.items, &request.item, request.item_unpaired_unit)
+    else {
         return Stage::Refused(ScriptRezAnswer::refused(
             Refusal::ItemNotFound,
             &request.item,
@@ -665,8 +677,32 @@ pub const ITEM_NAME_BYTES: u64 = MAX_STRING_LEN as u64;
 /// order while no key was removed; Ferroan's is a `Vec` in stored order. The
 /// first match is the same item unless two share a name, and the pin's own map
 /// cannot hold one key twice.
-fn find_inventory_item<'a>(items: &'a [InventoryItem], name: &str) -> Option<&'a InventoryItem> {
-    items.iter().find(|item| item.name == name)
+///
+/// `unpaired` is [`ScriptRezRequest::item_unpaired_unit`], and it answers
+/// `None` before the walk begins. The pin keeps the two apart without trying:
+/// its 19524 compares two .NET strings unit by unit, and a name the script cut
+/// out of `box😀` holds U+D83D where the prim's holds U+FFFD, which are not
+/// equal. A Rust `String` on this side holds no unpaired unit — well-formed
+/// UTF-8 carries none — so a name whose replacement characters came from one can
+/// match no row and the miss is the pin's own, not an approximation of it.
+///
+/// The miss is `RezChecked`'s 6472–6477 and not a refusal of this row's own: it
+/// returns through the same `let … else` the comparison's miss does, and takes
+/// `Refusal::ItemNotFound`'s shout and its 100 ms with it. Q450f's script-oracle
+/// sections `lone` and `genuine` are the two witnesses, and they hold the same
+/// six bytes on both sides: the name the script asked for is `62 6f 78 ed a0 bd`
+/// until the read rejoins it, the stored one is `62 6f 78 ef bf bd`, and the only
+/// thing that tells the two runs apart is the unit behind that last three.
+fn find_inventory_item<'a>(
+    items: &'a [InventoryItem],
+    name: &str,
+    unpaired: bool,
+) -> Option<&'a InventoryItem> {
+    if unpaired {
+        None
+    } else {
+        items.iter().find(|item| item.name == name)
+    }
 }
 
 /// `Util.GetDistanceTo` (`Util.cs` 281–283) over OpenMetaverse's
@@ -978,6 +1014,7 @@ mod tests {
         ScriptRezRequest {
             caller: SceneOwner::Part(Uuid::from_u128(0x1111)),
             item: item.to_owned(),
+            item_unpaired_unit: false,
             position,
             velocity: [0.0; 3],
             rotation: ROT,
@@ -1242,6 +1279,57 @@ mod tests {
         assert_eq!(
             answer.error.as_deref(),
             Some("Unable to create requested object. Inventory item 'nowhere' not found.")
+        );
+        assert_eq!(answer.sleep_ms, 100, "6476");
+    }
+
+    /// Q450f's two witnesses at the lookup's own level, and the reason
+    /// [`ScriptRezRequest::item_unpaired_unit`] is a field at all. The prim holds
+    /// `box` plus a genuine U+FFFD — the three bytes `ef bf bd` the engine's own
+    /// encoder writes — and the call asks for the same three bytes whose
+    /// replacement character came from an unpaired unit instead. The text is
+    /// identical on both sides and that is the whole of why the flag exists: the
+    /// pin's 19524 compares two .NET strings unit by unit, U+D83D is not equal to
+    /// U+FFFD, and a Rust `String` on this side holds no unpaired unit for the
+    /// stored name to have. So the flagged call answers `None` before the walk
+    /// and takes 6472–6477's text and 6476's hundred with it, while the unflagged
+    /// twin finds the row and rezzes it as 6496 does. The set's `lone` and
+    /// `genuine` sections are the same pair end to end.
+    #[test]
+    fn a_name_whose_unit_was_unpaired_misses_the_row_holding_the_same_bytes() {
+        let name = "box\u{FFFD}";
+        assert_eq!(name.len(), 6, "62 6f 78 ef bf bd");
+        let part = host(vec![task_item(
+            name,
+            crate::take::ASSET_TYPE_OBJECT,
+            PERM_COPY | 0x2 | 0x4,
+        )]);
+        let call = |item_unpaired_unit: bool| {
+            checked(
+                &ScriptRezRequest {
+                    item_unpaired_unit,
+                    ..request(name, [0.0; 3])
+                },
+                Some(&part),
+                ROT,
+                PRIM_NAME,
+                part.uuid,
+                config(),
+            )
+        };
+
+        let Stage::Job(job) = call(false) else {
+            panic!("the stored name must be found by a call carrying the same bytes");
+        };
+        assert_eq!(job.item.name, name);
+
+        let Stage::Refused(answer) = call(true) else {
+            panic!("a name whose unit was unpaired must not find the row");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::ItemNotFound));
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("Unable to create requested object. Inventory item 'box\u{FFFD}' not found.")
         );
         assert_eq!(answer.sleep_ms, 100, "6476");
     }

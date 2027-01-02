@@ -91,7 +91,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use ferroan_diag::{Action, Hit, Kind, SCRIPT_TEXT_BOX_CHARS, hit};
-use ferroan_scripting::{ListValue, strict_utf8_text};
+use ferroan_scripting::{ListValue, strict_utf8_text_with_unpaired};
 use uuid::Uuid;
 
 /// The characters `llTextBox`'s message may carry: the pin's own cut at
@@ -166,8 +166,29 @@ pub(crate) fn split_owner_name(name: &str) -> (String, String) {
 /// strict read of the same value. `docs/found/Q450f.md` carries the census
 /// with every site named and the three that are strict already; the fix at
 /// each is this same read.
+///
+/// [`strict_text_and_unpaired`] below is the same read and the one figure the
+/// bytes cannot carry beside it, which the two bound rez calls need and no other
+/// consumer of this family does: every other argument here is compared, stored or
+/// shouted, and not looked up against a name a script can cut in half.
 pub(crate) fn strict_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(&strict_utf8_text(bytes)).into_owned()
+    strict_text_and_unpaired(bytes).0
+}
+
+/// [`strict_text`], and whether any of the replacement characters it answered
+/// came from an **unpaired** UTF-16 unit and not from a genuine U+FFFD
+/// ([`ferroan_scripting::strict_utf8_text_with_unpaired`], whose walk is the
+/// whole of it and whose doc carries the reason). The flag belongs to the caller
+/// that compares the text ordinally against a stored name: a Rust `String` holds
+/// no unpaired unit, so a name whose replacements came from one matches no row,
+/// and `script_rez.rs`'s `find_inventory_item` answers `None` on it and takes
+/// `RezChecked` 6472-6477's miss, its shout and its 100 ms with it. Q450f's
+/// tenth and eleventh script-oracle sections, `lone` and `genuine`, are the two
+/// witnesses, and `docs/found/Q450f.md` records the clause the read alone
+/// falsified: that what is left lossy matches no stored name either.
+pub(crate) fn strict_text_and_unpaired(bytes: &[u8]) -> (String, bool) {
+    let (text, unpaired) = strict_utf8_text_with_unpaired(bytes);
+    (String::from_utf8_lossy(&text).into_owned(), unpaired)
 }
 
 /// The pin's button bound (`LSLSystemAPI.cs` 1731): a list over twelve
