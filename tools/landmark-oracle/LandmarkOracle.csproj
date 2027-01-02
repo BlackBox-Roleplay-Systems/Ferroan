@@ -67,11 +67,13 @@
          of. They are content, not compiled code: the oracle reads their text at run
          time and records the sentence or category, its line and a digest of the whole
          file, so a pin move that rewrites any of them fails verify instead of silently
-         changing the recording. LSLSystemAPI.cs is not compiled here because
-         llTeleportAgent needs a script host and a TaskInventory. The other three are
-         compiled and run by lookupOutcomes, and their rows stay recorded beside the
-         runs that produce the same sentences, because a row carries the sentence's
-         own line number and a digest of the whole file and a run carries neither. -->
+         changing the recording. Two of the four are not run at all: LSLSystemAPI.cs,
+         because llTeleportAgent needs a script host and a TaskInventory, and
+         HGEntityTransferModule.cs, because no Ferroan call site reaches the hypergrid
+         sibling. EntityTransferModule.cs and LLClientView.cs are compiled and run by
+         lookupOutcomes, and their rows stay recorded beside the runs that produce the
+         same sentences, because a row carries the sentence's own line number and a
+         digest of the whole file and a run carries neither. -->
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/Phlox.ScriptEngine/LSLSystemAPI.cs"
              Link="pinned/LSLSystemAPI.cs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs"

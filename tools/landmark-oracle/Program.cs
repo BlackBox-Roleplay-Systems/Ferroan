@@ -289,8 +289,9 @@ static class Program
         + "services actually received. See LookupOutcomes.cs for the rig and for the three things "
         + "it cannot see. ANSWER, MEASURED: three of the six call sites the sourceText rows read "
         + "ARE reachable and are run under lookupOutcomes -- RequestTeleportLandmark, "
-        + "HandleTeleportLandmarkRequest and SendRegionHandle -- and only llTeleportAgent's is not, "
-        + "because it needs a script host and a TaskInventory. The source-text row for a sentence a "
+        + "HandleTeleportLandmarkRequest and SendRegionHandle -- and the two that are not are "
+        + "llTeleportAgent's, which needs a script host and a TaskInventory, and the hypergrid "
+        + "sibling's, which no Ferroan call site reaches. The source-text row for a sentence a "
         + "run also produces stays recorded beside it, because the row carries the sentence's own "
         + "line number and a digest of the whole file and the run carries neither.";
 
