@@ -29761,6 +29761,20 @@ mod tests {
     /// folder case carries `rowOwnedByOther` as true, so only the create reads it.
     const WIRE_OTHER_OWNER: &str = "00000000-0000-4000-8000-000000000003";
 
+    /// `Flags = Item.Flags & 0x2000ff` (`LLClientView.cs` 2901), the create-update
+    /// call site of the mask `ferroan-scene`'s `WIRE_FLAGS_MASK` carries. It is
+    /// written out here and not imported because that one is `pub(crate)` in a
+    /// crate whose test module this is not.
+    ///
+    /// The recorded row's `flags` is the **unmasked** `item.Flags`
+    /// (`tools/give-oracle/Program.cs` 4819), so the two meet only through this
+    /// mask. Every create row that carries a nonzero flag carries one inside the
+    /// low byte — 7, 9 and 4 — and so the mask changes nothing for any of them;
+    /// it is applied because the pin applies it and because a row that later
+    /// carried bit 21 or the slam bit would otherwise be compared against a byte
+    /// the wire never sent.
+    const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
+
     /// The document the pinned connector's reader throws on (`ServerUtils.cs`
     /// 477) — cut inside its own element, which is the third road to an exception
     /// beside the 503 and the false `RESULT`, and the one a status never reaches:
@@ -30987,6 +31001,47 @@ mod tests {
                         block.inv_type,
                         give_number(row, "invType", &what_row) as i8,
                         "{what_row}: 1762's inventory type, the packet's own"
+                    );
+                    // The subtype the packet carried, which reaches the reply only
+                    // through the flags. `HandleCreateInventoryItem` forwards
+                    // `InventoryBlock.WearableType` as the `subType` argument
+                    // (`LLClientView.cs` 10424), three arms of 224's switch turn it
+                    // into the item's flags — 228's Settings, 246's LSLText and
+                    // 283's Clothing-and-Bodypart, each `flags = subType` — and 2901
+                    // outs it as `Flags = Item.Flags & 0x2000ff`.
+                    //
+                    // This is the comparison the review's mutation asked for. Forcing
+                    // the incoming subtype to zero for clothing and body parts at
+                    // `crates/ferroan-client/src/circuit.rs` 9363 left the jacket's
+                    // reply carrying 0 where the recording's row carries 7, and
+                    // neither circuit replay reddened: the walk compared the
+                    // callback, the folder, the two names, the two types and the date
+                    // window, and every one of those is a field the packet carries
+                    // verbatim, so none of them can see a decoder that dropped the
+                    // one byte the flags are built from. The two type assertions
+                    // above are the same blind spot in a smaller dress — 1761 and
+                    // 1762 are `Type` and `InvType`, not the subtype.
+                    //
+                    // Four of the thirteen compared rows bind it and each binds a
+                    // different arm. Two carry a nonzero and are the review's own:
+                    // `create-clothing-keeps-its-subtype` (7) and
+                    // `create-a-bodypart-keeps-its-subtype` (9), both at 283. Two
+                    // carry a subtype the arm spent and record a zero, which is the
+                    // same byte read the other way: `create-a-material` carries 3
+                    // and 269-278's Material arm returns with the flags still zero,
+                    // and `create-a-script` carries 1 and 246-251's LSLText arm has
+                    // `GetDefaultScriptAsset` clear it. A zero there is therefore a
+                    // witness and not an absence, which is why the comparison runs
+                    // for every row and not only for the two the review named. The
+                    // third nonzero row in the recording, `create-a-settings-item`'s
+                    // 4 at 228, belongs to the case this walk stands aside for.
+                    assert_eq!(
+                        block.flags,
+                        give_number(row, "flags", &what_row) as u32 & WIRE_FLAGS_MASK,
+                        "{what_row}: 2901's `Flags = Item.Flags & 0x2000ff` over the \
+                         flags 228, 246 or 283 took from the packet's own subtype, and \
+                         the recording's row carries the unmasked {:#x}",
+                        give_number(row, "flags", &what_row)
                     );
                     assert_eq!(
                         block.name,
