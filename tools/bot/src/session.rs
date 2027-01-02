@@ -654,10 +654,23 @@ impl Session {
             return;
         }
         if packet.id == LogoutReply::ID {
-            if packet.decode::<LogoutReply>().is_ok() {
-                self.logged_out = true;
-                self.accept(flags, sequence);
+            let Ok(reply) = packet.decode::<LogoutReply>() else {
+                return;
+            };
+            // `SendLogoutPacket` writes the departing agent and session at
+            // `LLClientView.cs` 3425-3426, so a reply that names either other
+            // than this circuit's own is not this session's acknowledgement: it
+            // is another viewer's, and the two viewers the first hour logs in
+            // share a region. It is acked regardless, because the datagram did
+            // arrive on this circuit and a region that sent it reliably would
+            // otherwise keep resending it to a session with no use for it.
+            self.accept(flags, sequence);
+            if reply.agent_data.agent_id != self.agent.agent_id
+                || reply.agent_data.session_id != self.agent.session_id
+            {
+                return;
             }
+            self.logged_out = true;
             return;
         }
         if packet.id == AgentMovementComplete::ID {
@@ -790,6 +803,16 @@ mod tests {
 
     fn arrival() -> AgentMovementComplete {
         let mut packet = AgentMovementComplete::default();
+        packet.agent_data.agent_id = agent().agent_id;
+        packet.agent_data.session_id = agent().session_id;
+        packet
+    }
+
+    /// The (253) the fake region answers a logout with, carrying this circuit's
+    /// own agent and session ids the way `SendLogoutPacket` writes them at
+    /// `LLClientView.cs` 3425-3426.
+    fn logout_reply() -> LogoutReply {
+        let mut packet = LogoutReply::default();
         packet.agent_data.agent_id = agent().agent_id;
         packet.agent_data.session_id = agent().session_id;
         packet
@@ -1094,10 +1117,7 @@ mod tests {
                 let _ = notice.send(RegionNotice::Checked(name.to_owned()));
             }
             if name == "LogoutRequest" {
-                let mut reply = LogoutReply::default();
-                reply.agent_data.agent_id = Uuid::from_u128(1);
-                reply.agent_data.session_id = Uuid::from_u128(2);
-                send_msg(&sock, from, &mut seq, &reply, true).await;
+                send_msg(&sock, from, &mut seq, &logout_reply(), true).await;
                 break;
             }
         }
@@ -1374,6 +1394,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(session.poll_inbox().unwrap().id, AgentMovementComplete::ID);
+    }
+
+    /// A (253) ends `logout` only when it names this circuit's own departing
+    /// agent and session.
+    ///
+    /// The two viewers the first hour logs in share a region, and `SendLogoutPacket`
+    /// writes the ids of the agent it is closing at `LLClientView.cs` 3425-3426,
+    /// so a decodable reply carrying somebody else's ids is that viewer's and not
+    /// an acknowledgement for this one. A session that read any decodable reply as
+    /// its own would report a closed session on the strength of another session's
+    /// packet -- which is how the relogin step could reach its login and its
+    /// inventory fetch and still not have been acknowledged. The unrelated peer
+    /// below is `receive_datagram`'s own guard and not this arm's, and is here so
+    /// that a reply from a circuit nobody else owns cannot be the reason the first
+    /// wait ends.
+    #[tokio::test]
+    async fn a_logout_reply_ends_the_wait_only_for_the_session_it_names() {
+        let (mut session, sim, mut seq) = handshaken_session().await;
+        let to = session.local_addr().unwrap();
+        let mut another_agent = logout_reply();
+        another_agent.agent_data.agent_id = Uuid::from_u128(111);
+        send_msg(&sim, to, &mut seq, &another_agent, true).await;
+        let mut another_session = logout_reply();
+        another_session.agent_data.session_id = Uuid::from_u128(222);
+        send_msg(&sim, to, &mut seq, &another_session, true).await;
+        let unrelated = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send_msg(&unrelated, to, &mut seq, &logout_reply(), true).await;
+        assert!(
+            matches!(
+                session.logout(Duration::from_millis(300)).await,
+                Err(SessionError::Timeout("logout"))
+            ),
+            "a reply naming another agent, another session or another peer ended the wait"
+        );
+        assert!(!session.logged_out);
+        send_msg(&sim, to, &mut seq, &logout_reply(), true).await;
+        session.logout(Duration::from_secs(1)).await.unwrap();
+        assert!(session.logged_out);
     }
 
     #[tokio::test]

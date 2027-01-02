@@ -20,27 +20,24 @@
 # clothes and Q931's shirt edit.
 #
 # Q967 taught nine of those fifteen and left six named here, so this file went from
-# thirty data lines to twenty-one, and the three of Q936's that
-# `scenario/first_hour_people_travel.rs` knocks have taken it to eighteen, and
-# Q937's four -- `change-clothes`, `upload-texture`, `upload-mesh` and
-# `edit-shirt-save`, the last of them a gap `gaps.txt` names for Q931 -- to
-# fourteen. The nine are `create-folder`, `create-notecard`, `create-script`,
-# `rename-item`, `copy-item`, `move-item`, `delete-item`, `open-object-contents`
-# and `select-land`. The six that stay are `fly`, `sit`, `wear-attachment`,
-# `take-off-attachment`, `script-into-object` and `script-out-of-object`, and all
-# six still name Q967: the item that taught the nine is the item that has to say
-# what is left of them.
+# thirty data lines to twenty-one. Q936 then taught three of its eight through
+# `scenario/first_hour_people_travel.rs`, Q937 four -- `change-clothes`,
+# `upload-texture`, `upload-mesh` and `edit-shirt-save`, the last of them a gap
+# `gaps.txt` names for Q931 -- and Q970 the other five through
+# `scenario/first_hour_teleports.rs`, taking it to eighteen, then to fourteen and
+# then to nine. The nine Q967 taught are `create-folder`, `create-notecard`,
+# `create-script`, `rename-item`, `copy-item`, `move-item`, `delete-item`,
+# `open-object-contents` and `select-land`. The nine that stay are the six that
+# still name Q967 -- `fly`, `sit`, `wear-attachment`, `take-off-attachment`,
+# `script-into-object` and `script-out-of-object`, the item that taught the nine
+# being the item that has to say what is left of them -- and the three that name
+# Q971 (`create-group`, `join-group` and `leave-group`).
 fly	Q967	the viewer's fly control bit is not bounded from the pin yet
 sit	Q967	sitting needs a seeded sit target, which the seeded-sit row owns
 wear-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
 take-off-attachment	Q967	the attachment doors are bounded already -- `scenario/attach.rs` drives ObjectAttach (112), RezSingleAttachmentFromInv (395), ObjectDetach (113) and DetachAttachmentIntoInv (397) on both servers -- and this walk has not carried them over
-teleport-landmark	Q970	the pin makes a landmark without an upload, from the avatar's own position (InventoryAccessModule 205-222 at Pin10), so this is a door the walk has not built
-teleport-home	Q970	the harness's account is the estate owner the home region names, so the pin's land-owner case lets it set home; the walk has not built the door
-teleport-offer	Q970	a viewer sends an offer as StartLure and not as an instant message, and the pin's LureModule is on by default; the walk has not built the door
-find-person	Q970	the people search is AvatarPickerRequest and the pin always replies to it; the reason this step carried was FindAgent's, which tracks a friend on the map
 create-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 join-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 leave-group	Q971	the group module is switched off in the pin's region defaults and this row seeds no parcels, so the reference region's group handlers return before they send anything
 script-into-object	Q967	the door's answer is not bounded from the pin yet
 script-out-of-object	Q967	the door's answer is not bounded from the pin yet
-log-out-in	Q970	the walk does not log out inside a run; the inventory read and the relogin it needs are already in this crate
