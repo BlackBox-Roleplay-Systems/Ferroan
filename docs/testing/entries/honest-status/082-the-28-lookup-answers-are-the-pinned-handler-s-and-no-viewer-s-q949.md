@@ -133,9 +133,9 @@ and the circuit left 1", the reply a `Low(310)` puts on the wire.
 **The second control is the destination leg's and is the same shape one leg over.** The review
 changed only the production hop's call to send the failure and not the tile, and all five replay
 tests passed, including both destination cases, because the replay installs a hop of its own:
-a mutation of the region's call reddens nothing there. Two region tests reddened and the catcher
-was the wrong one, `an_unknown_region_sends_not_found_and_one_offline_map_block` answering "map
-block did not arrive" out of a harness that holds no client and no grid and so never asks
+a mutation of the region's call reddens nothing there. The one region test that reddened was the
+wrong catcher, `an_unknown_region_sends_not_found_and_one_offline_map_block` answering "map block
+did not arrive" out of a harness that holds no client and no grid and so never asks
 `GridClient::region_by_position` anything. `source_hop.rs`'s tests now read
 `fixtures/landmark/round.json` whole and drive `perform`'s real leg over a real grid stub for
 each of the two rows whose `GetRegionByPosition` answer is null, `landmark-far` and
@@ -143,11 +143,12 @@ each of the two rows whose `GetRegionByPosition` answer is null, `landmark-far` 
 `sent` and `buffers` bytes with the connection's sequence field masked and nothing else masked,
 each row bringing its own agent and session id so the packets compared carry the ids the row
 names. Re-run under the suppression the comparison reddens at "the map blocks are not the
-recording's" beside the region's own packet test, with all five replay tests still green. What
-the two waits teach is that a comparison has to fail at the comparison: waiting for both packets
-and then comparing lets a suppressed tile redden a wait first, and an unbounded wait lets the
-circuit's reliable window resend the failure into the list being compared, so the wait is for
-the failure alone and the tile is given 300 ms, short of `RESEND_AFTER`.
+recording's" beside that packet test, two region tests red and the region library at 1898 passed
+and 2 failed, with all five replay tests still green. What the two waits teach is that a
+comparison has to fail at the comparison: waiting for both packets and then comparing lets a
+suppressed tile redden a wait first, and an unbounded wait lets the circuit's reliable window
+resend the failure into the list being compared, so the wait is for the failure alone and the
+tile is given 300 ms, short of `RESEND_AFTER`.
 
 **What no witness here reaches** is the viewer. A landmark teleport that lands in another
 region, a map block that arrives and is drawn, a throwing asset service on a grid whose
