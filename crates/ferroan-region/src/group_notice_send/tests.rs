@@ -643,6 +643,7 @@ fn reply_for(
     item: Answer,
     add_item: Option<bool>,
     owner: Option<Uuid>,
+    move_item: Option<bool>,
 ) -> String {
     if method == "GETITEM" {
         return match item {
@@ -672,8 +673,11 @@ fn reply_for(
             &form_field(body, "PRINCIPAL"),
             env_value("folder_type_trash") as i32,
         ),
-        // 639's move, whose answer the pin discards and this port logs.
-        ("MOVEITEMS", _) => result_reply(true),
+        // 639's move, whose answer the pin discards and this port logs. The `false`
+        // is behind a door of its own because 639's two roads part **here** and not
+        // at 647: a completed false goes on to 647 and one create-update, while a
+        // throw ends the arm before it — and a throw is a status, not this answer.
+        ("MOVEITEMS", _) => result_reply(move_item.unwrap_or(true)),
         _ => result_reply(false),
     }
 }
@@ -696,7 +700,12 @@ fn folder_row(id: Uuid, name: &str, owner: &str, type_code: i32) -> String {
 /// `GroupsModule.cs` 485 and 690-712 ask between them.
 struct Inventory {
     calls: Mutex<Vec<(String, String)>>,
-    item: Answer,
+    /// What `GETITEM` answers, behind a door of its own for the one case that
+    /// needs the answer to change between phases: a notice stored off a row the
+    /// service answered and then an accept whose 1217 read answers no item for it.
+    /// Every other case answers one value for the whole case, the oracle's rig
+    /// seeding its notice instead of storing one.
+    item: Mutex<Answer>,
     /// What `ADDITEM` answers when a case needs one answer for one phase and
     /// another for the next. `None` follows [`Answer`], which is every case but
     /// 15b's: that one stores its notice with a hold that must fail and then gives,
@@ -712,6 +721,23 @@ struct Inventory {
     /// answers one row for every `GETITEM`, so the two phases need one door between
     /// them exactly as [`Self::add_item`] does for 15b's.
     owner: Mutex<Option<Uuid>>,
+    /// The one `METHOD` every later form answers **HTTP 503** to, for the three
+    /// roads whose failure is a transport one and not a reply: 690's folder read,
+    /// 577's give add and 639's move. `None` is a healthy service, which is every
+    /// case but the three the review's findings name.
+    ///
+    /// `crate::inventory`'s `post` reads a non-success status at 725 and answers an
+    /// `InventoryError`, so a 503 here is the pin's throw at
+    /// `XInventoryServicesConnector.cs` 847 and not a refused `CheckReturn`, which
+    /// is a body the connector answers false for. The form is recorded **before**
+    /// the status goes out, because the pin posts, reads the status and only then
+    /// throws, so the method the arm asked for is in the book on the road that ends
+    /// the arm.
+    fail: Mutex<Option<String>>,
+    /// What `MOVEITEMS` answers when a case needs 639's discarded `false` and not
+    /// its `true`. `None` is [`reply_for`]'s true, which is case 15c's and the
+    /// pin's ordinary road.
+    move_item: Mutex<Option<bool>>,
 }
 
 impl Inventory {
@@ -745,9 +771,11 @@ impl Inventory {
 async fn listen(item: Answer) -> (String, Arc<Inventory>) {
     let book = Arc::new(Inventory {
         calls: Mutex::new(Vec::new()),
-        item,
+        item: Mutex::new(item),
         add_item: Mutex::new(None),
         owner: Mutex::new(None),
+        fail: Mutex::new(None),
+        move_item: Mutex::new(None),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -769,16 +797,35 @@ async fn listen(item: Answer) -> (String, Arc<Inventory>) {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push((method.clone(), body.clone()));
+                // The 503 door, read after the recording and before the reply: the
+                // pin posts, reads the status at `XInventoryServicesConnector.cs`
+                // 836 and throws at 847, so the call is in the book on the road that
+                // ends the arm and the arm never sees a body.
+                let failing = state
+                    .fail
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if failing.as_deref() == Some(method.as_str()) {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, String::new());
+                }
                 let reply = reply_for(
                     &method,
                     &body,
-                    state.item,
+                    *state
+                        .item
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
                     *state
                         .add_item
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()),
                     *state
                         .owner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    *state
+                        .move_item
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 );
@@ -802,9 +849,11 @@ async fn listen(item: Answer) -> (String, Arc<Inventory>) {
 async fn listen_held(item: Answer) -> (String, Arc<Inventory>, tokio::sync::oneshot::Sender<()>) {
     let book = Arc::new(Inventory {
         calls: Mutex::new(Vec::new()),
-        item,
+        item: Mutex::new(item),
         add_item: Mutex::new(None),
         owner: Mutex::new(None),
+        fail: Mutex::new(None),
+        move_item: Mutex::new(None),
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
     let gate = Arc::new(Mutex::new(Some(rx)));
@@ -838,16 +887,33 @@ async fn listen_held(item: Answer) -> (String, Arc<Inventory>, tokio::sync::ones
                 if let Some(pending) = pending {
                     let _ = pending.await;
                 }
+                // The 503 door, in [`listen`]'s position: after the park, which holds
+                // the first form wherever it has got to, and after the recording.
+                let failing = state
+                    .fail
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if failing.as_deref() == Some(method.as_str()) {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, String::new());
+                }
                 let reply = reply_for(
                     &method,
                     &body,
-                    state.item,
+                    *state
+                        .item
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
                     *state
                         .add_item
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()),
                     *state
                         .owner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    *state
+                        .move_item
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 );
@@ -1158,6 +1224,53 @@ impl Region {
             .owner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(owner);
+    }
+
+    /// Set what `GETITEM` answers, the door a case whose two phases need two answers
+    /// needs: [`Answer::Null`] is 1217's null over a notice stored off a row the
+    /// service had answered, and the refusal it sets is 1222's and not 576's.
+    fn answer_item(&self, answer: Answer) {
+        let book = self.inventory.as_ref().expect("the listener is there");
+        *book
+            .item
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = answer;
+    }
+
+    /// Answer **HTTP 503** to every later form whose `METHOD` is `method`, the door
+    /// the review's three transport findings need. It is set after
+    /// [`Region::open`] and before the phase that should hear the failure, which is
+    /// how the two phase-splitting cases reach it: a notice is stored while the
+    /// service is healthy and the arm that asks is the one that meets the 503.
+    /// [`Region::clear_fail`] takes it back off.
+    fn fail_method(&self, method: &str) {
+        let book = self.inventory.as_ref().expect("the listener is there");
+        *book
+            .fail
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(method.to_owned());
+    }
+
+    /// Take the [`Self::fail_method`] door back off, so the second phase of a case
+    /// that walks both of 639's roads hears a healthy service.
+    fn clear_fail(&self) {
+        let book = self.inventory.as_ref().expect("the listener is there");
+        *book
+            .fail
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// Flip what the listener answers for `MOVEITEMS`, the door 639's discarded
+    /// answer needs. `true` is case 15c's and the pin's ordinary road; `false` is
+    /// the answer the pin assigns nothing to and this port logs, and **both** go on
+    /// to 647. A throw is not either and is [`Self::fail_method`]'s.
+    fn answer_move_item(&self, answer: bool) {
+        let book = self.inventory.as_ref().expect("the listener is there");
+        *book
+            .move_item
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(answer);
     }
 
     /// One dialog packet, as [`Region::send`] runs a notice and with the same
@@ -4946,22 +5059,18 @@ async fn case_15c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     assert!(case.flag("move_item_folder_is_trash"));
     assert_eq!(case.value("move_items"), "1", "639's one-item list");
 
-    // 647's create-update, and the one place this port and the pin part company.
-    // The pin sends it to `remoteClient`, the decliner. Ferroan's
-    // `InventoryCreateUpdate` resolves the recipient off the row and not off the
-    // client that asked — `crates/ferroan-scene/src/frame.rs` 25003-25017, the rule
-    // Q912's comment at `inventory_ops_drive.rs` 1159-1165 states for its own
-    // caller — so the reply reaches the item's owner and not the decliner, and this
-    // case's item names the sender because the oracle's rig built it with
-    // `new InventoryItemBase(Item, Sender)`.
+    // 647's create-update, and the door it takes. The pin sends it to `remoteClient`,
+    // the decliner, and so does this port: `create_update` posts through the frame's
+    // named-recipient door (`TerrainFrame::inventory_create_update_to`,
+    // `crates/ferroan-scene/src/frame.rs` 8103) with the arm's own `agent`. The two
+    // ids in the packet are different agents on this case and stay that way: 2876's
+    // `AgentData.AgentID` is the client the reply is addressed to and 2896's
+    // `OwnerID` is the item's owner, and the oracle's rig built the item with
+    // `new InventoryItemBase(Item, Sender)` while the decliner is not the sender.
     //
-    // Two recorded lines are therefore **not** reproduced and are named here rather
-    // than compared: `wire_0_to_agent` and `wire_0_cu_agent_id`, both the decliner,
-    // and `wire_0_cu_row0_*` below is the same packet read on the owner's feed. In
-    // an ordinary grid the two agree, because an item a decliner holds was given to
-    // them and a given item is re-owned by its recipient
-    // (`Scene.Inventory.cs` 1256), so the owner *is* `remoteClient`.
-    let seen = dialog_feed(&sender_feed);
+    // The resolving door is the one the create, buy, take and ops callers keep, each
+    // of which posts a row it did not just read and keep.
+    let seen = dialog_feed(&feed);
     assert!(
         seen.alerts.is_empty(),
         "643's alert has no road, got {:?}",
@@ -4974,7 +5083,14 @@ async fn case_15c_a_decline_moves_the_attachment_to_the_recipients_trash() {
     assert_eq!(row.folder_id, rig_trash_folder(), "2891's `FolderID`");
     assert_eq!(
         row.owner_id, sender,
-        "2896's `OwnerID`, which is the sender's and not the recipient's"
+        "2896's `OwnerID`, the item's owner and not the recipient the packet is \
+         addressed to"
+    );
+    assert_eq!(
+        row.owner_id.to_string(),
+        case.value("wire_0_cu_row0_owner_id"),
+        "and the recorded row field, which is the sender's while the packet is the \
+         decliner's"
     );
     assert_eq!(
         row.name,
@@ -4982,20 +5098,32 @@ async fn case_15c_a_decline_moves_the_attachment_to_the_recipients_trash() {
         "2894's `Name` through `Util.StringToBytes256`, terminator and all"
     );
     assert_eq!(
-        seen.create_updates[0].agent_data.agent_id, sender,
-        "2876's `AgentData.AgentID`, the frame having resolved the owner and not the client 647 named"
+        seen.create_updates[0].agent_data.agent_id, recipient,
+        "2876's `AgentData.AgentID`, the decliner 647's `remoteClient` is"
+    );
+    assert_eq!(
+        seen.create_updates[0].agent_data.agent_id.to_string(),
+        case.value("wire_0_cu_agent_id"),
+        "and the recorded line, both of which the resolving door used to send \
+         elsewhere"
+    );
+    assert_eq!(
+        seen.create_updates[0].agent_data.agent_id.to_string(),
+        case.value("wire_0_to_agent"),
+        "647 addressed the packet to the decliner, as the fixture's own `to_agent` names"
     );
     assert_eq!(row.callback_id, 0, "647's second argument");
+    assert_eq!(case.value("create_update_count"), "1");
     assert!(case.flag("create_update_item_is_the_moved_item"));
-    // The decliner's own feed holds nothing the decline posted to it, which is the
-    // divergence witnessed rather than assumed.
-    let decliner = dialog_feed(&feed);
+    // The owner's own feed holds nothing the decline posted to it, which is the
+    // witness that the packet went to the decliner and not to the row.
+    let owner = dialog_feed(&sender_feed);
     assert!(
-        decliner.create_updates.is_empty(),
-        "the reply went to the owner, as above, got {:?}",
-        decliner.create_updates.len()
+        owner.create_updates.is_empty(),
+        "the reply went to the decliner, as 647 names, got {:?}",
+        owner.create_updates.len()
     );
-    assert!(decliner.alerts.is_empty());
+    assert!(owner.alerts.is_empty());
     region.finish().await;
 }
 
@@ -5379,5 +5507,472 @@ async fn the_attachment_post_spends_eight_places_and_reports_the_ninth() {
         0,
         "the two posts that got places reported nothing"
     );
+    region.finish().await;
+}
+
+/// FIX 4: 690's folder read failing is the connector's own null and not the hold's
+/// abandonment, so 691 still builds the folder and the notice still carries the
+/// group's copy.
+///
+/// The review's probe had only `GETFOLDER` answer HTTP 503 with both writes
+/// available and observed `GetItem, GetFolder` and no writes: the arm returned `None`
+/// out of a read failure, 692's `return null` was reached without 691 or 712 ever
+/// running, and 501's `?? item` left the notice pointing at the sender's own item —
+/// 714's state, which a failed *copy* leaves it in, and not this one's. The pin's
+/// remote `GetFolder` catches at `XInventoryServicesConnector.cs` 642-647, logs 645
+/// and answers null at 647, so 690's `== null` is true on a transport failure
+/// exactly as it is on a service that holds no such folder, and 691's `AddFolder`
+/// runs behind it.
+///
+/// Every figure here is 15a's and the fixture witnesses all of it: the four calls,
+/// `stored_has_attachment`, the two stored relations and the group as the copy's
+/// owner. What this case adds is only that the read between the first and the third
+/// call failed, and a test that read nothing off the failure but the call list would
+/// pass on a hold that never asked at all.
+#[tokio::test]
+async fn a_failed_folder_read_is_the_connectors_null_and_the_hold_still_builds_the_folder() {
+    let case = recorded("15a");
+    let sender = rig_sender();
+    let group = rig_group();
+    let permissions = case.number("item_current_permissions");
+    let region = Region::open(
+        &format!(
+            "{}{}",
+            member(&sender.to_string(), &role_send().to_string(), true),
+            member(&member_a().to_string(), &role_receive().to_string(), true),
+        ),
+        None,
+        Some(Answer::Held {
+            permissions,
+            asset_type: rig_asset_type(),
+        }),
+    )
+    .await;
+    let _feed = region.seat(member_a()).await;
+    let _ = region.seat(sender).await;
+    // The door goes on **before** the send, because 690's read is the hold's own and
+    // the hold runs while the notice is stored.
+    region.fail_method("GETFOLDER");
+
+    let stored = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
+        .await;
+    assert!(
+        matches!(stored, Outcome::Stored { .. }),
+        "501's caller stores the notice either way, got {stored:?}"
+    );
+
+    // 485's read, 690's failed read, 691's build and 712's add: the four 15a
+    // records, with a 503 standing where the pin's catch answers null.
+    let book = region.inventory.as_ref().expect("the listener is there");
+    assert_eq!(
+        region.calls(),
+        case.calls("inventory_calls"),
+        "the hold's four calls, the read having failed inside them"
+    );
+    // The same four off the listener's own book, which keeps the form's `METHOD`
+    // verbatim and so spells the C# verb the way the review's observation does.
+    assert_eq!(
+        book.calls(),
+        vec![
+            "GETITEM".to_owned(),
+            "GETFOLDER".to_owned(),
+            "ADDFOLDER".to_owned(),
+            "ADDITEM".to_owned(),
+        ],
+        "spelled out against the review's two, which are these first two"
+    );
+
+    // 691's build, the group's folder and no second one.
+    let folders = book.bodies("ADDFOLDER");
+    assert_eq!(folders.len(), 1, "691 asked once");
+    assert_eq!(
+        form_value(&folders[0], "ID"),
+        group.to_string(),
+        "691's `new InventoryFolderBase(groupID, NoticeAttachmentsFolder, groupID, …)`"
+    );
+    assert_eq!(
+        form_value(&folders[0], "Name"),
+        case.value("hold_folder_name"),
+        "691's folder name, the pin's constant"
+    );
+
+    // 501: the hold answered the copy, so `?? item` is not reached and the attachment
+    // survives the deletion of the sender's item, which is what the finding is for.
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1, "the send stored exactly one notice");
+    let row = &rows[0];
+    assert_eq!(row.has_attachment, 1, "495's claim");
+    assert_ne!(
+        row.attachment_item_id,
+        rig_item().to_string(),
+        "712 answered the copy, so the notice does not point at the sender's own item, \
+         which is what the abandonment left it on"
+    );
+    assert!(case.flag("stored_attachment_item_id_is_not_the_sender_item"));
+    assert_eq!(
+        row.attachment_owner_id,
+        group.to_string(),
+        "508's `attached.Owner`, the group's, 694 having built the copy with it"
+    );
+    assert_eq!(case.value("stored_attachment_owner_id"), group.to_string());
+    assert!(case.flag("stored_attachment_owner_is_the_group"));
+    region.finish().await;
+}
+
+/// FIX 2: 577's give threw at 616's add, so the notice handler stops and tells the
+/// acceptor nothing.
+///
+/// With `ADDITEM` answering HTTP 503 the review observed the accept make **two** add
+/// requests and send one create-update: [`add_inventory_item`]'s first add converted
+/// the error to a false, which is 616's own route into 625-650's fallback, the
+/// fallback asked for a folder and added again, and the give's tail returned
+/// `Given(copy)` because 1431 discards `AddInventoryItem`'s answer alike — so 586's
+/// arm announced a copy the service never stored.
+///
+/// The pin's connector catches nothing in 413-445 and rethrows at 847, and
+/// `AddInventoryItem` carries no `try` around either call, so 616's throw leaves the
+/// method before the fallback and 1431's throw leaves `GiveInventoryItem` before
+/// 1433-1440's removal. Control reaches neither 580's null on `message` nor 586, so
+/// there is no alert either: the string 582 sends is the give's own and a throw never
+/// wrote one.
+///
+/// The shape is 15b's, bucket and folder included, so that the two calls this case
+/// makes are 15b's two and the difference is what happens to them. A **boolean**
+/// refusal still follows the pin's fallback rules and is `Given` alike, which 15b and
+/// the give fixture's `folder-add-fails` hold; only the throw is the arm this adds.
+#[tokio::test]
+async fn an_accept_whose_add_threw_reports_nothing_and_makes_one_add() {
+    let case = recorded("15b");
+    let sender = rig_sender();
+    let recipient = member_a();
+    let region = Region::open(
+        &format!(
+            "{}{}",
+            member(&sender.to_string(), &role_send().to_string(), true),
+            member(&recipient.to_string(), &role_receive().to_string(), true),
+        ),
+        None,
+        Some(Answer::Item {
+            permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+            asset_type: rig_asset_type(),
+        }),
+    )
+    .await;
+    let feed = region.seat(recipient).await;
+    let _ = region.seat(sender).await;
+
+    let stored = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
+        .await;
+    assert!(
+        matches!(stored, Outcome::Stored { .. }),
+        "the notice 560 reads is a stored one, got {stored:?}"
+    );
+    let notice = stored_attachment_notice(&region).await;
+    drop(dialog_feed(&feed));
+    let book = region.inventory.as_ref().expect("the listener is there");
+    let send_adds = book.bodies("ADDITEM").len();
+    // The door goes on **after** the send: the hold's own add at 712 has to answer
+    // false for 501's `?? item` to leave the notice on the sender's item, and only
+    // 577's give meets the 503.
+    region.fail_method("ADDITEM");
+    let before = region.calls().len();
+
+    let outcome = region
+        .dialog(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+                recipient,
+                notice,
+                Some(sixteen(&case)),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(
+            outcome,
+            crate::group_notice_attachment::Outcome::AddThrew
+        ),
+        "577's throw ends the arm and 580's null is never answered, got {outcome:?}"
+    );
+
+    // 1217's read and 616's add, and nothing behind the add: no folder lookup, no
+    // second add at 652 and no removal at 1433-1440. These are 15b's own two calls.
+    assert_eq!(
+        &region.calls()[before..],
+        case.calls("inventory_calls"),
+        "1217's read and the one add that threw"
+    );
+    assert_eq!(
+        book.bodies("GETFOLDERFORTYPE").len(),
+        0,
+        "625-650's fallback never ran, so the lookup that opens it was never asked"
+    );
+    assert_eq!(
+        book.bodies("ADDITEM").len(),
+        send_adds + 1,
+        "the hold's one add and 616's, which threw; the review saw a second one"
+    );
+
+    // 586 and 582-584 are both behind the give's answer, and the give never answered.
+    let seen = dialog_feed(&feed);
+    assert!(
+        seen.create_updates.is_empty(),
+        "586 never ran, the give having thrown before 1431 answered, got {:?}",
+        seen.create_updates.len()
+    );
+    assert!(
+        seen.alerts.is_empty(),
+        "582's alert is behind 580's null on `message`, which a throw leaves \
+         unexamined, got {:?}",
+        seen.alerts
+    );
+    region.finish().await;
+}
+
+/// FIX 3: 639's move throwing ends the decline before 647, and 639's discarded
+/// false does not.
+///
+/// Two phases over one notice, because the finding is the pair and not either half.
+/// With `MOVEITEMS` answering HTTP 503 the review observed the decline log the error,
+/// return `Moved` and emit one update showing the trash folder; the pin's connector
+/// propagates at 500 through 639, which carries no `try` of its own, so 647 sits
+/// behind the throw and never runs. A **completed** false is an answer: the pin
+/// assigns nothing to it at 639, the arm goes on to 647 and the viewer is told, which
+/// is the road 15c walks with a healthy service. A test holding only the first half
+/// would leave the second one's revert — a `false` read as a throw — green.
+///
+/// The three calls both phases make are 15c's own, so the fixture's
+/// `inventory_calls=GetItem,GetFolderForType,MoveItems` witnesses each phase's shape
+/// and the difference is only what the third call answered.
+#[tokio::test]
+async fn a_decline_whose_move_threw_sends_nothing_and_a_refused_move_still_sends() {
+    let case = recorded("15c");
+    let sender = rig_sender();
+    let recipient = member_a();
+    let region = Region::open(
+        &format!(
+            "{}{}",
+            member(&sender.to_string(), &role_send().to_string(), true),
+            member(&recipient.to_string(), &role_receive().to_string(), true),
+        ),
+        None,
+        Some(Answer::Item {
+            permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+            asset_type: rig_asset_type(),
+        }),
+    )
+    .await;
+    let feed = region.seat(recipient).await;
+    let _ = region.seat(sender).await;
+
+    let stored = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
+        .await;
+    assert!(
+        matches!(stored, Outcome::Stored { .. }),
+        "the notice 604 reads is a stored one, got {stored:?}"
+    );
+    let notice = stored_attachment_notice(&region).await;
+    drop(dialog_feed(&feed));
+
+    // The throw. 639's `MoveItems` leaves the method and 647 is behind it.
+    region.fail_method("MOVEITEMS");
+    let before = region.calls().len();
+    let outcome = region
+        .dialog(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+                recipient,
+                notice,
+                None,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(
+            outcome,
+            crate::group_notice_attachment::Outcome::MoveThrew
+        ),
+        "639 throws and 647 never runs, got {outcome:?}"
+    );
+    assert_eq!(
+        &region.calls()[before..],
+        case.calls("inventory_calls"),
+        "624's read, 628's lookup and the move that threw"
+    );
+    let seen = dialog_feed(&feed);
+    assert!(
+        seen.create_updates.is_empty(),
+        "647 never ran, the decline having ended at 639, got {:?}",
+        seen.create_updates.len()
+    );
+    assert!(seen.alerts.is_empty(), "643's alert has no road");
+
+    // The discarded false. A completed call answering false is an answer, the pin
+    // assigns nothing to it at 639, and the arm goes on to 647.
+    region.clear_fail();
+    region.answer_move_item(false);
+    let before = region.calls().len();
+    let outcome = region
+        .dialog(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_DECLINED,
+                recipient,
+                notice,
+                None,
+            ),
+        )
+        .await;
+    let crate::group_notice_attachment::Outcome::Moved { item, folder } = outcome else {
+        panic!("a completed false is discarded at 639 and the arm goes on to 647, got {outcome:?}");
+    };
+    assert_eq!(item, rig_item(), "614's `AttachmentItemID`");
+    assert_eq!(folder, rig_trash_folder(), "628's folder");
+    assert_eq!(folder, case.id("trash_folder"), "628's answer");
+    assert_eq!(
+        &region.calls()[before..],
+        case.calls("inventory_calls"),
+        "the same three, the third having answered false"
+    );
+    let seen = dialog_feed(&feed);
+    assert_eq!(seen.create_updates.len(), 1, "647 posted one");
+    let row = &seen.create_updates[0].inventory_data[0];
+    assert_eq!(row.item_id, rig_item(), "the attachment's id");
+    assert_eq!(
+        row.folder_id,
+        rig_trash_folder(),
+        "2891's `FolderID`, the trash 638 put on the item"
+    );
+    assert_eq!(
+        seen.create_updates[0].agent_data.agent_id, recipient,
+        "2876's `AgentData.AgentID`, the decliner 647's `remoteClient` is"
+    );
+    assert_eq!(row.callback_id, 0, "647's second argument");
+    region.finish().await;
+}
+
+/// 1217's miss over a **configured** service, which is the road this row's coverage
+/// note said needed no case: the note rested on the pin's `scene.InventoryService`
+/// never being null, true of the service and not of the item, because a service that
+/// is there can still answer no row for the id the notice names. 1222's
+/// `string.Format("Item not found: {0}.", itemId)` is then the text 580 carries and
+/// 582 alerts, and the difference between the two strings is the whole of the
+/// difference between a region that names no service and one that names one with
+/// nothing in it.
+///
+/// The notice is stored off a row the service answered, so its attachment is the
+/// sender's own item and not the nil a null-answering hold would have left, and
+/// 1222's text carries that id rather than the zero uuid. The door flips **after**
+/// the send, as [`Region::fail_method`] does in the two cases above: 485's read has
+/// to answer a row for the hold's add at 712 to fail and 501's `?? item` to keep the
+/// sender's item, and only 577's give meets the null.
+///
+/// 1222 returns before 1244-1251's two permission bits, so the arm makes one call
+/// and not 15b's two: no copy, no folder lookup, no add at 616 and no removal at
+/// 1433-1440.
+#[tokio::test]
+async fn an_accept_whose_item_the_service_no_longer_has_reports_1222s_text() {
+    let case = recorded("15b");
+    let sender = rig_sender();
+    let recipient = member_a();
+    let region = Region::open(
+        &format!(
+            "{}{}",
+            member(&sender.to_string(), &role_send().to_string(), true),
+            member(&recipient.to_string(), &role_receive().to_string(), true),
+        ),
+        None,
+        Some(Answer::Item {
+            permissions: PERMISSION_TRANSFER | PERMISSION_COPY,
+            asset_type: rig_asset_type(),
+        }),
+    )
+    .await;
+    let feed = region.seat(recipient).await;
+    let _ = region.seat(sender).await;
+
+    let stored = region
+        .send(
+            sender,
+            packet(&body(), attachment_bucket(rig_item(), sender)),
+        )
+        .await;
+    assert!(
+        matches!(stored, Outcome::Stored { .. }),
+        "the notice 560 reads is a stored one, got {stored:?}"
+    );
+    let rows = region.stored().await;
+    assert_eq!(rows.len(), 1, "the send stored exactly one notice");
+    assert_eq!(
+        rows[0].attachment_item_id,
+        rig_item().to_string(),
+        "501's `?? item` kept the sender's own, the hold's add having answered false"
+    );
+    let notice = stored_attachment_notice(&region).await;
+    drop(dialog_feed(&feed));
+
+    // The service now answers no row for anything, which is 1217's null and not
+    // 1222's throw: the connector answers null on a false `RESULT` exactly as it
+    // does on a miss, and the two are one arm of the give's.
+    region.answer_item(Answer::Null);
+    let before = region.calls().len();
+
+    let outcome = region
+        .dialog(
+            recipient,
+            &dialog_packet(
+                ferroan_client::DIALOG_GROUP_NOTICE_INVENTORY_ACCEPTED,
+                recipient,
+                notice,
+                Some(sixteen(&case)),
+            ),
+        )
+        .await;
+    let crate::group_notice_attachment::Outcome::Refused(text) = outcome else {
+        panic!("580's null was answered, and 582 had 1222's text to send, got {outcome:?}");
+    };
+    assert_eq!(
+        text,
+        format!("Item not found: {}.", rig_item()),
+        "1222's text over the id the notice names, and not 576's `Could not find \
+         group notice attached item`, which stands only where the region names no \
+         service at all"
+    );
+
+    // 1217's read alone: 1222 returns before 1244's two bits, so 15b's second call
+    // is never made and the refusal is the only thing the arm spent.
+    assert_eq!(
+        &region.calls()[before..],
+        vec!["getitem".to_owned()],
+        "1217's read and nothing behind the refusal"
+    );
+
+    let seen = dialog_feed(&feed);
+    assert_eq!(
+        seen.alerts,
+        vec![(text, false)],
+        "582-584's alert, modal as the pin's `false` leaves it"
+    );
+    assert!(
+        seen.create_updates.is_empty(),
+        "577 refused, so 586 never ran, got {:?}",
+        seen.create_updates.len()
+    );
+    assert!(seen.messages.is_empty(), "and a refusal posts no message");
+
     region.finish().await;
 }
