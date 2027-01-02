@@ -118,7 +118,9 @@ empty row set over the stored rows (`AvatarService.cs` 112 deletes every row the
 written appearance does not carry) with nothing left to fall back on. It answers
 `None` now, which is the leg the seed reads and the one `login_attachments`
 already fell through on. What the flag decides since is the write-back at
-[`Scene::queue_save`](../src/frame.rs) and nothing else.
+[`Scene::queue_save`](../src/frame.rs) and the recording of the wearer's own
+changes at [`Scene::note_attachment_change`](../src/frame/attachment_changes.rs),
+and nothing else: the attachment model is read whatever it holds.
 
 FIX 2's three cases are `src/frame/tests/outfit_save_q899.rs`, on a hand-built `Scene`
 rather than a `TerrainFrame` because both doors and the fold are `Scene` methods,

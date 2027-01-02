@@ -1477,15 +1477,18 @@ pub(super) struct Avatar {
     /// deletes every stored row the written appearance does not carry
     /// (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`).
     ///
-    /// That write-back is the whole of what the flag decides since Q899. It used
-    /// to stand in front of the attachment model at
-    /// [`Scene::owned_appearance`] too, and the arrival's seed is what
-    /// replaced it: the model now starts from the records the look carries on
-    /// this leg and on the read leg that answered and carried no rows, the two
-    /// `login_attachments` answers the admission for, so both owner doors read
-    /// the live list whatever it holds and a wear or take-off the session makes
-    /// survives it (FIX 3). A successful post clears it, so a re-arrival that
-    /// reads the rows wears them and saves them.
+    /// Since Q899 it decides that write-back and the recording below, and not
+    /// the attachment model: [`Scene::note_attachment_change`] records none once
+    /// the rows are read, because the model carries the change and the save
+    /// writes it, and [`Scene::admits_attachment_change`]'s bound stands in front
+    /// of the three doors that change an unread presence's outfit. It used to
+    /// stand in front of the attachment model at [`Scene::owned_appearance`] too,
+    /// and the arrival's seed is what replaced it: the model now starts from the
+    /// records the look carries on this leg and on the read leg that answered and
+    /// carried no rows, the two `login_attachments` answers the admission for, so
+    /// both owner doors read the live list whatever it holds and a wear or
+    /// take-off the session makes survives it (FIX 3). A successful post clears
+    /// it, so a re-arrival that reads the rows wears them and saves them.
     pub(super) attachments_unread: bool,
     /// The explicit attachment changes this presence made while
     /// `attachments_unread` held (Q887): one record per wear and per take-off,

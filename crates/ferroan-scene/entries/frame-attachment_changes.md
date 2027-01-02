@@ -35,11 +35,12 @@ A presence whose rows **were** read records nothing, and
 `note_attachment_change` is what holds that line: it answers without recording
 unless `Avatar::attachments_unread` stands
 (`src/frame/inbound.rs`), because such a presence's model already carries the
-change and its save writes the model. Since Q899's review round that line is the
-whole of what the flag decides: the arrival's `None` leg no longer leaves the
-model empty but **seeds** it from the records the viewer link's look carries
-(`AppearanceAttachments::seed`, `src/frame/scene_detach.rs`), as `Scene.cs` 3436
-seats the circuit's appearance into the presence it creates. A presence
+change and its save writes the model. Since Q899's review round that line and
+the write-back above it are the whole of what the flag decides: the arrival's
+`None` leg no longer leaves the model empty but **seeds** it from the records the
+viewer link's look carries (`AppearanceAttachments::seed`,
+`src/frame/scene_detach.rs`), as `Scene.cs` 3436 seats the circuit's appearance
+into the presence it creates. A presence
 recording a wear therefore records it on top of an admitted base, and the two
 owner doors — which read the model and not the look's snapshot — see the
 admission and the session's changes in one list from the first frame. The delta

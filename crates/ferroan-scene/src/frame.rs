@@ -15911,10 +15911,11 @@ fn answer(
                     // (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`), so one
                     // transient service failure at the login would take the
                     // saved attachments off at the next save. Since Q899 it
-                    // decides the write-back and nothing else: the two owner
-                    // copies read the list whatever it holds. It is written both
-                    // ways: a re-arrival that reads the rows wears them and
-                    // saves them again.
+                    // decides the write-back and the recording of the wearer's
+                    // own changes and nothing else: the two owner copies read
+                    // the list whatever it holds. It is written both ways: a
+                    // re-arrival that reads the rows wears them and saves them
+                    // again.
                     //
                     // Nothing is replayed onto the base here, because the base
                     // is the one the wear already wrote into: a change this
@@ -24025,12 +24026,17 @@ impl Scene {
     /// reaches no such leg at all: a failed read throws, its `catch` at 691–696
     /// logs the agent out, and it has one object to copy either way.
     ///
-    /// What the flag still decides is the write-back, at
-    /// [`Self::queue_save`]: a presence that never read carries `None` rather
-    /// than a list, because `AvatarService.SetAvatar` deletes every stored row
-    /// the written appearance does not carry (`AvatarService.cs` 112 at Pin10
-    /// `7dbaf74dd6`). Whether the stored rows were read may decide that and
-    /// nothing else.
+    /// What the flag still decides is two things, and neither is this read. The
+    /// first is the write-back, at [`Self::queue_save`]: a presence that never
+    /// read carries `None` rather than a list, because `AvatarService.SetAvatar`
+    /// deletes every stored row the written appearance does not carry
+    /// (`AvatarService.cs` 112 at Pin10 `7dbaf74dd6`). The second is the record
+    /// of the wearer's own changes: [`Self::note_attachment_change`] records none
+    /// once the rows are read, because the model carries the change and the save
+    /// writes the model, and [`Self::admits_attachment_change`]'s bound stands in
+    /// front of the three doors that change an unread presence's outfit
+    /// (`frame/attachment_changes.rs`). Whether the stored rows were read decides
+    /// those and not this read.
     fn owned_appearance(&self, owner: Uuid, look: &AvatarLook) -> crate::npc::NpcAppearance {
         let mut appearance = crate::bot::look_appearance(look);
         if let Some(rows) = self.now_wearing.get(owner) {
