@@ -35,7 +35,11 @@
 //! keys in another order, fails here and passes every test written from the same
 //! reading. Two key orders are compared and not one — the document's own, and
 //! each attachment record's three — because the ids are read out of both sides
-//! by name and only the order tells those two writers apart.
+//! by name and only the order tells those two writers apart. The two layer arrays
+//! are compared one key at a time beside that join, and for the same reason:
+//! `Pack` splits at `MAXWEARABLE_PV7` and not at any other count, so a writer
+//! that split at fifteen carried the same seventeen ids in the same order under
+//! the same two keys and answered the join unchanged.
 //!
 //! Two outfits differ in one wearable layer and one attachment record and the
 //! recording runs them through save, change and change back, so two of the tests
@@ -323,11 +327,27 @@ fn key_order(bytes: &[u8]) -> Vec<String> {
 /// The layer ids one document's `wearables` and `wrbls8` arrays carry, in the
 /// order the pin's `Unpack` concatenates them (978 and 984–985).
 fn packed_layers(bytes: &[u8]) -> Vec<Vec<AppearanceItem>> {
-    let document = from_xml(bytes).unwrap();
-    let map = document.as_map().unwrap();
     let mut layers = Vec::new();
     for key in ["wearables", "wrbls8"] {
-        for element in array(map, key) {
+        layers.extend(packed_layers_under(bytes, key));
+    }
+    layers
+}
+
+/// The layer ids one document carries under a single array key, empty where the
+/// key is absent. [`packed_layers`] joins the two keys and so cannot see where
+/// the boundary between them falls: `AvatarAppearance.Pack` writes the first
+/// `MAXWEARABLE_PV7` layers under `wearables` and every layer past it under
+/// `wrbls8` (811–819), `count` being set back to `MAXWEARABLE_PV7` at 818, so a
+/// writer that split at fifteen carried the same ids in the same order under two
+/// different keys and answered the join unchanged. This is the reading that
+/// compares the split itself, one of the two arrays at a time.
+fn packed_layers_under(bytes: &[u8], key: &str) -> Vec<Vec<AppearanceItem>> {
+    let document = from_xml(bytes).unwrap();
+    let map = document.as_map().unwrap();
+    array(map, key)
+        .iter()
+        .map(|element| {
             let mut items = Vec::new();
             for worn in element.as_array() {
                 let worn = worn.as_map().unwrap();
@@ -336,10 +356,9 @@ fn packed_layers(bytes: &[u8]) -> Vec<Vec<AppearanceItem>> {
                     asset: uuid(worn, "asset"),
                 });
             }
-            layers.push(items);
-        }
-    }
-    layers
+            items
+        })
+        .collect()
 }
 
 /// The attachment records one document's `attachments` array carries.
@@ -482,7 +501,7 @@ fn the_pins_own_row_reads_back_through_ferroans_unpack() {
 }
 
 /// The document [`pack`] writes for the look the recording describes carries the
-/// pin's key order, the pin's two binaries and the pin's ids.
+/// pin's key order, the pin's two binaries, the pin's ids and the pin's split.
 #[test]
 fn the_key_order_ferroan_packs_is_the_one_the_pin_writes() {
     for case in cases() {
@@ -525,6 +544,24 @@ fn the_key_order_ferroan_packs_is_the_one_the_pin_writes() {
             "case {}: every layer and every id",
             case.name
         );
+        // The split itself, which the comparison above joins away. `pack` writes
+        // the first `MAXWEARABLE_PV7` layers under `wearables` and every layer
+        // past it under `wrbls8` (`AvatarAppearance.cs` 811–819, `count` set back
+        // at 818), and a writer that split at fifteen carried the same seventeen
+        // ids in the same order under the same two keys and answered
+        // `packed_layers` unchanged. Both of the writer's arrays are held against
+        // the same two in the pin's captured row, which is where the boundary
+        // comes from and not from a figure this test chose. The four cases that
+        // carry no `wrbls8` compare an empty array against the pin's absent key,
+        // and the key order above witnesses that the key is absent on both sides.
+        for key in ["wearables", "wrbls8"] {
+            assert_eq!(
+                packed_layers_under(&mine, key),
+                packed_layers_under(case.xml.as_bytes(), key),
+                "case {}: the layers under `{key}`, split at MAXWEARABLE_PV7",
+                case.name
+            );
+        }
         assert_eq!(
             packed_attaches(&mine),
             case.attaches,
