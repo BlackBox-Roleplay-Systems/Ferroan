@@ -26,21 +26,125 @@
 # door on both sides; the whole determination, with the run's own log witnesses,
 # is in `docs/found/Q922.md`.
 #
-# `instant-message` is the other row and the opposite case: the reference region
-# answers it and Ferroan does not, so it is a Ferroan-only result and not an
-# exception to anything above. The walker sends `MessageFromAgent`, dialog 0, to
-# the second viewer, which is the pin's first accepted case at
+# `instant-message` and `make-friendship` were rows here and are not any more.
+# Both began to pass on the merged tree, and the merge of `origin/main` at
+# `379e9663a3` is what brought that tree in: #1215 carries Q914's friends work,
+# which `make-friendship` answers through
+# `crates/ferroan-client/src/circuit.rs` 7206's arm for `AcceptFriendship` (297)
+# and the region's accept, and Q943's private-message relay, which
+# `instant-message` answers through `crates/ferroan-region/src/private_message.rs`
+# 36 -- the file that names P6.52 of the phase 6 plan, the row the `instant-message`
+# line used to name as its closer, as P5.119. A listed step that begins to pass
+# fails the compare, so a line the run witnesses cannot stay; the run and both
+# determinations are in `docs/found/Q936.md`.
+#
+# `instant-message` was the file's other row and is not one any more, and the
+# paragraph that described it is kept below rather than deleted because the pin's
+# chain in it is still the answer to "why is this not a gap". Q922 wrote the row
+# because the reference region answers `MessageFromAgent`, dialog 0, and Ferroan
+# did not. Q943 closed part of that door: it is P5.119, taken out of P6.52, and it
+# gives the five `InstantMessageDialog` values a viewer sends for its own purposes
+# a path of their own -- `MessageFromAgent` (0) among them -- in
+# `crates/ferroan-region/src/private_message.rs` with one arm of the circuit's
+# switch beside the three it had. It landed on main in #1215 `d1d88cd404`, and
+# Q967 merged origin/main before its final checks, so the row went stale **under**
+# this item and not by anything this item wrote. The evidence is the walk's own two
+# legs on one unchanged tree: the Ferroan leg recorded
+# `instant-message PASS the region answered ImprovedInstantMessage`, the same note
+# the reference leg carries, where Q922's leg recorded MISSING. What retired the
+# row is the rule at the top of this file -- a step named here that begins to PASS
+# on the Ferroan side fails the compare, so the list can only shrink -- and not a
+# judgement that the door is finished: Q943 delivers to the recipient and the
+# viewer reads no answer to its own packet, so what the walk sees on the
+# recipient's circuit is the delivery and not a reply, and P6.52's remainder is
+# still unbuilt.
+#
+# The chain Q922 recorded, kept as it stood: the walker sends `MessageFromAgent`,
+# dialog 0, to the second viewer, which is the pin's first accepted case at
 # `InstantMessageModule.OnInstantMessage` (141-190 at Pin10 `7dbaf74dd6`, wired at
 # 110-113), and the module hands it to `m_TransferModule.SendInstantMessage`
 # (165-189) -- which is what the reference leg recorded, on the *recipient's*
-# circuit, since the walk waits on both. Ferroan relays nothing: the circuit posts
-# only the inventory offer, Q665's four dialogs and Q753's group-chat four
-# (`crates/ferroan-client/src/circuit.rs`, `ImprovedInstantMessage::ID`) and every
-# other dialog falls through as the pin's own `switch` falls through for dialogs no
-# module claims. The item that closes it is P6.52, the viewer IM module, a row of
+# circuit, since the walk waits on both. Ferroan relayed nothing while the row
+# stood: the circuit posted only the inventory offer, Q665's four dialogs and
+# Q753's group-chat four (`crates/ferroan-client/src/circuit.rs`,
+# `ImprovedInstantMessage::ID`) and every other dialog fell through as the pin's
+# own `switch` falls through for dialogs no module claims. The item that was named
+# to close it is P6.52, the viewer IM module, a row of
 # `docs/plans/PHASE6-VOICE-SEARCH-IM.md` 372; phase 6 has no TASKS.md row and no
-# Qid yet, so the column names the plan row rather than inventing an issue. It is
+# Qid yet, so the column named the plan row rather than inventing an issue. It is
 # not Q847, which is the region's door for a script's `llInstantMessage` and a
 # different packet path, and not Q369, which is that call's binding.
-instant-message	P6.52	Ferroan has no viewer instant-message relay: dialog 0 reaches no module, so nothing is sent to the recipient and neither circuit is answered, while the reference region relays it through InstantMessageModule.OnInstantMessage 141-190 and the reference leg answered on the recipient's circuit
+#
+# `look-at-profile` was re-measured by Q967 and the refusal stands: the compare
+# still exits 1 on the reference-side MISSING, on the ground above and not on
+# anything this item changed. Q922 reached the same result and left the grid as
+# the shared set-up ships it rather than reconfigure it to hide a fact about the
+# pin (`docs/found/Q922.md`), and Q967 did the same.
+#
+# `edit-shirt-save` is a Ferroan-only gap and the third row, and it is the one the
+# review of 31 December 2026 asked for. The step saves an edited wearable the way a
+# viewer does: it uploads the clothing asset with `AssetUploadRequest`, waits for
+# the `AssetUploadComplete` carrying the derived asset id, and then names the
+# transaction in `UpdateInventoryItem` and waits for a 267 under it. A zero
+# transaction id would take the bulk-update arm at `Scene.Inventory.cs` 1148-1157
+# instead, which hands the element to `IEventQueue` and is answered by no viewer,
+# so the row used to wait on a reply neither server writes and recorded MISSING on
+# both -- which is a FAIL on the reference side under the rule above, and the
+# permanent refusal this line removes.
+#
+# The reference region answers both packets: `LLClientView.cs` 8589 and 10334-10346
+# for the asset, which combines the packet's transaction with the session's secure
+# half before it invokes, and 8603 with 10479-10509 for the update, whose handler
+# routes on the *block's* transaction id and not `AgentData`'s. The region stores
+# the asset, points the item at it and answers
+# `SendInventoryItemCreateUpdate(item, m_transactionID, 0)`
+# (`AssetXferUploader.cs` 417-444), which is the 267.
+#
+# Ferroan drops the first packet: `crates/ferroan-client/src/circuit.rs` has no arm
+# for `AssetUploadRequest`, which
+# `docs/found/Q852-recv.md` line 104 records with a dash in Ferroan's column and
+# the handler's line in the reference's. So the row is MISSING on Ferroan at the
+# step's first hop and PASS on the reference, and Q931 is the item that closes the
+# door.
+#
+# `upload-mesh` is **not** here and cannot be. It records FAIL on Ferroan, not
+# MISSING: the capability gives an uploader URL and then refuses the model posted
+# to it (`crates/ferroan-region/src/fetch_caps.rs` 1133-1134, "mesh upload is not
+# stored"), and `judge` refuses to excuse a wrong answer however it answered. The
+# row's door is Q919 part 1 and the compare stays red on it until that lands; the
+# report of this round says so rather than listing a line that would not help.
+#
+# `change-clothes` is not here, and it is the second of those two rather than the
+# first. The step now says what is worn before it posts the look --
+# `AgentIsNowWearing` (383), wired at `LLClientView.cs` 8556 and handled at
+# 9364-9381, which merges the list into the presence's stored wearables and
+# queues a save (`AvatarFactoryModule.cs` 183, 1311-1350, 1347) -- and then asks
+# what the region kept and waits for the reply that reports it. Ferroan answers
+# that request: `circuit.rs` 9617-9620 arms `AgentWearablesRequest`,
+# `note_wearables` (6151-6166) starts one delayed reply and `release_wearables`
+# (6170-6192) sends the snapshot it seated at `UseCircuitCode` (6099-6112). What
+# it sends is the login set, because nothing else in the circuit rewrites that
+# snapshot -- `forward_set_appearance` (6129-6147) carries size, parameters and
+# texture entry and never touches it, and there was no arm at all for the 383,
+# which the protocol defines (`message_template.msg` 8328-8341). So the region
+# answered, and answered with the wrong set, which is a FAIL and not a MISSING
+# and which no line here excuses. The door was Q917, the appearance and wearing
+# merge.
+#
+# **Corrected 1 January 2027: Q917 landed, at `dc45b056c2`, and the clause above
+# is the record of what that round measured rather than a claim about this
+# tree.** The region now has an arm for the 383 and a place to keep the outfit
+# it answers with, and the two-server walks since measure `change-clothes` a
+# PASS on both sides. The step is still not a row here, and the reason it was
+# not before is the reason it is not now: it answers on the circuit or answers
+# wrong on the circuit, and a wrong answer is a FAIL whatever set it carries.
+# What the seed of 1 January 2027 changes is what the row means and not whether
+# it is listed: the item the step wears is a shirt the grid harness seeds after
+# the accounts exist and before any region starts on either side, and not one
+# the step's own texture upload made, so the pair the resolved read checks is
+# the pin's own wearable and not the asset of the thing being measured. The
+# relog half of Q917's comparison does not reach this step: `log-out-in` is
+# Q970's, and logging out ends the walk.
 look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask
+end-friendship	Q972	Ferroan has no arm for TerminateFriendship (300), so the region neither echoes the termination nor alerts, while the reference region sends SendTerminateFriend at FriendsModule.RemoveFriendship 812 unconditionally and an AlertMessage (134) beside it when the delete failed. No item is working that door today: Q914's entry says the 300 door is not in that part, and Q862's row names the packet and leaves the three friendship calls as its open split, so the manager's ruling of 31 December 2026 gives ending a friendship to Q972, and the column names that item where it used to name the row the split came from
+edit-shirt-save	Q931	Ferroan has no arm for AssetUploadRequest, so the step's first packet is dropped, no clothing asset is stored and the update naming its transaction is answered by nothing: the reference region serves the packet at LLClientView.cs 8589 with its handler at 10334-10346, the region's uploader stores the asset and answers a 267 under the transaction the update named (AssetXferUploader.cs 417-444), and the survey of Ferroan's circuit arms records the drop at docs/found/Q852-recv.md line 104

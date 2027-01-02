@@ -715,6 +715,35 @@ pub(super) fn scene_call_with_address(
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        // `ObjectDuplicateOnRay` (91, Q864): the ray's two ends, the target
+        // prim's uuid and the packet's two copy flags beside every block's
+        // local id. `HandleObjectDuplicateOnRay` (`LLClientView.cs`
+        // 10079–10098) folds the group through the membership cache and then
+        // walks the blocks, invoking `Scene.doObjectDuplicateOnRay` once per
+        // block, so the post carries the whole packet. `BypassRaycast` and
+        // `RayEndIsIntersection` are arguments of that body and it reads
+        // neither, so they do not ride. One post, no answer, as the pin's
+        // handler returns void.
+        SceneCall::ObjectDuplicateOnRay {
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            local_ids,
+        } => queued(frame.object_duplicate_on_ray(
+            agent,
+            group_id,
+            flags,
+            ray_start,
+            ray_end,
+            ray_target,
+            copy_centers,
+            copy_rotates,
+            local_ids,
+        )),
         // `ObjectOwner` (100, Q757): the header's new owner and group and
         // every local id the packet listed, in its own order. The gate that
         // refuses a deed and the walk that answers the asker both run in the
