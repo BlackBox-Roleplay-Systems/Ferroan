@@ -2933,8 +2933,8 @@ mod tests {
                     .as_str()
                     .expect("a reason")
                     .to_owned(),
-                failed: unhex(&sent[0]["bytes"].as_str().expect("recorded bytes")),
-                tile: unhex(&buffers[0]["bytes"].as_str().expect("recorded bytes")),
+                failed: unhex(sent[0]["bytes"].as_str().expect("recorded bytes")),
+                tile: unhex(buffers[0]["bytes"].as_str().expect("recorded bytes")),
             });
         }
         assert_eq!(misses.len(), 2, "the recording's destination nulls");
