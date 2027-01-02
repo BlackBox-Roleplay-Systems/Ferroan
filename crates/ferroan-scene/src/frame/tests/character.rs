@@ -1113,9 +1113,20 @@ const Q910_LOGIN_FLAGS: u32 =
 /// [`plane_rig_over`] runs, less the arrival, because Q910's cases each post
 /// their own and the arrival is what is under test.
 fn q910_rig(agent: u128) -> (Physics, Scene, Uuid, Heightmap) {
-    let config = Config::parse(
-        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
-    )
+    q910_rig_at_rate(agent, "0")
+}
+
+/// [`q910_rig`] at a configured step rate. Every Q910 case and the first eight
+/// Q981 routes run at rate 0, which is one step per heartbeat and no accumulator
+/// at all — `effective_physics_step_rate` (`jolt_config.rs` 317) clamps a rate
+/// whose product with the heartbeat falls under one step to zero — so a rig that
+/// cannot name a rate cannot reach the accumulator. Q981's second trace is a
+/// trace about the accumulator and its rig takes one.
+fn q910_rig_at_rate(agent: u128, rate: &str) -> (Physics, Scene, Uuid, Heightmap) {
+    let config = Config::parse(&format!(
+        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {rate}\n\n\n\
+         [InWorldz.Phlox]\nChatThrottle = false\n"
+    ))
     .expect("ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     physics
@@ -7059,26 +7070,49 @@ struct Q981Resumed {
     /// The push this beat's post carried as `_jumpLatched`, and `None` on a beat
     /// with no placed seat to push.
     pushed: Option<bool>,
+    /// The actor generation that push was stamped with (Q981), and `None` on the
+    /// same beat. The stamp is what tells the worker a movement belongs to an
+    /// older actor, so a trace that changes the actor has to read it.
+    pushed_generation: Option<u64>,
     /// The seat's latch after the reconcile wrote it.
     latched: bool,
+    /// The substeps the worker ran on this beat. Q981's second trace is a beat
+    /// that ran none, and a trace that cannot tell one from another proves
+    /// nothing about why the latch survived.
+    steps: i32,
 }
 
 /// One beat of the four legs with no viewer update: the reconcile, the worker's
 /// step, the write-back and the acknowledgment, called directly and not through
 /// the frame's tick, for the reason [`q981_run`]'s doc gives.
 fn q981_post(physics: &Physics, scene: &mut Scene, map: &Heightmap, agent: Uuid) -> Q981Resumed {
+    q981_post_at(physics, scene, map, agent, f64::from(FRAME_TIME))
+}
+
+/// [`q981_post`] at a frame time of the test's own choosing. The regular
+/// heartbeat is `FRAME_TIME` and every route above runs it, but Q981's second
+/// trace is a beat the accumulator hands **no step** to, and a beat that size
+/// only exists when the test names it: at a configured 11 Hz the step is
+/// `1/11` s and the regular heartbeat is 9.09 µs short of one.
+fn q981_post_at(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: &Heightmap,
+    agent: Uuid,
+    seconds: f64,
+) -> Q981Resumed {
     let work = heartbeat_work(physics, scene, Some(map));
     let pushed = work.movement.first().map(|movement| movement.jump);
+    let pushed_generation = work.movement.first().map(|movement| movement.generation);
     let latched = scene.characters[&agent].latched;
     assert!(
         work.remove.is_empty(),
-        "the pause ran no post, so neither the sit nor the stand took the seat \
-         away: {:?}",
+        "nothing took the seat away between this beat and the last: {:?}",
         work.remove
     );
     assert_eq!(work.movement.len(), 1, "one placed seat is pushed");
     let (_, answer) = physics
-        .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), work)
+        .frame_tick_held_characters(seconds, Vec::new(), work)
         .expect("the post reaches the worker");
     assert!(answer.refused.is_empty(), "the post was refused");
     assert_eq!(answer.states.len(), 1, "one character");
@@ -7089,7 +7123,9 @@ fn q981_post(physics: &Physics, scene: &mut Scene, map: &Heightmap, agent: Uuid)
         vz: answer.states[0].linear_velocity[2],
         colliding: scene.presences[&agent].body.is_colliding(),
         pushed,
+        pushed_generation,
         latched,
+        steps: answer.steps_run,
     }
 }
 
@@ -7103,7 +7139,24 @@ fn q981_post(physics: &Physics, scene: &mut Scene, map: &Heightmap, agent: Uuid)
 /// The answer is the rig, the agent, the map, and the centre the arrival
 /// answered, which is the ground the avatar stands on to within [`Q910_SETTLE`].
 fn q981_press(agent_id: u128) -> (Physics, Scene, Uuid, Heightmap, f32) {
-    let (physics, mut scene, agent, map) = q910_rig(agent_id);
+    q981_press_at(agent_id, "0", f64::from(FRAME_TIME), 1)
+}
+
+/// [`q981_press`] on a rig at a configured step rate, with the ground spent over
+/// `ground_beats` beats of `beat` seconds each. The rate and the beat length are
+/// one argument pair because at a configured rate they are not independent: rate
+/// 11 with a `FRAME_TIME` ground beat runs **no step** on that first beat, grounds
+/// nothing, and the press is dropped by the gate rather than collected. `beat`
+/// and the `ground` the answer carries are two different things and are named for
+/// it — the first is a duration the post is sent at and the second a height in
+/// metres.
+fn q981_press_at(
+    agent_id: u128,
+    rate: &str,
+    beat: f64,
+    ground_beats: u32,
+) -> (Physics, Scene, Uuid, Heightmap, f32) {
+    let (physics, mut scene, agent, map) = q910_rig_at_rate(agent_id, rate);
     let seat = [128.0, 128.0, 0.0];
     let arrived = q910_arrive(&physics, &mut scene, agent, &map, seat);
     q910_finish(&physics, &mut scene, &map);
@@ -7119,10 +7172,12 @@ fn q981_press(agent_id: u128) -> (Physics, Scene, Uuid, Heightmap, f32) {
     let mut sequence = 1;
     inbound(&mut scene, agent, &update_at(Q981_FIRST_MS, sequence, 0));
     sequence += 1;
-    q981_post(&physics, &mut scene, &map, agent);
+    for _ in 0..ground_beats {
+        q981_post_at(&physics, &mut scene, &map, agent, beat);
+    }
     assert!(
         scene.presences[&agent].body.is_colliding(),
-        "the first drain put the avatar on the ground, so the gate can open"
+        "the last ground drain put the avatar on the ground, so the gate can open"
     );
 
     // Page Up with finish-animation, the review's own key: the pin's first press
@@ -7407,7 +7462,9 @@ fn q981_assert_no_rise(resumed: &[Q981Resumed], ground: f32, route: &str) {
     for (index, beat) in resumed.iter().enumerate() {
         assert!(
             !beat.latched,
-            "{route}, beat {index}: the press wrote the seat's latch"
+            "{route}, beat {index}: the press wrote the seat's latch, the avatar \
+             at {} m/s and {} m over the ground it stood at {ground}",
+            beat.vz, beat.z
         );
         assert_eq!(
             beat.pushed,
@@ -7683,5 +7740,320 @@ fn a_press_dies_at_the_door_that_builds_a_fresh_actor() {
     assert!(
         avatar.body.take_jump_press().is_none(),
         "and the press that belonged to the actor it replaces died with it"
+    );
+}
+
+/// The review's two traces of the fix round, which the eight routes above do not
+/// reach. In all eight the press is still on the **animator** when the pause
+/// runs, because the pause is the frame's own gate and no post collects it. In
+/// both traces the press's post has already run: the seat holds the latch, and
+/// the seat is the frame's record and not the presence's, so the actor the sit
+/// takes away cannot take the latch with it.
+///
+/// What the two differ in is the one thing that decides whether the drain keeps
+/// it. `jump_latch_after_drain`
+/// (`crates/ferroan-physics/src/character.rs` 207) releases a latch when the
+/// avatar is unsupported or climbing past `JUMP_RELEASE_VZ`, and keeps it when
+/// the avatar is supported and slow, so a launch releases and anything else that
+/// leaves the avatar supported keeps.
+enum Q981Trace {
+    /// **Trace A, the review's first**: "Switching to flight before the press's
+    /// physics post left the avatar supported at 0 m/s vertically with the seat
+    /// latch set." The avatar is flying when the accepting post reaches the
+    /// worker, so `StepCharacter` takes the flying branch
+    /// (`crates/ferroan-physics/src/native/avatar.rs` 3083) and never reads
+    /// `jump_requested` (3142–3144): the step runs, nothing launches, the stick
+    /// keeps it on the ground (3267, `!hovering && (flying || gz < 0)`), and the
+    /// drain finds it supported at 0 m/s and keeps the latch.
+    ///
+    /// The flight is switched on **after** the press and not before it, which is
+    /// the review's own order — "before the press's physics post" and not before
+    /// the press — because the viewer update that carries Page Up recomputes the
+    /// flag from `CONTROL_FLY` (`frame/motion.rs` 1421–1423) and a press update
+    /// that does not carry it clears flight. Switched on before the press, the
+    /// flag is gone by the post and the trace is the ordinary jump.
+    Flight,
+    /// **Trace B, the review's second**: "At a configured 11 Hz, a regular
+    /// 0.0909 s heartbeat ran zero substeps after accepting the press." The step
+    /// at 11 Hz is `1/11` s and the regular heartbeat is 9.09 µs short of one, so
+    /// a ground beat that spends exactly one step and no carry leaves the
+    /// accepting beat running none. Nothing steps the character, so nothing
+    /// releases the latch and nothing launches — and the worker's own
+    /// `jump_requested` is left set beside it, `StepCharacter` (3217) being the
+    /// only thing that clears one.
+    ///
+    /// The rig has to spend its ground beat at one whole step and not at the
+    /// regular heartbeat: at 11 Hz a regular first beat runs no step, grounds
+    /// nothing, and the gate at `animation.rs` 1628 drops the press before it
+    /// reaches the animator.
+    NoStep,
+}
+
+/// One trace end to end: the accepting post, the actor count the sit and the
+/// stand left, the resume, and the ground [`q981_press_at`] answered.
+struct Q981TraceRun {
+    /// The post that accepted the press.
+    accept: Q981Resumed,
+    /// `Body::jump_generation` after the stand — the count the sit raised, and
+    /// the number the resume's push is stamped with.
+    generation: u64,
+    /// The beats after the resume.
+    resumed: Vec<Q981Resumed>,
+    /// The centre the arrival answered, which is the ground within
+    /// [`Q910_SETTLE`].
+    ground: f32,
+}
+
+/// How many beats the resume runs. Both traces measured the review's rise on the
+/// first one — 26.373093 m at +3.1085658 m/s — and eight says a second did not
+/// follow it.
+const Q981_TRACE_FRAMES: u32 = 8;
+
+/// [`Q981Trace`] run end to end on the real worker: the rig and the press, the
+/// post that accepts it, a ground sit and a stand with the physics off, and the
+/// resume.
+///
+/// The sit and the stand are [`Q981Paused::GroundSit`]'s two viewer updates, run
+/// here rather than through [`q981_across_a_pause`] because that helper starts
+/// from a press no post has collected and this one starts from a press that has.
+fn q981_trace(agent_id: u128, trace: Q981Trace) -> Q981TraceRun {
+    let (rate, ground) = match trace {
+        Q981Trace::Flight => ("0", f64::from(FRAME_TIME)),
+        Q981Trace::NoStep => ("11.0", 1.0 / 11.0),
+    };
+    let (physics, mut scene, agent, map, ground_z) = q981_press_at(agent_id, rate, ground, 1);
+    // [`q981_press`] ran two beats, so the filter holds sequence 2 and `apply`
+    // drops anything at or below it.
+    let mut sequence = 3;
+
+    if matches!(trace, Q981Trace::Flight) {
+        scene
+            .presences
+            .get_mut(&agent)
+            .expect("the presence")
+            .body
+            .set_flying(true);
+        assert!(
+            scene.presences[&agent].body.flying(),
+            "the avatar is flying when the press's post reaches the worker"
+        );
+    }
+
+    let accept = q981_post(&physics, &mut scene, &map, agent);
+
+    // The physics goes off, and the sit and the stand run while no post can
+    // collect, so both halves land inside one frame and `steps()` is true again
+    // by the resume.
+    scene.physics_enabled = false;
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(
+            Q981_FIRST_MS + 2 * Q981_BEAT_MS,
+            sequence,
+            CONTROL_SIT_ON_GROUND,
+        ),
+    );
+    sequence += 1;
+    assert!(
+        scene.presences[&agent].body.is_sitting(),
+        "the ground sit seated it"
+    );
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS + 3 * Q981_BEAT_MS, sequence, CONTROL_STAND_UP),
+    );
+    assert!(
+        !scene.presences[&agent].body.is_sitting(),
+        "the stand stood it up"
+    );
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "and gave it back a stepping body, so the seat is the one the resume \
+         still pushes and the worker steps the one it replaces"
+    );
+    let generation = scene.presences[&agent].body.jump_generation();
+    scene.physics_enabled = true;
+
+    let mut resumed = Vec::new();
+    for _ in 0..Q981_TRACE_FRAMES {
+        resumed.push(q981_post(&physics, &mut scene, &map, agent));
+    }
+    Q981TraceRun {
+        accept,
+        generation,
+        resumed,
+        ground: ground_z,
+    }
+}
+
+/// **Trace A.** A flight switched on after the press and before its post, then a
+/// ground sit and a stand-up, then the resume.
+///
+/// The accept beat is the review's first sentence measured: the post ran a step,
+/// carried the latch, launched nothing, and left the avatar supported at 0 m/s —
+/// which is the condition `jump_latch_after_drain` keeps a latch under. The sit
+/// then takes the actor away (`ScenePresence.cs` 3950) and the stand builds a
+/// fresh one (3418), and the pin's latch dies with the object it hangs on
+/// (`JoltCharacter.cs` 56, 372). Ferroan keeps the seat and its handle, so the
+/// reconcile in `work_for` is what has to end the press, and the resume is the
+/// beat that says whether it did.
+#[test]
+fn the_seat_latch_of_a_flown_press_does_not_relaunch_the_replacement_actor() {
+    let run = q981_trace(0x981_0012, Q981Trace::Flight);
+    assert_eq!(
+        run.accept.pushed,
+        Some(true),
+        "the accepting post carried the press to the worker"
+    );
+    assert!(
+        run.accept.latched,
+        "and the seat still held the latch after the drain, because the avatar \
+         was supported and not climbing"
+    );
+    assert!(
+        run.accept.colliding,
+        "the step ran and left the avatar on the ground: the flying branch never \
+         reads the latch, so nothing launched"
+    );
+    assert!(
+        run.accept.vz.abs() <= 0.5,
+        "supported at {} m/s vertically, the review's own reading and inside the \
+         0.5 m/s `JUMP_RELEASE_VZ` the drain releases above",
+        run.accept.vz
+    );
+    assert!(
+        (run.accept.z - run.ground).abs() <= Q910_SETTLE,
+        "and it never left the ground it stood at {}",
+        run.ground
+    );
+    assert!(
+        run.generation > 0,
+        "the sit raised the actor count above the arrival's own, so the seat's \
+         stamp had somewhere to fall behind to"
+    );
+
+    q981_assert_no_rise(
+        &run.resumed,
+        run.ground,
+        "the flight switch, the sit and the stand",
+    );
+    assert_eq!(
+        run.resumed[0].pushed_generation,
+        Some(run.generation),
+        "the resume's push is stamped with the actor the stand left and not with \
+         the one the latch was written under"
+    );
+}
+
+/// **Trace B.** A configured 11 Hz, a regular 0.0909 s accept heartbeat that ran
+/// zero substeps, then the same sit and stand-up.
+///
+/// Same assertion and a different cause: nothing ran, so nothing released the
+/// latch and nothing launched, and the worker is left holding `jump_requested`
+/// beside the seat. A test that cannot tell a zero-step beat from a stepping one
+/// would pass on either, which is why [`Q981Resumed::steps`] is read first.
+#[test]
+fn the_seat_latch_of_a_zero_step_press_does_not_relaunch_the_replacement_actor() {
+    let run = q981_trace(0x981_0013, Q981Trace::NoStep);
+    assert_eq!(
+        run.accept.steps, 0,
+        "the regular heartbeat ran substeps at a configured 11 Hz, so this is the \
+         ordinary jump and not the review's trace"
+    );
+    assert_eq!(
+        run.accept.pushed,
+        Some(true),
+        "the accepting post carried the press to the worker, which took it and \
+         stepped nothing on it"
+    );
+    assert!(
+        run.accept.latched,
+        "and the seat still held the latch after the drain, which read the ground \
+         state the last step left and a velocity of {} m/s",
+        run.accept.vz
+    );
+    assert!(
+        run.accept.colliding,
+        "the avatar is still on the ground it was put on, nothing having stepped"
+    );
+    assert!(
+        (run.accept.z - run.ground).abs() <= Q910_SETTLE,
+        "and it never left the ground it stood at {}",
+        run.ground
+    );
+    assert!(
+        run.generation > 0,
+        "the sit raised the actor count above the arrival's own"
+    );
+
+    q981_assert_no_rise(
+        &run.resumed,
+        run.ground,
+        "the zero-step heartbeat, the sit and the stand",
+    );
+    assert_eq!(
+        run.resumed[0].pushed_generation,
+        Some(run.generation),
+        "the resume's push is stamped with the actor the stand left"
+    );
+}
+
+/// The control the two traces need, and the half of the press's journey they
+/// share with it: the same press on the same rig, with nothing switched on and no
+/// pause run, still launches — and the drain still **releases** the latch when it
+/// does.
+///
+/// `a_press_held_across_a_pause_launches_when_the_physics_comes_back` is this
+/// control with a pause in it and the launch speed read off the recording. What
+/// it adds is the release, which is the condition both traces turn on and the
+/// half a reconcile that cleared every latch would pass as well: without it, a
+/// fix that ended the press on every post rather than on the actor's change would
+/// look like these two.
+#[test]
+fn the_uninterrupted_actor_still_launches_on_its_own_press() {
+    let (physics, mut scene, agent, map, ground) = q981_press(0x981_0014);
+    let accept = q981_post(&physics, &mut scene, &map, agent);
+    assert_eq!(accept.steps, 1, "rate 0 spends one step per heartbeat");
+    assert_eq!(
+        accept.pushed,
+        Some(true),
+        "the press rode the post's push, as `AvatarJump`'s own `PushMovement` does"
+    );
+    assert!(
+        accept.latched,
+        "and wrote the seat's latch, the actor being the one that received it"
+    );
+    assert!(
+        accept.vz > 2.0 && accept.vz < tuning().jump_speed,
+        "the worker launched at {} m/s, the tuning's own {} with one step of \
+         gravity off it",
+        accept.vz,
+        tuning().jump_speed
+    );
+    assert!(
+        accept.z - ground > 0.2,
+        "and it left the ground it stood at {ground}, rising to {}",
+        accept.z
+    );
+
+    let second = q981_post(&physics, &mut scene, &map, agent);
+    assert!(
+        !second.latched,
+        "the drain released the latch when the avatar left the ground climbing, \
+         so the next post carries no press of the same actor's"
+    );
+    assert_eq!(
+        second.pushed,
+        Some(false),
+        "and the push carried none, the actor being uninterrupted and the latch \
+         released rather than stale"
+    );
+    assert!(
+        second.z > accept.z,
+        "the avatar is still on the way up: {} against {}",
+        second.z,
+        accept.z
     );
 }

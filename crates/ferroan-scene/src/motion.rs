@@ -444,6 +444,18 @@ pub(crate) struct Body {
     /// move a seated record, so that packet and the GridUser report stay the
     /// position written for the login.
     actor: bool,
+    /// How many actors this presence has had (Q981). [`Self::drop_jump_press`]
+    /// is its only writer, and that is the one function that ends a jump press:
+    /// the animator's pending report, the character seat's latch, the post the
+    /// frame has already sent and the worker's own latch are all ended by the
+    /// number going up, because each of the three downstream holders is stamped
+    /// with the actor it belongs to and compared against this. The pin needs no
+    /// counter — `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836)
+    /// destroys the actor and `JoltCharacter._jumpLatched` (56, 372) is destroyed
+    /// with it — and Ferroan keeps the seat and its handle across a sit and a
+    /// stand that land between two posts, so the handle alone cannot say which
+    /// actor a latch was written under.
+    jump_generation: u64,
     /// `ScenePresence.CameraAtAxis` as C# keeps it: the packet's axis, not
     /// normalised. `CameraAtAxis.Normalize()` (line 3043) runs on a copy of
     /// the auto-property and changes nothing (TB86).
@@ -539,6 +551,10 @@ impl Body {
             child: false,
             // Direct steps in tests have an actor. A login pose holds it.
             actor: true,
+            // The first actor, counted from zero: a seat built for this presence
+            // starts at the same number, so nothing is stale before anything has
+            // taken an actor away.
+            jump_generation: 0,
             camera_at_axis: [0.0, 0.0, 0.0],
             animator: Animator::new(Uuid::nil()),
             fly_slow: false,
@@ -627,8 +643,42 @@ impl Body {
     /// `Request::Teleport` in `frame.rs` and `TeleportOnEject`.
     /// docs/found/Q981.md gives them route by route, with the routes that do not
     /// clear and why.
+    ///
+    /// **This is the one function that ends a press, and it ends it in all four
+    /// places a press can sit between the packet and the lift.** Four holders
+    /// stand between a viewer's Page Up and the launch, and a route that takes
+    /// the actor away or builds a fresh one has to end the press in every one of
+    /// them:
+    ///
+    /// 1. the animator's pending report, [`Animator::jump_press`] — cleared here
+    ///    directly, the holder this function had before Q981's fix round;
+    /// 2. the character seat's latch, `frame::character::CharacterSeat::latched`
+    ///    — written by `work_for` from a report and released by the drain, so a
+    ///    press that already reached the seat outlives the animator's;
+    /// 3. the post the frame has already sent, `CharacterWork::movement`; and
+    /// 4. the worker's own latch, `CharacterEntry::jump_requested`, which a
+    ///    heartbeat that ran no substep leaves set.
+    ///
+    /// The three downstream holders are stamped with the actor they belong to
+    /// and compared against [`Self::jump_generation`], which this function is
+    /// its only writer for: the seat carries the number its latch was written
+    /// under and [`crate::frame::character::work_for`] clears a latch whose
+    /// number has fallen behind this one, the batched movement carries the
+    /// seat's number to the worker (`CharacterMovement::generation`), and the
+    /// worker drops a movement older than the one its entry already holds. So
+    /// one call here ends the press in all four, and the eight writers below are
+    /// every route that takes an actor away or makes a new one.
     pub(crate) fn drop_jump_press(&mut self) {
-        self.animator.drop_jump_press()
+        self.animator.drop_jump_press();
+        self.jump_generation = self.jump_generation.saturating_add(1);
+    }
+
+    /// How many actors this presence has had, the number a character seat's latch
+    /// and a batched movement are stamped with (Q981). [`Self::drop_jump_press`]
+    /// raises it and nothing else writes it;
+    /// [`crate::frame::character::work_for`] reads it.
+    pub(crate) fn jump_generation(&self) -> u64 {
+        self.jump_generation
     }
 
     /// `HandleAgentAnimation`'s starts and stops. A child (away, or not yet

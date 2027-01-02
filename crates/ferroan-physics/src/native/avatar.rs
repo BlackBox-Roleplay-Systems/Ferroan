@@ -1311,6 +1311,12 @@ pub(crate) struct CharacterEntry {
     pub(crate) desired: [f32; 3],
     pub(crate) jump_requested: bool,
     pub(crate) flying: bool,
+    /// The actor generation the last batched movement was written under (Q981),
+    /// zero for a character no batched movement has reached yet. [`Self`]
+    /// holds no actor of its own — the frame's seat does — and this is the
+    /// frame's own count of them, kept so a movement that belongs to an older
+    /// actor can be told from one that belongs to the actor this entry steps.
+    pub(crate) generation: u64,
     pub(crate) push: [f32; 3],
     pub(crate) pending_push: [f32; 3],
     pub(crate) push_allowance: f32,
@@ -1491,7 +1497,13 @@ impl RegionScene {
                 Ok(handle) => {
                     answer.created.push((create.desc.user_data, handle));
                     if self
-                        .set_character_movement(handle, create.desired, create.jump, create.flying)
+                        .set_character_movement(
+                            handle,
+                            create.desired,
+                            create.jump,
+                            create.flying,
+                            None,
+                        )
                         .is_err()
                     {
                         answer.refused.push(crate::CharacterRefusal {
@@ -1528,6 +1540,7 @@ impl RegionScene {
                     movement.desired,
                     movement.jump,
                     movement.flying,
+                    Some(movement.generation),
                 )
                 .is_err()
             {
@@ -1782,6 +1795,7 @@ impl RegionScene {
                 desired: [0.0; 3],
                 jump_requested: false,
                 flying: false,
+                generation: 0,
                 push: [0.0; 3],
                 pending_push: [0.0; 3],
                 push_allowance,
@@ -1854,17 +1868,39 @@ impl RegionScene {
     /// `SetCharacterMovement` (3954): the intent the next step reads. C#
     /// drops a non-finite desired velocity and counts it; the thread API
     /// answers that refusal.
+    ///
+    /// `generation` is `None` on the direct door — [`Physics::set_scene_character_movement`],
+    /// the pin's own write, which the seat's owner posts and waits on and which
+    /// therefore cannot be older than the entry — and `Some` on the frame's
+    /// batched movement, which carries the actor it belongs to (Q981). A batched
+    /// movement older than the generation the entry already holds belongs to an
+    /// actor this entry has been written under once already, and is dropped
+    /// whole: the pin has no such case because it destroys the actor and the
+    /// latch goes with it (`ScenePresence.cs` 1821-1836, `JoltCharacter.cs` 56),
+    /// while Ferroan keeps the seat and its handle across a sit and a stand that
+    /// land between two posts. A dropped movement answers nothing and is not a
+    /// refusal — no actor is gone and nothing was mis-addressed, the post is
+    /// simply an older one — and the frame pushes every placed stepping seat on
+    /// every post, so the actor that replaced it writes its own intent on the
+    /// same heartbeat or the next.
     pub(crate) fn set_character_movement(
         &mut self,
         handle: u32,
         desired: [f32; 3],
         jump: bool,
         flying: bool,
+        generation: Option<u64>,
     ) -> Result<(), NativeError> {
         if !desired.iter().all(|v| v.is_finite()) {
             return Err(NativeError::Bounds);
         }
         let entry = self.entry_mut(handle)?;
+        if let Some(generation) = generation {
+            if generation < entry.generation {
+                return Ok(());
+            }
+            entry.generation = generation;
+        }
         entry.desired = desired;
         entry.jump_requested = jump;
         entry.flying = flying;
@@ -5769,6 +5805,7 @@ mod tests {
                     desired: [0.0; 3],
                     jump_requested: false,
                     flying: v.flying,
+                    generation: 0,
                     push: v.push,
                     pending_push: v.pending,
                     push_allowance: v.allowance,
@@ -6101,6 +6138,7 @@ mod tests {
             desired: [0.0; 3],
             jump_requested: false,
             flying: false,
+            generation: 0,
             push: [0.0; 3],
             pending_push: [0.0; 3],
             push_allowance: 0.0,

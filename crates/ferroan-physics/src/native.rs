@@ -22231,6 +22231,7 @@ mod tests {
                                 *desired,
                                 false,
                                 false,
+                                None,
                             )?;
                         }
                         AvatarCommand::Place(position) => {
@@ -22239,6 +22240,7 @@ mod tests {
                                 [0.0; 3],
                                 false,
                                 false,
+                                None,
                             )?;
                             scene.set_character_transform(
                                 handles[*avatar],

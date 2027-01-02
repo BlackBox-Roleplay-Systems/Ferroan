@@ -374,7 +374,23 @@ pub(crate) struct CharacterSeat {
     /// press the animator reports (Q981) and [`apply`] releases it, so the
     /// movement writes a held key pushes between the two cannot cancel the
     /// launch. The field is the latch and nothing re-derives it from a pose.
+    ///
+    /// It is stamped with [`Self::generation`], because a latch on its own cannot
+    /// say which actor it was written under (Q981). The pin's needs no stamp:
+    /// `_jumpLatched` lives on the `JoltCharacter` (`JoltCharacter.cs` 56, 372)
+    /// and `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) destroys the
+    /// object with it. Ferroan keeps this seat and its handle across a sit and a
+    /// stand that land between two posts, so the handle outlives the actor and a
+    /// latch written under the one before would be forwarded by the next push.
+    /// [`work_for`] therefore clears a latch whose generation has fallen behind
+    /// its presence's before it writes or reads one.
     pub(crate) latched: bool,
+    /// `Body::jump_generation` as it stood when [`Self::latched`] was last
+    /// written (Q981). [`CharacterSeat::asked`] gives a fresh seat zero and
+    /// [`work_for`] brings it up to the presence's number on the first post that
+    /// sees it, so the seat is never ahead of the presence and the comparison is
+    /// always "behind, or level".
+    pub(crate) generation: u64,
     /// The position the worker's character is believed to hold, and what
     /// [`work_for`] compares the presence's pose against to decide whether this
     /// frame's post carries a `SetCharacterTransform`.
@@ -398,12 +414,18 @@ impl CharacterSeat {
     /// A seat asked for and not yet answered, at the position its descriptor
     /// carries — which is what the worker's character will hold, so the frame's
     /// record of it is true from the moment the seat exists.
+    ///
+    /// Its generation is zero, the number a presence starts its actors at, and
+    /// [`work_for`] brings it up to the presence's own on the first post that
+    /// sees it. An unlatched seat has no latch to be stale, so a seat built here
+    /// and stamped a post later carries nothing wrong in between.
     #[must_use]
     pub(crate) fn asked(local_id: u32, position: [f32; 3]) -> Self {
         Self {
             handle: UNPLACED,
             local_id,
             latched: false,
+            generation: 0,
             held: position,
         }
     }
@@ -800,6 +822,7 @@ pub(crate) fn create_at_arrival(
                     handle,
                     local_id,
                     latched: false,
+                    generation: 0,
                     held: centre,
                 },
             );
@@ -964,6 +987,36 @@ pub(crate) fn work_for(
             .is_some_and(|avatar| avatar.body.steps());
         if !stepping && seat.placed() {
             work.remove.push(seat.handle);
+        }
+    }
+    // The latches whose actor is gone, and the one place that can see both maps
+    // (Q981's fix round). `Body::drop_jump_press` is the one function that ends a
+    // press and it raises the presence's actor count, but the seat is the frame's
+    // record and not the presence's, so the latch it holds is cleared here rather
+    // than there: a seat whose generation has fallen behind its presence's holds
+    // a latch written under an actor this presence no longer has.
+    //
+    // The route that needs it is a sit and a stand **between two posts**. The
+    // pin takes the actor away on the sit (`ScenePresence.cs` 3950) and builds a
+    // fresh one on the stand (3418), so the latch dies with the object; Ferroan
+    // keeps the seat and its handle, and when both halves land inside one frame
+    // `steps()` is true again at the next post, so the remove above pushes
+    // nothing, the seat is never rebuilt and its latch survives the actor. The
+    // press then rides the push below and the replacement actor launches on a key
+    // the viewer let go before it existed.
+    //
+    // Before the press collection and not after, because a press reported on this
+    // post belongs to the actor the presence has *now*: the reconcile only ever
+    // moves a seat forward to the number its presence holds, so a press written
+    // after it is stamped with the same number and the two cannot disagree.
+    for (agent, seat) in &mut scene.characters {
+        let Some(avatar) = scene.presences.get(agent) else {
+            continue;
+        };
+        let generation = avatar.body.jump_generation();
+        if seat.generation != generation {
+            seat.latched = false;
+            seat.generation = generation;
         }
     }
     // The jump presses, after the removes and before the creates and the pushes
@@ -1145,6 +1198,12 @@ pub(crate) fn work_for(
     //
     // A seat is placed by the answer to an earlier post and not by this one, so a
     // create on this post is skipped here — its intent rode with it.
+    //
+    // The push carries the seat's actor generation beside the latch (Q981), so
+    // the worker can tell a movement that belongs to the actor it steps from one
+    // that belongs to the one before it. The reconcile above has already brought
+    // the seat level with its presence, so the number stamped here is the
+    // presence's own and the latch beside it is that actor's.
     for (agent, seat) in &scene.characters {
         if !seat.placed() {
             continue;
@@ -1161,6 +1220,7 @@ pub(crate) fn work_for(
             desired,
             jump,
             flying,
+            generation: seat.generation,
         });
     }
     // Q909's second FIX: the record's per-step capture rides this post, so the
