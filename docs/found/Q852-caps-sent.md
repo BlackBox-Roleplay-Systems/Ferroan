@@ -96,7 +96,7 @@ Three tables: the caps the pin's client-stack modules register (77 names, one ro
 | AgentGroupDataUpdate | `SendAgentGroupDataUpdate` (LLClientView.cs:4216) | — | nothing — dropped | no row |
 | AgentWearablesUpdate | `SendWearables` (LLClientView.cs:4552) | `viewer_bakes.rs` | does | — |
 | AlertMessage | `SendAlertMessage` (LLClientView.cs:3186) | `entity_feed.rs` `AvatarPacket::Alert` | does | — |
-| AssetUploadComplete | `SendAssetUploadCompleteMessage` (LLClientView.cs:6037) | the HTTP upload route (`fetch_caps.rs`; R3/R17) needs no UDP notice | nothing — dropped | — |
+| AssetUploadComplete | `SendAssetUploadCompleteMessage` (LLClientView.cs:6037) | `entity_feed.rs` `AvatarPacket::AssetUploadComplete` | does; encoder coverage only, and no production door opens it — the completion is written by `SendCompleteMessage` and the receiving half that would trigger an upload is Q931's and is not built | P5.121 (Q931) |
 | AttachedSound | `SendPlayAttachedSound` (LLClientView.cs:3306) | `entity_feed.rs` `AvatarPacket::AttachedSound` | does | — |
 | AttachedSoundGainChange | `SendAttachedSoundGainChange` (LLClientView.cs:3341) | `entity_feed.rs` `AvatarPacket::AttachedSoundGainChange` | does | — |
 | AvatarClassifiedReply | `SendAvatarClassifiedReply` (LLClientView.cs:4289) | — | nothing — dropped | P6.25 (profile family) |
