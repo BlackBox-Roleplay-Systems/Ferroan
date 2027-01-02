@@ -1288,7 +1288,15 @@ pub(crate) fn nested_cargo_build() -> Command {
 /// new -- but it sits here so that the one function naming the program is also
 /// the one reading `CARGO`, and so that a caller cannot name the program without
 /// passing through it. (Q993)
-pub(crate) fn cargo_program() -> OsString {
+///
+/// Private to this module and not `pub(crate)`: a module that could call it
+/// would hold the program in a binding of its own and hand that to a
+/// `Command::new(`, inheriting all 17 variables with the census green, because
+/// `namings` reads an argument's text and a binding's name need not carry the
+/// word. The census follows a bare identifier to the binding the file writes
+/// and catches that shape, but the door is shut here as well: outside this file
+/// the only way to a nested cargo command is the two constructors. (Q993)
+fn cargo_program() -> OsString {
     env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
@@ -5151,6 +5159,22 @@ fn main() {
     /// variables and left the suite green, and a module in a subdirectory of
     /// `xtask/src` was never read at all. The residual hole is a name assembled
     /// from parts neither spelling contains, which no text scan sees. (Q993)
+    ///
+    /// The first-pass review of that census found two more of its own, both
+    /// witnessed on a throwaway module of two call sites outside this one, read
+    /// by the census from disk and deleted again. An argument was read to the
+    /// next `)` and not to the one that closes the call, which is not the same
+    /// parenthesis wherever the argument carries a call of its own: the census
+    /// read its own `Command::new(cargo_program())` as `cargo_program(`, and a
+    /// name after an inner call's closing parenthesis was never seen. And a
+    /// bare identifier was read as its own text, so `let program =
+    /// cargo_program(); Command::new(program)` -- the door an exported
+    /// `cargo_program` opens, the program arriving in a binding whose name
+    /// carries no `cargo` -- read as nothing at all. An argument now runs to the
+    /// parenthesis that balances it, a bare identifier is followed to the
+    /// binding this file writes before the call, and a mention of the spelling
+    /// inside a line comment is not a call site; `cargo_program` is private, so
+    /// the door is shut at its own end as well. (Q993)
     #[test]
     fn every_cargo_command_in_the_crate_comes_from_the_constructor() {
         /// Everything before the file's own test module.
@@ -5185,22 +5209,138 @@ fn main() {
                 .to_vec()
         }
 
+        /// The argument of a `Command::new(`: `rest` is the text after its open
+        /// parenthesis, and the argument runs to the `)` that closes it, so
+        /// every parenthesis the argument opens is counted. The next `)` is not
+        /// that one wherever the argument carries a call of its own --
+        /// `nested_cargo_build_from_cargo` writes `Command::new(cargo_program())`
+        /// and the first `)` there closes the inner call, so a read to the next
+        /// one takes `cargo_program(` and misses every name after it. The count
+        /// is of parentheses and does not step over a string literal's, and no
+        /// argument of the crate's own holds one.
+        fn argument_of(rest: &str) -> &str {
+            let mut depth = 1usize;
+            for (offset, character) in rest.char_indices() {
+                match character {
+                    '(' => depth += 1,
+                    ')' if depth == 1 => return &rest[..offset],
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            // No parenthesis closes it, which is a text scan's problem and not
+            // the compiler's. The line bounds that read rather than the file,
+            // so one unbalanced spelling in a comment cannot take the rest of
+            // the file as a single argument.
+            rest.get(..rest.find('\n').unwrap_or(rest.len()))
+                .unwrap_or(rest)
+        }
+
+        /// The values `ident` holds in `text`: the text after the `=` of every
+        /// `let`, `let mut`, `const` or `static` of that name written before
+        /// `before`, read to the `;` that ends the statement. An identifier the
+        /// file binds nowhere before the call is a parameter's, and its value is
+        /// the caller's, which no read of one file sees.
+        fn bound_values<'a>(text: &'a str, ident: &str, before: usize) -> Vec<&'a str> {
+            let head = &text[..before];
+            let mut values = Vec::new();
+            for (at, _) in head.match_indices(ident) {
+                let whole = !head[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && !head[at + ident.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if !whole {
+                    continue;
+                }
+                let words: Vec<&str> = head[..at]
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let binds = match words.last().copied() {
+                    Some("let") | Some("const") | Some("static") => true,
+                    Some("mut") => {
+                        words.get(words.len().checked_sub(2).unwrap_or(0)) == Some(&"let")
+                    }
+                    _ => false,
+                };
+                if !binds {
+                    continue;
+                }
+                // The `=` of the binding, with nothing between the identifier
+                // and it but a type annotation.
+                let tail = &head[at + ident.len()..];
+                let assignment = tail.find('=').filter(|at_equals| {
+                    !tail[..*at_equals].contains([';', '{', '}', '(', '&', ',', '<'])
+                });
+                let Some(at_equals) = assignment else {
+                    continue;
+                };
+                let start = at + ident.len() + at_equals + 1;
+                let stop = text[start..]
+                    .find(';')
+                    .map_or(text.len(), |semi| start + semi);
+                values.push(text[start..stop].trim());
+            }
+            values
+        }
+
+        /// What an argument of a `Command::new(` says about the program, when it
+        /// says anything. The argument's own text names cargo outright, as
+        /// `nested_cargo_build`'s does; a bare identifier -- neither a literal
+        /// nor a call -- names it through whatever this file binds it to, which
+        /// is the shape a program handed over from outside the file takes.
+        fn naming_of(text: &str, argument: &str, at: usize) -> Option<String> {
+            if argument.to_ascii_lowercase().contains("cargo") {
+                return Some(format!("Command::new({argument})"));
+            }
+            let bare = !argument.is_empty()
+                && argument
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && argument.chars().all(|c| c.is_alphanumeric() || c == '_');
+            if !bare {
+                return None;
+            }
+            let value = bound_values(text, argument, at)
+                .into_iter()
+                .find(|value| value.to_ascii_lowercase().contains("cargo"))?;
+            Some(format!("Command::new({argument}) bound to {value}"))
+        }
+
+        /// Is the `Command::new(` at `at` the whole of what precedes it on its
+        /// line but comments, whitespace and the backticks that mark inline
+        /// code? A mention inside a line comment names no program, and reading
+        /// one as a call takes the argument to the first `)` of the code below
+        /// it -- `cargo_program`'s own doc comment mentions the spelling and
+        /// read the four items after it. A comment after code on the same line
+        /// is not a mention, and neither is a `//` inside a string, which this
+        /// rule does not try to tell apart.
+        fn in_comment(text: &str, at: usize) -> bool {
+            let line = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+            text[line..at].chars().all(|c| {
+                c.is_whitespace() || matches!(c, '/' | '*' | '`')
+            })
+        }
+
         /// Every naming of the program in `text`: the offset it starts at, which
         /// of the three spellings it is, and what it says. The spellings are the
-        /// argument of a `Command::new(` when that argument names cargo, and
-        /// every quoted `"cargo"` and `"CARGO"` token. An argument is read to the
-        /// next `)`, which for every spelling in this crate is the one closing the
-        /// call, so a name later in it is still seen; the crate's other arguments
-        /// -- `git`, `docker`, `rustc`, a built binary -- name nothing of the sort.
+        /// argument of a `Command::new(` when that argument names cargo -- in
+        /// its own text, or through a binding of this file's own -- and every
+        /// quoted `"cargo"` and `"CARGO"` token.
         fn namings(text: &str) -> Vec<(usize, usize, String)> {
             let mut found = Vec::new();
             for (at, _) in text.match_indices("Command::new(") {
+                if in_comment(text, at) {
+                    continue;
+                }
                 let rest = &text[at + "Command::new(".len()..];
-                let argument = rest
-                    .get(..rest.find(')').unwrap_or(rest.len()))
-                    .unwrap_or(rest);
-                if argument.to_ascii_lowercase().contains("cargo") {
-                    found.push((at, 0, format!("Command::new({argument})")));
+                if let Some(naming) = naming_of(text, argument_of(rest).trim(), at) {
+                    found.push((at, 0, naming));
                 }
             }
             for (kind, needle) in [(1, "\"cargo\""), (2, "\"CARGO\"")] {
