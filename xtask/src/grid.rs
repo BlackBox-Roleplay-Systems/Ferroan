@@ -3179,7 +3179,7 @@ fn run_bot(
     // does is recorded against the principal the comparisons count.
     // `login_capture::verify_login_set_position` (`grid_capture.rs` 246-276) keeps
     // only the `setposition` records whose `UserID` is `live::ESTATE_OWNER` and
-    // `avatars_capture::prove_owner_appearance` (`avatars_capture.rs` 397-402)
+    // `avatars_capture::prove_owner_appearance` (`avatars_capture.rs` 1242-1247)
     // refuses a run whose owner circuits are not the `login_circuits` below
     // predicts; and the owner's stored position is the one the pin moves on every
     // arrival and logout (`ActivityDetector.cs` 90-91 and 120-122 at Pin10), so a
@@ -5318,19 +5318,41 @@ fn start_region_with(
     // `store-handoff` or `prim-load` run then starts a second C# region in the
     // same directory after the first has exited - `RegionStore::Existing` at
     // 4207 skips `prepare_region_cwd` - and there this snapshot does carry the
-    // first start's bytes. A Docker region points `LOGDIR` at `/app/logdata`,
-    // mounted from `docker.rs`'s `host_log_dir` (1265-1272), which is neither
-    // folder the check joins, so there it reads the capture alone.
-    let window = live::snapshot_region_logs(&log, cwd)?;
+    // first start's bytes.
+    //
+    // A Docker region writes its own file somewhere the sweep does not reach, so
+    // the snapshot is told about it (Q954). `docker.rs`'s `launch` sets
+    // `LOGDIR=/app/logdata` on every container (870), `docker_mounts` below
+    // mounts `docker::host_log_dir(name)` (1267-1274) there, and `Program.cs`
+    // 126-128 takes the log directory from `LOGDIR` or `"."`, so the container's
+    // dated file lands in that host folder and in neither of the two folders
+    // `physics_log_dirs` joins. Before this the Docker arm read the process
+    // capture alone, and the capture spells the module's line the console's way
+    // -- `[ubODE]: ode library configuration`, the colon inside the brackets --
+    // while `ODE_MODULE_LINE` asks for the file's way, so a healthy containerized
+    // C# neighbour refused its own start. `name` is computed above the snapshot
+    // because the extra folder is keyed on it.
+    //
+    // The window scopes the extra folder as it scopes `cwd`'s own file, because
+    // `host_log_dir` sits under the live root, `docker_mounts` only creates it
+    // and nothing removes it: it outlives the run across Docker starts exactly as
+    // the region's own Serilog file does, so a second start in the same container
+    // finds the first one's lines in the same dated file.
+    let name = if spec.ferroan {
+        crate::docker::NAME_HOME
+    } else {
+        crate::docker::NAME_NEIGHBOUR
+    };
+    let extra = if docker {
+        vec![crate::docker::host_log_dir(name)]
+    } else {
+        Vec::new()
+    };
+    let window = live::snapshot_region_logs(&log, cwd, &extra)?;
     let mut proc = if docker {
         // region-start.sh cds to /app. The prepared working directory holds
         // the harness ini and the config-include links, so the image process
         // uses that directory and the same arguments as the host region.
-        let name = if spec.ferroan {
-            crate::docker::NAME_HOME
-        } else {
-            crate::docker::NAME_NEIGHBOUR
-        };
         let image = if spec.ferroan {
             crate::docker::REGION_IMAGE
         } else {
@@ -5403,6 +5425,17 @@ fn start_region_with(
     }
     if spec.physics.is_basic() && !spec.ferroan {
         live::require_basic_physics(&log, cwd, region.name, &window)?;
+    }
+    // Q954: the shipped selection's C# half. `Shipped` writes no key on either
+    // side, so the region reads the pin master's `physics = ubODE` and logs the
+    // ubODE module's own library line; the Ferroan region beside it logs the pose
+    // owner its own ini resolved to, which the gate below already asks for. The
+    // arm is `!spec.ferroan` for the same reason the Basic arm above is: the
+    // pose owner is Ferroan's own decision and not a C# one. Before this the C#
+    // half of "both servers ran the shipped setting" was an inference from a
+    // file neither side read back.
+    if spec.physics.is_shipped() && !spec.ferroan {
+        live::require_shipped_physics(&log, cwd, region.name, &window)?;
     }
     // Q153a: the C# region must have logged the module's load, the physics
     // value and - past the meshing test, which has no success line of its own -
@@ -6735,6 +6768,116 @@ mod tests {
             );
         }
     }
+    /// Q954: the shipped selection's C# witness is asked for by one start, in one
+    /// place, under one condition - and the repository's own answer for a site no
+    /// test can reach is the source-structure witness, in the shape
+    /// [`the_physics_course_is_the_one_start_that_turns_the_record_on`] uses.
+    ///
+    /// `start_region_with` is `#[cfg(target_os = "linux")]`, refuses to run before
+    /// a binary is built and spawns a region process, so the arm that asks
+    /// `live::require_shipped_physics` cannot be executed by a test. What the
+    /// witness below proves is that the source says what this file claims: the
+    /// call exists once, its condition is the selection and not Ferroan's side,
+    /// and it sits between the ready wait's two neighbours - after the Basic arm
+    /// that shares its shape and before the `require_listen` call that ends the
+    /// function. The snapshot the same function takes is witnessed with it,
+    /// because the arm reads a window that has to carry the Docker mount's log
+    /// folder or the gate refuses a containerized region that started healthy.
+    /// A count over the production half proves the source and not that anything
+    /// runs it; the run that does is the C# leg of Q954's two-server course,
+    /// whose `region.log` carries the ubODE library line the predicate reads.
+    /// The control that was fired against this witness is [entry 030]'s, and it
+    /// is recorded there beside the measurements it controls rather than in the
+    /// item's own found-while-working file, which names four other controls and
+    /// not this one: `ODE_MODULE_LINE` mutated to a string no region logs, the C#
+    /// leg exiting 1 carrying the refusal, the mutated literal confirmed present
+    /// in the binary that ran before the run was trusted, and the refusal kept at
+    /// `.scratch/logs/control-cs.log`.
+    ///
+    /// [entry 030]: ../../docs/testing/entries/live-harness/030-the-shipped-course-walks-on-both-servers-and-the-watcher-was-told-a-different-amount-on-each-side-q954.md
+    ///
+    /// The witness is not gated on Linux although the arm it reads is: it is a
+    /// count over this file's text, so on the two platforms CI also builds it
+    /// guards the same sentence there and costs nothing.
+    #[test]
+    fn the_shipped_selection_asks_the_csharp_region_which_engine_it_started() {
+        let source = include_str!("grid.rs");
+        let (production, _) = source
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("the test module this file is split at");
+        let squashed: String = production.chars().filter(|c| !c.is_whitespace()).collect();
+        // The whole arm, condition and call together: a mutation that replaces the
+        // selection with a literal, that drops `!spec.ferroan` and asks a Ferroan
+        // region for a C# module's line, or that drops the call and keeps the
+        // condition, each moves one of the counts below.
+        let arm = "ifspec.physics.is_shipped()&&!spec.ferroan\
+                   {live::require_shipped_physics(&log,cwd,region.name,&window)?;}";
+        assert_eq!(
+            squashed.matches(arm).count(),
+            1,
+            "the shipped selection no longer asks one C# region, under one \
+             condition, for the engine it started"
+        );
+        assert_eq!(
+            squashed.matches("live::require_shipped_physics(").count(),
+            1,
+            "the shipped witness is asked for from more than one start, so an \
+             install on one of them says nothing about the others"
+        );
+        assert_eq!(
+            squashed.matches("is_shipped()").count(),
+            1,
+            "the selection is read somewhere this witness does not look, so a \
+             start may ask a different question than the one below"
+        );
+        // The arm sits inside `start_region_with`, after the Basic arm whose shape
+        // it copies and before the `require_listen` call that ends the function -
+        // which is also after the wait for `INITIALIZATION COMPLETE`, the two wait
+        // calls preceding both. The end anchor is spelled with `region.http_bind`
+        // because a bare `require_listen` also answers for Robust's two starts
+        // further up the file, and the first of those would put this assertion's
+        // second half backwards.
+        let basic = squashed
+            .find("ifspec.physics.is_basic()&&!spec.ferroan")
+            .expect("the Basic arm this witness follows");
+        let shipped = squashed
+            .find("live::require_shipped_physics(")
+            .expect("the shipped call");
+        let listen = squashed
+            .find("live::require_listen(proc.listen_pid,region.http_bind,region.http_port)?;")
+            .expect("the call that ends the function");
+        let function = squashed
+            .find("fnstart_region_with(")
+            .expect("the function the arm is installed in");
+        assert!(
+            function < basic && basic < shipped && shipped < listen,
+            "the shipped witness is no longer inside `start_region_with`, between \
+             the Basic arm and the end of the function, so it is not the start's \
+             own gate"
+        );
+        // The snapshot the same arm reads its window from carries the Docker
+        // mount's host folder as its extra directory, and that folder is
+        // `docker::host_log_dir(name)` -- the one `docker_mounts` mounts at
+        // `/app/logdata` and `launch` points `LOGDIR` at -- and not an empty
+        // slice. Neither half is reachable by a test: `start_region_with` is
+        // Linux-only, refuses to run before a binary is built and launches a
+        // container. The unit test beside
+        // `the_shipped_selection_is_witnessed_on_the_csharp_side` drives the same
+        // layout over two temporary folders and shows the gate passing with the
+        // extra directory and refusing without it; what that test cannot show is
+        // that the grid's own call passes one, because the call needs a container.
+        let snapshot = "letextra=ifdocker{vec![crate::docker::host_log_dir(name)]}\
+                       else{Vec::new()};\
+                       letwindow=live::snapshot_region_logs(&log,cwd,&extra)?;";
+        assert_eq!(
+            squashed.matches(snapshot).count(),
+            1,
+            "the snapshot no longer walks the Docker region's mounted log folder \
+             beside the two folders `physics_log_dirs` reaches, so a containerized \
+             C# region's own Serilog file is never read and its start is refused"
+        );
+    }
+
     #[test]
     fn generated_listeners_stay_inside_the_port_base() {
         let base = 25_000u16;
