@@ -475,7 +475,12 @@ const BAKED_FACES: [(Uuid, u8); 4] = [
 /// `visual_params`. The parameters are what the rebroadcast has to carry with the
 /// stored look, since the look the region stored is the look the region sends.
 const SIZE: [f32; 3] = [0.45, 0.6, 1.95];
-const VISUAL_PARAMS: [u8; 3] = [9, 8, 7];
+/// `pub(super)` and not private, because Q970's relogin step at 39 compares the look
+/// the **new** session is sent on arrival against the one this step's rebroadcast
+/// proved the region kept, and [`clothes`] hands it to [`Built::look`] from here. The
+/// bytes are the fixture's and the comparison is against what the region observed, not
+/// against this constant twice.
+pub(super) const VISUAL_PARAMS: [u8; 3] = [9, 8, 7];
 
 /// Put on a different item, post the viewer's bake pass, wait for the region to
 /// store the look and send it back to the **other** viewer, and then ask the region
@@ -603,6 +608,14 @@ async fn clothes(
         // the other an item it never heard of.
         return Knock::Heard(appearance);
     }
+    // The region kept the posted look, and [`Built::look`] is how Q970's relogin step
+    // at 39 -- the next one -- knows what to compare the new session's arrival look
+    // against. Recorded here and not read back out of the reader, because
+    // [`params_read`] answers on the posted conversion carrying [`VISUAL_PARAMS`] and
+    // on nothing else, so the parameters it answered on are these; and recorded only
+    // on this branch, because a step that ended above left the region holding a look
+    // nobody on either circuit ever saw.
+    built.look = Some(VISUAL_PARAMS.to_vec());
     let first = match probe(owner, chat, built, walker, session_id, worn, worn_read).await {
         Ok(heard) => heard,
         Err(error) => return Knock::Refused(error),
@@ -2841,6 +2854,92 @@ mod tests {
             "a rebroadcast without the posted parameters was neither an answer nor a wrong reply"
         );
         assert_eq!(heard.error, None);
+    }
+
+    /// Q970's relogin step at 39 compares the look the **new** session is sent on
+    /// arrival against the look this step proved the region kept, and [`Built::look`] is
+    /// how it is handed over.
+    ///
+    /// Two sub-cases and they are [`clothes`]'s two branches: the rebroadcast answers,
+    /// so the step runs on to the wearables and hands the parameters over; and the
+    /// rebroadcast does not answer, so the step ends on the appearance wait's own words
+    /// and hands nothing over, because a region that never rebroadcast never proved it
+    /// stored anything. Both directions matter and neither is visible from the relogin
+    /// side: a step that set the field on both branches would leave that step comparing
+    /// the new session's arrival look against parameters nobody on either circuit ever
+    /// saw, and a step that set it on neither would leave every comparison skipped --
+    /// silently, which is why this is a test and not a comment.
+    ///
+    /// The expectation is [`VISUAL_PARAMS`] and not a literal spelled out again, because
+    /// [`params_read`] answers on the posted conversion carrying that constant and on
+    /// nothing else: the parameters the region answered with **are** the constant, and a
+    /// second copy of `[9, 8, 7]` here would be a fixture rather than a witness of the
+    /// hand-over.
+    #[tokio::test]
+    async fn the_shirt_step_hands_q970_the_look_the_region_kept() {
+        // Seeded the way the positive control above seeds its three hops, because the
+        // step has to reach the branch that hands the look over and that branch is
+        // reached only by an answered rebroadcast followed by an answered first probe.
+        let (mut owner, mut chat, sim_owner, sim_chat) = two_viewers().await;
+        to_circuit_at(
+            &sim_chat,
+            &chat,
+            &rebroadcast(ORACLE_AGENT, &VISUAL_PARAMS),
+            1,
+        )
+        .await;
+        to_circuit_at(
+            &sim_owner,
+            &owner,
+            &worn_update(
+                ORACLE_AGENT,
+                ORACLE_SESSION,
+                1,
+                &[(WORN_SLOT, WORN_ITEM, NIL_ASSET)],
+            ),
+            1,
+        )
+        .await;
+        to_circuit_at(
+            &sim_owner,
+            &owner,
+            &worn_update(
+                ORACLE_AGENT,
+                ORACLE_SESSION,
+                2,
+                &[(WORN_SLOT, WORN_ITEM, WORN_ASSET)],
+            ),
+            2,
+        )
+        .await;
+        let mut built = Built::default();
+        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut built, &worn()).await);
+        assert_eq!(
+            heard.answer.as_deref(),
+            Some("AgentWearablesUpdate"),
+            "the step did not reach the branch that hands the look over"
+        );
+        assert_eq!(
+            built.look.as_deref(),
+            Some(VISUAL_PARAMS.as_slice()),
+            "the region proved it stored the posted look and [`Built::look`] was left empty, so \
+             the relogin step's comparison of looks is skipped on every run"
+        );
+
+        // No rebroadcast at all, so the step ends above the assignment. This sub-case
+        // costs [`first_hour::STEP_WAIT`] like the other negatives in this file do.
+        let (mut owner, mut chat, _sim_owner, _sim_chat) = two_viewers().await;
+        let mut built = Built::default();
+        let heard = unwrap_heard(clothes(&mut owner, &mut chat, &mut built, &worn()).await);
+        assert_eq!(
+            heard.answer, None,
+            "a region that never rebroadcast answered the step"
+        );
+        assert_eq!(
+            built.look, None,
+            "a step whose rebroadcast never answered handed over a look nobody on either \
+             circuit ever saw"
+        );
     }
 
     /// A rebroadcast on its own is a look the region stored and nothing more, and

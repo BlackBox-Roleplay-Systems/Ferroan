@@ -128,9 +128,17 @@
 //!   [`crate::session::Session::logout`] and not a packet, and the step's other half is
 //!   a fetch: the region that logged the viewer out has to still hold the item the
 //!   landmark step planted, so the walk logs in again with [`super::enter`] and fetches
-//!   [`Built::folder`] for it. This is why the step is **last** of the five and the last
+//!   [`Built::folder`] for it. **And the step is not only about the item.** The login
+//!   that follows reads the saved last position out of `pinfo.LastPosition`
+//!   (`LLLoginService.cs` 785-788 at Pin10) and the saved appearance out of
+//!   `m_AvatarService.GetAppearance` (635), and those two are what the new session is
+//!   launched with -- `ScenePresence.cs` 2451 hands the position to `MoveAgentIntoRegion`
+//!   and 2496 sends the avatar's own appearance -- so the (250) and the
+//!   `AvatarAppearance` that are already in the owner's inbox when [`super::enter`]
+//!   returns are the region's answer to *did you put them back where they were*. This is
+//!   why the step is **last** of the five and the last
 //!   knocked step whose predecessors it depends on: what was changed before it has to be
-//!   there after it.
+//!   there after it, and Q937's shirt step is what leaves the look to compare against.
 //!
 //! The order the walk does them in is the order of [`crate::first_hour::STEPS`], and
 //! `log-out-in` is **last** of it at 39. Q937's `edit-shirt-save` moved from 39 to 38
@@ -154,20 +162,21 @@
 //! because the landmark walks off the place it planted the landmark at before it asks
 //! for it and has a landing leg of its own besides, and the offer awaits [`take_offer`]
 //! inside itself. [`relogin`] is the fifth and the one that figure does not cover. It
-//! owes no way back and spends two of them, and what it spends besides is
+//! owes no way back and spends three of them -- the logout's, the arrival's and the
+//! fetch's -- and what it spends besides is
 //! [`super::enter`]'s HTTP login, bounded by `login.rs`'s `REQUEST_TIMEOUT` of 90 s and
 //! not by this module. That bound belongs to the shared walk and not to this door --
 //! `enter` is the login every other scenario in `tools/bot` goes through, so a tighter
 //! figure here would be a tighter figure for all of them -- and the login fails at once
 //! in every shape this module drives, the harness naming no endpoint.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AvatarPickerReply, AvatarPickerRequest, ImprovedInstantMessage, LogoutReply,
-    SetStartLocationRequest, StartLure, TeleportLandmarkRequest, TeleportLureRequest,
-    avatar_picker_reply, avatar_picker_request, set_start_location_request, start_lure,
-    teleport_landmark_request, teleport_lure_request,
+    AgentAlertMessage, AgentMovementComplete, AvatarAppearance, AvatarPickerReply,
+    AvatarPickerRequest, ImprovedInstantMessage, LogoutReply, SetStartLocationRequest, StartLure,
+    TeleportLandmarkRequest, TeleportLureRequest, avatar_picker_reply, avatar_picker_request,
+    set_start_location_request, start_lure, teleport_landmark_request, teleport_lure_request,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
 use glam::Vec3;
@@ -306,6 +315,21 @@ const NO_FOLDER_RELOGIN: &str = "the folder step left no folder to fetch after t
 
 /// Why the relogin step had no item to fetch after the relogin.
 const NO_LANDMARK: &str = "the landmark step left no item to fetch after the relogin";
+
+/// The region logged the walker back in and sent an arrival position that is not a
+/// finite point, which is the one arrival the place comparison cannot be made against.
+///
+/// A second copy of [`super::people_travel::NO_LANDING`] and reached by a different
+/// packet: `LLClientView.MoveAgentIntoRegion` writes `m_position` from
+/// `pinfo.LastPosition` and then **clamps** it to the region (`LLLoginService.cs`
+/// 785-788 and `LLClientView.cs` 1059-1090 at Pin10), and a clamp over a non-finite
+/// input is a non-finite output, so the position that comes back can be one of the
+/// three the walk cannot compare. The guard is the same and the text is not: the
+/// landing text says "landed the walker" and this one says "logged the walker back
+/// in", and a row that carried the landing's words for a login would say the step
+/// teleported the walker somewhere.
+const NO_ARRIVAL_PLACE: &str =
+    "the region logged the walker back in at a position that is not a finite point";
 
 /// The steps this module knocks on, in the walk's own order.
 ///
@@ -1033,8 +1057,27 @@ async fn find_person(
     Knock::Heard(heard)
 }
 
-/// The relogin step: log out, log in again, and fetch the item the landmark step
-/// planted.
+/// The relogin step: log out, log in again, fetch the item the landmark step planted,
+/// and -- between the logout and the fetch -- be told where and in what look the
+/// region put the walker when it logged it back in.
+///
+/// **The position and the outfit are the third and fourth halves and not a second
+/// look at the item**, which is what the parent row asks for at `WORK_QUEUE.md` 1138:
+/// position, outfit and inventory. `LLUDPServer.LoginHandler` reads the saved last
+/// position out of `pinfo.LastPosition` (`LLLoginService.cs` 785-788 at Pin10) and the
+/// saved appearance out of `m_AvatarService.GetAppearance` (635), and those two are
+/// what the new session is launched with: `ScenePresence.cs` 2451 calls
+/// `MoveAgentIntoRegion(m_scene.RegionInfo, AbsolutePosition, look)` and 2496 sends the
+/// avatar's own `AvatarAppearance`, so the (250) carries the saved position and the
+/// appearance carries the saved look. A region that logged the walker back in at the
+/// region's own landing point, or restored the default outfit, still answers the (252),
+/// still holds the item, and would pass a step that only checked the item. Both
+/// packets are **already in the owner's inbox** when [`enter`] returns `Ok`, because
+/// `Session::run_until_ready` (`tools/bot/src/session.rs` 290-334) does not return
+/// without one and `dispatch` does not drop it -- the same pair
+/// [`super::super::require_avatar`] waits eight seconds for and
+/// [`super::super::run_login_observed`] reads out of `poll_inbox` the instant `enter`
+/// is `Ok`. So this wait costs no wire time on a region that answered.
 ///
 /// The logout is not a packet this module reads. `Session::logout`
 /// (`tools/bot/src/session.rs` 406-420) sends the (252), pumps until `Session::dispatch`
@@ -1049,22 +1092,41 @@ async fn find_person(
 /// a region, so a reply naming the other one is a real packet on the wire and no
 /// acknowledgement for the session being closed -- and a step that read any decodable
 /// reply as its own would go on to a login and a fetch and record a row the region had
-/// never answered for. Everything the three halves can each go wrong is folded by
-/// [`relogin_row`], which is a pure function and has a test per case, because two of
-/// the three halves need a login server and a loopback region between them.
+/// never answered for. Everything the four halves can each go wrong is folded by
+/// [`relogin_row`], which is a pure function and has a test per case, because three of
+/// the four halves need a login server and a loopback region between them.
+///
+/// **Nothing is compared that the walk does not hold.** [`Built::walker`]'s `at` is the
+/// region's own last report of the walker's position and [`Built::look`] is what Q937's
+/// `edit-shirt-save` proved the region had stored, and a walk whose shirt step never
+/// answered has neither. Each comparison is therefore skipped on its own when its value
+/// is missing, and the row says which it compared -- which is why the fold is handed a
+/// [`Restored`] and not a boolean: a PASS has to name what it witnessed and not only
+/// that it witnessed something, and a missing value that turned into a FAIL would turn
+/// an upstream `edit-shirt-save` failure into this step's failure, the way
+/// [`Built::moved`] is already coupled to the build step and run the wrong direction.
+/// The wait still asks for **both** packets on either shape, because an arrival the
+/// region never sent is not a fact about the look and
+/// [`super::super::require_avatar`] asks for the same pair over eight seconds.
 ///
 /// The relogin is skipped when the logout was not answered, because a session whose
-/// circuit never got a reply is not one worth logging in over, and the fetch is
-/// skipped when the logout was not answered **or** the relogin failed, because there
-/// is no session to fetch with. Both are recorded as a circuit failure and not as
-/// silence.
+/// circuit never got a reply is not one worth logging in over, and the arrival and the
+/// fetch are both skipped when the logout was not answered **or** the relogin failed,
+/// because there is no session to read an arrival off or fetch with. Both are recorded
+/// as a circuit failure and not as silence.
 ///
-/// The fetch's guard is nested inside the logout's and not written beside it as
+/// The guards are nested inside the logout's and not written beside it as
 /// `matches!(logout, Logout::Answered) && reenter.is_ok()`, because `reenter` is only
 /// ever written inside that branch: a flat second guard reads `Ok(())` on the two
 /// shapes that never logged in and spends [`fetch_witness`]'s own
 /// [`first_hour::STEP_WAIT`] on a session with no circuit, to be thrown away by the
 /// fold's first two arms. Nested, the two skips cannot drift apart again.
+///
+/// **The arrival is read before the fetch and not after**, and the order is load-bearing
+/// rather than tidy: [`fetch_witness`] drives both circuits through
+/// [`super::super::drive_both`], which polls both inboxes and keeps only what
+/// [`Built::walker`] and [`Built::known`] note, so a fetch that ran first would drain
+/// the (250) and the `AvatarAppearance` and leave the arrival wait nothing to compare.
 async fn relogin(
     harness: &Harness,
     owner: &mut Session,
@@ -1074,12 +1136,21 @@ async fn relogin(
     folder: Uuid,
     created: first_hour_inventory::Created,
 ) -> Knock {
+    // Both values are read out of the walk before the (252) goes out and not after the
+    // new session is up, because [`people_travel::slice`] notes every packet it reads
+    // into `built.walker`, and the arrival packets the region sends the new session are
+    // exactly the packets that would overwrite the position the walk's last report held.
+    let was = Restored {
+        place: built.walker.at,
+        look: built.look.clone(),
+    };
     let logout = match owner.logout(first_hour::STEP_WAIT).await {
         Ok(()) => Logout::Answered,
         Err(SessionError::Timeout(_)) => Logout::Silent,
         Err(error) => Logout::Broken(error.to_string()),
     };
     let mut reenter = Ok(());
+    let mut restored = Heard::default();
     let mut fetched = Heard::default();
     if matches!(logout, Logout::Answered) {
         match enter(&context.http, harness, &harness.owner, "last").await {
@@ -1087,11 +1158,34 @@ async fn relogin(
             Err(error) => reenter = Err(error),
         }
         if reenter.is_ok() {
+            // The new session's own ids and not the departing one's: a region that
+            // answered the (250) with the session it was closing is the region reporting
+            // the logout and not the login, and the walk has already been told about
+            // that session. `agent` is copied out because the reader is an `Fn` and the
+            // circuit it reads belongs to `owner`, which the borrow of `built` needs.
+            let agent = owner.agent();
+            let seen = Arrived::default();
+            restored = people_travel::wait(
+                owner,
+                chat,
+                built,
+                first_hour::STEP_WAIT,
+                |packet, arrived| restored_read(packet, arrived, Where::Owner, agent, &was, &seen),
+            )
+            .await;
             let want = first_hour_inventory::Shown::Present(created.item);
             fetched = fetch_witness(context, owner, chat, built, folder, &want).await;
         }
     }
-    Knock::Heard(relogin_row(logout, reenter, fetched, folder, created.item))
+    Knock::Heard(relogin_row(
+        logout,
+        reenter,
+        restored,
+        &was,
+        fetched,
+        folder,
+        created.item,
+    ))
 }
 
 /// What the logout returned.
@@ -1106,28 +1200,43 @@ enum Logout {
     Broken(String),
 }
 
-/// The row the relogin step says, out of its three halves.
+/// The row the relogin step says, out of its four halves.
 ///
-/// Split out of [`relogin`] so that all five of the shapes below can be tested without
-/// a login server: the fold is the whole of the step's reasoning and the three calls
-/// above it are one `await` each.
+/// Split out of [`relogin`] so that every shape below can be read without a login
+/// server: the fold is the whole of the step's reasoning, and the two halves it drives
+/// -- the arrival and the fetch -- are the two this file's loopback region cannot reach,
+/// because `harness_with_neighbour` names no login endpoint and [`enter`] fails with
+/// "http: error sending request" before either runs. The three driven relogin tests
+/// below witness the logout half over a real circuit and nothing past it.
 ///
-/// Five shapes and five verdicts. A silent logout is a [`crate::first_hour::Verdict::Missing`]
-/// -- no answer within `first_hour::STEP_WAIT` s -- and it is the one shape a gaps line
-/// could excuse, which is right: the region that never sends a (253) is a region that
-/// did not answer. A broken logout and a failed relogin are both a circuit failure and
-/// both carry the cause, though [`super::resolve`] prefixes the second with "the
-/// circuit failed" and a failed login is not one, which is an imperfect prefix and not
-/// an imperfect note. A fetch that comes back and does not show the item is a wrong
-/// answer, for the reason [`super::fetch_witness`] gives: the write may not have landed
-/// yet. And all three good is a PASS naming the message the step's witness is --
-/// `LogoutReply`'s own name, since the reply is not in the inbox for
-/// [`super::name_of_id`] to be handed a packet of. The silent and broken arms return
-/// before the fetch is read, and [`relogin`] does not run it on those two shapes at
-/// all, so what they discard is the default and not a spent wait.
+/// A silent logout is a [`crate::first_hour::Verdict::Missing`] -- no answer within
+/// [`first_hour::STEP_WAIT`] s -- and it is the one shape a gaps line could excuse,
+/// which is right: the region that never sends a (253) is a region that did not answer.
+/// A broken logout and a failed relogin are both a circuit failure and both carry the
+/// cause, though [`super::resolve`] prefixes the second with "the circuit failed" and a
+/// failed login is not one, which is an imperfect prefix and not an imperfect note. The
+/// silent and broken arms return before either driven half is read, and [`relogin`] does
+/// not run them on those two shapes at all, so what they discard is the default and not
+/// a spent wait.
+///
+/// **The two driven halves then give four shapes and not two**, and the third of them is
+/// the one the review asked for. Both answering is a PASS naming the message the step's
+/// witness is -- `LogoutReply`'s own name, since the reply is not in the inbox for
+/// [`super::name_of_id`] to be handed a packet of -- and what the walker came back as,
+/// out of [`Restored::claims`]. The fetch not showing the item is a wrong answer for the
+/// reason [`super::fetch_witness`] gives: the write may not have landed yet.
+///
+/// **The arrival not answering while the fetch does is a wrong answer and not a PASS**,
+/// and it is the shape a fold reading only the fetch could not see: the region logged
+/// the viewer out, still holds the item, and never told the walker where it put them or
+/// what it was wearing. That is the hole [`Restored`] exists to close, and closing it in
+/// the fold rather than in [`restored_read`] is what makes it testable without a login
+/// server. Both silent is a wrong answer naming both.
 fn relogin_row(
     logout: Logout,
     reenter: Result<(), String>,
+    restored: Heard,
+    compared: &Restored,
     fetched: Heard,
     folder: Uuid,
     item: Uuid,
@@ -1145,18 +1254,237 @@ fn relogin_row(
         heard.error = Some(error);
         return heard;
     }
-    heard.error = heard.error.or(fetched.error);
+    heard.error = heard.error.or(restored.error).or(fetched.error);
+    // Both, and not the arrival's alone: `fetch_witness` writes an error or an answer
+    // and never a wrong answer -- a listing that does not show the witness falls
+    // through to its deadline with all three fields empty, which is why the (None, _)
+    // arms below build the wrong answer themselves. Merging is the shape that survives
+    // that changing.
+    heard.wrong = heard.wrong.or(restored.wrong).or(fetched.wrong);
     let name = super::name_of_id(LogoutReply::ID);
-    match fetched.answer {
-        Some(witness) => heard.answer = Some(format!("{name}, and the fetch shows {witness}")),
-        None => {
-            heard.wrong = Some(format!(
-                "the region answered {name} and the fetch of {folder} after the relogin does not show \
-             the item {item} in it"
-            ))
+    match (restored.answer, fetched.answer) {
+        (Some(_), Some(witness)) => {
+            heard.answer = Some(format!(
+                "{name}, the walker came back {}, and the fetch shows {witness}",
+                compared.claims()
+            ));
+        }
+        (Some(_), None) => {
+            heard.wrong.get_or_insert_with(|| {
+                format!(
+                    "the region answered {name}, the walker came back {}, and the fetch of \
+                     {folder} after the relogin does not show the item {item} in it",
+                    compared.claims()
+                )
+            });
+        }
+        (None, Some(_)) => {
+            heard.wrong.get_or_insert_with(|| {
+                format!(
+                    "the region answered {name} and the fetch of {folder} shows the item {item} \
+                     in it, and the new session sent neither an arrival position nor an arrival \
+                     look the walk could compare within the step's wait"
+                )
+            });
+        }
+        (None, None) => {
+            heard.wrong.get_or_insert_with(|| {
+                format!(
+                    "the region answered {name}, the fetch of {folder} after the relogin does \
+                     not show the item {item} in it, and the new session sent neither an arrival \
+                     position nor an arrival look the walk could compare within the step's wait"
+                )
+            });
         }
     }
     heard
+}
+
+/// What the walk held before it logged out, and what the new session was sent when it
+/// came back.
+///
+/// The two halves are the same two facts, one of them read before the (252) and the
+/// other off the packets the region sends on arrival, which is what makes a comparison
+/// possible at all. `LLLoginService.cs` 785-788 reads the saved last position out of
+/// `pinfo.LastPosition` and 635 reads the saved appearance out of
+/// `m_AvatarService.GetAppearance`, and `ScenePresence.cs` 2451 hands the first to
+/// `MoveAgentIntoRegion` and 2496 sends the second as the avatar's own appearance, so
+/// what the walk held and what the new session is sent are both the region's saved
+/// values -- the position clamped to the region on the way (`LLClientView.cs`
+/// 1059-1090) and the look as `AvatarFactoryModule.cs` 238 left it on the object 267
+/// saves.
+struct Restored {
+    /// The position the region last reported for the walker, `None` when it never
+    /// reported one and the walk's comparison of places is skipped.
+    place: Option<Vec3>,
+    /// The visual parameters [`super::q937::clothes`] proved the region had stored,
+    /// `None` when the shirt step's rebroadcast never answered and the walk's
+    /// comparison of looks is skipped.
+    look: Option<Vec<u8>>,
+}
+
+impl Restored {
+    /// What the row may claim came back, in the words the PASS and the wrong answer it
+    /// becomes are built from.
+    ///
+    /// Four sentences and not one, because a row has to name what it witnessed and the
+    /// walk holds neither value on every shape. A single sentence would have the PASS
+    /// claim a comparison that was skipped, which is the same defect a step recording a
+    /// PASS for a teleport it never sent has: the row says more than the wait saw.
+    fn claims(&self) -> &'static str {
+        match (self.place.is_some(), self.look.is_some()) {
+            (true, true) => "at the place it stood and in the look it was wearing",
+            (true, false) => "at the place it stood, the walk having no stored look to compare",
+            (false, true) => {
+                "in the look it was wearing, the region having reported no place to compare"
+            }
+            (false, false) => {
+                "to the region, the walk having neither a place nor a look of its own to compare"
+            }
+        }
+    }
+}
+
+/// What the new session has been sent so far, the two arrival facts apart.
+///
+/// `RefCell` and not a plain `Option`, and not `Cell` either: [`people_travel::wait`]'s
+/// reader is an `Fn` and not an `FnMut`, so the reader cannot own the accumulating state
+/// and [`Restored::claims`] is not `Copy`-able. A `Cell<Option<Vec<u8>>>` would need the
+/// bytes copied in and out of it on every packet, and `Vec<u8>` is not `Copy`.
+#[derive(Default)]
+struct Arrived {
+    place: RefCell<Option<Vec3>>,
+    look: RefCell<Option<Vec<u8>>>,
+}
+
+/// The relogin step's arrival predicate: the (250) and the `AvatarAppearance` the
+/// region sends the arriving agent on the circuit it arrived on.
+///
+/// Both are matched on identity before either is believed, and on the **new** session's
+/// ids and not the departing one's. `LLClientView.MoveAgentIntoRegion` writes
+/// `m_agentId` and `m_sessionId` at 1067 and 1071 and `Session::dispatch` compares both
+/// against the agent its own circuit carries before it counts an arrival
+/// (`tools/bot/src/session.rs` 676-687), so a (250) naming the session being closed is
+/// the region reporting the logout and not the login -- and the walk has already been
+/// told about that session. The appearance's sender block is written from `UUID` at
+/// `ScenePresence.cs` 4613 and matched the same way [`super::super::require_avatar`]
+/// matches it at 775.
+///
+/// Neither packet is the row's answer on its own. [`judged`] is called only once both
+/// are in hand and answers then, because a region that restored the position and
+/// dropped the outfit has answered half of the question and a row that recorded a PASS
+/// on the half it saw would be the hole this comparison exists to close, read from the
+/// other side.
+fn restored_read(
+    packet: &IncomingPacket,
+    arrived: Where,
+    on: Where,
+    agent: Agent,
+    was: &Restored,
+    seen: &Arrived,
+) -> Read {
+    if arrived != on {
+        return Read::Other;
+    }
+    if packet.id == AgentMovementComplete::ID {
+        let Ok(movement) = packet.decode::<AgentMovementComplete>() else {
+            return Read::Wrong(people_travel::UNDECODABLE.to_string());
+        };
+        if movement.agent_data.agent_id != agent.agent_id
+            || movement.agent_data.session_id != agent.session_id
+        {
+            return Read::Other;
+        }
+        let place = movement.data.position;
+        // The guard goes in front of the comparison and not inside it, for the reason
+        // [`people_travel::teleport_read`] gives: a non-finite place makes every
+        // comparison against it false, so an unguarded `horizontal_gap` would read the
+        // region's own `NaN` as the place it was asked for.
+        if !place.is_finite() {
+            return Read::Wrong(NO_ARRIVAL_PLACE.to_string());
+        }
+        *seen.place.borrow_mut() = Some(place);
+        return judged(was, seen);
+    }
+    if packet.id == AvatarAppearance::ID {
+        let Ok(appearance) = packet.decode::<AvatarAppearance>() else {
+            return Read::Wrong(people_travel::UNDECODABLE.to_string());
+        };
+        if appearance.sender.id != agent.agent_id {
+            return Read::Other;
+        }
+        // The whole block and not the bytes it happens to hold: `LLClientView` writes
+        // `Appearance.VisualParams` at 4631-4635, one `U8` per parameter, and the
+        // length is the region's. `cut_note` bounds what a note built out of it can
+        // carry, as every other string in this module's notes is bounded.
+        let look: Vec<u8> = appearance
+            .visual_param
+            .iter()
+            .map(|param| param.param_value)
+            .collect();
+        *seen.look.borrow_mut() = Some(look);
+        return judged(was, seen);
+    }
+    Read::Other
+}
+
+/// Compare what the new session was sent with what the walk held, once both are in
+/// hand.
+///
+/// `Other` until they are, because [`judged`]'s two callers are packet handlers and a
+/// comparison made on one fact alone is a comparison against a hole: the (250) and the
+/// `AvatarAppearance` arrive in either order and either can be the later one.
+///
+/// The place is measured with [`people_travel::horizontal_gap`] against
+/// [`people_travel::LANDING_TOLERANCE`] and not compared for equality, and the tolerance
+/// is the same bound and not a new one, for the reason that bound's own paragraph gives:
+/// `LLClientView.MoveAgentIntoRegion` clamps the position it writes to the region
+/// (1059-1090) and `LLLoginService.cs` 785-788 clamps `LastPosition` against the
+/// region's own bounds before it, so the height that comes back is the region's and not
+/// the walk's. The look is compared byte for byte, because `params_read`
+/// (`tools/bot/src/scenario/first_hour_q937.rs` 966) already answers on an exact match
+/// and a tolerance over bytes would be a tolerance over nothing.
+///
+/// **A mismatch is a [`Read::Wrong`] and not a [`Read::Answer`], and it costs the rest
+/// of the wait.** [`people_travel::slice`] ends a wait on an answer only, so a region
+/// that logged the walker back in somewhere else runs the full [`first_hour::STEP_WAIT`]
+/// rather than returning at once. That is the price and it is the right one: a (250) is
+/// reliable and the pin resends one, and a second arrival naming a corrected position
+/// has to be able to turn the wrong answer back into the answer, which a `Wrong` that
+/// ended the wait would have refused. The wrong answer survives as the first one, and
+/// [`super::resolve`] turns `(wrong, None)` into a FAIL.
+fn judged(was: &Restored, seen: &Arrived) -> Read {
+    let place = seen.place.borrow();
+    let look = seen.look.borrow();
+    let (Some(place), Some(look)) = (place.as_ref(), look.as_ref()) else {
+        return Read::Other;
+    };
+    let mut wrong: Option<String> = None;
+    if let Some(was) = was.place {
+        let off = people_travel::horizontal_gap(*place, was);
+        if off > people_travel::LANDING_TOLERANCE {
+            wrong = Some(format!(
+                "the region logged the walker back in {off:.1} m from the place it last reported \
+                 them at, and `LLLoginService.cs` 785 reads the saved last position out of \
+                 `pinfo.LastPosition` for a last login"
+            ));
+        }
+    }
+    if let Some(was) = was.look.as_deref()
+        && look.as_slice() != was
+    {
+        wrong.get_or_insert_with(|| {
+            format!(
+                "the region logged the walker back in the look {look:?} and not the {was:?} the \
+                 shirt step proved it had stored, and `LLLoginService.cs` 635 reads the saved \
+                 appearance out of `m_AvatarService.GetAppearance`"
+            )
+        });
+    }
+    match wrong {
+        Some(wrong) => Read::Wrong(wrong),
+        None => Read::Answer,
+    }
 }
 
 /// The walk's way back, spent by the three travel doors.
@@ -1622,8 +1950,8 @@ mod tests {
     use super::*;
     use ferroan_protocol::msgs::{
         CreateInventoryItem, LogoutReply, LogoutRequest, PacketAck, TeleportLocationRequest,
-        TeleportStart, UpdateCreateInventoryItem, logout_reply, logout_request, teleport_start,
-        update_create_inventory_item,
+        TeleportStart, UpdateCreateInventoryItem, avatar_appearance, logout_reply, logout_request,
+        teleport_start, update_create_inventory_item,
     };
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
@@ -1661,6 +1989,19 @@ mod tests {
     /// that is not the one being closed and the two ids at `LLClientView.cs`
     /// 3425-3426 are the whole of what tells them apart.
     const CHAT_SESSION: Uuid = Uuid::from_u128(3);
+
+    /// The session the relogin logged the walker back in on, and the one the arrival
+    /// packets have to name to be this step's arrival.
+    ///
+    /// `LLClientView.MoveAgentIntoRegion` writes `m_sessionId` at 1071 and
+    /// `Session::dispatch` compares it against the agent its own circuit carries
+    /// (`tools/bot/src/session.rs` 680-683) before it counts an arrival, so a (250)
+    /// naming the session being closed is the region reporting the logout and not the
+    /// login. It is a different constant from [`CHAT_SESSION`] and not a second one
+    /// because the two negative cases are different packets: this one is the
+    /// **departing** session on the owner's own circuit, and [`CHAT_SESSION`] is the
+    /// **other viewer's** on the (253).
+    const NEW_SESSION: Uuid = Uuid::from_u128(0x0009_7013);
 
     /// What the loopback region answers a `TeleportLocationRequest` with.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2027,13 +2368,13 @@ mod tests {
     /// against a 12 s margin on a loaded host.
     ///
     /// What the count does not see is the relogin's spend that is not a wait of this
-    /// file: [`super::super::fetch_witness`]'s own wait, the second of the two the door
-    /// spends and the one measured as one, and [`super::super::enter`]'s HTTP login,
-    /// whose 90 s allowance is `login.rs`'s and not the module's. That login is why the
-    /// header states the figure for the four doors that travel and names the relogin
-    /// beside it, and why the count here is of waits and not of seconds: a scan of this
-    /// file can see a wait and cannot see an allowance spent inside a function of
-    /// [`super::super`]'s.
+    /// file: [`super::super::fetch_witness`]'s own wait, the third of the three the door
+    /// spends and the one the count cannot see because it is spent in a function of
+    /// [`super::super`], and [`super::super::enter`]'s HTTP login, whose 90 s allowance
+    /// is `login.rs`'s and not the module's. That login is why the header states the
+    /// figure for the four doors that travel and names the relogin beside it, and why the
+    /// count here is of waits and not of seconds: a scan of this file can see a wait and
+    /// cannot see an allowance spent inside a function of [`super::super`]'s.
     #[test]
     fn the_budget_carries_the_waits_the_slowest_door_can_spend() {
         let source = include_str!(concat!(
@@ -2385,7 +2726,7 @@ mod tests {
             walker_of(),
             &seen,
         );
-        assert_eq!(wrong_of(read), super::people_travel::UNDECODABLE);
+        assert_eq!(wrong_of(read), people_travel::UNDECODABLE);
     }
 
     #[test]
@@ -2490,7 +2831,7 @@ mod tests {
             &offer,
             &Cell::new(Uuid::nil()),
         );
-        assert_eq!(wrong_of(read), super::people_travel::UNDECODABLE);
+        assert_eq!(wrong_of(read), people_travel::UNDECODABLE);
     }
 
     #[test]
@@ -2755,29 +3096,43 @@ mod tests {
             walker_of(),
             want,
         );
-        assert_eq!(wrong_of(read), super::people_travel::UNDECODABLE);
+        assert_eq!(wrong_of(read), people_travel::UNDECODABLE);
     }
 
     #[test]
     fn the_relogin_fold_says_one_thing_per_shape() {
-        // Five shapes and five verdicts, and the fold is the whole of the step's
-        // reasoning: two of its three halves need a login server and a loopback region
-        // between them, so the shapes that need neither are read here and the two that
-        // can be reached without them are read by the two region tests below.
+        // Six shapes, and the fold is the whole of the step's reasoning: three of its
+        // four halves need a login server and a loopback region between them, so the
+        // shapes that need neither are read here and the two that can be reached
+        // without them are read by the region tests below. The two the review asked for
+        // are in `the_relogin_step_does_not_pass_on_the_fetch_alone` below, and the
+        // four sentences the PASS is built from are in the test after that one.
         let folder = FOLDER;
         let created = first_hour_inventory::Created {
             item: ITEM,
             asset: ASSET,
         };
+        let arrived = || Heard {
+            answer: Some("an arrival".to_string()),
+            ..Default::default()
+        };
+        let fetch_shown = || Heard {
+            answer: Some("the item".to_string()),
+            ..Default::default()
+        };
+        // Both of the walk's own values held, which is the shape a walk whose
+        // `edit-shirt-save` answered and whose region reported a position reaches.
+        let both = Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+        };
 
         let silent = relogin_row(
             Logout::Silent,
             Ok(()),
-            Heard {
-                answer: Some("a fetch".to_string()),
-                wrong: None,
-                error: None,
-            },
+            fetch_shown(),
+            &both,
+            Heard::default(),
             folder,
             created.item,
         );
@@ -2791,6 +3146,8 @@ mod tests {
             Logout::Broken("the circuit went away".to_string()),
             Ok(()),
             Heard::default(),
+            &both,
+            Heard::default(),
             folder,
             created.item,
         );
@@ -2801,6 +3158,8 @@ mod tests {
             Logout::Answered,
             Err("the login endpoint refused".to_string()),
             Heard::default(),
+            &both,
+            Heard::default(),
             folder,
             created.item,
         );
@@ -2809,11 +3168,9 @@ mod tests {
         let unshown = relogin_row(
             Logout::Answered,
             Ok(()),
-            Heard {
-                answer: None,
-                wrong: None,
-                error: None,
-            },
+            arrived(),
+            &both,
+            Heard::default(),
             folder,
             created.item,
         );
@@ -2829,11 +3186,9 @@ mod tests {
         let shown = relogin_row(
             Logout::Answered,
             Ok(()),
-            Heard {
-                answer: Some("the item".to_string()),
-                wrong: None,
-                error: None,
-            },
+            arrived(),
+            &both,
+            fetch_shown(),
             folder,
             created.item,
         );
@@ -2848,10 +3203,527 @@ mod tests {
         // `fixtures/child-view/trace.json` 119-124 spells it the same.
         assert_eq!(
             shown.answer.as_deref(),
-            Some("LogoutReply, and the fetch shows the item"),
-            "the PASS does not name the message the step's witness is"
+            Some(
+                "LogoutReply, the walker came back at the place it stood and in the look it was \
+                 wearing, and the fetch shows the item"
+            ),
+            "the PASS does not name the message the step's witness is, or what the walker came \
+             back as"
         );
         assert!(matches!(resolve(&shown), (first_hour::Verdict::Pass, _)));
+
+        // The arrival's own wrong answer stands in front of the fold's, which is what
+        // merging `restored.wrong` buys: a region that logged the walker back in
+        // somewhere else has answered, and the row has to say where it put them and
+        // not only that the item is there.
+        let off = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            Heard {
+                wrong: Some("the region logged the walker back in 16.9 m from the place it last reported them at".to_string()),
+                ..Default::default()
+            },
+            &both,
+            fetch_shown(),
+            folder,
+            created.item,
+        );
+        assert!(off.answer.is_none());
+        assert_eq!(
+            off.wrong.as_deref(),
+            Some(
+                "the region logged the walker back in 16.9 m from the place it last reported them at"
+            ),
+            "the arrival's wrong answer did not stand in front of the fold's"
+        );
+    }
+
+    /// **The shape the review asked for**, and the one a fold reading only the fetch
+    /// cannot see: the region logged the viewer out, still holds the item, and the new
+    /// session sent no arrival for either fact.
+    ///
+    /// Its own test and not a sub-case of the fold above, and the reason is a
+    /// reproduction's: libtest stops a test at its first panic, the fold's PASS
+    /// assertion for the all-good shape sits in front of these two, and on the same
+    /// unfixed code it fails for a related but different reason -- its text no longer
+    /// names what the walker came back as. Split, the unfixed fold fails both and this
+    /// one fails on the finding alone.
+    #[test]
+    fn the_relogin_step_does_not_pass_on_the_fetch_alone() {
+        let folder = FOLDER;
+        let created = first_hour_inventory::Created {
+            item: ITEM,
+            asset: ASSET,
+        };
+        // Both of the walk's own values held, so neither comparison is skipped and the
+        // shape is the one a walk whose `edit-shirt-save` answered reaches.
+        let both = Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+        };
+        let fetch_shown = Heard {
+            answer: Some("the item".to_string()),
+            ..Default::default()
+        };
+
+        let no_arrival = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            Heard::default(),
+            &both,
+            fetch_shown,
+            folder,
+            created.item,
+        );
+        assert!(
+            no_arrival.answer.is_none(),
+            "the row passed on the fetch alone: {:?}",
+            no_arrival.answer
+        );
+        assert!(matches!(
+            resolve(&no_arrival),
+            (first_hour::Verdict::Fail, _)
+        ));
+        assert!(
+            no_arrival.wrong.as_deref().is_some_and(
+                |note| note.contains("neither an arrival position nor an arrival look")
+            ),
+            "the arrival's silence was not recorded as a wrong answer"
+        );
+
+        let neither = relogin_row(
+            Logout::Answered,
+            Ok(()),
+            Heard::default(),
+            &both,
+            Heard::default(),
+            folder,
+            created.item,
+        );
+        assert!(matches!(resolve(&neither), (first_hour::Verdict::Fail, _)));
+        assert!(
+            neither
+                .wrong
+                .as_deref()
+                .is_some_and(|note| note.contains("does not show the item")
+                    && note.contains("neither an arrival position nor an arrival look")),
+            "the two silences were not named together: {:?}",
+            neither.wrong
+        );
+    }
+
+    /// One sentence per combination of the two values the walk held before the logout,
+    /// and the four of them distinct.
+    ///
+    /// A single sentence for all four would let a PASS claim a comparison that was
+    /// skipped: the walk holds no look when `edit-shirt-save`'s rebroadcast never
+    /// answered and no place when its region never reported the avatar, and both are
+    /// ordinary shapes rather than defects. Held apart from the fold above because the
+    /// four are a property of [`Restored`] and not of the fold's arms, and a fold that
+    /// stopped calling `claims` would leave it green here and wrong there.
+    #[test]
+    fn the_relogin_row_says_which_of_the_two_facts_it_compared() {
+        let folder = FOLDER;
+        let created = first_hour_inventory::Created {
+            item: ITEM,
+            asset: ASSET,
+        };
+        let pass = |restored: &Restored| {
+            relogin_row(
+                Logout::Answered,
+                Ok(()),
+                Heard {
+                    answer: Some("an arrival".to_string()),
+                    ..Default::default()
+                },
+                restored,
+                Heard {
+                    answer: Some("the item".to_string()),
+                    ..Default::default()
+                },
+                folder,
+                created.item,
+            )
+            .answer
+            .expect("both halves answered, so the row says something")
+        };
+
+        let both = pass(&Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+        });
+        let place_only = pass(&Restored {
+            place: Some(HERE),
+            look: None,
+        });
+        let look_only = pass(&Restored {
+            place: None,
+            look: Some(vec![9, 8, 7]),
+        });
+        let neither = pass(&Restored {
+            place: None,
+            look: None,
+        });
+        assert_eq!(
+            both,
+            "LogoutReply, the walker came back at the place it stood and in the look it was wearing, and the fetch shows the item"
+        );
+        assert_eq!(
+            place_only,
+            "LogoutReply, the walker came back at the place it stood, the walk having no stored look to compare, and the fetch shows the item"
+        );
+        assert_eq!(
+            look_only,
+            "LogoutReply, the walker came back in the look it was wearing, the region having reported no place to compare, and the fetch shows the item"
+        );
+        assert_eq!(
+            neither,
+            "LogoutReply, the walker came back to the region, the walk having neither a place nor a look of its own to compare, and the fetch shows the item"
+        );
+        assert!(
+            matches!(
+                (
+                    both.contains("at the place"),
+                    both.contains("in the look"),
+                    place_only.contains("at the place"),
+                    place_only.contains("in the look"),
+                    look_only.contains("at the place"),
+                    look_only.contains("in the look"),
+                ),
+                (true, true, true, false, false, true)
+            ),
+            "the four sentences do not each name the fact they compared"
+        );
+    }
+
+    /// A (250) `MoveAgentIntoRegion` wrote for `agent` on session `session` at `at`:
+    /// `LLClientView.cs` 1059-1090 at Pin10, `m_agentId` at 1067, `m_sessionId` at
+    /// 1071 and `m_position` at 1080.
+    fn arriving(agent: Uuid, session: Uuid, at: Vec3) -> AgentMovementComplete {
+        let mut movement = AgentMovementComplete::default();
+        movement.agent_data.agent_id = agent;
+        movement.agent_data.session_id = session;
+        movement.data.position = at;
+        movement
+    }
+
+    /// The `AvatarAppearance` the region sends the arriving agent, `sender` as its
+    /// sender block and `params` as the visual parameters: `ScenePresence.cs` 2496
+    /// sends the avatar's own appearance and 4613 writes the sender block from `UUID`,
+    /// and `LLClientView.cs` 4631-4635 writes the parameters.
+    fn worn(sender: Uuid, params: &[u8]) -> AvatarAppearance {
+        AvatarAppearance {
+            sender: avatar_appearance::Sender {
+                id: sender,
+                is_trial: false,
+            },
+            visual_param: params
+                .iter()
+                .map(|param_value| avatar_appearance::VisualParam {
+                    param_value: *param_value,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The two arrival facts both in hand and both matching what the walk held, which
+    /// is the shape a region that restored the position and the look answers with.
+    #[test]
+    fn the_arrival_read_answers_only_once_both_facts_are_in_hand() {
+        let agent = Agent {
+            agent_id: walker_of(),
+            session_id: NEW_SESSION,
+            circuit_code: 42,
+        };
+        let was = Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+        };
+
+        // Each fact alone is not a judgement, and the order is the reader's own: the
+        // (250) and the appearance arrive in either order and either can be the later
+        // one, so a comparison made on one alone is a comparison against a hole.
+        let seen = Arrived::default();
+        assert!(
+            matches!(
+                restored_read(
+                    &packet_of(
+                        AgentMovementComplete::ID,
+                        &arriving(walker_of(), NEW_SESSION, HERE)
+                    ),
+                    Where::Owner,
+                    Where::Owner,
+                    agent,
+                    &was,
+                    &seen,
+                ),
+                Read::Other
+            ),
+            "an arrival position alone was judged, and the look was not in hand"
+        );
+        assert_eq!(
+            seen.place.borrow().as_ref(),
+            Some(&HERE),
+            "the position was not held for the second fact to be judged against"
+        );
+        let seen = Arrived::default();
+        assert!(
+            matches!(
+                restored_read(
+                    &packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+                    Where::Owner,
+                    Where::Owner,
+                    agent,
+                    &was,
+                    &seen,
+                ),
+                Read::Other
+            ),
+            "an arrival look alone was judged, and the position was not in hand"
+        );
+
+        // Both, and both matching.
+        let seen = Arrived::default();
+        restored_read(
+            &packet_of(
+                AgentMovementComplete::ID,
+                &arriving(walker_of(), NEW_SESSION, HERE),
+            ),
+            Where::Owner,
+            Where::Owner,
+            agent,
+            &was,
+            &seen,
+        );
+        assert!(
+            matches!(
+                restored_read(
+                    &packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+                    Where::Owner,
+                    Where::Owner,
+                    agent,
+                    &was,
+                    &seen,
+                ),
+                Read::Answer
+            ),
+            "a region that logged the walker back in at the place it stood and in the look it was \
+             wearing did not answer"
+        );
+
+        // Both, and in the other order: the appearance first.
+        let seen = Arrived::default();
+        restored_read(
+            &packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+            Where::Owner,
+            Where::Owner,
+            agent,
+            &was,
+            &seen,
+        );
+        assert!(
+            matches!(
+                restored_read(
+                    &packet_of(
+                        AgentMovementComplete::ID,
+                        &arriving(walker_of(), NEW_SESSION, HERE)
+                    ),
+                    Where::Owner,
+                    Where::Owner,
+                    agent,
+                    &was,
+                    &seen,
+                ),
+                Read::Answer
+            ),
+            "the two arrival packets were judged in one order only"
+        );
+    }
+
+    /// The four faults of an arrival the walk held a value for: a position that is not
+    /// the place it stood, a look that is not the one it wore, both at once, and a
+    /// position that is not a place at all.
+    #[test]
+    fn the_arrival_read_names_a_position_or_a_look_the_walk_did_not_hold() {
+        let agent = Agent {
+            agent_id: walker_of(),
+            session_id: NEW_SESSION,
+            circuit_code: 42,
+        };
+        let was = Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+        };
+        let read = |place: Vec3, params: &[u8]| {
+            let seen = Arrived::default();
+            restored_read(
+                &packet_of(
+                    AgentMovementComplete::ID,
+                    &arriving(walker_of(), NEW_SESSION, place),
+                ),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            );
+            restored_read(
+                &packet_of(AvatarAppearance::ID, &worn(walker_of(), params)),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            )
+        };
+
+        // `AWAY` is [`super::people_travel::AWAY`], 16.97 m along the ground from
+        // [`HERE`], which is more than [`LANDING_TOLERANCE`] and is the same distance
+        // the landmark's leg three walks.
+        let wrong = wrong_of(read(AWAY, &[9, 8, 7]));
+        assert!(
+            wrong.contains(&format!(
+                "logged the walker back in {:.1} m from the place",
+                people_travel::horizontal_gap(AWAY, HERE)
+            )),
+            "the note does not carry the gap the position missed by: {wrong}"
+        );
+
+        let wrong = wrong_of(read(HERE, &[1, 2, 3]));
+        assert!(
+            wrong.contains("the look [1, 2, 3] and not the [9, 8, 7]"),
+            "the note does not name the two looks: {wrong}"
+        );
+
+        // Both at once, and the position's note stands in front: [`super::slice`] keeps
+        // the first wrong answer, so a region that restored neither is told about the
+        // position and not about both.
+        let wrong = wrong_of(read(AWAY, &[1, 2, 3]));
+        assert!(
+            wrong.contains("m from the place") && !wrong.contains("[1, 2, 3]"),
+            "the two faults were not told apart, and the first did not win: {wrong}"
+        );
+
+        // A non-finite position is refused in front of the comparison, for the reason
+        // [`people_travel::teleport_read`] gives: every comparison against it is false,
+        // so an unguarded gap would read the region's own NaN as the place asked for.
+        let seen = Arrived::default();
+        assert_eq!(
+            wrong_of(restored_read(
+                &packet_of(
+                    AgentMovementComplete::ID,
+                    &arriving(walker_of(), NEW_SESSION, Vec3::new(f32::NAN, 0.0, 0.0)),
+                ),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            )),
+            NO_ARRIVAL_PLACE,
+            "a position that is not a finite point was compared rather than refused"
+        );
+        assert!(
+            seen.place.borrow().is_none(),
+            "a non-finite position was held as the arrival position, and the look arriving \
+             after it would then be judged against it"
+        );
+    }
+
+    /// A packet naming somebody else, and a packet on the circuit the step is not
+    /// listening on: neither is this step's arrival.
+    #[test]
+    fn the_arrival_read_ignores_another_agent_and_the_other_circuit() {
+        let agent = Agent {
+            agent_id: walker_of(),
+            session_id: NEW_SESSION,
+            circuit_code: 42,
+        };
+        let was = Restored {
+            place: Some(HERE),
+            look: Some(vec![9, 8, 7]),
+        };
+        let ignored = |packet: &IncomingPacket, arrived: Where| {
+            let seen = Arrived::default();
+            assert!(
+                matches!(
+                    restored_read(packet, arrived, Where::Owner, agent, &was, &seen),
+                    Read::Other
+                ),
+                "a packet this step is not listening for was read as an arrival"
+            );
+            assert!(
+                seen.place.borrow().is_none() && seen.look.borrow().is_none(),
+                "a packet this step is not listening for was held as one of the two facts"
+            );
+        };
+
+        // The **departing** session, on the owner's own circuit: the region reporting
+        // the logout and not the login.
+        ignored(
+            &packet_of(
+                AgentMovementComplete::ID,
+                &arriving(walker_of(), CHAT_SESSION, AWAY),
+            ),
+            Where::Owner,
+        );
+        // Another agent's look, parameters and all.
+        ignored(
+            &packet_of(AvatarAppearance::ID, &worn(stranger(), &[9, 8, 7])),
+            Where::Owner,
+        );
+        // The walker's own arrival on the **other** circuit, which is where the offer
+        // step's landing comes from and where a landing this step did not ask for would
+        // arrive.
+        ignored(
+            &packet_of(
+                AgentMovementComplete::ID,
+                &arriving(walker_of(), NEW_SESSION, HERE),
+            ),
+            Where::Chat,
+        );
+        ignored(
+            &packet_of(AvatarAppearance::ID, &worn(walker_of(), &[9, 8, 7])),
+            Where::Chat,
+        );
+        // A body too short for either message is a wrong answer and not traffic: the
+        // message number is the region's answer to this step and the body is not it.
+        let seen = Arrived::default();
+        assert_eq!(
+            wrong_of(restored_read(
+                &short_body(AgentMovementComplete::ID, 3),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            )),
+            people_travel::UNDECODABLE,
+            "a (250) that would not decode was not recorded as one"
+        );
+        assert_eq!(
+            wrong_of(restored_read(
+                &short_body(AvatarAppearance::ID, 3),
+                Where::Owner,
+                Where::Owner,
+                agent,
+                &was,
+                &seen,
+            )),
+            people_travel::UNDECODABLE,
+            "an appearance that would not decode was not recorded as one"
+        );
+        // Traffic that is neither: the home step's alert, still in the inbox when the
+        // relogin runs. A wait begins on a circuit that is not empty, and a packet
+        // neither of the two arrival message numbers is the step's business.
+        ignored(
+            &packet_of(
+                AgentAlertMessage::ID,
+                &alerting(walker_of(), "Home position set."),
+            ),
+            Where::Owner,
+        );
     }
 
     /// A [`Built`] holding the folder the walk's folder step left, which is the folder
@@ -2908,11 +3780,11 @@ mod tests {
     /// and the offer door one on the way out, one on the (254) and one inside
     /// [`super::take_offer`], while a door whose first leg ran out returns without
     /// spending the rest and the wait after the four is the way back. The relogin is
-    /// inside the figure and not covered by it: it spends two waits, the logout's and
-    /// [`super::super::fetch_witness`]'s, and the login between them is an HTTP one the
-    /// region has no part in, failing at once in every shape here because the harness
-    /// names no endpoint. A wall clock of its own and not a fixed one, for the reason
-    /// [`super::people_travel::tests`] gives.
+    /// inside the figure and not covered by it: it spends three waits, the logout's, the
+    /// arrival's and [`super::super::fetch_witness`]'s, and the login between the first
+    /// two is an HTTP one the region has no part in, failing at once in every shape here
+    /// because the harness names no endpoint. A wall clock of its own and not a fixed
+    /// one, for the reason [`super::people_travel::tests`] gives.
     fn budget() -> Duration {
         super::people_travel::SETTLE
             + 4 * first_hour::STEP_WAIT

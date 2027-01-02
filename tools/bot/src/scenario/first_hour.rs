@@ -855,6 +855,26 @@ struct Built {
     /// then covers the relogin step on such a run, and the walk's empty hand and not
     /// the region's silence is what the recording names.
     landmark: Option<first_hour_inventory::Created>,
+    /// Q970: the visual parameters the region stored as the walker's worn look, and
+    /// which [`Built::walker`]'s last report and [`super::teleports::relogin`] read.
+    ///
+    /// Set by Q937's `edit-shirt-save` alone, and only when the region's rebroadcast
+    /// of the stored look came back: `q937::appearance_read` answers on a posted
+    /// conversion carrying these parameters and nothing else, so the parameters it
+    /// answered on are the ones the region kept. The step runs at 38 and the relogin
+    /// at 39, immediately after it, which is the order that makes the comparison
+    /// possible -- [`super::teleports::relogin`] compares the look the **new** session
+    /// is sent on arrival against this one, and a region that restored the default
+    /// outfit sends different parameters.
+    ///
+    /// Held as the bytes and not as a boolean, because the row's claim is that the
+    /// look came back and not only that a look came back, and because
+    /// [`super::q937::VISUAL_PARAMS`] is a fixture's and the region's own stored look
+    /// is what has to be compared against. `None` is the walk's own empty hand and
+    /// not the region's: a shirt step whose rebroadcast never answered left nothing
+    /// stored, and [`super::teleports::relogin`] says so in the row instead of
+    /// claiming a look it never saw.
+    look: Option<Vec<u8>>,
     /// A prim the walking account owns and the region still holds, set by the first
     /// of the two steps that need one and read by the second.
     ///
