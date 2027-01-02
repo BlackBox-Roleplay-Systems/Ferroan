@@ -136,6 +136,12 @@ pub enum Bot {
     Ferrobot,
     /// Q922. The first hour, walked one step at a time on one server.
     FirstHour,
+    /// Q893. The script door on `osLocalTeleportAgent`, on a region whose land
+    /// refuses the account. Two rows share this variant and the one that
+    /// distinguishes them is the scenario name, which selects the parcel seed
+    /// the region installed and the geometry the script asks for: one row has a
+    /// free neighbour to narrow into and the other has none.
+    LocalTeleport,
 }
 
 /// Stored-prim viewer runs. The harness compares the capture afterwards.
@@ -236,6 +242,18 @@ pub enum Compare {
     /// `fixtures/first-hour/untried.txt`, and only then writes
     /// `first-hour-table.txt` into the run directory.
     FirstHour,
+    /// Q893. Each side records what its own region did to the one avatar a
+    /// script tried to move: the position before, the position after, the position
+    /// the region's own update blocks observed, the first of those blocks read
+    /// again at or after the script's answer line, whether a `TeleportLocal`
+    /// packet went out, and what the script said. A run judges nothing on its own,
+    /// because one column of a two-column comparison is not a comparison: the two
+    /// recordings meet in `live compare script-teleport-narrow`, and that verdict
+    /// is a function of the pair and not of the order the pair is given in.
+    /// `script-teleport-refuse` keeps its recording and has no pair to meet it,
+    /// the pinned region refusing that login, so its `live compare` names the side
+    /// that cannot exist and the reason and offers no verdict.
+    LocalTeleport,
 }
 
 /// Parcel overlay installed on the home region.
@@ -247,6 +265,13 @@ pub enum Seed {
     Legacy,
     /// West half visible, east half `SeeAVs` off. `fixtures/regionstore/hide.sql`.
     Hide,
+    /// A west parcel whose `LandFlags` carry `ParcelFlags.UseBanList` and whose
+    /// `landaccesslist` bans the chat account, beside an east parcel that refuses
+    /// nobody. `fixtures/regionstore/ban-neighbour.sql`.
+    BanNeighbour,
+    /// One parcel over all 4096 cells, carrying the same ban, so no cell of the
+    /// region is left to narrow into. `fixtures/regionstore/ban-all.sql`.
+    BanAll,
 }
 
 /// Region-store fixture the home or neighbour region opens.
@@ -599,6 +624,25 @@ const HELP_FIRST_HOUR: &str = concat!(
     "       cargo xtask live compare first-hour\n",
 );
 
+/// Q893: the script door on a region whose land refuses the account, in the two
+/// shapes the rule has -- one with a free neighbour to narrow into and one
+/// without. Each run writes a recording of what its own region did; the two
+/// recordings meet in the compare, and a run judges nothing on its own.
+const HELP_SCRIPT_TELEPORT_NARROW: &str = concat!(
+    "       cargo xtask live run script-teleport-narrow grid --region ferroan --scripted local-teleport\n",
+    "       cargo xtask live run script-teleport-narrow grid --scripted local-teleport\n",
+    "       cargo xtask live compare script-teleport-narrow\n",
+);
+
+/// Q893's second shape: every cell of the region refuses the account, so the
+/// door has nowhere to narrow to and the pin's `LocalTeleport` returns having
+/// written nothing and sent no packet.
+///
+/// Ferroan only, and the help shows one invocation as [`HELP_LIMITS`] shows one:
+/// [`SCRIPT_TELEPORT_REFUSE_CSHARP`] gives the reason the row prints when the
+/// region is C#.
+const HELP_SCRIPT_TELEPORT_REFUSE: &str = "       cargo xtask live run script-teleport-refuse grid --region ferroan --scripted local-teleport\n";
+
 const HELP_TEMP_OBJECTS: &str = concat!(
     "       cargo xtask live run temp-objects grid\n",
     "       cargo xtask live run temp-objects grid --region ferroan\n",
@@ -631,6 +675,30 @@ const HELP_ASSETS: &str = concat!(
 );
 
 const LIMITS_REGION: &str = "the limits scenario runs on the Ferroan region";
+
+/// Q893's second shape's C# refusal, and a difference between the two regions
+/// rather than a limitation of the harness.
+///
+/// The pinned region puts `Scene.TestLandRestrictions` over the spawn position
+/// before the avatar is in the region at all -- `Scene.CheckLandPositionAccess`
+/// at `Scene.cs` 6655-6660 -- and with no parcel free
+/// `Scene.GetNearestAllowedParcel` (`Scene.cs` 6211-6248) scans every parcel
+/// without bound and returns null, so the login is refused and the script door
+/// never fires. The branch this case was for is unreachable on the pin for any
+/// account and not only for the two the harness carries: it needs one that
+/// `CheckLandPositionAccess` lets past and `TestLandRestrictions` then turns away,
+/// and every route past admission is a route through the door. A god is admitted at
+/// `Scene.cs` 6564-6565 and passes the door's own god test at 4606-4607, the same
+/// predicate at both. An estate manager is admitted at 6572-6575 by
+/// `Permissions.IsEstateManager`, which `PermissionsModule` 674-680 resolves to
+/// `RegionInfo.EstateSettings.IsEstateManagerOrOwner` -- the call
+/// `LandObject.IsBannedFromLand` 881-882 and `IsRestrictedFromLand` 912-913 exempt
+/// on before either walks a ban list, `LandObject.cs` 331 taking the region's own
+/// estate settings as its. Ferroan admits the login the pin refuses, which is a
+/// divergence at the login and not at the door.
+const SCRIPT_TELEPORT_REFUSE_CSHARP: &str = "the script-teleport-refuse scenario runs on the \
+ Ferroan region: the pinned region refuses the login of an account banned on every parcel, \
+ before its script door can fire, so it records nothing to compare";
 
 /// `in_all` rows stay in the order `all` runs them. `texture` and `inventory`
 /// are the asset pair, so they stay last among those seven.
@@ -1157,6 +1225,34 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .standalone()
     .help(121, HELP_FIRST_HOUR),
+    row(
+        "script-teleport-narrow",
+        // `Flags::Any`, like the two rows above: this one judges what a script
+        // door did to an avatar's position, not a Pin8 wire capture, so it
+        // selects no physics engine and both legs run the same shape. It is not
+        // `standalone`, because `--scripted` installs the set into the home
+        // region's store and `enforce_flags` refuses that flag off grid mode.
+        Flags::Any,
+        Ferroan::Allow(40),
+        Bot::LocalTeleport,
+        Compare::LocalTeleport,
+    )
+    .seed(Seed::BanNeighbour)
+    .help(122, HELP_SCRIPT_TELEPORT_NARROW),
+    row(
+        "script-teleport-refuse",
+        // `Require` and not `Allow`: the pinned region refuses this login before
+        // the script door can fire, so a C# run records nothing and the compare
+        // has no pair. [`SCRIPT_TELEPORT_REFUSE_CSHARP`] gives the reason the run
+        // prints, and `Compare::LocalTeleport` is kept because the row still keeps
+        // its recording, as `limits` keeps `Compare::Proxy`.
+        Flags::Any,
+        Ferroan::Require(41, SCRIPT_TELEPORT_REFUSE_CSHARP),
+        Bot::LocalTeleport,
+        Compare::LocalTeleport,
+    )
+    .seed(Seed::BanAll)
+    .help(123, HELP_SCRIPT_TELEPORT_REFUSE),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1369,7 +1465,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach, group-activate, physics-course, temp-objects and first-hour scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport, attach, group-activate, physics-course, temp-objects, first-hour, script-teleport-narrow and script-teleport-refuse scenarios"
         );
     }
 }
