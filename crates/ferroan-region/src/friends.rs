@@ -58,9 +58,10 @@
 //! sends the friend a `TerminateFriendship` (300) and `LocalGrantRights`
 //! (1028-1054) sends them `AgentOnline`/`AgentOffline` (322/323) and a
 //! `ChangeUserRights` (321). [`TerrainFrame::send_viewer_packets`] is that send,
-//! and the batch it carries is built here; Q914's brief names the split it
-//! follows — the caller's own packet rides the answer and the friend's rides the
-//! frame. The sixth, `OnFindAgent` → `FindFriend` (834-889), is still not here;
+//! and the record of what is owed that it carries is built here; Q914's brief
+//! names the split it follows — the caller's own packet rides the answer and the
+//! friend's rides the frame. The sixth, `OnFindAgent` → `FindFriend` (834-889),
+//! is still not here;
 //! it answers the *requester* rather than the friend, so the reason above does
 //! not reach it, and it is a search rather than a notification. An instant
 //! message never needed such a variant — [`TerrainFrame::send_instant_message`]
@@ -151,12 +152,8 @@ use ferroan_client::friends::{
 use ferroan_client::{SceneAnswer, ScenePresenceNotifications, SceneReply, SceneResult};
 use ferroan_config::Config;
 use ferroan_http::{Field, FieldMap};
-use ferroan_protocol::msgs::{
-    ChangeUserRights, OfflineNotification, OnlineNotification, TerminateFriendship,
-    change_user_rights, offline_notification, online_notification, terminate_friendship,
-};
 use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
-use ferroan_scene::{AvatarPacket, TerrainFrame};
+use ferroan_scene::{OwedNotice, TerrainFrame, ViewerOwed};
 use uuid::Uuid;
 
 use crate::config::{RegionConfigError, check_uri, value};
@@ -1810,24 +1807,25 @@ impl Friendships {
     /// So `sent` gates nothing on this side but the figure it answers with. The
     /// door still answers `NotHere` for a friend who is very much here, which is
     /// the one place this port can say something the pin cannot, and the (300)
-    /// itself is preserved behind the refusal like any other batch
-    /// (`AvatarPackets::push_batch`), so the friend's viewer hears it when the
-    /// circuit reads again rather than never.
+    /// itself is a slot of the record the feed stands when the bound has no room
+    /// to build it (`AvatarPackets::push_owed`), so the friend's viewer hears it
+    /// when the circuit reads again rather than never.
     async fn local_terminated(&self, frame: &TerrainFrame, friend: Uuid, asker: Uuid) -> bool {
         if !self.locate(frame, friend).await {
             return false;
         }
-        let packet = TerminateFriendship {
-            agent_data: terminate_friendship::AgentData {
-                agent_id: friend,
-                session_id: Uuid::nil(),
-            },
-            ex_block: terminate_friendship::ExBlock { other_id: asker },
-        };
+        // 1018: SendTerminateFriend, to the friend's circuit. The feed stamps the
+        // pair from the record — `AgentData.AgentID` is the friend and
+        // `ExBlock.OtherID` is the asker — so what the post carries is the pair.
         let sent = post_viewer_packets(
             frame,
             friend,
-            vec![AvatarPacket::TerminateFriendship(packet)],
+            ViewerOwed {
+                other: asker,
+                notice: None,
+                rights: None,
+                terminated: true,
+            },
         )
         .await;
         // 1020: RecacheFriends(friendClient). Inside 1015's branch and not inside
@@ -1868,39 +1866,44 @@ impl Friendships {
     ///
     /// As with [`Self::local_terminated`], the pin reads no answer from any of the
     /// three sends, so this reads [`post_viewer_packets`]'s one for all of them
-    /// and `UpdateLocalCache` runs only when the whole batch was taken.
+    /// and `UpdateLocalCache` runs only when the whole post was taken.
     ///
-    /// That answer is the reason the batch is admitted **whole** and not one
+    /// That answer is the reason the post is admitted **whole** and not one
     /// packet at a time, and the reason it matters here and not at the
     /// termination: the two are one update. 916 wrote the new rights into the
     /// requester's row before 926 ran and ungated by any answer, so a repeat of
     /// the same grant reads them back and 1033's XOR is 0 — the lost pair cannot
     /// come back that way. 1047 is the write that can be left behind, and it puts
-    /// the new rights in the **friend's** row for the requester, so a batch that
+    /// the new rights in the **friend's** row for the requester, so a post that
     /// took the notice and lost the (321) left the friend's cache current and the
-    /// friend's viewer stale, where a batch refused whole leaves both stale.
+    /// friend's viewer stale, where a post refused whole leaves both stale.
     ///
-    /// A refusal is not the end of the pair either. The frame's
-    /// `Request::ViewerPackets` arm goes through `Scene::send_batch`, so a batch
-    /// the bound has no room for is **preserved** in the feed's one slot and
-    /// offered back by the next drain that leaves room for it: the original notice
-    /// and the original (321) arrive in 1035-1044's order when the viewer's
-    /// circuit reads again, behind whatever the queues took in the meantime. The
-    /// bound does not move for it — the slot is counted against
-    /// [ferroan_scene::MAX_AVATAR_PACKETS] beside the queues, and
+    /// A refusal is not the end of the pair either, and what the post carries is
+    /// why. It carries a [`ViewerOwed`] and not the packets, because the feed is
+    /// the only place that knows the room, so the frame's `Request::ViewerPackets`
+    /// arm goes through `Scene::send_owed` and the two facts land in the feed's
+    /// record for the requester: a record the bound has no room to build **stands**,
+    /// and the next drain that leaves room for all of it builds the notice and the
+    /// (321) in 1035-1044's order, behind whatever the queues took in the meantime.
+    /// A second grant about the same pair **merges** into the standing record rather
+    /// than replacing it, which is the review's first FIX: the shape it replaced
+    /// kept the refused batch as packets, so the second grant's batch replaced the
+    /// first's and the offline notice the first one owed was erased. The bound does
+    /// not move for a record — a record holds no packet, and
+    /// [ferroan_scene::MAX_AVATAR_PACKETS] counts the queues' own figure — and
     /// `region.avatar-preserved` holds the readout.
     ///
-    /// 1047 stays gated on the answer and not on the park. The pin runs it over a
-    /// send that answered nothing and this port has an answer, and a batch
-    /// preserved is a batch the friend's viewer has not been handed, so the
-    /// friend's row for the requester stays where it was until a grant that **is**
-    /// taken writes it. What that leaves is one stale figure and no wrong one:
+    /// 1047 stays gated on the answer and not on the record. The pin runs it over a
+    /// send that answered nothing and this port has an answer, and a standing
+    /// record is a pair the friend's viewer has not been handed, so the friend's
+    /// row for the requester stays where it was until a grant whose packets **are**
+    /// built writes it. What that leaves is one stale figure and no wrong one:
     /// 915 reads the requester's own row's `MyFlags` and 904's `GetFriend` reads
     /// the same list, so nothing ported reads the friend's `TheirFlags` back, and
-    /// the review's own repeat of the revocation then runs 1047 over an empty
-    /// batch — which is 1043-1049's behaviour at the pin exactly.
+    /// the review's own repeat of the revocation then runs 1047 over an empty post
+    /// — which is 1043-1049's behaviour at the pin exactly.
     ///
-    /// An empty batch is not a refusal and is not posted: 1043's gate leaves
+    /// An empty post is not a refusal and is not posted: 1043's gate leaves
     /// nothing to post when the XOR moved nothing, and it reads as sent so that
     /// 1047 runs over it exactly as 1047 runs at the pin.
     async fn local_grant_rights(
@@ -1915,46 +1918,32 @@ impl Friendships {
             return false;
         }
         let changed = old_rights ^ new_rights;
-        let mut packets: Vec<AvatarPacket> = Vec::new();
-        // 1034-1041: the notice, only when the bit that moved is CanSeeOnline.
+        // 1034-1041: the notice, only when the bit that moved is CanSeeOnline —
+        // 1037-1038 `SendAgentOnline` when the new rights carry the bit and
+        // 1039-1040 `SendAgentOffline` when they do not, one id in an array either
+        // way. The id is the requester's and the feed stamps it from the record's
+        // own pair, so what the post carries is which of the two notices.
+        let mut notice = None;
         if changed & FRIEND_RIGHTS_CAN_SEE_ONLINE != 0 {
-            // 1037-1040: `SendAgentOnline` when the new rights carry the bit and
-            // `SendAgentOffline` when they do not, one id in an array either way.
-            let notice =
-                if new_rights & FRIEND_RIGHTS_CAN_SEE_ONLINE == FRIEND_RIGHTS_CAN_SEE_ONLINE {
-                    AvatarPacket::OnlineNotification(OnlineNotification {
-                        agent_block: vec![online_notification::AgentBlock {
-                            agent_id: requester,
-                        }],
-                        omitted_trailing_blocks: 0,
-                    })
-                } else {
-                    AvatarPacket::OfflineNotification(OfflineNotification {
-                        agent_block: vec![offline_notification::AgentBlock {
-                            agent_id: requester,
-                        }],
-                        omitted_trailing_blocks: 0,
-                    })
-                };
-            packets.push(notice);
+            let carries = new_rights & FRIEND_RIGHTS_CAN_SEE_ONLINE == FRIEND_RIGHTS_CAN_SEE_ONLINE;
+            notice = Some(if carries {
+                OwedNotice::Online
+            } else {
+                OwedNotice::Offline
+            });
         }
         // 1043-1044: the (321), only when something moved at all.
-        if changed != 0 {
-            packets.push(AvatarPacket::ChangeUserRights(ChangeUserRights {
-                agent_data: change_user_rights::AgentData {
-                    agent_id: requester,
-                },
-                rights: vec![change_user_rights::Rights {
-                    agent_related: friend,
-                    related_rights: new_rights,
-                }],
-                omitted_trailing_blocks: 0,
-            }));
-        }
-        let sent = if packets.is_empty() {
+        let rights = (changed != 0).then_some(new_rights);
+        let owed = ViewerOwed {
+            other: requester,
+            notice,
+            rights,
+            terminated: false,
+        };
+        let sent = if owed.is_empty() {
             true
         } else {
-            post_viewer_packets(frame, friend, packets).await
+            post_viewer_packets(frame, friend, owed).await
         };
         if sent {
             // 1047: UpdateLocalCache(userID, friendID, newRights), on the
@@ -2197,23 +2186,23 @@ impl Friendships {
 /// `bool`, the way the three Q914 doors fold theirs.
 ///
 /// Both errors are the same nothing: a stopped frame refuses the question, and
-/// a viewer the registry holds no feed for takes none of the batch. Either way
+/// a viewer the registry holds no feed for takes none of the record. Either way
 /// the packets did not reach the feed, which is the one thing the caller reads.
 ///
 /// The answer is **not** the delivery. The feed is the last stop the region can
-/// see and `true` means the frame thread queued the whole batch onto it, in the
-/// order the module wrote it; what leaves the feed afterwards is the circuit's
-/// own outbox, which the pin's `OutPacket` calls also write past.
+/// see and `true` means the frame thread built the record's packets onto it, in
+/// the order the module wrote the facts; what leaves the feed afterwards is the
+/// circuit's own outbox, which the pin's `OutPacket` calls also write past.
 ///
 /// Nor is `false` the loss, since Q972's second FIX: the arm this post reaches
-/// goes through `Scene::send_batch`, which preserves a batch the bound had no
-/// room for in the feed's one slot and offers it back on the next drain that
-/// leaves room. So `false` says the viewer has not been handed the batch **yet**.
+/// goes through `Scene::send_owed`, which stands a record the bound had no room
+/// to build in the feed and builds it on the next drain that leaves room for all
+/// of it. So `false` says the viewer has not been handed the packets **yet**.
 /// What the two callers do with the figure is one thing and one absence: 1047's
-/// cache write waits for a batch the feed took, and 1020's re-read does not wait
+/// cache write waits for a record the feed took, and 1020's re-read does not wait
 /// for anything, which is the first of Q972's two FIXes.
-async fn post_viewer_packets(frame: &TerrainFrame, to: Uuid, packets: Vec<AvatarPacket>) -> bool {
-    match frame.send_viewer_packets(to, packets) {
+async fn post_viewer_packets(frame: &TerrainFrame, to: Uuid, owed: ViewerOwed) -> bool {
+    match frame.send_viewer_packets(to, owed) {
         Ok(pending) => matches!(pending.wait().await, Ok(true)),
         Err(_) => false,
     }
