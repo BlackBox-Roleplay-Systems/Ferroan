@@ -414,9 +414,10 @@ static class LookupRig
             Asset = Missing(),
             UserAsset = Missing(),
             Region = OwnRow(),
-            Note = "Both legs answer null, so FindAssetInUserAssetServer is asked and the circuit "
-                + "has no AssetServerURI: the second leg is never reached and the handler answers "
-                + "the first sentence after its LogWarning at 10730.",
+            Note = "Both legs answer null: the circuit carries an AssetServerURI, so "
+                + "FindAssetInUserAssetServer asks the scene's asset service through the three-argument "
+                + "Get at 10770 and that answers null too, so the handler logs at 10729 and sends the "
+                + "first sentence at 10730. The call log shows both legs.",
         });
 
         Add(new Spec
