@@ -20944,6 +20944,17 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "the region start published no touch subscription for a script declaring the trio"
         );
         assert_quiet(&notes);
+        // Q932: the same three moves also have to raise the figure the frame's
+        // refresh takes, and this test is where the stop's does get witnessed —
+        // `SharedRuntime::subscriptions_changed`'s own test drives `mark`,
+        // `forget` and `publish_subscription` directly and so cannot see a call
+        // site going missing. Each assertion takes the flag, so the next one
+        // witnesses its own move and not an earlier one's.
+        assert!(
+            runtime.take_subscription_change(),
+            "the region start's publication moved the word and raised nothing the \
+             frame's refresh could take"
+        );
 
         // The owner's stop. `ProcessEnableDisable` runs before the pass's
         // timeslices (1363), so the publication lands here and the drive guard
@@ -20956,6 +20967,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "a stopped script kept the subscription its last drive published"
         );
         assert_quiet(&notes);
+        assert!(
+            runtime.take_subscription_change(),
+            "the stop's publication of zero moved the word down and raised nothing, \
+             which is the direction a group's aggregate loses a bit in"
+        );
 
         // And the owner's start puts the word back, without waiting on a drive:
         // 2074 runs on the way in as well as on the way out.
@@ -20967,6 +20983,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "a started script published no touch subscription"
         );
         assert_quiet(&notes);
+        assert!(
+            runtime.take_subscription_change(),
+            "the start's publication put the word back and raised nothing"
+        );
         thread.stop().unwrap();
     }
 
@@ -22577,6 +22597,16 @@ print(ll.UnescapeURL(\"%FF%41\"))
             0,
             "the region start published no touch word, or this proves nothing"
         );
+        // Q932: the flag the frame's refresh takes, moved by the same two drives
+        // the words below are read off. `SharedRuntime::subscriptions_changed`'s
+        // own test drives `publish_subscription` directly and so cannot see one
+        // of these call sites going missing, and this test is the only place a
+        // state change inside a drive is driven for real.
+        assert!(
+            runtime.take_subscription_change(),
+            "the region start's publication moved the word and raised nothing the \
+             frame's refresh could take"
+        );
 
         // The touch parks: the handler sleeps before it changes state, so the
         // drive that delivered it reports no change and the word stands.
@@ -22587,6 +22617,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
             runtime.subscription_mask(&[item_id]) & SharedRuntime::ANYTOUCH,
             0,
             "a drive that changed no state moved the word"
+        );
+        assert!(
+            !runtime.take_subscription_change(),
+            "a drive that changed no state re-published the word the mark already \
+             stood and raised the figure anyway, which would tell the frame to \
+             re-derive every placed root every frame"
         );
 
         // The sleep is served and the scheduler resumes the handler, whose next
@@ -22602,6 +22638,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
             0,
             "a state change inside drive_held's drive left the old word standing"
         );
+        assert!(
+            runtime.take_subscription_change(),
+            "a state change inside drive_held's drive moved the word and raised \
+             nothing, so the frame would go on deriving the previous state's \
+             subscription for as long as the script stayed there"
+        );
 
         // The same fact on the drive `region_post` starts itself.
         thread
@@ -22616,6 +22658,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
             runtime.subscription_mask(&[item_id]),
             STATE_ENTRY_BIT,
             "a state change inside run_delivery's drive left the old word standing"
+        );
+        assert!(
+            runtime.take_subscription_change(),
+            "a state change inside run_delivery's drive moved the word and raised \
+             nothing"
         );
         assert_quiet(&notes);
         thread.stop().unwrap();

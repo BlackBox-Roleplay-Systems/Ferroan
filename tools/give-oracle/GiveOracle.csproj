@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.GiveOracle</RootNamespace>
     <AssemblyName>GiveOracle</AssemblyName>
-    <Description>Inventory-offer observations from the pinned InventoryTransferModule and Scene.GiveInventoryItem.</Description>
+    <Description>Inventory-offer, create, folder and category-capability observations from the pinned InventoryTransferModule, InventoryAccessModule, PermissionsModule, Scene and BunchOfCaps.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -27,6 +27,12 @@
     <Error
       Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs"
       Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Inventory/Transfer/InventoryTransferModule.cs')" />
+    <Error
+      Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs"
+      Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs')" />
+    <Error
+      Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj"
+      Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj')" />
   </Target>
 
   <ItemGroup>
@@ -42,8 +48,12 @@
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
-    <!-- The event queue the recipient's bulk update is written to. The module
-         class is the pin's; the oracle reads the one queue it enqueues on. -->
+    <!-- The event queue the recipient's bulk update is written to, and the
+         project `BunchOfCaps` lives in — which Q948's category block hosts a
+         real `Caps` and `BunchOfCaps` pair over a `BaseHttpServer`, the `Caps`
+         type itself (`OpenSim.Capabilities/Caps.cs`) arriving through this
+         project's own reference to it. The module class is the pin's; the
+         oracle reads the one queue it enqueues on. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenCaps/OpenSim.Region.ClientStack.LindenCaps.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
@@ -60,6 +70,19 @@
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <!-- Q948 review FIX 2: the connector a create's add is posted through, so
+         that 836's status check, 841's parse and 847's rethrow are the pin's own
+         and not a Rust double's. The project is referenced whole rather than
+         `XInventoryServicesConnector.cs` compiled in the way the three files
+         below are, because the connector reads `BaseServiceConnector`,
+         `OpenSim.Server.Base`'s `ServerUtils` and `OpenSim.Framework.Monitoring`'s
+         `LoggerProvider` and `ExpiringCacheOS`, and compiling it in would mean
+         naming those too; `tools/http-oracle` references the same project for the
+         same one class. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
     <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/data/avataranimations.xml" Link="data/avataranimations.xml" CopyToOutputDirectory="PreserveNewest" />
     <!-- The module this row ports. Its Scene, IClientAPI, packets and inventory
          types come from the projects above. -->
@@ -70,6 +93,14 @@
          `IPermissionsModule`, `IUserAccountService`, Nini's `IConfigSource` — comes
          from the projects above, so no new ProjectReference is needed. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs" Link="PermissionsModule.cs" />
+    <!-- Q948: the module a create-item case runs. `BasicInventoryAccessModule`
+         is the pin's own class and `CreateNewInventoryItem` (162-302) is the
+         handler Q911 ported; every type it reads — `Scene`, `IClientAPI`,
+         `InventoryFolderBase`, `AssetBase`, `Constants`, `ScriptCompileTargets`,
+         `CustomInventoryType`, `IEnvironmentModule`, `IAssetService`,
+         `IAgentAssetTransactions`, Nini's `IConfigSource` — comes from the
+         projects above, so no new ProjectReference is needed. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs" Link="InventoryAccessModule.cs" />
     <PackageReference Include="nini-core" Version="0.9.2.16" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
