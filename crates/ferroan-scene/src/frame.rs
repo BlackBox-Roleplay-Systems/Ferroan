@@ -3558,6 +3558,29 @@ pub(crate) enum ParcelDecision {
     ReadHere,
 }
 
+/// Where a copied item's `UpdateCreateInventoryItem` reply goes. The packet's
+/// `AgentData.AgentID` and the circuit it rides are this id, and the row's
+/// `OwnerID` is the item's own whether or not the two agree:
+/// [`crate::create_update::create_update_packet`] takes the recipient and the
+/// item as two arguments, and only the resolution below ties them together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CreateUpdateTo {
+    /// The client the poster was handed and names it, because the pin's call
+    /// site is `remoteClient.SendInventoryItemCreateUpdate` and the client is
+    /// not always the row's owner. `GroupsModule.cs` 586 and 647 are both of
+    /// this shape, and case 15c records the two differing: the move's principal
+    /// at `fixtures/group-notices/group-notices.txt` 1214 is the owner, its
+    /// destination at 1231 is the decliner, and the packet still names the owner
+    /// at 1257. An absent recipient is the pin's own swallowed send, as
+    /// [`Scene::send`] swallows an absent viewer.
+    Named(Uuid),
+    /// Resolved off the row by [`Scene::deliver_create_update`]: the deleter
+    /// when it owns the item, the item owner's presence otherwise.
+    /// `InventoryAccessModule.cs` 623-640's `notifyUser?.` is the shape, and
+    /// the poster there does not hold the client.
+    Resolved { deleter: Uuid },
+}
+
 pub(crate) enum Request {
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
@@ -4762,12 +4785,13 @@ pub(crate) enum Request {
     },
     /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
     /// region's copy worker after the item was added
-    /// (`InventoryAccessModule.cs` 623–640). The frame resolves the recipient
-    /// — the deleter when it owns the item, the item owner's presence
-    /// otherwise — and seats the packet. No answer: the worker does not wait
-    /// on the delivery.
+    /// (`InventoryAccessModule.cs` 623–640). The frame seats the packet at
+    /// [`CreateUpdateTo`]'s address, resolving the recipient off the row when
+    /// the poster named none — the deleter when it owns the item, the item
+    /// owner's presence otherwise. No answer: the worker does not wait on the
+    /// delivery.
     InventoryCreateUpdate {
-        deleter: Uuid,
+        to: CreateUpdateTo,
         item: crate::create_update::CreateUpdateItem,
     },
     /// One of the three viewer inventory edits the circuit posted (Q912, P5.118),
@@ -8060,7 +8084,31 @@ impl TerrainFrame {
         deleter: Uuid,
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
-        self.request(Request::InventoryCreateUpdate { deleter, item })
+        self.request(Request::InventoryCreateUpdate {
+            to: CreateUpdateTo::Resolved { deleter },
+            item,
+        })
+    }
+
+    /// The same reply addressed to the client the poster was handed rather than
+    /// resolved off the row: [`CreateUpdateTo::Named`]. The two doors differ
+    /// where the pin's two call sites differ. `InventoryAccessModule.cs`
+    /// 623-640 reaches `notifyUser?.SendInventoryItemCreateUpdate`, a client the
+    /// module resolves for itself and does not carry out, so its poster names
+    /// none and the frame picks; `GroupsModule.cs` 586 and 647 both reach
+    /// `remoteClient.SendInventoryItemCreateUpdate`, a client the handler holds,
+    /// and the row's owner can be another agent — the decliner's moved copy in
+    /// case 15c. A poster that knows the client must not hand that client to a
+    /// rule that can answer a different one.
+    pub fn inventory_create_update_to(
+        &self,
+        recipient: Uuid,
+        item: crate::create_update::CreateUpdateItem,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InventoryCreateUpdate {
+            to: CreateUpdateTo::Named(recipient),
+            item,
+        })
     }
 
     /// The copy worker's verdict on one admitted derez job (Q451), which the
@@ -17156,10 +17204,10 @@ fn answer(
         } => {
             let _ = reply.send(scene.inventory_create_facts(agent, sub_type));
         }
-        Request::InventoryCreateUpdate { deleter, item } => {
+        Request::InventoryCreateUpdate { to, item } => {
             // The packet first, as the pin sends it: 623–640's reply goes out
             // inside the wear's own copy, before any drop can run.
-            scene.deliver_create_update(deleter, &item);
+            scene.deliver_create_update(to, &item);
             // Q512: the row is in now, so a ground drop this frame held behind
             // the wear's copy posts its 891–892 here — the delete to the service
             // and the viewer's packet behind it, the pin's own order. An id the
@@ -25173,18 +25221,40 @@ impl Scene {
         self.queue_save(agent);
     }
 
-    /// `CopyBundleToInventory` 623–640's reply: the deleter's own client when
-    /// the item owner is the deleter — every Take and TakeCopy, and a delete
-    /// of the deleter's own object — and the item owner's presence otherwise,
-    /// the god delete of another's object. C#'s `notifyUser?.` swallows the
-    /// absent presence the same way [`Self::send`] swallows the absent viewer.
-    fn deliver_create_update(&self, deleter: Uuid, item: &crate::create_update::CreateUpdateItem) {
-        let to = if item.owner_id == deleter {
-            deleter
-        } else if self.presences.contains_key(&item.owner_id) {
-            item.owner_id
-        } else {
-            return;
+    /// A copied item's `UpdateCreateInventoryItem` reply, seated at the address
+    /// [`CreateUpdateTo`] carries. [`CreateUpdateTo::Named`] is the client the
+    /// poster was handed, and it is sent to without a presence test because the
+    /// pin does not make one: `remoteClient.SendInventoryItemCreateUpdate`
+    /// reaches a client the handler holds, and a closed one is the pin's own
+    /// swallowed send. [`CreateUpdateTo::Resolved`] is
+    /// `CopyBundleToInventory` 623–640's rule — the deleter's own client when
+    /// the item owner is the deleter, every Take and TakeCopy and a delete of
+    /// the deleter's own object, and the item owner's presence otherwise, the
+    /// god delete of another's object. C#'s `notifyUser?.` swallows the absent
+    /// presence the same way [`Self::send`] swallows the absent viewer, and that
+    /// swallow is the whole of the resolved arm's `else`.
+    ///
+    /// The row's `OwnerID` is the item's own on both arms and is not the
+    /// address: [`crate::create_update::create_update_packet`] writes the
+    /// recipient into `AgentData.AgentID` and the item's owner into
+    /// `InventoryData.OwnerID`, so a decliner addressed by name still reads a
+    /// row owned by whoever the service says owns it.
+    fn deliver_create_update(
+        &self,
+        address: CreateUpdateTo,
+        item: &crate::create_update::CreateUpdateItem,
+    ) {
+        let to = match address {
+            CreateUpdateTo::Named(recipient) => recipient,
+            CreateUpdateTo::Resolved { deleter } => {
+                if item.owner_id == deleter {
+                    deleter
+                } else if self.presences.contains_key(&item.owner_id) {
+                    item.owner_id
+                } else {
+                    return;
+                }
+            }
         };
         self.send(
             &to,
@@ -25242,6 +25312,16 @@ impl Scene {
             }
             inventory_transfer::GiveOutcome::Given(copy) => {
                 self.deliver_given_offer(job, copy);
+            }
+            inventory_transfer::GiveOutcome::AddThrew => {
+                // 1431's throw escapes `GiveInventoryItem` and with it 227's
+                // call inside `OnOffered`, which carries no `try` of its own, so
+                // the alert at 232-236, the bulk update at 238-239 and the
+                // message at 245-257 are all skipped and nothing is posted to
+                // anyone. This is the one outcome that spends the job and posts
+                // nothing, and it is a state the pin reaches rather than one
+                // Ferroan invented: a boolean refusal answers 1431's discarded
+                // `false` and still goes out as `Given`.
             }
             inventory_transfer::GiveOutcome::FolderGiven(given) => {
                 self.deliver_folder_given(job, given);
@@ -87764,11 +87844,15 @@ mod tests {
         assert!(!queued.finish);
     }
 
-    /// The `UpdateCreateInventoryItem` reply's recipient
-    /// (`CopyBundleToInventory` 623–640): the deleter's own client when the
-    /// item owner is the deleter, the item owner's presence otherwise, and
-    /// nobody when that presence is gone — C#'s `notifyUser?.` swallows the
-    /// absent presence the way the frame swallows an absent viewer.
+    /// The `UpdateCreateInventoryItem` reply's recipient, through both doors. The
+    /// resolving one (`CopyBundleToInventory` 623–640) gives the deleter's own
+    /// client when the item owner is the deleter, the item owner's presence
+    /// otherwise, and nobody when that presence is gone — C#'s `notifyUser?.`
+    /// swallows the absent presence the way the frame swallows an absent viewer.
+    /// The named one (`GroupsModule.cs` 586 and 647, both `remoteClient.`) seats
+    /// the packet on the client the poster holds whatever the row says, so a
+    /// decline of a notice whose moved copy is owned by another agent tells that
+    /// other agent nothing.
     #[test]
     fn the_create_update_reply_reaches_the_resolved_recipient() {
         let owner = Uuid::from_u128(1);
@@ -87842,6 +87926,20 @@ mod tests {
         let _ = frames(&frame);
         assert!(replies(&feeds[0]).is_empty());
         assert!(replies(&feeds[1]).is_empty());
+        // The named door, on the same three seats: 647's `remoteClient` is the
+        // decliner and not the row's owner, so the packet rides the client the
+        // poster names while `inventory_data` keeps the owner the service holds.
+        // Case 15c records the three apart — the move's principal is the owner,
+        // the destination the decliner, and the packet still names the owner.
+        frame
+            .inventory_create_update_to(stranger, item(owner))
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(replies(&feeds[0]).is_empty());
+        assert_eq!(
+            replies(&feeds[1]),
+            vec![(stranger, owner, Uuid::from_u128(0x100))]
+        );
     }
 
     /// The return tests' agents and groups (Q657): the parcel owner, a
