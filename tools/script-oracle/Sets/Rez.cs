@@ -61,7 +61,7 @@
 //   posts a `PhloxLoadRequest`, and the scheduler compiles and runs it over later
 //   passes). So the inner script's `state_entry` and `on_rez` — the second
 //   carrying the call's parameter — are delivered before the caller's
-//   `object_rez`. The other ten sections hold no script item and the four that
+//   `object_rez`. The other ten sections hold no script item and the five that
 //   reach a placement record `rez scripts 0`, which is why this one exists: a
 //   port that dropped the list would match all ten of them.
 // - pair (Q450f): the same call, but the item is stored under a name holding one

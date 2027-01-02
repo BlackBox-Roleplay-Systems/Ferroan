@@ -11430,7 +11430,7 @@ void lane_wire_arg_int(std::vector<uint8_t> *wire, uint8_t kind, int64_t value) 
 }
 
 // The float argument's wire form (Q474): the kind byte and the f32's four
-// bits, little endian, so the Rust side reads the VM's own value — the same
+// bytes, little endian, so the Rust side reads the VM's own value — the same
 // four bytes the JSON getter's float arm copies out of a narrowed
 // `LST_FLOATINGPOINT`. NaN and the infinities cross as their bit patterns.
 void lane_wire_arg_float(std::vector<uint8_t> *wire, uint8_t kind, float value) {
@@ -11445,7 +11445,7 @@ void lane_wire_arg_float(std::vector<uint8_t> *wire, uint8_t kind, float value) 
 }
 
 // A fixed-width numeric argument's wire form (Q450f): the kind byte and then
-// each component's four bits, little endian, in the engine's own order. The
+// each component's four bytes, little endian, in the engine's own order. The
 // fixed-width sibling of `lane_wire_arg_float` above: it carries three or four
 // components instead of one, and states no length, so the count is the kind's
 // own and both sides know it. NaN and the infinities cross as their bit
@@ -14627,7 +14627,7 @@ static int ferroan_lane_park(lua_State *L, const char *fn, size_t fn_len) {
         } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
             // The VM stores an LSL float as one f32 widened to a lua_Number, so
             // narrowing back is exact for every value the VM itself produces and
-            // the wire carries those four bits (Q474). The cast is still taken
+            // the wire carries those four bytes (Q474). The cast is still taken
             // through `narrow_to_float`, the same helper `ll_adjust_damage`'s
             // float arm and the bridge's two number readers take: a plain
             // `static_cast<float>` of a double outside f32 range is undefined,
