@@ -104,7 +104,7 @@ fn ossl_health_scene(gate: &str, allow_damage: bool) -> Scene {
     let config = ferroan_config::Config::parse(gate).expect("the section's config parses");
     scene.ossl = Arc::new(OsslGate::new(&config).expect("the section's gate reads"));
     scene.allow_damage = allow_damage;
-    let mut avatar = Avatar::new(agent(), pose_at([0.0, 0.0, 22.0]), false);
+    let mut avatar = Avatar::new(agent(), pose_at([0.0, 0.0, 22.0]), false, serials());
     // 598: a presence starts invulnerable and the guard at 5822 takes the batch.
     avatar.health.set_invulnerable(false);
     scene.presences.insert(agent(), avatar);

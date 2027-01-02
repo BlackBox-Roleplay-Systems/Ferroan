@@ -377,6 +377,33 @@ pub struct CharacterMovement {
     pub jump: bool,
     /// `_flying` (245), which the backend reads to scale gravity and the push.
     pub flying: bool,
+    /// The actor this movement belongs to (Q981). The frame's character seat
+    /// stamps the push with the number of the actor its own latch was written
+    /// under, and that number is drawn from the region's one actor counter
+    /// (`ferroan-scene`, `motion::ActorSerials`) and not counted up inside one
+    /// presence: a departure leaves the seat behind while physics is paused, and
+    /// a returning presence that counted from zero again arrives level with the
+    /// latch it inherited, or below it.
+    ///
+    /// The pin needs no such number because it destroys the actor: the latch
+    /// lives on the `JoltCharacter` (`JoltCharacter.cs` 56, 372) and
+    /// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it with
+    /// the object. Ferroan keeps the seat and its handle across a sit and a
+    /// stand that happen between two posts, so the handle alone cannot say which
+    /// actor a post is for, and a latch written under an older one would be
+    /// forwarded by the next push. The worker therefore refuses a movement whose
+    /// generation is older than the one its entry already holds: the entry has
+    /// been written by a newer actor and this post belongs to the one before it.
+    ///
+    /// On today's door the window is shut without it — the frame makes one
+    /// blocking post per heartbeat (`Physics::frame_tick_held_characters` waits
+    /// on the answer), so no route can run between the work being built and the
+    /// worker applying it — and the check is what keeps it shut if a later row
+    /// posts the work ahead of itself. It is also the witness the seat's own
+    /// clear is measured against: a seat whose latch died with its actor sends
+    /// `jump: false` under the newer generation, and the entry it reaches holds
+    /// no latch from the one before.
+    pub generation: u64,
 }
 
 /// One avatar to create, with the intent it is pushed with on the same post
@@ -403,6 +430,19 @@ pub struct CharacterCreate {
     /// `_flying` (`JoltCharacter.cs` 104), which the constructor stores from
     /// `AddAvatar`'s `isFlying` and the backend reads to scale gravity.
     pub flying: bool,
+    /// The actor this create is for: the number the seat it builds is stamped
+    /// with, and the number the character's entry starts at (Q981's fix round).
+    ///
+    /// `add_character` gives a fresh entry zero, so without this the worker's
+    /// record of a character would sit below the seat's until the first batched
+    /// movement raised it — and a movement addressed to a handle the worker had
+    /// reused would be measured against that zero and accepted, carrying the
+    /// actor before it into the character built for the one after. The frame
+    /// reads the number off the presence's body, the same read that stamps the
+    /// seat, so the two agree before either is written. A create built by hand
+    /// in a worker test carries zero, the number a fresh entry holds, because
+    /// there is no region behind it to draw one from.
+    pub generation: u64,
 }
 
 /// One character's position set, on the post that carries it (Q153c, the
@@ -1793,13 +1833,45 @@ impl Physics {
     /// orientation is refused. A character past 256 live characters is
     /// refused before any allocation and reported as
     /// `physics.scene-characters`; removal frees the slot.
+    ///
+    /// The entry starts at the actor number zero holds, which is the number a
+    /// character built by hand carries. The frame's arrival knows the number
+    /// before the entry exists and takes
+    /// [`Self::add_scene_character_at`].
     pub fn add_scene_character(&self, desc: crate::MarkerDesc) -> Result<u32, NativeError> {
         self.with_scene(move |scene| scene.add_character(&desc))
+    }
+
+    /// [`Self::add_scene_character`] with the actor number the new entry starts
+    /// at, which is the number the frame stamps the seat it builds with
+    /// (`CharacterMovement::generation`).
+    ///
+    /// The pin needs no such argument because one character belongs to one
+    /// actor: the jump latch lives on the `JoltCharacter` (`JoltCharacter.cs`
+    /// 56) and `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it
+    /// with the object. Ferroan's seat outlives its presence, so the worker's
+    /// entry carries the number too, and it is handed over with the create and
+    /// not with the create's own push: a push the worker refuses would otherwise
+    /// leave the entry at zero below a seat already stamped with the actor's
+    /// number, and an old number's jump would be admitted for a handle no
+    /// movement had reached yet (Q981, the independent review's one point).
+    pub fn add_scene_character_at(
+        &self,
+        desc: crate::MarkerDesc,
+        generation: u64,
+    ) -> Result<u32, NativeError> {
+        self.with_scene(move |scene| scene.add_character_at(&desc, generation))
     }
 
     /// `SetCharacterMovement` (3954): the intent the character's next step
     /// reads. C# drops a non-finite desired velocity; the thread API refuses
     /// it.
+    ///
+    /// This is the pin's own direct write and carries no actor generation
+    /// (`CharacterMovement::generation`): the caller holds the seat, posts it
+    /// and waits on the answer, so nothing can have replaced the actor between
+    /// the call and the worker's apply. [`CharacterWork::movement`] is the other
+    /// door and the one that carries the number.
     pub fn set_scene_character_movement(
         &self,
         handle: u32,
@@ -1807,7 +1879,9 @@ impl Physics {
         jump: bool,
         flying: bool,
     ) -> Result<(), NativeError> {
-        self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
+        self.with_scene(move |scene| {
+            scene.set_character_movement(handle, desired, jump, flying, None)
+        })
     }
 
     /// `SetCharacterBuoyancy` (4428): the attachment's buoyancy on the
@@ -5321,6 +5395,7 @@ mod tests {
                 desired: [0.0, 0.0, 0.0],
                 jump: false,
                 flying: false,
+                generation: 0,
             }
         }
 
@@ -5372,6 +5447,7 @@ mod tests {
                         desired: [1.0, 0.0, 0.0],
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: false,
                 },
@@ -5457,6 +5533,7 @@ mod tests {
                 desired,
                 jump: false,
                 flying: false,
+                generation: 0,
             }
         }
 
@@ -5564,6 +5641,7 @@ mod tests {
                         desired: command,
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: true,
                     ..CharacterWork::default()
@@ -5631,6 +5709,7 @@ mod tests {
                         desired: command,
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: false,
                     ..CharacterWork::default()
@@ -5699,6 +5778,7 @@ mod tests {
                         desired: command,
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: true,
                     ..CharacterWork::default()
@@ -5732,6 +5812,7 @@ mod tests {
                         desired: command,
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     record: true,
                     ..CharacterWork::default()
@@ -5756,6 +5837,367 @@ mod tests {
         );
     }
 
+    /// The spawn Q981's two worker-side tests create their avatar at: one
+    /// centimetre above the 25 m terrain.
+    fn q981_worker_spawn() -> [f32; 3] {
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        [170.0, 60.0, 25.0 + stand_half + 0.01]
+    }
+
+    /// One avatar create at [`q981_worker_spawn`], standing still, with a jump
+    /// speed of 4 m/s.
+    fn q981_worker_create(user_data: u32) -> CharacterCreate {
+        CharacterCreate {
+            desc: crate::marker_descriptor(crate::MarkerRequest {
+                position: q981_worker_spawn(),
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: 4.0,
+                subscribed_ms: 100,
+                user_data,
+            }),
+            desired: [0.0, 0.0, 0.0],
+            jump: false,
+            flying: false,
+            generation: 0,
+        }
+    }
+
+    /// How many beats [`q981_worker_avatar`] and the replacement section of
+    /// `a_heartbeat_that_ran_no_step_leaves_the_press_in_the_worker` spend putting
+    /// an actor on the terrain before it answers. Two is what it takes on this rig
+    /// and eight is the bound, so a rig that stopped arriving fails instead of
+    /// quietly answering an unsupported actor.
+    const Q981_WORKER_SETTLE: u32 = 8;
+
+    /// A flat Jolt region, one avatar created on it, **settled** onto the terrain
+    /// and the centre it came to rest at. The rig the two tests below share, which
+    /// is the rig `a_zero_step_heartbeat_answers_zero_and_still_drains_one_state`
+    /// above and `a_heartbeat_of_four_steps_records_each_step_but_the_last` before
+    /// it, less the forward command both of those walk with: a press is a vertical
+    /// question and a character that is already moving answers it at an angle.
+    ///
+    /// The settle is not decoration. The create's own step does not put the
+    /// avatar on the terrain: measured over this rig, `ground_state` is 3
+    /// (`InAir`) at the create and at the beat after it and 0 (`OnGround`) at the
+    /// second, and the centre falls 26.057577 → 26.050312 → 26.050013 before it
+    /// holds. `StepCharacter` jumps only from `OnGround` (3152), so a helper that
+    /// answered the create's own step hands both tests an actor in the air, and
+    /// the first of them reads a step of gravity — −0.43589187 m/s, one 1/45 s
+    /// step of it — where it means to read a held rest.
+    fn q981_worker_avatar() -> (Physics, u32, f32) {
+        let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n")
+            .expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+        let (_, answer) = physics
+            .frame_tick_held_characters(
+                1.0 / 45.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![q981_worker_create(4244)],
+                    record: false,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the create");
+        assert_eq!(answer.steps_run, 1, "the create did not spend a step");
+        assert!(
+            answer.refused.is_empty(),
+            "the create was refused: {:?}",
+            answer.refused
+        );
+        assert_eq!(
+            answer.states.len(),
+            1,
+            "the create drained nothing: {answer:?}"
+        );
+        let handle = answer.created[0].1;
+        let mut settled = None;
+        for beat in 0..Q981_WORKER_SETTLE {
+            let answer = q981_worker_step(&physics, 1.0 / 45.0);
+            assert_eq!(
+                answer.steps_run, 1,
+                "the settling beat {beat} of {Q981_WORKER_SETTLE} ran no step"
+            );
+            assert_eq!(
+                answer.states.len(),
+                1,
+                "the settling beat {beat} of {Q981_WORKER_SETTLE} drained nothing"
+            );
+            if answer.states[0].ground_state == 0 {
+                settled = Some(answer.states[0].position[2]);
+                break;
+            }
+        }
+        let rest = settled.expect("the avatar never reached the terrain");
+        (physics, handle, rest)
+    }
+
+    /// One movement post for `handle` at a frame time of the test's own choosing.
+    fn q981_worker_post(
+        physics: &Physics,
+        handle: u32,
+        seconds: f64,
+        jump: bool,
+        generation: u64,
+    ) -> CharacterAnswer {
+        physics
+            .frame_tick_held_characters(
+                seconds,
+                Vec::new(),
+                CharacterWork {
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: [0.0, 0.0, 0.0],
+                        jump,
+                        flying: false,
+                        generation,
+                    }],
+                    record: false,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the post reaches the worker")
+            .1
+    }
+
+    /// One heartbeat that carries **no work at all**: no create, no removal, no
+    /// transform and no movement, so `apply_character_work` writes no entry and
+    /// the step reads whatever the entry already holds. That is the post the
+    /// frame builds before a seat is placed, and it is the only way to spend a
+    /// step on an actor without writing its intent — a movement post writes
+    /// `jump_requested` whether or not it carries a press.
+    fn q981_worker_step(physics: &Physics, seconds: f64) -> CharacterAnswer {
+        physics
+            .frame_tick_held_characters(
+                seconds,
+                Vec::new(),
+                CharacterWork {
+                    record: false,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the post reaches the worker")
+            .1
+    }
+
+    /// Q981's third holder, on the worker's side of the post: a movement the
+    /// frame has already sent, stamped with an actor the entry has moved past.
+    ///
+    /// A press that reached the seat rides the post as `CharacterMovement::jump`,
+    /// and the seat is stamped with the actor generation its latch was written
+    /// under. The stamp travels, and
+    /// [`RegionScene::set_character_movement`] (`native/avatar.rs` 1896–1918)
+    /// drops a movement older than the one the entry already holds: the pin needs
+    /// no stamp because it destroys the actor and the latch goes with it
+    /// (`ScenePresence.cs` 1821–1836, `JoltCharacter.cs` 56), while Ferroan keeps
+    /// the seat and its handle across a sit and a stand that land between two
+    /// posts. The drop is whole and is not a refusal — no actor is gone and
+    /// nothing was mis-addressed — so the entry keeps the intent the stamped post
+    /// wrote and the step that follows reads that.
+    ///
+    /// The third post is the stale one: the same press at a generation below the
+    /// entry's, which launches nothing. The fourth is the same press at the
+    /// entry's own generation, which does launch, and that is what says the guard
+    /// refused an older movement and not every movement.
+    #[test]
+    fn a_movement_from_an_older_actor_does_not_launch_the_one_that_replaced_it() {
+        let (physics, handle, rest) = q981_worker_avatar();
+        let near = |a: f32, b: f32| (a - b).abs() <= 0.02;
+
+        let stamped = q981_worker_post(&physics, handle, 1.0 / 45.0, false, 5);
+        assert_eq!(stamped.steps_run, 1, "the second post did not spend a step");
+        assert!(
+            near(stamped.states[0].position[2], rest),
+            "a post that asked for no jump moved the character from {} to {}",
+            rest,
+            stamped.states[0].position[2]
+        );
+
+        let stale = q981_worker_post(&physics, handle, 1.0 / 45.0, true, 4);
+        assert_eq!(stale.steps_run, 1, "the third post did not spend a step");
+        assert!(
+            stale.refused.is_empty(),
+            "a movement older than the entry's is answered as a refusal, and it \
+             is not one: {:?}",
+            stale.refused
+        );
+        assert!(
+            stale.states[0].linear_velocity[2].abs() <= 0.5,
+            "the stale press launched at {} m/s: the drop is whole, so the entry \
+             kept the intent the stamped post wrote and no press was in it",
+            stale.states[0].linear_velocity[2]
+        );
+        assert!(
+            near(stale.states[0].position[2], rest),
+            "and raised the character from {} to {}",
+            rest,
+            stale.states[0].position[2]
+        );
+
+        let current = q981_worker_post(&physics, handle, 1.0 / 45.0, true, 5);
+        assert!(
+            current.states[0].linear_velocity[2] > 2.0,
+            "the same press at the entry's own generation launched nothing, so \
+             the guard above refused every movement and not an older one",
+        );
+    }
+
+    /// Q981's fourth holder: the worker's own latch, and the pin's answer to it.
+    ///
+    /// `CharacterEntry::jump_requested` (`native/avatar.rs` 1312) is written by
+    /// `set_character_movement` (1915) and cleared by nothing else but
+    /// `StepCharacter` (3227), which runs inside a step. A heartbeat the
+    /// accumulator hands no step to therefore stores the press and leaves it
+    /// stored, and the next heartbeat that steps launches on it whether or not
+    /// the frame asked it to. The frame pushes every placed seat on every post,
+    /// and the one post that pushes none is the one built before the seat is
+    /// placed, which is the window the second post below stands in.
+    ///
+    /// The pin has no such window. `SimulateSubsteps` returns before reporting
+    /// when no step ran (`JoltScene.cs` 3262 at Pin10) and `PushMovement`
+    /// (`JoltCharacter.cs` 239–248) runs from `ScenePresence.Update` before every
+    /// simulate, so the latch the pin holds is the latch its step reads. Ferroan's
+    /// worker drains on a zero-step heartbeat as well — `ReportStep` (3300) runs
+    /// after the substepping path — which is the shape
+    /// `a_zero_step_heartbeat_answers_zero_and_still_drains_one_state` holds, and
+    /// the drain is what lets the frame read a supported avatar out of a beat
+    /// that stepped nothing.
+    ///
+    /// The last two posts are the pin's answer to the same holder: the actor is
+    /// destroyed and a fresh one built in its place, and the fresh entry holds no
+    /// press (`JoltCharacter.cs` 56, the latch of the object that died with it),
+    /// so the step after the removal launches nothing.
+    #[test]
+    fn a_heartbeat_that_ran_no_step_leaves_the_press_in_the_worker() {
+        let (physics, handle, rest) = q981_worker_avatar();
+        let near = |a: f32, b: f32| (a - b).abs() <= 0.02;
+
+        // The press on a heartbeat that spends no step: 1 ms at 45 Hz is 0.045 of
+        // a step, the same shape the test above holds.
+        let held = q981_worker_post(&physics, handle, 0.001, true, 0);
+        assert_eq!(
+            held.steps_run, 0,
+            "the 1 ms heartbeat ran steps, so nothing was left in the entry"
+        );
+        assert!(
+            held.refused.is_empty(),
+            "the press was refused: {:?}",
+            held.refused
+        );
+        assert_eq!(
+            held.states.len(),
+            1,
+            "the zero-step heartbeat stopped draining the placed character: {held:?}"
+        );
+        assert!(
+            near(held.states[0].position[2], rest),
+            "a heartbeat that ran no step moved the character from {} to {}",
+            rest,
+            held.states[0].position[2]
+        );
+
+        // The next heartbeat steps and no movement rode it, so the entry is the
+        // only thing holding the press and the step reads it.
+        let launched = q981_worker_step(&physics, 1.0 / 45.0);
+        assert_eq!(
+            launched.steps_run, 1,
+            "the fourth post did not spend a step"
+        );
+        assert!(
+            launched.states[0].linear_velocity[2] > 2.0,
+            "the worker launched nothing on the press its own entry still held: \
+             {} m/s",
+            launched.states[0].linear_velocity[2]
+        );
+
+        // The press is armed a second time on the actor that is about to go, on
+        // another heartbeat that spends no step, so the worker holds one at the
+        // moment the removal runs and not only at the moment it was written.
+        let armed = q981_worker_post(&physics, handle, 0.001, true, 0);
+        assert_eq!(
+            armed.steps_run, 0,
+            "the arming beat spent a step and the press went with it"
+        );
+
+        // The actor goes and a fresh one is built in its place, in one post: the
+        // removes run before the creates in `apply_character_work` (1487–1520).
+        let replaced = physics
+            .frame_tick_held_characters(
+                1.0 / 45.0,
+                Vec::new(),
+                CharacterWork {
+                    remove: vec![handle],
+                    create: vec![q981_worker_create(4245)],
+                    record: false,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the replacement")
+            .1;
+        assert_eq!(
+            replaced.steps_run, 1,
+            "the replacement post did not spend a step"
+        );
+        assert_eq!(
+            replaced.created.len(),
+            1,
+            "the replacement answered no fresh character: {:?}",
+            replaced.refused
+        );
+
+        // The fresh actor's own steps, carried by **empty** posts for the reason
+        // [`q981_worker_step`] gives, and the assertion is that none of them
+        // launched. [`q981_worker_create`]'s 4245 is what says the one state each
+        // drain answers is the replacement's and not a leftover of the handle the
+        // same post removed. The pin's answer to this holder is that the actor is
+        // destroyed and the latch dies with the object it hangs on
+        // (`JoltCharacter.cs` 56), so a press that outlived the entry it was
+        // written on would put the tuning's 4 m/s into the first step the fresh
+        // actor is supported on. From the create's centimetre that is its
+        // **second** step, which is why the loop is bounded and not one beat long:
+        // an unsupported actor cannot launch, so a one-beat version passes on an
+        // entry that still holds it.
+        let mut grounded = false;
+        for beat in 0..Q981_WORKER_SETTLE {
+            let answer = q981_worker_step(&physics, 1.0 / 45.0);
+            assert_eq!(
+                answer.steps_run, 1,
+                "the replacement's step {beat} of {Q981_WORKER_SETTLE} ran no step"
+            );
+            assert_eq!(
+                answer.states.len(),
+                1,
+                "the replacement's step {beat} of {Q981_WORKER_SETTLE} drained nothing"
+            );
+            let state = &answer.states[0];
+            assert_eq!(
+                state.user_data, 4245,
+                "the replacement's step {beat} drained an actor other than the one \
+                 its create answered"
+            );
+            assert!(
+                state.linear_velocity[2].abs() <= 0.5,
+                "the replacement actor launched at {} m/s on its step {beat}, on a \
+                 press that belonged to the actor the removal destroyed",
+                state.linear_velocity[2]
+            );
+            grounded = state.ground_state == 0;
+            if grounded {
+                break;
+            }
+        }
+        assert!(
+            grounded,
+            "the replacement actor never reached the terrain in \
+             {Q981_WORKER_SETTLE} steps, so no step above met a supported actor \
+             and the assertion would pass on an entry that still held the press"
+        );
+    }
     #[test]
     fn a_configured_body_table_refuses_and_releases() {
         let _guard = crate::terrain::test_refusal_lock();
@@ -6278,6 +6720,7 @@ mod tests {
                 desired: [0.0, 0.0, 0.0],
                 jump: false,
                 flying: false,
+                generation: 0,
             }
         }
 
@@ -6457,6 +6900,7 @@ mod tests {
                         desired: [0.0, 0.0, 0.0],
                         jump: false,
                         flying: false,
+                        generation: 0,
                     }],
                     ..CharacterWork::default()
                 },
@@ -6520,6 +6964,7 @@ mod tests {
                         desired: [0.0, 0.0, 0.0],
                         jump: true,
                         flying: false,
+                        generation: 0,
                     }],
                     ..CharacterWork::default()
                 },

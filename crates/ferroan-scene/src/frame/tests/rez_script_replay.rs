@@ -430,7 +430,7 @@ fn recorded_item(item: &Item) -> crate::InventoryItem {
 fn seat_agent(scene: &mut Scene, agent: Uuid) {
     scene.presences.insert(
         agent,
-        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false, serials()),
     );
 }
 

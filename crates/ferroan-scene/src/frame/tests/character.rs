@@ -24,21 +24,25 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::{
-    EAST, FRAME_TIME, REGION_SIZE, Scene, answer, arrive_in, bare_scene, default_jolt_config,
-    flat_map, hand_to_physics, no_physics, object_scene, pose_at, step_avatars, sync_prim_bodies,
-    take_physics_heartbeat, tick,
+    EAST, FRAME_TIME, REGION_SIZE, Scene, answer, arrive_at_rest, arrive_in, bare_scene,
+    default_jolt_config, flat_map, hand_to_physics, hold_for_arrival, no_physics, object_scene,
+    pose_at, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
 };
+use crate::animation::{MOTION_JUMPING, MOTION_ON_SURFACE, MOTION_PREJUMPING};
 use crate::frame::character::{
     CharacterSeat, PoseOwner, acknowledge, apply, arrival_centre, forget_unplaced, heartbeat_work,
     region_extent, state_is_usable, work_for, work_is_idle,
 };
 use crate::height::Heightmap;
-use crate::motion::{CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FLY, MotionUpdate};
+use crate::motion::{
+    CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FINISH_ANIM, CONTROL_FLY, CONTROL_NUDGE_UP_POS,
+    CONTROL_SIT_ON_GROUND, CONTROL_STAND_UP, CONTROL_UP_POS, MotionUpdate,
+};
 use ferroan_config::Config;
 use ferroan_physics::{
-    AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
-    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, StepRecord, desired_velocity,
-    stand_half_for,
+    AvatarTuning, CharacterAnswer, CharacterMovement, CharacterOp, CharacterRefusal, CharacterWork,
+    DEFAULT_AVATAR_SIZE, Intent, JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState,
+    StepRecord, desired_velocity, stand_half_for,
 };
 
 /// The frame clock the answers in this module that set no delayed stop hand to
@@ -1109,9 +1113,20 @@ const Q910_LOGIN_FLAGS: u32 =
 /// [`plane_rig_over`] runs, less the arrival, because Q910's cases each post
 /// their own and the arrival is what is under test.
 fn q910_rig(agent: u128) -> (Physics, Scene, Uuid, Heightmap) {
-    let config = Config::parse(
-        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
-    )
+    q910_rig_at_rate(agent, "0")
+}
+
+/// [`q910_rig`] at a configured step rate. Every Q910 case and the first eight
+/// Q981 routes run at rate 0, which is one step per heartbeat and no accumulator
+/// at all — `effective_physics_step_rate` (`jolt_config.rs` 317) clamps a rate
+/// whose product with the heartbeat falls under one step to zero — so a rig that
+/// cannot name a rate cannot reach the accumulator. Q981's second trace is a
+/// trace about the accumulator and its rig takes one.
+fn q910_rig_at_rate(agent: u128, rate: &str) -> (Physics, Scene, Uuid, Heightmap) {
+    let config = Config::parse(&format!(
+        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {rate}\n\n\n\
+         [InWorldz.Phlox]\nChatThrottle = false\n"
+    ))
     .expect("ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     physics
@@ -2345,7 +2360,7 @@ fn a_stepping_presence_gets_a_character() {
     let again = work_for(tuning(), &mut scene, None);
     assert!(again.create.is_empty(), "one presence, one create");
     assert!(
-        CharacterSeat::asked(4, [0.0; 3]).handle == 0,
+        CharacterSeat::asked(4, [0.0; 3], 0).handle == 0,
         "the sentinel is zero"
     );
 }
@@ -2387,7 +2402,12 @@ fn a_created_character_carries_its_intent_on_the_create_post() {
         "the create must carry the walk the presence asked for, which is the \
          intent the pin pushed on frame 1"
     );
-    assert!(!create.jump, "nothing in Ferroan presses AvatarJump yet");
+    assert!(
+        !create.jump,
+        "the create carries no press: `push_of` passes the seat's latch and a \
+         seat being created has none, which is the pin's `PhysicsActor?.` at \
+         create (Q981)"
+    );
     assert!(!create.flying, "the presence is not flying");
 
     let local_id = scene.characters[&agent].local_id;
@@ -2570,7 +2590,11 @@ fn the_feed_scales_the_request_by_the_workers_tuning() {
         pushed.desired, request,
         "the worker's walk factor is not 1.0, so the feed scaled the request"
     );
-    assert!(!pushed.jump, "nothing in Ferroan presses AvatarJump yet");
+    assert!(
+        !pushed.jump,
+        "the push carries no press: a walk sets no up control, so the animator \
+         reported none and the seat's latch stands at false (Q981)"
+    );
     assert!(!pushed.flying, "the presence is not flying");
 }
 
@@ -4470,7 +4494,13 @@ fn a_frame_walks_its_avatar_state_for_state_against_the_recording() {
                  harness's does"
             );
             assert_eq!(record.field("intent_jump"), "0");
-            assert!(!create.jump, "nothing in Ferroan presses AvatarJump yet");
+            assert!(
+                !create.jump,
+                "the create carries no press, as the recording's `intent_jump` \
+                 does: the harness fires `Actor.AvatarJump` at the actor and not \
+                 through the animator, and a create passes the latch of a seat it \
+                 is creating, which is none (Q981)"
+            );
             assert_eq!(record.field("intent_flying"), "0");
             assert!(!create.flying, "the presence is not flying");
             walk_intent(
@@ -6228,5 +6258,2329 @@ fn q957_the_avatar_stops_moving() {
     assert!(
         q957_off_spawn(rest) <= Q957_SETTLE_BOUND,
         "{rest:?} is the rest position and it is inside the bound"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Q981: the jump key lifts the avatar off the ground
+// ---------------------------------------------------------------------------
+
+/// `PREJUMP_DELAY_MS` in `crate::animation`, the delay the pin's second press
+/// site waits out before `m_scenePresence.Jump(9.4f)`
+/// (`ScenePresenceAnimator.cs` 453-466 at Pin10). Private to that module, so the
+/// test carries its own copy: what the assertions below compare is the animator's
+/// own clock against this number, and not one constant against itself.
+const Q981_PREJUMP_MS: i64 = 450;
+
+/// The animator clock's first sample and one beat of it, in the shape the walk
+/// replay's inbound updates carry: a viewer that has been sending updates for a
+/// second before the first Page Up, then one update per beat.
+const Q981_FIRST_MS: u64 = 1_000;
+const Q981_BEAT_MS: u64 = 91;
+
+/// Standard gravity: the `[Jolt] Gravity` default the rig's ini leaves in place
+/// and the number `AvatarJumpTests.cs` 21 at the pin gives the same recording.
+const Q981_GRAVITY: f32 = 9.80665;
+
+/// The beats one run holds. The recording's own 44, which at 11 Hz is 4 s.
+const Q981_FRAMES: u32 = 44;
+
+/// The last beats a run checks for rest.
+const Q981_REST: usize = 8;
+
+/// One drained beat: where the engine put the avatar, what it was doing when it
+/// got there, and what the animator had said to it.
+struct Q981Beat {
+    /// The drained centre Z.
+    z: f32,
+    /// The drained `linear_velocity[2]`.
+    vz: f32,
+    /// The drained `supported`, which is the pin's `IsColliding` read.
+    supported: bool,
+    /// `Body::is_colliding` after the write-back: the flag the animator reads.
+    colliding: bool,
+    /// The animator's motion state after the beat.
+    state: u8,
+    /// The push this beat's post carried as `_jumpLatched`, and `None` on a beat
+    /// whose seat has no handle to push.
+    pushed: Option<bool>,
+}
+
+/// One avatar on flat ground at 25.0 m, one Page Up held for `hold` beats and
+/// released after, `Q981_FRAMES` beats of the character post and its write-back.
+///
+/// The post is the four legs the walk replay calls directly and not
+/// [`q910_frame`], for one reason: the frame's tick runs `heartbeat_end`, which
+/// drives the animator off the scene's wall clock (`clock_ms` over
+/// `Instant::now`), and the jump is the one branch of `DetermineMovementAnimation`
+/// whose answer is a difference of two clocks. `heartbeat_end` stamps the same
+/// animator with the same `Actor` on every second beat, so a beat whose wall
+/// clock had passed `PREJUMP_DELAY_MS` since the prejump began would press
+/// early and the launch would fall on whichever beat the suite happened to reach
+/// this test. The four legs are the whole of the character path a press rides:
+/// the reconcile that writes the latch and the push, the worker's step, the
+/// write-back and the acknowledgment. The animator is driven by [`inbound`]
+/// alone, on the clock every assertion below reads.
+fn q981_run(agent_id: u128, flags: u32, hold: u32) -> (Vec<Q981Beat>, [f32; 3]) {
+    let (physics, mut scene, agent, map) = q910_rig(agent_id);
+    let seat = [128.0, 128.0, 0.0];
+    let arrived = q910_arrive(&physics, &mut scene, agent, &map, seat);
+    q910_finish(&physics, &mut scene, &map);
+
+    let mut beats = Vec::new();
+    for index in 0..Q981_FRAMES {
+        let now_ms = Q981_FIRST_MS + u64::from(index) * Q981_BEAT_MS;
+        let held = if index < hold { flags } else { 0 };
+        inbound(&mut scene, agent, &update_at(now_ms, index + 1, held));
+        let work = heartbeat_work(&physics, &mut scene, Some(&map));
+        let pushed = work.movement.first().map(|movement| movement.jump);
+        // The arrival already seated the presence (`arrival_seated` runs the
+        // create the heartbeat would have posted, moved earlier and not
+        // duplicated), so every beat of the run is one placed seat and one push
+        // and neither the create nor the remove ever fires.
+        assert!(
+            work.create.is_empty(),
+            "beat {index}: the arrival already seated the presence"
+        );
+        assert!(
+            work.remove.is_empty(),
+            "beat {index}: one presence and no remove"
+        );
+        assert_eq!(work.movement.len(), 1, "beat {index}: one placed seat");
+        if index == 0 {
+            assert_eq!(
+                pushed,
+                Some(false),
+                "beat 0: a fresh actor has no ground contact, so the gate at 435 \
+                 is still shut and the arrival's seat is unpressed"
+            );
+        }
+        let (_, answer) = physics
+            .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), work)
+            .expect("the post reaches the worker");
+        assert!(
+            answer.refused.is_empty(),
+            "beat {index}: the post was refused: {:?}",
+            answer.refused
+        );
+        assert_eq!(answer.states.len(), 1, "beat {index}: one character");
+        let (z, vz, supported) = (
+            answer.states[0].position[2],
+            answer.states[0].linear_velocity[2],
+            answer.states[0].supported,
+        );
+        apply(&mut scene, &answer, APPLY_NOW_MS);
+        acknowledge(&mut scene);
+        let avatar = &scene.presences[&agent];
+        assert!(
+            (avatar.pose.position[2] - z).abs() <= 1.0e-6,
+            "beat {index}: the write-back reads {} against the drain's {z}",
+            avatar.pose.position[2]
+        );
+        beats.push(Q981Beat {
+            z,
+            vz,
+            supported,
+            colliding: avatar.body.is_colliding(),
+            state: avatar.body.animator().state(),
+            pushed,
+        });
+    }
+    (beats, arrived)
+}
+
+/// The beat a run takes off on, and the assertion that it is the first one whose
+/// animator clock is at least `delay` ms past the prejump's own start: the rule
+/// the pin's second press site waits by (`ScenePresenceAnimator.cs` 458), and the
+/// one a press moved to the repeat at 482-485 would break, because there the beat
+/// before the takeoff is already past the delay too.
+fn q981_at_delay(beats: &[Q981Beat], start: usize, delay: i64) -> usize {
+    let at = beats
+        .iter()
+        .position(|beat| !beat.colliding)
+        .expect("the avatar leaves the ground");
+    assert!(at > start, "beat {at} takes off before the prejump began");
+    let elapsed = |index: usize| -> i64 {
+        let beat_ms = i64::try_from(Q981_BEAT_MS).expect("a beat fits an i64");
+        beat_ms * i64::try_from(index - start).expect("a beat count")
+    };
+    assert!(
+        elapsed(at - 1) < delay,
+        "beat {} takes off {} ms into the prejump, before its {delay} ms",
+        at - 1,
+        elapsed(at - 1)
+    );
+    assert!(
+        elapsed(at) >= delay,
+        "beat {at} takes off {} ms into the prejump and the delay is {delay} ms",
+        elapsed(at)
+    );
+    at
+}
+
+/// Q981: the jump key lifts the avatar off the ground.
+///
+/// The end-to-end case. A viewer holds Page Up on the ground, the animator runs
+/// its pre-jump delay and reports the press, the post writes it onto the seat's
+/// latch and pushes it with the movement, `StepCharacter` launches from the
+/// ground, the avatar rises to the height `avatar-jump.txt` records within the
+/// tolerance that recording's own test states, comes back down, and rests.
+///
+/// The compare is against the pinned C# capture and not against a Ferroan round
+/// trip: `fixtures/jolt-record/avatar-jump.txt` is the Jolt harness's run of
+/// `Actor.AvatarJump` on flat ground at 25.0 m, and [`AvatarJumpTests.cs`] 32-48
+/// is the tolerance it states -- the ballistic path of its own launch speed to
+/// 2 mm, and its peak rise inside the band `v^2 / 2g` plus the sampling slack
+/// `g / 8 rate^2 + 1 mm`. The physics crate's own replay closes the latch and
+/// `StepCharacter` against the same file beat for beat; what this closes is the
+/// half between them, the animator's report reaching the latch.
+///
+/// The key is released after the flight so the run ends at rest rather than in
+/// the pin's bunny hop, which the next test holds on purpose.
+#[test]
+fn the_jump_key_lifts_the_avatar_off_the_ground() {
+    const FIXTURE: &str = include_str!("../../../../../fixtures/jolt-record/avatar-jump.txt");
+    let record = WalkRecord::parse(FIXTURE);
+    assert_eq!(record.field("scenario"), "avatar-jump");
+    // The run the recording describes: one step per heartbeat, flat ground, no
+    // carry, no push and nothing else acting on the avatar.
+    assert_eq!(record.field("physics_rate_hz"), "0");
+    assert_eq!(record.field("heartbeat"), "1/11");
+    assert_eq!(record.field("slope"), "00000000");
+    assert_eq!(record.field("carry"), "00000000 00000000 00000000");
+    assert_eq!(record.field("push"), "00000000 00000000 00000000");
+    let speed = f32::from_bits(hex_bits(record.field("desc_jump_speed")));
+    let recorded_peak = f32::from_bits(hex_bits(record.field("peak_rise")));
+    assert_eq!(
+        speed.to_bits(),
+        tuning().jump_speed.to_bits(),
+        "the rig's own tuning is the speed the recording launched at"
+    );
+
+    let (beats, arrived) = q981_run(0x981_0001, CONTROL_UP_POS, 20);
+
+    // --- it leaves the ground after the pre-jump delay, and not before
+    let started = beats
+        .iter()
+        .position(|beat| beat.state == MOTION_PREJUMPING)
+        .expect("the animator prejumps");
+    assert_eq!(beats[started].state, MOTION_PREJUMPING);
+    let launch = q981_at_delay(&beats, started, Q981_PREJUMP_MS);
+    assert_eq!(
+        beats[launch].state, MOTION_JUMPING,
+        "the press put it in the jump"
+    );
+    assert_eq!(
+        beats[launch].pushed,
+        Some(true),
+        "beat {launch}: the press rode the post's push"
+    );
+    // The launch speed is the recording's own first air sample's: `AvatarJump`
+    // latches, the step launches at `AvatarJumpSpeed` and the same beat's gravity
+    // comes off it. The two beats are not the same width — the recording steps at
+    // 1/11 s and this rig's `FRAME_TIME` is 9.09 µs short of one, the difference
+    // `q981_post_at`'s doc names — so the bound is the 1e-3 m/s below, which
+    // covers that difference's own gravity of about 8.9e-5 m/s and not the bits.
+    let first_air = record
+        .states
+        .iter()
+        .skip(1)
+        .position(|state| !state.supported)
+        .map(|offset| offset + 1)
+        .expect("the recording leaves the ground");
+    assert!(
+        (beats[launch].vz - record.states[first_air].velocity[2]).abs() < 0.001,
+        "beat {launch} launches at {} against the recording's {}",
+        beats[launch].vz,
+        record.states[first_air].velocity[2]
+    );
+
+    // --- the ground it left and the ground it came back to
+    let ground = beats[launch - 1].z;
+    assert!(
+        (ground - arrived[2]).abs() <= Q910_SETTLE,
+        "the avatar stands at {ground} on the {} the arrival answered",
+        arrived[2]
+    );
+    for beat in &beats[..launch] {
+        assert!(beat.colliding, "the prejump is on the ground");
+        assert!(
+            (beat.z - ground).abs() <= 1.0e-6,
+            "the prejump rises to {}",
+            beat.z
+        );
+    }
+
+    // --- the path: `z0 + v t - g t^2 / 2` over the beats the pin's own test
+    // keeps, and a peak inside the band it states.
+    let land = beats[launch..]
+        .iter()
+        .position(|beat| beat.colliding)
+        .map(|offset| launch + offset)
+        .expect("the avatar lands");
+    let beat_seconds = f64::from(FRAME_TIME);
+    let cut = 2.0 * f64::from(speed) / f64::from(Q981_GRAVITY) - 0.05;
+    let rate = 1.0 / beat_seconds;
+    let slack = f64::from(Q981_GRAVITY) / (8.0 * rate * rate) + 0.001;
+    let analytic = f64::from(speed) * f64::from(speed) / (2.0 * f64::from(Q981_GRAVITY));
+    let mut checked = 0usize;
+    for (index, beat) in beats.iter().enumerate().take(land).skip(launch) {
+        let beats_after = u32::try_from(index + 1 - launch).expect("a beat count");
+        let t = f64::from(beats_after) * beat_seconds;
+        if t >= cut {
+            break;
+        }
+        let seconds = t as f32;
+        let expected = ground + speed * seconds - 0.5 * Q981_GRAVITY * seconds * seconds;
+        assert!(
+            (beat.z - expected).abs() < 0.002,
+            "beat {index}, {t:.3} s after the launch: z {} where the path gives {expected:.6}",
+            beat.z
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 5,
+        "only {checked} beats of the flight were compared"
+    );
+
+    let peak = beats[launch..land]
+        .iter()
+        .map(|beat| beat.z)
+        .fold(f32::MIN, f32::max);
+    let rise = peak - ground;
+    assert!(
+        f64::from(rise) >= analytic - slack && f64::from(rise) <= analytic + 0.001,
+        "the rise {rise} is outside the band [{}, {}] the recording's own test \
+         states for a launch speed of {speed}",
+        analytic - slack,
+        analytic + 0.001
+    );
+    // The recording's own sampled peak, which is a second sampler's reading of
+    // the same flight: two of them miss the analytic peak by at most the slack
+    // each, so they miss each other by at most twice it.
+    assert!(
+        (f64::from(rise) - f64::from(recorded_peak)).abs() <= 2.0 * slack,
+        "the rise {rise} against the recording's own {} ",
+        recorded_peak
+    );
+    // The recorded peak is inside the band it states, which is what makes the
+    // band above this recording's and not an invention of this test.
+    let recorded_rate = f64::from(record.rate_hz);
+    let recorded_slack = f64::from(Q981_GRAVITY) / (8.0 * recorded_rate * recorded_rate) + 0.001;
+    assert!(
+        f64::from(recorded_peak) >= analytic - recorded_slack
+            && f64::from(recorded_peak) <= analytic + 0.001,
+        "the recording's own peak rise {} is inside its band",
+        recorded_peak
+    );
+
+    // --- it comes back to the ground and rests there
+    assert!(
+        (beats[land].z - ground).abs() <= Q910_SETTLE,
+        "beat {land} lands at {} against the {ground} it left from",
+        beats[land].z
+    );
+    assert!(
+        beats[land..].iter().all(|beat| beat.colliding),
+        "it stays down"
+    );
+    let rest = &beats[beats.len() - Q981_REST..];
+    for beat in rest {
+        assert_eq!(
+            beat.z.to_bits(),
+            rest[0].z.to_bits(),
+            "a resting avatar moves off {}",
+            rest[0].z
+        );
+        assert!(
+            beat.vz.abs() <= 0.001,
+            "a resting avatar is still moving at {}",
+            beat.vz
+        );
+    }
+    assert_eq!(
+        rest[0].state, MOTION_ON_SURFACE,
+        "the animator came out of the jump block"
+    );
+}
+
+/// Q981's negative case, the one the latch and the animator's `isJumping` gate
+/// are for: a key held through the whole jump.
+///
+/// The pin hops again -- `isJumping` is released by the landing at
+/// `JUMP_PERIOD * 1.5` and the block starts over -- but it does not hop *early*.
+/// Two claims, then. No beat of a flight is in the prejump, which is the gate at
+/// `ScenePresenceAnimator.cs` 435 and the `isJumping` flag that closes it; and
+/// every takeoff carries exactly one push, which is the latch being set by a
+/// press and cleared by the drain and not re-set by the key still being down.
+#[test]
+fn a_key_held_through_the_flight_hops_once_per_landing() {
+    let (beats, _) = q981_run(0x981_0002, CONTROL_UP_POS, Q981_FRAMES);
+
+    let takeoffs: Vec<usize> = beats
+        .iter()
+        .enumerate()
+        .filter(|(index, beat)| *index > 0 && !beat.colliding && beats[*index - 1].colliding)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        takeoffs.len() >= 2,
+        "a held key hops once in {} beats: {takeoffs:?}",
+        Q981_FRAMES
+    );
+    let pushes: Vec<usize> = beats
+        .iter()
+        .enumerate()
+        .filter(|(_, beat)| beat.pushed == Some(true))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        pushes.len(),
+        takeoffs.len(),
+        "the pushes {pushes:?} and the takeoffs {takeoffs:?} are not one each"
+    );
+
+    for (number, &takeoff) in takeoffs.iter().enumerate() {
+        let landing = beats[takeoff..]
+            .iter()
+            .position(|beat| beat.colliding)
+            .map(|offset| takeoff + offset)
+            .expect("every flight lands inside the run");
+        assert_eq!(
+            beats[takeoff].state, MOTION_JUMPING,
+            "takeoff {number} at beat {takeoff}"
+        );
+        assert_eq!(
+            beats[takeoff - 1].state,
+            MOTION_PREJUMPING,
+            "takeoff {number} at beat {takeoff} comes out of a prejump"
+        );
+        assert!(
+            !beats[takeoff..landing]
+                .iter()
+                .any(|beat| beat.state == MOTION_PREJUMPING),
+            "takeoff {number}'s flight prejumps again before it lands"
+        );
+        assert_eq!(
+            pushes[number], takeoff,
+            "takeoff {number} at beat {takeoff} and its push at beat {}",
+            pushes[number]
+        );
+        assert!(
+            beats[landing].z <= beats[takeoff].z,
+            "takeoff {number} lands above where it took off"
+        );
+    }
+}
+
+/// Q981's other negative, at the same door: the pin excludes nudge up from
+/// `heldUp` (`ScenePresenceAnimator.cs` 298-299, where the comment says so and
+/// the expression tests `AGENT_CONTROL_UP_POS` alone), so a nudge that does not
+/// set that bit never opens the gate at 435.
+#[test]
+fn a_nudge_up_is_not_a_held_up_and_never_leaves_the_ground() {
+    let (beats, arrived) = q981_run(0x981_0003, CONTROL_NUDGE_UP_POS, Q981_FRAMES);
+    let ground = arrived[2];
+    for (index, beat) in beats.iter().enumerate() {
+        assert!(beat.colliding, "beat {index}: a nudge left the ground");
+        assert!(beat.supported, "beat {index}: a nudge lost its footing");
+        assert_eq!(beat.pushed, Some(false), "beat {index}: a nudge pressed");
+        assert!(
+            (beat.z - ground).abs() <= Q910_SETTLE,
+            "beat {index}: a nudge moved the avatar to {}",
+            beat.z
+        );
+    }
+    // `MOTION_PREJUMPING` is written at one place only, inside the gate at
+    // `animation.rs` 1628, and that gate reads `held_up` — `CONTROL_UP_POS`
+    // alone at 1546, the same expression the pin's `heldUp` tests and the same
+    // one that excludes the nudge. A nudge run therefore cannot be in the
+    // prejump, and the disjunction would have permitted the one state this
+    // test's own claim rules out.
+    assert!(
+        beats.iter().all(|beat| beat.state == MOTION_ON_SURFACE),
+        "a nudge moved the animator off the surface"
+    );
+}
+
+/// Q981 at the reconcile: the press writes the seat's latch and the **same**
+/// post's push carries it. Those are the two halves of the pin's one call --
+/// `m_scenePresence.Jump(9.4f)` (`ScenePresenceAnimator.cs` 465) is
+/// `PhysicsActor?.AvatarJump(impulseZ)` (`ScenePresence.cs` 6293-6296) and
+/// `AvatarJump` (`JoltCharacter.cs` 370-377) sets `_jumpLatched` and calls
+/// `PushMovement` straight after -- and an implementation that wrote the latch
+/// after the push loop would launch a beat late and leave every assertion above
+/// green but the timing one.
+///
+/// The second `work_for`, with no drain between the two, is the half of the item
+/// the frame cannot show: `PushMovement` forwards the latch on **every**
+/// `SetCharacterMovement` (`JoltCharacter.cs` 245), so the field is held and not
+/// spent by the push that reads it, and `ApplyCharacterState` (205-209) is what
+/// releases it.
+#[test]
+fn the_press_latches_the_seat_and_the_push_carries_it_on_the_same_post() {
+    let agent = Uuid::from_u128(0x981_0004);
+    let mut scene = character_scene(agent, [128.0, 128.0, 26.05]);
+    let local_id = place(&mut scene, agent, 7);
+    assert!(
+        !scene.characters[&agent].latched,
+        "a placed seat starts unpressed"
+    );
+    // The ground contact the animator's gate at 435 reads, drained the way the
+    // region drains it: a fresh actor is not colliding, and `Body::set_colliding`
+    // from the drained `SceneCharacterState` is what puts it on the ground.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(
+                local_id,
+                [128.0, 128.0, 26.05],
+                [0.0, 0.0, 0.0],
+                true,
+            )],
+            planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert!(
+        scene.presences[&agent].body.is_colliding(),
+        "the avatar is on the ground, so the gate at 435 can open"
+    );
+
+    // The prejump, which is not a press.
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS, 1, CONTROL_UP_POS),
+    );
+    let work = work_for(tuning(), &mut scene, None);
+    assert!(
+        !scene.characters[&agent].latched,
+        "the prejump latches nothing"
+    );
+    assert!(!work.movement[0].jump, "the prejump pushes no jump");
+
+    // The delay's end: the pin's second site, and the report.
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS + 455, 2, CONTROL_UP_POS),
+    );
+    assert_eq!(
+        scene.presences[&agent].body.animator().state(),
+        MOTION_JUMPING,
+        "455 ms into the prejump is past its 450 ms delay"
+    );
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.movement.len(), 1, "one placed stepping seat is pushed");
+    assert!(
+        scene.characters[&agent].latched,
+        "the press wrote the seat's latch"
+    );
+    assert!(
+        work.movement[0].jump,
+        "and the same post's push carried it, as `AvatarJump`'s own \
+         `PushMovement` does"
+    );
+
+    // Held: a second post with no drain between the two still carries it.
+    let work = work_for(tuning(), &mut scene, None);
+    assert!(
+        work.movement[0].jump,
+        "the latch is held until the drain releases it, and the push does not \
+         spend it"
+    );
+
+    // The drain releases it: `ApplyCharacterState` clears the latch once the
+    // takeoff has a rising velocity, which is `jump_latch_after_drain`'s own
+    // rule and the reason the held key does not launch a second time.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(
+                local_id,
+                [128.0, 128.0, 26.37],
+                [0.0, 0.0, 3.1],
+                false,
+            )],
+            planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert!(
+        !scene.characters[&agent].latched,
+        "the drain released it on the way up"
+    );
+    let work = work_for(tuning(), &mut scene, None);
+    assert!(!work.movement[0].jump, "the next post carries nothing");
+}
+
+/// Q981's drop, at the same reconcile. The pin's `PhysicsActor?.` does nothing on
+/// a presence with no actor, and Ferroan's equivalent is a press the drain takes
+/// off a presence that holds no seat.
+///
+/// The window is one post wide and it is the only one: `Body::steps` is what gives
+/// the animator an `Actor` at all, and the create is the first thing a stepping
+/// presence gets, so a press can only arrive before a seat where the seat is
+/// being created by this very post. The pin has no window -- it creates the actor
+/// at attach -- and `frame/character.rs` records the difference.
+#[test]
+fn a_press_before_the_create_is_dropped_as_the_pins_null_actor_drops_it() {
+    let agent = Uuid::from_u128(0x981_0005);
+    let mut scene = character_scene(agent, [128.0, 128.0, 26.05]);
+    assert!(scene.characters.is_empty(), "no post has run yet");
+    // The ground contact, written by the one seam both pose owners write it from
+    // and read straight back: T5 has no seat for a drain to come from, which is
+    // the whole of the window. The pin creates the actor at attach, so `isColliding`
+    // is a fact from the first frame and the press can only be dropped where
+    // `PhysicsActor` is null; Ferroan's actor arrives with the create, and the
+    // drop is the one post before it.
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the arrival")
+        .body
+        .set_colliding(true);
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS, 1, CONTROL_UP_POS),
+    );
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS + 455, 2, CONTROL_UP_POS),
+    );
+    assert_eq!(
+        scene.presences[&agent].body.animator().state(),
+        MOTION_JUMPING,
+        "the animator reported a press: without `CONTROL_FINISH_ANIM` the only \
+         route into the jumping state from the prejump is the site at 463-466, \
+         and that site is the one that reports"
+    );
+
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.create.len(), 1, "the presence is created on this post");
+    assert!(
+        work.movement.is_empty(),
+        "and nothing is pushed, the seat having no handle yet"
+    );
+    assert!(
+        !scene.characters[&agent].latched,
+        "the press found no character body and the pin's null actor dropped it"
+    );
+}
+
+/// Q981's third way, and the one [`work_for`] cannot make on its own: a press
+/// reported under the stand-in owner. `heartbeat_work` is the only caller of
+/// [`work_for`] and it answers default work without reconciling in a stand-in
+/// region, so `work_for`'s own collection loop never runs there and a press would
+/// sit on the presence for as long as the animator holds it -- and the animator
+/// stamps under that owner anyway, because `heartbeat_end` is ungated and
+/// [`Body::steps`] has no pose-owner term. The drop is therefore in
+/// [`heartbeat_work`]'s own arm, and what it drops is the pin's report: the two
+/// no-collision engines give the avatar a `BasicActor` or a `POSCharacter` and
+/// `AvatarJump` is empty in both (`BasicPhysicsActor.cs` 210, `POSCharacter.cs`
+/// 247, identical at both pins) against the one body that latches in
+/// `JoltCharacter.cs` 370-377.
+///
+/// The pose owner is resolved once at region open and never changes, so the
+/// combination -- a seat in the map for a region the character leg does not own --
+/// is one a test or a later row has to build. It is the state the `seats` half of
+/// the reconcile is written for, and the launch this test refuses is real in it:
+/// the seat is placed **before** the report and not by the post after it, which is
+/// the only ordering that reaches the latch, because [`work_for`] collects the
+/// presses before its creates and so the post that creates a seat finds no seat to
+/// write -- the test above.
+#[test]
+fn a_press_reported_under_the_stand_in_owner_launches_on_no_later_post() {
+    let agent = Uuid::from_u128(0x981_0006);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::StandIn;
+    arrive_in(&mut scene, agent, [128.0, 128.0, 26.05]);
+    assert!(
+        !scene.pose_owner.uses_characters(),
+        "the region is the stand-in's, so no post of its own reconciles"
+    );
+    // The seat, placed by a post the stand-in owner would never have posted.
+    let local_id = place(&mut scene, agent, 7);
+    // The ground contact the gate at 435 reads, drained the way the region drains
+    // it.
+    apply(
+        &mut scene,
+        &CharacterAnswer {
+            created: Vec::new(),
+            refused: Vec::new(),
+            states: vec![state(
+                local_id,
+                [128.0, 128.0, 26.05],
+                [0.0, 0.0, 0.0],
+                true,
+            )],
+            planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
+        },
+        APPLY_NOW_MS,
+    );
+    assert!(
+        scene.presences[&agent].body.is_colliding(),
+        "the avatar is on the ground, so the gate at 435 can open"
+    );
+
+    // The prejump, which is not a press, and then the delay's end.
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS, 1, CONTROL_UP_POS),
+    );
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS + 455, 2, CONTROL_UP_POS),
+    );
+    assert_eq!(
+        scene.presences[&agent].body.animator().state(),
+        MOTION_JUMPING,
+        "the animator reported a press under an owner with no character leg"
+    );
+
+    // The heartbeat: idle work, and the report taken off the presence with it.
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    let work = heartbeat_work(&physics, &mut scene, None);
+    assert!(
+        work_is_idle(&work),
+        "a stand-in region's post carries no character work"
+    );
+
+    // The first later post that carries the seat. Without the drop above this is
+    // the post that launches, on a report the animator made an unknown number of
+    // heartbeats earlier.
+    let work = work_for(tuning(), &mut scene, None);
+    assert_eq!(work.movement.len(), 1, "one placed stepping seat is pushed");
+    assert!(
+        !scene.characters[&agent].latched,
+        "the press was dropped where the pin's empty `AvatarJump` drops it, and \
+         never reached the seat"
+    );
+    assert!(
+        !work.movement[0].jump,
+        "and the push carried no latch with it"
+    );
+}
+
+/// Q981's fix round: a press the pause outlives.
+///
+/// The review's case is a jump press that survives the removal of the actor that
+/// received it. Ferroan defers the report onto `Animator::jump_press` and
+/// collects it at the next post, so a route that changes which actor holds the
+/// press inside that window writes the old actor's press onto the new one's
+/// seat. The pin has no window — `DetermineMovementAnimation` calls
+/// `ScenePresence.Jump` (6293-6296) synchronously and `AvatarJump` latches the
+/// actor it is called on — and it has no window to close either: every route
+/// that changes the actor destroys it and builds a fresh one, whose
+/// `_jumpLatched` (`JoltCharacter.cs` 56) starts false.
+///
+/// The route table, which door or function each takes and what happens to the
+/// press, is in `docs/found/Q981.md`, and this enum is the routes it names: the
+/// four the review's case asks for — the review's own, the same with a sit on a
+/// prim, one teleport, and the control where the same actor stays standing
+/// across the pause and keeps its press — and the four the self-review found
+/// uncovered, a sit target, the non-finite branch, the child agent, which runs
+/// the two doors as the pair production runs them, and the eject port's, which
+/// is the eighth writer and the one that needed a rig of its own: a rezzed
+/// parcel and a second presence, the shape `frame/tests/parcel_freeze_eject_
+/// replay.rs` builds off a fixture. The two doors cannot be separated by any
+/// route, because every production caller of one pairs it with the other, so
+/// each has a test of its own at the foot of this file.
+enum Q981Paused {
+    /// Nothing at all, which is the control. The same actor stands across the
+    /// pause and keeps the press, and that is the pin's answer to the same
+    /// question: `PhysicsEnabled = false` stops the scene stepping
+    /// (`Scene.cs` 99-115) and takes no actor away, so `JoltCharacter`'s latch
+    /// is still set when the scene steps again.
+    Standing,
+    /// `CONTROL_SIT_ON_GROUND` and then `CONTROL_STAND_UP` as two viewer
+    /// updates with Page Up released — the review's case. The sit is the pin's
+    /// `HandleAgentSitOnGround`, whose `RemoveFromPhysicalScene` is at 3950, and
+    /// the stand is `StandUp`, whose `AddToPhysicalScene` is at 3418.
+    GroundSit,
+    /// A sit on a prim: the object-seat flag both production doors write —
+    /// `Scene::seat_avatar` (`frame.rs` 24182) for the viewer's `AgentSit` and
+    /// `seat_from_physics` (`frame/physics_sit.rs` 469) for the sit ray — and
+    /// `Body::stand_up` clears. The pin takes the actor away at 3738 and 3817.
+    PrimSit,
+    /// `Request::Teleport`, the port of `TeleportWithMomentum`
+    /// (`ScenePresence.cs` 1872-1891), whose `RemoveFromPhysicalScene` and
+    /// `AddToPhysicalScene` pair (1885, 1888) Ferroan stands with
+    /// `Body::clear_contact` and `Body::drop_jump_press`, the arm's carry door
+    /// writing the momentum 1889 gives beside the two.
+    Teleport,
+    /// A sit target, the third seat writer and the one `PrimSit` does not reach:
+    /// `Body::set_sit` writes the seat the engine's own answers with, and the
+    /// pin takes the actor away on it at `HandleAgentSit` (3817) before it
+    /// writes it. `Body::stand_up` clears no press of its own —
+    /// `Animator::stand_up` sets the animation and the movement and leaves
+    /// `jump_press` alone — so the sit's clear is the only thing between the
+    /// press and the resume.
+    SitTarget,
+    /// `handle_movement`'s non-finite branch, the one route Ferroan answers
+    /// differently from the pin: `ScenePresence.cs` 2774-2791 takes the actor
+    /// away around the fix, where Ferroan writes the centre back from
+    /// `last_finite` and keeps the flag, so the press goes at the branch
+    /// instead. The pose is poisoned before the beat and the branch is the only
+    /// thing that restores it.
+    NonFinite,
+    /// The child agent, the route the table names at 1791: `Request::MakeChild`
+    /// pairs `set_child(true)` with `remove_actor`, and the way back is a
+    /// re-arrival, `arrive_at_rest`, which pairs `set_child(false)` with
+    /// `add_actor`. Both ends are doors and a route that runs both cannot say
+    /// which one dropped the press, so this is the route as production runs it
+    /// and the two door tests are what separates them.
+    ChildAgent,
+    /// `TeleportOnEject` (1901), the eighth writer and the one the port stands
+    /// with the position write alone: `ClientOnParcelEjectUser` (2596-2628)
+    /// destroys and rebuilds the actor at the pin, and the port keeps the seat
+    /// and its handle, clears no contact and carries no momentum, so
+    /// `drop_jump_press` is the whole of the stand-in for 1901 and 1905 and the
+    /// pose being the actor's read, the position write is the whole of 1903.
+    /// The body is therefore still stepping when the resume runs, and the clear
+    /// is the only thing between the press and the seat.
+    ParcelEject,
+}
+
+/// One resumed beat: where the worker put the avatar, what it was doing when it
+/// got there, and what the post carried.
+struct Q981Resumed {
+    /// The drained centre Z.
+    z: f32,
+    /// The drained `linear_velocity[2]`.
+    vz: f32,
+    /// `Body::is_colliding` after the write-back: the flag the animator reads.
+    colliding: bool,
+    /// The push this beat's post carried as `_jumpLatched`, and `None` on a beat
+    /// with no placed seat to push.
+    pushed: Option<bool>,
+    /// The actor generation that push was stamped with (Q981), and `None` on the
+    /// same beat. The stamp is what tells the worker a movement belongs to an
+    /// older actor, so a trace that changes the actor has to read it.
+    pushed_generation: Option<u64>,
+    /// The seat's latch after the reconcile wrote it.
+    latched: bool,
+    /// The substeps the worker ran on this beat. Q981's second trace is a beat
+    /// that ran none, and a trace that cannot tell one from another proves
+    /// nothing about why the latch survived.
+    steps: i32,
+}
+
+/// One beat of the four legs with no viewer update: the reconcile, the worker's
+/// step, the write-back and the acknowledgment, called directly and not through
+/// the frame's tick, for the reason [`q981_run`]'s doc gives.
+fn q981_post(physics: &Physics, scene: &mut Scene, map: &Heightmap, agent: Uuid) -> Q981Resumed {
+    q981_post_at(physics, scene, map, agent, f64::from(FRAME_TIME))
+}
+
+/// [`q981_post`] at a frame time of the test's own choosing. The regular
+/// heartbeat is `FRAME_TIME` and every route above runs it, but Q981's second
+/// trace is a beat the accumulator hands **no step** to, and a beat that size
+/// only exists when the test names it: at a configured 11 Hz the step is
+/// `1/11` s and the regular heartbeat is 9.09 µs short of one.
+fn q981_post_at(
+    physics: &Physics,
+    scene: &mut Scene,
+    map: &Heightmap,
+    agent: Uuid,
+    seconds: f64,
+) -> Q981Resumed {
+    let work = heartbeat_work(physics, scene, Some(map));
+    let pushed = work.movement.first().map(|movement| movement.jump);
+    let pushed_generation = work.movement.first().map(|movement| movement.generation);
+    let latched = scene.characters[&agent].latched;
+    assert!(
+        work.remove.is_empty(),
+        "nothing took the seat away between this beat and the last: {:?}",
+        work.remove
+    );
+    assert_eq!(work.movement.len(), 1, "one placed seat is pushed");
+    let (_, answer) = physics
+        .frame_tick_held_characters(seconds, Vec::new(), work)
+        .expect("the post reaches the worker");
+    assert!(answer.refused.is_empty(), "the post was refused");
+    assert_eq!(answer.states.len(), 1, "one character");
+    apply(scene, &answer, APPLY_NOW_MS);
+    acknowledge(scene);
+    Q981Resumed {
+        z: answer.states[0].position[2],
+        vz: answer.states[0].linear_velocity[2],
+        colliding: scene.presences[&agent].body.is_colliding(),
+        pushed,
+        pushed_generation,
+        latched,
+        steps: answer.steps_run,
+    }
+}
+
+/// One avatar pressing, on the real worker: arrived on flat ground and placed,
+/// the beat that puts it on the ground and the post that drains it, then one
+/// Page Up with finish-animation. No post runs after the press, so the report
+/// is still on the animator when this answers — which is what
+/// [`q981_across_a_pause`] and the two door tests at the foot of this file both
+/// start from.
+///
+/// The answer is the rig, the agent, the map, and the centre the arrival
+/// answered, which is the ground the avatar stands on to within [`Q910_SETTLE`].
+fn q981_press(agent_id: u128) -> (Physics, Scene, Uuid, Heightmap, f32) {
+    q981_press_at(agent_id, "0", f64::from(FRAME_TIME), 1, false)
+}
+
+/// [`q981_press`] on a rig at a configured step rate, with the ground spent over
+/// `ground_beats` beats of `beat` seconds each. The rate and the beat length are
+/// one argument pair because at a configured rate they are not independent: rate
+/// 11 with a `FRAME_TIME` ground beat runs **no step** on that first beat, grounds
+/// nothing, and the press is dropped by the gate rather than collected. `beat`
+/// and the `ground` the answer carries are two different things and are named for
+/// it — the first is a duration the post is sent at and the second a height in
+/// metres.
+///
+/// `sit_before` runs a ground sit and a stand-up **before** the press, which is
+/// the review's second counter case and not a route of its own: the two draw the
+/// actor number the press then belongs to above the one the arrival built, so the
+/// actor that receives it is the one the stand left and not the one the arrival
+/// built. Both viewer updates
+/// land with the physics still on and no post between them, so the seat is never
+/// removed, exactly as [`q981_across_a_pause`]'s `GroundSit` arm and
+/// [`q981_trace`] run them under a pause; the difference is where they sit
+/// against the press and not what they do to the body.
+fn q981_press_at(
+    agent_id: u128,
+    rate: &str,
+    beat: f64,
+    ground_beats: u32,
+    sit_before: bool,
+) -> (Physics, Scene, Uuid, Heightmap, f32) {
+    let (physics, mut scene, agent, map) = q910_rig_at_rate(agent_id, rate);
+    let seat = [128.0, 128.0, 0.0];
+    let arrived = q910_arrive(&physics, &mut scene, agent, &map, seat);
+    q910_finish(&physics, &mut scene, &map);
+    let ground = arrived[2];
+    assert!(
+        scene.characters[&agent].placed(),
+        "the arrival seated the presence, so the resume has a seat to write"
+    );
+
+    // The beat that puts the avatar on the ground. A fresh actor has no contact
+    // and the gate at `animation.rs` 1628 reads it, so the press rides the beat
+    // after this one and not this one.
+    let mut sequence = 1;
+    inbound(&mut scene, agent, &update_at(Q981_FIRST_MS, sequence, 0));
+    sequence += 1;
+    for _ in 0..ground_beats {
+        q981_post_at(&physics, &mut scene, &map, agent, beat);
+    }
+    assert!(
+        scene.presences[&agent].body.is_colliding(),
+        "the last ground drain put the avatar on the ground, so the gate can open"
+    );
+
+    if sit_before {
+        // The review's second counter case. The sit is the pin's
+        // `HandleAgentSitOnGround`, whose `RemoveFromPhysicalScene` is at 3950,
+        // and the stand is `StandUp` at 3418, which builds the fresh actor the
+        // press then belongs to (`Q981Paused::GroundSit` names the same pair).
+        // Neither post runs between them, so the seat is never removed and the
+        // body is stepping again by the press.
+        inbound(
+            &mut scene,
+            agent,
+            &update_at(
+                Q981_FIRST_MS + Q981_BEAT_MS,
+                sequence,
+                CONTROL_SIT_ON_GROUND,
+            ),
+        );
+        sequence += 1;
+        assert!(
+            scene.presences[&agent].body.is_sitting(),
+            "the ground sit seated it"
+        );
+        inbound(
+            &mut scene,
+            agent,
+            &update_at(Q981_FIRST_MS + 2 * Q981_BEAT_MS, sequence, CONTROL_STAND_UP),
+        );
+        sequence += 1;
+        assert!(
+            !scene.presences[&agent].body.is_sitting(),
+            "the stand stood it up"
+        );
+        // The stand's actor has collided with nothing — `Body::new_actor` clears
+        // the flag as the pin's fresh `CharacterVirtual` starts — so one more
+        // beat puts the avatar back on the ground the sit never moved and the
+        // gate opens on the press beside it.
+        q981_post_at(&physics, &mut scene, &map, agent, beat);
+        assert!(
+            scene.presences[&agent].body.is_colliding(),
+            "the beat after the stand put it back on the ground, so the gate can \
+             open on the press"
+        );
+    }
+
+    // Page Up with finish-animation, the review's own key: the pin's first press
+    // site (`ScenePresenceAnimator.cs` 449) through `ScenePresence.Jump`
+    // (6293-6296) and `JoltCharacter.AvatarJump` (370-377).
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(
+            Q981_FIRST_MS + if sit_before { 3 } else { 1 } * Q981_BEAT_MS,
+            sequence,
+            CONTROL_UP_POS | CONTROL_FINISH_ANIM,
+        ),
+    );
+    assert_eq!(
+        scene.presences[&agent].body.animator().state(),
+        MOTION_JUMPING,
+        "the press put the animator in the jump, and the press with it"
+    );
+    (physics, scene, agent, map, ground)
+}
+
+/// The review's case and its six neighbours on the real worker: [`q981_press`],
+/// then `paused` while the physics is off, then [`Q981_FRAMES`] beats of the
+/// resume.
+///
+/// The pause is `frame/run.rs` 735's gate and not a call: with `physics_enabled`
+/// false the loop takes no heartbeat, so none of the four legs runs and the
+/// press stays on the animator. The same gate is what keeps the seat in the map
+/// across the sit and the stand, because `work_for` is the only remover and it
+/// is behind it too — so the resume finds a placed seat and a press and writes
+/// the one onto the other.
+///
+/// The answer is the resumed beats and the ground [`q981_press`] answered.
+fn q981_across_a_pause(agent_id: u128, paused: Q981Paused) -> (Vec<Q981Resumed>, f32) {
+    let (physics, mut scene, agent, map, ground) = q981_press(agent_id);
+    // [`q981_press`] ran two beats, so the filter holds sequence 2 and
+    // `apply` drops anything at or below it.
+    let mut sequence = 3;
+
+    // The physics goes off, and the route runs while no post can collect.
+    scene.physics_enabled = false;
+    match paused {
+        Q981Paused::Standing => {}
+        Q981Paused::GroundSit => {
+            inbound(
+                &mut scene,
+                agent,
+                &update_at(
+                    Q981_FIRST_MS + 2 * Q981_BEAT_MS,
+                    sequence,
+                    CONTROL_SIT_ON_GROUND,
+                ),
+            );
+            sequence += 1;
+            assert!(
+                scene.presences[&agent].body.is_sitting(),
+                "the ground sit seated it"
+            );
+            inbound(
+                &mut scene,
+                agent,
+                &update_at(Q981_FIRST_MS + 3 * Q981_BEAT_MS, sequence, CONTROL_STAND_UP),
+            );
+            assert!(
+                !scene.presences[&agent].body.is_sitting(),
+                "the stand stood it up"
+            );
+            assert!(
+                scene.presences[&agent].body.steps(),
+                "and gave it back a stepping body"
+            );
+        }
+        Q981Paused::PrimSit => {
+            let body = &mut scene.presences.get_mut(&agent).expect("the presence").body;
+            body.set_object_seat(true);
+            assert!(body.sits_on_object(), "the sit on a prim seated it");
+            body.stand_up();
+            assert!(!body.sits_on_object(), "the stand stood it up");
+            assert!(body.steps(), "and gave it back a stepping body");
+        }
+        Q981Paused::Teleport => {
+            use crate::frame::{LocalTeleport, Request};
+            let (reply, _stored) = tokio::sync::oneshot::channel();
+            assert!(
+                answer(
+                    Request::Teleport {
+                        agent,
+                        request: LocalTeleport {
+                            // Two metres off in X, which is far enough that the
+                            // landing is the teleport's and not the cell centre
+                            // `place_teleport` swaps for `default_landing`, and
+                            // at the Z the arrival answered, which is above the
+                            // `half_height` limit and so stays.
+                            position: [130.0, 128.0, ground],
+                            velocity: [0.0; 3],
+                            look_at: EAST,
+                            half_height: 0.9,
+                            default_landing: [128.0, 128.0, 23.0],
+                            size_x: REGION_SIZE[0] as f32,
+                            size_y: REGION_SIZE[1] as f32,
+                            flags: 0,
+                        },
+                        reply,
+                    },
+                    &mut scene,
+                    Some(&map),
+                    &[],
+                    0,
+                    no_physics(),
+                    Some(&physics),
+                ),
+                "the teleport was answered"
+            );
+            assert!(
+                scene.presences[&agent].body.steps(),
+                "and the body is still stepping"
+            );
+        }
+        Q981Paused::SitTarget => {
+            use crate::motion::SitSeat;
+            let body = &mut scene.presences.get_mut(&agent).expect("the presence").body;
+            body.set_sit(SitSeat {
+                part: Uuid::from_u128(0x981_000B),
+                group_local_id: 117,
+                offset: [0.0, 0.0, 0.0],
+            });
+            assert!(body.is_sitting(), "the sit target seated it");
+            assert!(!body.steps(), "and took the actor out of the tick");
+            body.stand_up();
+            assert!(!body.is_sitting(), "the stand stood it up");
+            assert!(body.steps(), "and gave it back a stepping body");
+        }
+        Q981Paused::NonFinite => {
+            // Poison the centre. The branch is the first thing
+            // `handle_movement` reads, and the only thing that restores it: a
+            // poisoned centre that survived would be repaired by the resume's
+            // own write-back and prove nothing.
+            let avatar = scene.presences.get_mut(&agent).expect("the presence");
+            avatar.pose.position[2] = f32::NAN;
+            inbound(
+                &mut scene,
+                agent,
+                &update_at(Q981_FIRST_MS + 2 * Q981_BEAT_MS, sequence, 0),
+            );
+            // No `sequence += 1` here as in the other arms: this is the arm's
+            // only beat and nothing reads the counter after the match.
+            let restored = scene.presences[&agent].pose.position;
+            assert!(
+                (restored[2] - ground).abs() <= Q910_SETTLE,
+                "the branch restored the centre to {} from the poisoned one",
+                restored[2]
+            );
+            assert!(
+                scene.presences[&agent].body.is_colliding(),
+                "and kept the contact flag, which is Ferroan's side of the \
+                 pin's `isphysical`"
+            );
+        }
+        Q981Paused::ChildAgent => {
+            use crate::frame::Request;
+            let (reply, _stored) = tokio::sync::oneshot::channel();
+            assert!(
+                answer(
+                    Request::MakeChild { agent, reply },
+                    &mut scene,
+                    Some(&map),
+                    &[],
+                    0,
+                    no_physics(),
+                    Some(&physics),
+                ),
+                "the child request was answered"
+            );
+            let avatar = scene.presences.get_mut(&agent).expect("the presence");
+            assert!(avatar.body.is_child(), "the request made it a child");
+            assert!(
+                !avatar.body.steps(),
+                "and took the actor with it, as `MakeChildAgent` (1791) does"
+            );
+            // The way back is the re-arrival, which is `arrive_at_rest`:
+            // `set_child(false)` and a fresh actor.
+            arrive_at_rest(avatar, 0.0);
+            assert!(
+                avatar.body.steps(),
+                "and the re-arrival gave it back a stepping body"
+            );
+        }
+        Q981Paused::ParcelEject => {
+            use crate::parcels::ParcelRect;
+            use std::sync::Arc;
+            // The pin's two presences (2598-2600), one caller owning both
+            // parcels and a resident target on the east one. The gap between
+            // them is no parcel at all, so the exclusion the eject puts on the
+            // parcel the target stands on (2612) has somewhere to send it, and
+            // the move is what witnesses the arm ran past the parcel power.
+            let caller = Uuid::from_u128(0x981_0011);
+            let mut rects = crate::parcels::test_parcel_rects(&[
+                ParcelRect {
+                    min_x: 0,
+                    min_y: 0,
+                    max_x: 64,
+                    max_y: REGION_SIZE[1] as i32,
+                    owner: caller,
+                    group: Uuid::nil(),
+                    group_owned: false,
+                    name: "West".to_owned(),
+                },
+                ParcelRect {
+                    min_x: 128,
+                    min_y: 0,
+                    max_x: REGION_SIZE[0] as i32,
+                    max_y: REGION_SIZE[1] as i32,
+                    owner: caller,
+                    group: Uuid::nil(),
+                    group_owned: false,
+                    name: "East".to_owned(),
+                },
+            ]);
+            // The boxes the march reads. `test_parcel_rects` fills the cell
+            // grid and no parcel's AABB, and
+            // `nearest_point_along_direction`'s clip refuses a parcel whose box
+            // was never computed, so the first run of this arm measured the
+            // march answering null, the walk falling to the ultimate backup at
+            // 6184-6191 and the target's `LastAllowed` — the origin here, the
+            // rig never sets one — landing the eject at `[0, 0, 0]`.
+            rects.update_geometry(None);
+            scene.parcels = Some(Arc::new(rects));
+            // The caller is a presence and nothing more: the arm reads it for
+            // the alert's name and gives it no seat, so it is arrived and then
+            // held the way a login pose is, which keeps the resume's one
+            // placed seat the only thing a post pushes.
+            arrive_in(&mut scene, caller, [32.0, 128.0, ground]);
+            hold_for_arrival(scene.presences.get_mut(&caller).expect("the caller"));
+            let before = scene.presences[&agent].pose.position;
+            scene.apply_parcel_eject(caller, 0, agent, Some(&map));
+            let moved = scene.presences[&agent].pose.position;
+            assert!(
+                (moved[0] - before[0]).abs() > 1.0,
+                "the eject moved the target from {} to {}, past the parcel \
+                 power and the exclusion of the parcel it stands on",
+                before[0],
+                moved[0]
+            );
+            assert!(
+                (moved[2] - before[2]).abs() <= Q910_SETTLE,
+                "and kept the centre it had, {} against {}",
+                moved[2],
+                before[2]
+            );
+            assert!(
+                scene.presences[&agent].body.steps(),
+                "the eject took no actor away on this side, so the body is \
+                 still stepping and the resume has its seat"
+            );
+        }
+    }
+
+    // The physics comes back and the four legs run again. No viewer update runs
+    // across them, so the animator is not stamped and reports nothing further:
+    // what the resume carries is the one press the animator made before the
+    // pause.
+    scene.physics_enabled = true;
+    let mut resumed = Vec::new();
+    for _ in 0..Q981_FRAMES {
+        resumed.push(q981_post(&physics, &mut scene, &map, agent));
+    }
+    (resumed, ground)
+}
+
+/// The assertion the seven dropping routes share: the press the animator made
+/// before the pause reached no seat, and the avatar stayed on the ground it
+/// stood on.
+///
+/// The first half is the pin's, read off the two halves of `AvatarJump`'s one
+/// call: `_jumpLatched` (372) is set and `PushMovement` (245) forwards it on
+/// every `SetCharacterMovement`, so a seat that was never latched pushes no
+/// latch. The second half is the review's own reading, which is the rise: it
+/// measured `26.050009` to `26.373093` at `+3.1085658` m/s on the first frame
+/// after the resume, and a press that died made no rise at all.
+fn q981_assert_no_rise(resumed: &[Q981Resumed], ground: f32, route: &str) {
+    for (index, beat) in resumed.iter().enumerate() {
+        assert!(
+            !beat.latched,
+            "{route}, beat {index}: the press wrote the seat's latch, the avatar \
+             at {} m/s and {} m over the ground it stood at {ground}",
+            beat.vz, beat.z
+        );
+        assert_eq!(
+            beat.pushed,
+            Some(false),
+            "{route}, beat {index}: the push carried a latch the drain had \
+             nothing to release"
+        );
+        assert!(
+            beat.colliding,
+            "{route}, beat {index}: the avatar left the ground on a press made \
+             before the pause"
+        );
+        assert!(
+            (beat.z - ground).abs() <= Q910_SETTLE,
+            "{route}, beat {index}: the avatar rose to {} on the ground it \
+             stood at {ground}",
+            beat.z
+        );
+    }
+}
+
+/// Q981's fix round, the review's case: a press made before the pause outlives a
+/// ground sit and a stand-up and launches on the resume.
+///
+/// The pin drops it twice over. `HandleAgentSitOnGround` (3950) takes the actor
+/// away, so the `_jumpLatched` on it goes with it, and `StandUp` (3418) builds a
+/// fresh actor whose latch starts false (`JoltCharacter.cs` 56). Ferroan keeps
+/// the actor on a sit and stands the body up with `steps()` true again, so the
+/// press it collected at the next post finds a seat still in the map and the
+/// avatar rises from the ground the sit never moved.
+#[test]
+fn a_press_outlives_a_ground_sit_and_a_stand_up_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_0007, Q981Paused::GroundSit);
+    q981_assert_no_rise(&resumed, ground, "the ground sit and the stand");
+}
+
+/// The same with a sit on a prim, which is the other two doors: the viewer's
+/// `AgentSit` through `seat_avatar` and the sit ray through `seat_from_physics`,
+/// both of which take the actor away at 3738 and 3817 and are stood up by
+/// `StandUp` at 3418.
+///
+/// The flag is written here and not through either door because a door needs a
+/// rezzed group with a sit target, which is Q629's and Q199a's subject and
+/// already has its own tests (`a_sit_request_seats_the_avatar_and_answers_the_
+/// viewer` and the `PhysicsSitResponse` cases). What this test adds is the press's
+/// fate across the write both of them make.
+#[test]
+fn a_press_outlives_a_sit_on_a_prim_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_0008, Q981Paused::PrimSit);
+    q981_assert_no_rise(&resumed, ground, "the sit on a prim and the stand");
+}
+
+/// The same across one teleport: `TeleportWithMomentum` (1885, 1888) destroys
+/// and rebuilds the actor, and Ferroan stands that pair with `Body::clear_contact`
+/// and `Body::drop_jump_press`, the arm's carry door writing the momentum 1889
+/// gives beside them. The seat and its handle are kept, so the body is still
+/// stepping when the resume runs. The pin's fresh actor has no latch, so the
+/// press dies with the old one.
+#[test]
+fn a_press_outlives_a_teleport_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_0009, Q981Paused::Teleport);
+    q981_assert_no_rise(&resumed, ground, "the teleport");
+}
+
+/// The control, and the one that makes the three above mean something: the same
+/// avatar, the same press and the same pause with nothing done to it, so the
+/// actor that received the press is the actor that drains it and the press is
+/// kept.
+///
+/// What it launches at is the pinned recording and not a Ferroan round trip.
+/// `fixtures/jolt-record/avatar-jump.txt` is the Jolt harness's run of
+/// `Actor.AvatarJump` on the same flat ground at the same 25.0 m, and
+/// [`AvatarJumpTests.cs`] 32-48 states the band its own peak rise has to fall
+/// in: `v^2 / 2g` plus the sampling slack `g / 8 rate^2 + 1 mm`. The extra
+/// [`Q910_SETTLE`] on both sides of the band is the arrival's own centimetre,
+/// which `q981_run` reads back off `beats[launch - 1].z` and this test reads off
+/// the arrival's answer.
+#[test]
+fn a_press_held_across_a_pause_launches_when_the_physics_comes_back() {
+    const FIXTURE: &str = include_str!("../../../../../fixtures/jolt-record/avatar-jump.txt");
+    let record = WalkRecord::parse(FIXTURE);
+    assert_eq!(record.field("scenario"), "avatar-jump");
+    assert_eq!(record.field("physics_rate_hz"), "0");
+    assert_eq!(record.field("heartbeat"), "1/11");
+    let speed = f32::from_bits(hex_bits(record.field("desc_jump_speed")));
+    assert_eq!(
+        speed.to_bits(),
+        tuning().jump_speed.to_bits(),
+        "the rig's own tuning is the speed the recording launched at"
+    );
+
+    let (resumed, ground) = q981_across_a_pause(0x981_000A, Q981Paused::Standing);
+    assert_eq!(
+        resumed[0].pushed,
+        Some(true),
+        "beat 0 of the resume: the press the animator made before the pause rode \
+         the post's push, as `AvatarJump`'s own `PushMovement` does"
+    );
+    assert!(
+        resumed[0].latched,
+        "and wrote the seat's latch, the actor being the one that received it"
+    );
+
+    let launch = resumed
+        .iter()
+        .position(|beat| !beat.colliding)
+        .expect("the avatar leaves the ground");
+    assert_eq!(
+        launch, 0,
+        "the press launches on the first post after the resume"
+    );
+    // The launch speed is the recording's own first air sample's, as
+    // `the_jump_key_lifts_the_avatar_off_the_ground` closes it: `AvatarJump`
+    // latches, `StepCharacter` launches at `AvatarJumpSpeed` and the same
+    // beat's gravity comes off it.
+    let first_air = record
+        .states
+        .iter()
+        .skip(1)
+        .position(|state| !state.supported)
+        .map(|offset| offset + 1)
+        .expect("the recording leaves the ground");
+    assert!(
+        (resumed[launch].vz - record.states[first_air].velocity[2]).abs() < 0.001,
+        "beat {launch} launches at {} against the recording's {}",
+        resumed[launch].vz,
+        record.states[first_air].velocity[2]
+    );
+
+    let land = resumed[launch..]
+        .iter()
+        .position(|beat| beat.colliding)
+        .map(|offset| launch + offset)
+        .expect("the avatar lands");
+    let peak = resumed[launch..land]
+        .iter()
+        .map(|beat| beat.z)
+        .fold(f32::MIN, f32::max);
+    let rise = peak - ground;
+    let beat_seconds = f64::from(FRAME_TIME);
+    let rate = 1.0 / beat_seconds;
+    let slack = f64::from(Q981_GRAVITY) / (8.0 * rate * rate) + 0.001 + f64::from(Q910_SETTLE);
+    let analytic = f64::from(speed) * f64::from(speed) / (2.0 * f64::from(Q981_GRAVITY));
+    assert!(
+        f64::from(rise) >= analytic - slack
+            && f64::from(rise) <= analytic + 0.001 + f64::from(Q910_SETTLE),
+        "the rise {rise} is outside the band [{}, {}] the recording's own test \
+         states for a launch speed of {speed}",
+        analytic - slack,
+        analytic + 0.001 + f64::from(Q910_SETTLE)
+    );
+    // `land` comes out of `resumed[launch..]`'s own `position`, so it is
+    // already inside the run and `land < resumed.len()` witnesses nothing the
+    // derivation does not carry. The claim worth making is the other one: the
+    // flight ended with a beat left after it, so the peak above is the whole
+    // flight and not a run that ran out in the air.
+    assert!(
+        land + 1 < resumed.len(),
+        "the flight of {rise} m landed on beat {land} of {} with a beat left \
+         after it",
+        resumed.len()
+    );
+}
+
+/// Q981's fix round, the third seat writer: a sit target, which is the seat the
+/// engine's own answers with and the one `PrimSit`'s object-seat flag does not
+/// reach. The pin takes the actor away at `HandleAgentSit` (3817) before it
+/// writes the seat, and `Body::stand_up` gives the sitter back a new actor at
+/// 3418.
+///
+/// What earns it a test of its own is that `Body::stand_up` clears no press:
+/// `Animator::stand_up` sets the sit animation and the movement and leaves
+/// `jump_press` alone, so the sit's clear is the only thing between the press
+/// and the resume. `set_object_seat` and `set_sit` are the two halves of one
+/// seat and the pin takes the actor away on both, at 3738 and 3817.
+#[test]
+fn a_press_outlives_a_sit_target_and_a_stand_up_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_000B, Q981Paused::SitTarget);
+    q981_assert_no_rise(&resumed, ground, "the sit target and the stand");
+}
+
+/// The non-finite branch, the one route of the eight Ferroan answers differently
+/// from the pin: `ScenePresence.cs` 2774-2791 takes the actor away around the
+/// fix — `isphysical`, then `RemoveFromPhysicalScene` and
+/// `AddToPhysicalScene(false)` — while Ferroan writes the centre back from
+/// `last_finite` and keeps the flag, so the press goes at the branch instead.
+///
+/// The route is the poisoning and one beat: the branch is the first thing
+/// `handle_movement` reads, and the arm's own assertion is what witnesses the
+/// branch ran rather than the centre being repaired downstream by the resume's
+/// write-back.
+#[test]
+fn a_press_outlives_a_non_finite_position_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_000C, Q981Paused::NonFinite);
+    q981_assert_no_rise(&resumed, ground, "the non-finite position");
+}
+
+/// The child agent, the route the table names at 1791, and the one that runs
+/// both doors: `Request::MakeChild` pairs `set_child(true)` with `remove_actor`
+/// and the re-arrival that follows pairs `set_child(false)` with `add_actor`.
+///
+/// A route that runs both cannot say which one dropped the press, so this test
+/// is the route as production runs it — the child flag closing `steps()` at one
+/// end and the fresh actor at the other — and the two below are what separates
+/// the doors.
+#[test]
+fn a_press_outlives_a_child_agent_and_a_re_arrival_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_000D, Q981Paused::ChildAgent);
+    q981_assert_no_rise(&resumed, ground, "the child agent and the re-arrival");
+}
+
+/// The eighth writer, and the one of the eight the port stands with the
+/// position write alone. `TeleportOnEject` (1901) destroys and rebuilds the
+/// actor inside `ClientOnParcelEjectUser`, and 1901 and 1905 have no counterpart
+/// here at all: the port keeps the seat and its handle, clears no contact and
+/// carries no momentum, so the pose being the actor's read, the position write
+/// is the whole of 1903 and `drop_jump_press` is the entire stand-in for a round
+/// trip the pin really runs.
+///
+/// That is what earns the route a test of its own rather than a row in a table.
+/// The seat is placed and the body is stepping at both ends, and the clear at
+/// `frame/scene_parcel_freeze_eject.rs` 329 is the only thing between the press
+/// and the resume's write. `Q981Paused::Teleport` leaves the body stepping too
+/// and is the other route a deleted clear reddens on its own, but its stand-in
+/// carries the momentum 1889 gives beside the clear and this one's is the clear
+/// and nothing else. The arm's own assertions are what witness the eject ran at
+/// all rather than having been refused at one of the port's four gates.
+#[test]
+fn a_press_outlives_a_parcel_eject_across_a_pause() {
+    let (resumed, ground) = q981_across_a_pause(0x981_0010, Q981Paused::ParcelEject);
+    q981_assert_no_rise(&resumed, ground, "the parcel eject");
+}
+
+/// The two doors, each on its own, which no route test can separate: every
+/// production caller of one pairs it with the other. `Request::Arrive`'s hop
+/// takes the actor away through `hold_for_arrival` and the arrival that follows
+/// builds a fresh one through `arrive_at_rest`, and so does the child agent
+/// route above, so a route that runs both leaves the press dropped by whichever
+/// clear fires first and a deleted clear on the other invisible.
+///
+/// The witness that a press was there is `MOTION_JUMPING`, which `determine`
+/// writes at the same two sites as the press, and the control that this exact
+/// setup reports one is `a_finish_anim_press_reports_at_once_and_not_again`.
+/// `take_jump_press` is the only reader and it consumes, so the door runs
+/// between the two and the empty take is the answer.
+#[test]
+fn a_press_dies_at_the_door_that_takes_the_actor_away() {
+    let (_physics, mut scene, agent, _map, _ground) = q981_press(0x981_000E);
+    let avatar = scene.presences.get_mut(&agent).expect("the presence");
+    hold_for_arrival(avatar);
+    assert!(!avatar.body.has_actor(), "the door took the actor away");
+    assert!(
+        avatar.body.take_jump_press().is_none(),
+        "and the press that belonged to the actor it took went with it"
+    );
+}
+
+/// The other door, and the same argument: `hold_for_arrival` is the pin's
+/// `RemoveFromPhysicalScene` and this is its `AddToPhysicalScene`, which builds
+/// a fresh `CharacterVirtual` whose `_jumpLatched` starts false
+/// (`JoltCharacter.cs` 56) whatever the animator still holds. The stored height
+/// is zero, which takes the pin's 1.9 default as an arrival of no appearance
+/// does.
+#[test]
+fn a_press_dies_at_the_door_that_builds_a_fresh_actor() {
+    let (_physics, mut scene, agent, _map, _ground) = q981_press(0x981_000F);
+    let avatar = scene.presences.get_mut(&agent).expect("the presence");
+    arrive_at_rest(avatar, 0.0);
+    assert!(
+        avatar.body.steps(),
+        "the door gave the presence a fresh actor"
+    );
+    assert!(
+        avatar.body.take_jump_press().is_none(),
+        "and the press that belonged to the actor it replaces died with it"
+    );
+}
+
+/// The review's two traces of the fix round, which the eight routes above do not
+/// reach. In all eight the press is still on the **animator** when the pause
+/// runs, because the pause is the frame's own gate and no post collects it. In
+/// both traces the press's post has already run: the seat holds the latch, and
+/// the seat is the frame's record and not the presence's, so the actor the sit
+/// takes away cannot take the latch with it.
+///
+/// What the two differ in is the one thing that decides whether the drain keeps
+/// it. `jump_latch_after_drain`
+/// (`crates/ferroan-physics/src/character.rs` 207) releases a latch when the
+/// avatar is unsupported or climbing past `JUMP_RELEASE_VZ`, and keeps it when
+/// the avatar is supported and slow, so a launch releases and anything else that
+/// leaves the avatar supported keeps.
+enum Q981Trace {
+    /// **Trace A, the review's first**: "Switching to flight before the press's
+    /// physics post left the avatar supported at 0 m/s vertically with the seat
+    /// latch set." The avatar is flying when the accepting post reaches the
+    /// worker, so `StepCharacter` takes the flying branch
+    /// (`crates/ferroan-physics/src/native/avatar.rs` 3093) and never reads
+    /// `jump_requested` (3152–3154): the step runs, nothing launches, the stick
+    /// keeps it on the ground (3277, `!hovering && (flying || gz < 0)`), and the
+    /// drain finds it supported at 0 m/s and keeps the latch.
+    ///
+    /// The flight is switched on **after** the press and not before it, which is
+    /// the review's own order — "before the press's physics post" and not before
+    /// the press — because the viewer update that carries Page Up recomputes the
+    /// flag from `CONTROL_FLY` (`frame/motion.rs` 1421–1423) and a press update
+    /// that does not carry it clears flight. Switched on before the press, the
+    /// flag is gone by the post and the trace is the ordinary jump.
+    Flight,
+    /// **Trace B, the review's second**: "At a configured 11 Hz, a regular
+    /// 0.0909 s heartbeat ran zero substeps after accepting the press." The step
+    /// at 11 Hz is `1/11` s and the regular heartbeat is 9.09 µs short of one, so
+    /// a ground beat that spends exactly one step and no carry leaves the
+    /// accepting beat running none. Nothing steps the character, so nothing
+    /// releases the latch and nothing launches — and the worker's own
+    /// `jump_requested` is left set beside it, `StepCharacter` (3227) being the
+    /// only thing that clears one.
+    ///
+    /// The rig has to spend its ground beat at one whole step and not at the
+    /// regular heartbeat: at 11 Hz a regular first beat runs no step, grounds
+    /// nothing, and the gate at `animation.rs` 1628 drops the press before it
+    /// reaches the animator.
+    NoStep,
+}
+
+/// One trace end to end: the accepting post, the actor number the sit and the
+/// stand left, the resume, and the ground [`q981_press_at`] answered.
+struct Q981TraceRun {
+    /// The post that accepted the press.
+    accept: Q981Resumed,
+    /// `Body::jump_generation` after the stand — the number the sit and the
+    /// stand drew, and the one the resume's push is stamped with.
+    generation: u64,
+    /// The beats after the resume.
+    resumed: Vec<Q981Resumed>,
+    /// The centre the arrival answered, which is the ground within
+    /// [`Q910_SETTLE`].
+    ground: f32,
+}
+
+/// How many beats the resume runs. Both traces measured the review's rise on the
+/// first one — 26.373093 m at +3.1085658 m/s — and eight says a second did not
+/// follow it.
+const Q981_TRACE_FRAMES: u32 = 8;
+
+/// [`Q981Trace`] run end to end on the real worker: the rig and the press, the
+/// post that accepts it, a ground sit and a stand with the physics off, and the
+/// resume.
+///
+/// The sit and the stand are [`Q981Paused::GroundSit`]'s two viewer updates, run
+/// here rather than through [`q981_across_a_pause`] because that helper starts
+/// from a press no post has collected and this one starts from a press that has.
+fn q981_trace(agent_id: u128, trace: Q981Trace) -> Q981TraceRun {
+    let (rate, ground) = match trace {
+        Q981Trace::Flight => ("0", f64::from(FRAME_TIME)),
+        Q981Trace::NoStep => ("11.0", 1.0 / 11.0),
+    };
+    let (physics, mut scene, agent, map, ground_z) =
+        q981_press_at(agent_id, rate, ground, 1, false);
+    // [`q981_press`] ran two beats, so the filter holds sequence 2 and `apply`
+    // drops anything at or below it.
+    let mut sequence = 3;
+
+    if matches!(trace, Q981Trace::Flight) {
+        scene
+            .presences
+            .get_mut(&agent)
+            .expect("the presence")
+            .body
+            .set_flying(true);
+        assert!(
+            scene.presences[&agent].body.flying(),
+            "the avatar is flying when the press's post reaches the worker"
+        );
+    }
+
+    let accept = q981_post(&physics, &mut scene, &map, agent);
+
+    // The physics goes off, and the sit and the stand run while no post can
+    // collect, so both halves land inside one frame and `steps()` is true again
+    // by the resume.
+    scene.physics_enabled = false;
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(
+            Q981_FIRST_MS + 2 * Q981_BEAT_MS,
+            sequence,
+            CONTROL_SIT_ON_GROUND,
+        ),
+    );
+    sequence += 1;
+    assert!(
+        scene.presences[&agent].body.is_sitting(),
+        "the ground sit seated it"
+    );
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(Q981_FIRST_MS + 3 * Q981_BEAT_MS, sequence, CONTROL_STAND_UP),
+    );
+    assert!(
+        !scene.presences[&agent].body.is_sitting(),
+        "the stand stood it up"
+    );
+    assert!(
+        scene.presences[&agent].body.steps(),
+        "and gave it back a stepping body, so the seat is the one the resume \
+         still pushes and the worker steps the one it replaces"
+    );
+    let generation = scene.presences[&agent].body.jump_generation();
+    scene.physics_enabled = true;
+
+    let mut resumed = Vec::new();
+    for _ in 0..Q981_TRACE_FRAMES {
+        resumed.push(q981_post(&physics, &mut scene, &map, agent));
+    }
+    Q981TraceRun {
+        accept,
+        generation,
+        resumed,
+        ground: ground_z,
+    }
+}
+
+/// **Trace A.** A flight switched on after the press and before its post, then a
+/// ground sit and a stand-up, then the resume.
+///
+/// The accept beat is the review's first sentence measured: the post ran a step,
+/// carried the latch, launched nothing, and left the avatar supported at 0 m/s —
+/// which is the condition `jump_latch_after_drain` keeps a latch under. The sit
+/// then takes the actor away (`ScenePresence.cs` 3950) and the stand builds a
+/// fresh one (3418), and the pin's latch dies with the object it hangs on
+/// (`JoltCharacter.cs` 56, 372). Ferroan keeps the seat and its handle, so the
+/// reconcile in `work_for` is what has to end the press, and the resume is the
+/// beat that says whether it did.
+#[test]
+fn the_seat_latch_of_a_flown_press_does_not_relaunch_the_replacement_actor() {
+    let run = q981_trace(0x981_0012, Q981Trace::Flight);
+    assert_eq!(
+        run.accept.pushed,
+        Some(true),
+        "the accepting post carried the press to the worker"
+    );
+    assert!(
+        run.accept.latched,
+        "and the seat still held the latch after the drain, because the avatar \
+         was supported and not climbing"
+    );
+    assert!(
+        run.accept.colliding,
+        "the step ran and left the avatar on the ground: the flying branch never \
+         reads the latch, so nothing launched"
+    );
+    assert!(
+        run.accept.vz.abs() <= 0.5,
+        "supported at {} m/s vertically, the review's own reading and inside the \
+         0.5 m/s `JUMP_RELEASE_VZ` the drain releases above",
+        run.accept.vz
+    );
+    assert!(
+        (run.accept.z - run.ground).abs() <= Q910_SETTLE,
+        "and it never left the ground it stood at {}",
+        run.ground
+    );
+    assert!(
+        run.generation > 0,
+        "the sit and the stand drew a number above the arrival's own, so the \
+         seat's stamp had somewhere to fall behind to"
+    );
+
+    q981_assert_no_rise(
+        &run.resumed,
+        run.ground,
+        "the flight switch, the sit and the stand",
+    );
+    assert_eq!(
+        run.resumed[0].pushed_generation,
+        Some(run.generation),
+        "the resume's push is stamped with the actor the stand left and not with \
+         the one the latch was written under"
+    );
+}
+
+/// **Trace B.** A configured 11 Hz, a regular 0.0909 s accept heartbeat that ran
+/// zero substeps, then the same sit and stand-up.
+///
+/// Same assertion and a different cause: nothing ran, so nothing released the
+/// latch and nothing launched, and the worker is left holding `jump_requested`
+/// beside the seat. A test that cannot tell a zero-step beat from a stepping one
+/// would pass on either, which is why [`Q981Resumed::steps`] is read first.
+#[test]
+fn the_seat_latch_of_a_zero_step_press_does_not_relaunch_the_replacement_actor() {
+    let run = q981_trace(0x981_0013, Q981Trace::NoStep);
+    assert_eq!(
+        run.accept.steps, 0,
+        "the regular heartbeat ran substeps at a configured 11 Hz, so this is the \
+         ordinary jump and not the review's trace"
+    );
+    assert_eq!(
+        run.accept.pushed,
+        Some(true),
+        "the accepting post carried the press to the worker, which took it and \
+         stepped nothing on it"
+    );
+    assert!(
+        run.accept.latched,
+        "and the seat still held the latch after the drain, which read the ground \
+         state the last step left and a velocity of {} m/s",
+        run.accept.vz
+    );
+    assert!(
+        run.accept.colliding,
+        "the avatar is still on the ground it was put on, nothing having stepped"
+    );
+    assert!(
+        (run.accept.z - run.ground).abs() <= Q910_SETTLE,
+        "and it never left the ground it stood at {}",
+        run.ground
+    );
+    assert!(
+        run.generation > 0,
+        "the sit and the stand drew a number above the arrival's own"
+    );
+
+    q981_assert_no_rise(
+        &run.resumed,
+        run.ground,
+        "the zero-step heartbeat, the sit and the stand",
+    );
+    assert_eq!(
+        run.resumed[0].pushed_generation,
+        Some(run.generation),
+        "the resume's push is stamped with the actor the stand left"
+    );
+}
+
+/// The control the two traces need, and the half of the press's journey they
+/// share with it: the same press on the same rig, with nothing switched on and no
+/// pause run, still launches — and the drain still **releases** the latch when it
+/// does.
+///
+/// `a_press_held_across_a_pause_launches_when_the_physics_comes_back` is this
+/// control with a pause in it and the launch speed read off the recording. What
+/// it adds is the release, which is the condition both traces turn on and the
+/// half a reconcile that cleared every latch would pass as well: without it, a
+/// fix that ended the press on every post rather than on the actor's change would
+/// look like these two.
+#[test]
+fn the_uninterrupted_actor_still_launches_on_its_own_press() {
+    let (physics, mut scene, agent, map, ground) = q981_press(0x981_0014);
+    let accept = q981_post(&physics, &mut scene, &map, agent);
+    assert_eq!(accept.steps, 1, "rate 0 spends one step per heartbeat");
+    assert_eq!(
+        accept.pushed,
+        Some(true),
+        "the press rode the post's push, as `AvatarJump`'s own `PushMovement` does"
+    );
+    assert!(
+        accept.latched,
+        "and wrote the seat's latch, the actor being the one that received it"
+    );
+    assert!(
+        accept.vz > 2.0 && accept.vz < tuning().jump_speed,
+        "the worker launched at {} m/s, the tuning's own {} with one step of \
+         gravity off it",
+        accept.vz,
+        tuning().jump_speed
+    );
+    assert!(
+        accept.z - ground > 0.2,
+        "and it left the ground it stood at {ground}, rising to {}",
+        accept.z
+    );
+
+    let second = q981_post(&physics, &mut scene, &map, agent);
+    assert!(
+        !second.latched,
+        "the drain released the latch when the avatar left the ground climbing, \
+         so the next post carries no press of the same actor's"
+    );
+    assert_eq!(
+        second.pushed,
+        Some(false),
+        "and the push carried none, the actor being uninterrupted and the latch \
+         released rather than stale"
+    );
+    assert!(
+        second.z > accept.z,
+        "the avatar is still on the way up: {} against {}",
+        second.z,
+        accept.z
+    );
+}
+
+/// One replacement end to end on the real worker: the review's logout and login
+/// under a single pause, with the seat and the worker's character both surviving
+/// it, and a resume that carries no viewer input at all.
+///
+/// The pin disposes of the old actor at `ScenePresence.cs` 1289 and builds
+/// another on arrival at 1633, and the jump latch lives on that actor
+/// (`JoltCharacter.cs` 56). Ferroan's `Request::Remove` takes the presence and
+/// nothing else — the seat is `work_for`'s to drop, and `work_for` is behind
+/// `frame/run.rs` 735's gate — so the removal and the arrival both run while the
+/// physics is off and the resume finds the old seat still placed under the new
+/// presence. The returning arrival's own `create_at_arrival` is gated on
+/// `physics_enabled` and so creates nothing beside it.
+///
+/// `sit_before` is [`q981_press_at`]'s and gives the review's two counter cases:
+/// false leaves the actor that received the press at the number the arrival
+/// built, true at the number the sit raised it to, which is above the one a
+/// returning presence starts at.
+struct Q981Return {
+    /// The post that carried the press to the worker. At a configured 11 Hz that
+    /// post runs no substep, so the worker takes the latch and steps nothing on
+    /// it — the condition both cases need, and [`Q981Resumed::steps`] witnesses
+    /// it rather than assuming it.
+    accept: Q981Resumed,
+    /// The number the actor that received the press held, which in the second
+    /// case the sit and the stand drew above the one the arrival built.
+    before: u64,
+    /// The number the returning presence's actor holds. Drawn from the region's
+    /// one counter ([`crate::motion::ActorSerials`]) and not from a count of its
+    /// own, so it sits above `before` in both cases and the seat's latch has
+    /// somewhere to fall behind to.
+    after: u64,
+    /// The beats of the resume, which carry no viewer input.
+    resumed: Vec<Q981Resumed>,
+    /// One Page Up on the returning presence and the post that carries it. The
+    /// control leg, and the half of the fix a test that ended every press would
+    /// pass: the comparison has to keep admitting the actor that is here now.
+    pressed: Q981Resumed,
+    /// The ground [`q981_press_at`] answered.
+    ground: f32,
+}
+
+/// [`Q981Return`] run end to end. The rate, the beat and the ground beats are
+/// [`Q981Trace::NoStep`]'s, because the review measured both cases at 11 Hz on a
+/// heartbeat that ran zero substeps.
+fn q981_return(agent_id: u128, sit_before: bool) -> Q981Return {
+    use crate::frame::Request;
+    let (physics, mut scene, agent, map, ground) =
+        q981_press_at(agent_id, "11.0", 1.0 / 11.0, 1, sit_before);
+    let accept = q981_post(&physics, &mut scene, &map, agent);
+    let before = scene.presences[&agent].body.jump_generation();
+
+    // The logout. The physics goes off first, which is the review's own order:
+    // the departure and the arrival both run while no heartbeat can take the
+    // seat away.
+    scene.physics_enabled = false;
+    let (reply, _leaving) = tokio::sync::oneshot::channel();
+    assert!(
+        answer(
+            Request::Remove {
+                agent,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            Some(&map),
+            &[],
+            0,
+            no_physics(),
+            Some(&physics),
+        ),
+        "the departure was answered"
+    );
+    assert!(
+        !scene.presences.contains_key(&agent),
+        "the presence is gone, and the actor the press belonged to with it"
+    );
+    assert!(
+        scene.characters[&agent].placed(),
+        "and the seat waited for the physics heartbeat that could not run"
+    );
+
+    // The login: the same agent id, the same ground, under the same pause.
+    q910_arrive(&physics, &mut scene, agent, &map, [128.0, 128.0, 0.0]);
+    let after = scene.presences[&agent].body.jump_generation();
+    assert!(
+        scene.characters[&agent].placed(),
+        "the returning presence found the seat the first session left and did \
+         not build a second one beside it"
+    );
+
+    // The physics comes back and the four legs run again, with no viewer update
+    // across them: what the resume carries is the latch the seat already held.
+    scene.physics_enabled = true;
+    let mut resumed = Vec::new();
+    for _ in 0..Q981_TRACE_FRAMES {
+        resumed.push(q981_post(&physics, &mut scene, &map, agent));
+    }
+
+    // The no-rise assertion, and ahead of the control leg rather than in the two
+    // tests below. The control leg presses, and on the unfixed code the resume
+    // has already launched the avatar by then: the press rides a body in the air,
+    // `determine` returns at `animation.rs` 1603 before the press gate and the
+    // animator keeps the state it was in, so the leg fails on an animation state
+    // and the rise it stands for is never quoted. Run here the first beat that
+    // launched is the one that says so, in both counter cases.
+    let route = if sit_before {
+        "the sit, the stand, the logout and the login"
+    } else {
+        "the logout and the login"
+    };
+    q981_assert_no_rise(&resumed, ground, route);
+
+    // The control leg. The returning presence presses on its own and launches,
+    // which is the same reading `the_uninterrupted_actor_still_launches_on_its_
+    // own_press` takes of an actor nothing replaced. Sequence 1 rises on a Body
+    // that has not been written to, the new presence's own filter holding zero.
+    inbound(
+        &mut scene,
+        agent,
+        &update_at(
+            Q981_FIRST_MS + 4 * Q981_BEAT_MS,
+            1,
+            CONTROL_UP_POS | CONTROL_FINISH_ANIM,
+        ),
+    );
+    assert_eq!(
+        scene.presences[&agent].body.animator().state(),
+        MOTION_JUMPING,
+        "the returning presence takes the press"
+    );
+    let pressed = q981_post(&physics, &mut scene, &map, agent);
+    Q981Return {
+        accept,
+        before,
+        after,
+        resumed,
+        pressed,
+        ground,
+    }
+}
+
+/// **The review's first case.** A logout and a login for the same agent while
+/// the physics is paused, with nothing done to the body in between: both
+/// arrivals have the same actor number, the comparison at
+/// [`crate::frame::character::work_for`] keeps the seat's latch and the first
+/// resumed post sends jump. The review measured the new avatar at 26.383112 m
+/// at +3.1084805 m/s.
+///
+/// The pin needs no number to tell the two apart. It disposes of the old actor
+/// at `ScenePresence.cs` 1289 with the latch on it (`JoltCharacter.cs` 56) and
+/// builds another on arrival at 1633, so the returning avatar's latch is a fresh
+/// `false` whatever the previous session pressed. Ferroan keeps the seat and its
+/// handle across the pause, and the presence's own counter starts again at the
+/// number the arrival built — level with the one the seat's latch was written
+/// under, so the reconcile has nowhere to fall behind to.
+///
+/// The fix moves the number out of the presence. The region's one counter
+/// ([`crate::motion::ActorSerials`]) hands the returning arrival a number above
+/// every one the region has given out, and the seat falls behind on its own.
+#[test]
+fn a_replacement_at_the_same_actor_number_does_not_launch_on_the_old_press() {
+    let run = q981_return(0x981_0015, false);
+    assert_eq!(
+        run.accept.steps, 0,
+        "the regular heartbeat ran substeps at a configured 11 Hz, so the press \
+         reached the worker's latch and nothing released it"
+    );
+    assert_eq!(
+        run.accept.pushed,
+        Some(true),
+        "the accepting post carried the press to the worker"
+    );
+    assert!(
+        run.accept.latched,
+        "and the seat held the latch after the drain"
+    );
+    assert!(
+        run.before > 0,
+        "the actor that received the press had a number to be compared against"
+    );
+
+    // [`q981_return`] ran [`q981_assert_no_rise`] over these beats ahead of the
+    // control leg, for the reason its own comment gives: on the unfixed code the
+    // resume launched the avatar and the leg below failed on an animation state
+    // instead of on the rise.
+    assert_eq!(
+        run.resumed[0].pushed_generation,
+        Some(run.after),
+        "the resume's push is stamped with the returning actor's number"
+    );
+    assert!(
+        run.after > run.before,
+        "the returning presence took a number above the one the press belonged \
+         to, {} against {}, so the seat's latch had somewhere to fall behind to",
+        run.after,
+        run.before
+    );
+
+    assert_eq!(
+        run.pressed.pushed,
+        Some(true),
+        "the control leg: the returning presence's own press rides its own post"
+    );
+    assert_eq!(
+        run.pressed.pushed_generation,
+        Some(run.after),
+        "stamped with the same number, which the worker's entry already holds \
+         and so still admits"
+    );
+    assert!(
+        run.pressed.vz > 2.0 && run.pressed.vz < tuning().jump_speed,
+        "and it launches at {} m/s, the tuning's own {} with one step of gravity \
+         off it: a replacement actor is not a dead one",
+        run.pressed.vz,
+        tuning().jump_speed
+    );
+    assert!(
+        run.pressed.z - run.ground > 0.2,
+        "and it leaves the ground it stands at {}, rising to {}",
+        run.ground,
+        run.pressed.z
+    );
+}
+
+/// **The review's second case**, named for its own shape: the sit and the stand
+/// before the original press drew the old actor's number above the one a
+/// returning presence counts to from zero, so the resume sends a number *below*
+/// the one the worker's entry holds and the worker refuses the movement at
+/// `crates/ferroan-physics/src/native/avatar.rs` 1909 — before it overwrites the
+/// `jump_requested` the zero-step accept beat left set at 1915. The review
+/// measured the same height and speed as the first case.
+///
+/// This is the case the seat's own reconcile cannot see. The reconcile clears the
+/// latch and brings the seat level, so the push carries no jump at all and the
+/// seat reads clean; the stale latch is the worker's, behind a comparison the
+/// returning presence's restart put it ahead of. The region's counter closes it
+/// from the other side: the returning arrival draws above every number the region
+/// has given out, the sit's included, so the push is not below the entry and is
+/// not refused.
+#[test]
+fn a_replacement_below_the_old_actor_number_does_not_launch_either() {
+    let run = q981_return(0x981_0016, true);
+    assert_eq!(
+        run.accept.steps, 0,
+        "the same 11 Hz heartbeat that ran no substep on the press"
+    );
+    assert_eq!(
+        run.accept.pushed,
+        Some(true),
+        "the accepting post carried the press to the worker"
+    );
+    assert!(
+        run.accept.latched,
+        "and the seat held the latch after the drain"
+    );
+
+    // [`q981_return`] ran [`q981_assert_no_rise`] over these beats ahead of the
+    // control leg. Here the rise is the whole of the witness: the seat reads
+    // clean and the worker still launched on a latch of its own.
+    assert_eq!(
+        run.resumed[0].pushed_generation,
+        Some(run.after),
+        "the resume's push is stamped with the returning actor's number"
+    );
+    assert!(
+        run.after > run.before,
+        "the returning presence drew a number above the one the sit left, {} \
+         against {}, so the push is not below the worker's entry and is not \
+         refused at `native/avatar.rs` 1909 with the latch still set",
+        run.after,
+        run.before
+    );
+
+    assert_eq!(
+        run.pressed.pushed,
+        Some(true),
+        "the control leg: the returning presence's own press rides its own post"
+    );
+    assert!(
+        run.pressed.vz > 2.0 && run.pressed.vz < tuning().jump_speed,
+        "and it launches at {} m/s, so the refusal above was the stale latch and \
+         not a character the replacement had put out of use",
+        run.pressed.vz
+    );
+    assert!(
+        run.pressed.z - run.ground > 0.2,
+        "and it leaves the ground it stands at {}, rising to {}",
+        run.ground,
+        run.pressed.z
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Q981: the independent review's one point. The immediate arrival leaves the
+// worker's entry at the actor number zero holds while its seat already carries
+// the actor's, so an old number's jump is admitted for a handle no movement has
+// reached yet.
+// ---------------------------------------------------------------------------
+
+/// One movement posted on a list the frame did not build, which is the review's
+/// probe: a jump for a handle, addressed at an actor number, before any
+/// movement has run. The answer is the centre Z, the vertical velocity and the
+/// substeps the post ran.
+fn q981_inject(physics: &Physics, handle: u32, generation: u64) -> (f32, f32, i32) {
+    let work = CharacterWork {
+        movement: vec![CharacterMovement {
+            handle,
+            desired: [0.0, 0.0, 0.0],
+            jump: true,
+            flying: false,
+            generation,
+        }],
+        ..CharacterWork::default()
+    };
+    let (_, answer) = physics
+        .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), work)
+        .expect("the injected post reaches the worker");
+    assert!(
+        answer.refused.is_empty(),
+        "a movement the worker drops as an older one is not a refusal"
+    );
+    assert_eq!(answer.states.len(), 1, "one character answers the post");
+    (
+        answer.states[0].position[2],
+        answer.states[0].linear_velocity[2],
+        answer.steps_run,
+    )
+}
+
+/// The settle the review's probe ran ahead of its injection: empty posts, no
+/// movement and therefore no number written, until the character rests on the
+/// ground. A jump fires only from walkable ground (`native/avatar.rs` 3184, the
+/// pin's 4186), and a character the worker has just made has made no contact.
+fn q981_settle(physics: &Physics) -> f32 {
+    let mut z = 0.0;
+    for _ in 0..Q981_REST {
+        let (_, answer) = physics
+            .frame_tick_held_characters(f64::from(FRAME_TIME), Vec::new(), CharacterWork::default())
+            .expect("the settle post reaches the worker");
+        assert!(answer.refused.is_empty());
+        assert_eq!(answer.states.len(), 1, "one character answers the post");
+        z = answer.states[0].position[2];
+    }
+    z
+}
+
+/// **The review's probe.** A returning arrival creates its worker character
+/// through [`crate::frame::character::create_at_arrival`], the create the
+/// heartbeat's moved earlier, and that create carried no actor number: the entry
+/// the worker made started at zero while the seat beside it was stamped with the
+/// returning actor's number. The review injected a generation-1 jump for that
+/// handle before the first generation-2 movement, and the worker accepted it —
+/// `1 < 0` is false — and launched the character at +3.7820857 m/s.
+///
+/// The number now rides the create (`Physics::add_scene_character_at`), so the
+/// entry holds the actor's number from the moment it exists and the old jump is
+/// dropped as the older post it is. The control leg is the other half: the same
+/// handle, the same jump, addressed at the number the seat holds, still launches
+/// — the comparison has to keep admitting the actor that is here now, which is
+/// the half a test that refused every injection would pass.
+///
+/// The pin has no case to compare against, because it destroys the actor: the
+/// latch lives on the `JoltCharacter` (`JoltCharacter.cs` 56) and
+/// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836) takes it with the
+/// object, and `AddToPhysicalScene` builds another on arrival (1633). The rise
+/// the review measured is the expectation here, and the launch speed is the
+/// worker's own tuning as `the_uninterrupted_actor_still_launches_on_its_own_
+/// press` reads it.
+#[test]
+fn an_immediate_arrival_starts_its_worker_entry_at_the_actor_number() {
+    let (physics, mut scene, agent, map) = q910_rig(0x981_0020);
+    let seat_at = [128.0, 128.0, 0.0];
+
+    // The first session, under the pause the review's own regressions run: the
+    // presence draws the region's first number, `create_at_arrival` is gated on
+    // `physics_enabled` and so creates nothing, and no seat is held.
+    let viewer = super::open_stored_viewer_with_flags(&mut scene, agent, Q910_LOGIN_FLAGS);
+    let _ = viewer.take_avatar_packets(usize::MAX);
+    scene.physics_enabled = false;
+    let _ = q910_arrive(&physics, &mut scene, agent, &map, seat_at);
+    q910_finish(&physics, &mut scene, &map);
+    let first = scene.presences[&agent].body.jump_generation();
+
+    // The departure. `Request::Remove` takes the presence and nothing else
+    // (`frame.rs` 15494-15569), and with the physics off the seat is not the
+    // heartbeat's to drop.
+    use crate::frame::Request;
+    let (reply, _leaving) = tokio::sync::oneshot::channel();
+    assert!(
+        answer(
+            Request::Remove {
+                agent,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            Some(&map),
+            &[],
+            0,
+            no_physics(),
+            Some(&physics),
+        ),
+        "the departure was answered"
+    );
+    assert!(
+        !scene.presences.contains_key(&agent),
+        "the presence is gone"
+    );
+    assert!(
+        scene.characters.is_empty(),
+        "and the paused first session never seated it, so the returning arrival \
+         has the create door in front of it"
+    );
+
+    // The returning arrival with the physics on: the door under test. The seat
+    // map is empty, so `create_at_arrival` posts the create and the push.
+    scene.physics_enabled = true;
+    let _ = q910_arrive(&physics, &mut scene, agent, &map, seat_at);
+    let after = scene.presences[&agent].body.jump_generation();
+    assert!(
+        after > first,
+        "the returning presence drew a number above the one the first session \
+         built, {} against {}, so the seat has somewhere to fall behind to",
+        after,
+        first
+    );
+    let seat = scene.characters[&agent];
+    assert_eq!(
+        seat.generation, after,
+        "the seat is stamped with the returning actor's number"
+    );
+    let handle = seat.handle;
+
+    // The settle, and then the probe's own injection one number below the seat.
+    let ground = q981_settle(&physics);
+    let (old_z, old_vz, old_steps) = q981_inject(&physics, handle, after - 1);
+    assert!(
+        old_steps >= 1,
+        "the injected post ran a step, so the jump had somewhere to launch from"
+    );
+    assert!(
+        old_vz.abs() < 1.0,
+        "an old number's jump for a handle before the first movement is refused: \
+         the worker launched at {} m/s and the seat's actor is at {}",
+        old_vz,
+        after
+    );
+    assert!(
+        old_z - ground <= Q910_SETTLE,
+        "and the character stayed on the ground it settled at {}, rising to {}",
+        ground,
+        old_z
+    );
+
+    // The control leg: the same handle and the same jump at the number the seat
+    // holds. Level, not older, so it is admitted and launches.
+    let (ctrl_z, ctrl_vz, _ctrl_steps) = q981_inject(&physics, handle, after);
+    assert!(
+        ctrl_vz > 2.0 && ctrl_vz < tuning().jump_speed,
+        "the control leg launches at {} m/s, so the refusal above was the stale \
+         number and not a character the arrival had put out of use",
+        ctrl_vz
+    );
+    assert!(
+        ctrl_z - ground > 0.2,
+        "and it leaves the ground it settled at {}, rising to {}",
+        ground,
+        ctrl_z
     );
 }

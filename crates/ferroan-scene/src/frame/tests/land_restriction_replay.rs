@@ -840,7 +840,7 @@ fn door_world_owned(row: &Row, config: &Config, seen: &Seen, part_owner: Uuid) -
         start[1],
         row.start_z.expect("a door row carries its seat's height"),
     ];
-    let avatar = Avatar::new(the_agent(), pose_at(seat), false);
+    let avatar = Avatar::new(the_agent(), pose_at(seat), false, serials());
     scene.presences.insert(the_agent(), avatar);
     scene
 }
