@@ -1706,6 +1706,86 @@ mod tests {
         assert!(packets.is_empty());
     }
 
+    /// **The category door offers the park, and the batch lands in the queue of
+    /// its own category.** The circuit asks the feed one category at a time, so
+    /// `take_on` is the drain the park waits for in production and not only
+    /// `take`'s: the four cases above read the feed through `take`, and deleting
+    /// the offer from `take_on` alone would leave all of them green while the
+    /// claim in that method's own header -- a rights pair preserved behind a full
+    /// task queue is in the task queue by the time this pass reaches it -- went
+    /// unwitnessed.
+    ///
+    /// The park spans two categories on purpose. `PacketCategory::of` puts a
+    /// transfer answer's chunks on asset and everything else on task, so one park
+    /// holds a packet in each and the two asks reach one queue each: the asset ask
+    /// has to answer the parked chunk and not the parked task packet, and the task
+    /// ask has to answer the parked packet **behind** the task queue's own
+    /// backlog, which is the order the pin wrote them in. A park of one category
+    /// would witness the offer and not where it lands.
+    #[test]
+    fn the_category_door_offers_the_park_into_the_queue_of_its_own_category() {
+        // The refused `push_batch` below fires `region.avatar-preserved` with
+        // `observed` 1, and a counter is process-global while these tests run in
+        // parallel, so the case takes the same lock the four above do.
+        let _lock = crate::parcels::limits_lock();
+        let mut chunk = ferroan_protocol::msgs::TransferPacket::default();
+        chunk.transfer_data.data = vec![7; 600];
+        let chunk = AvatarPacket::TransferPacket(Box::new(chunk));
+
+        let mut packets = AvatarPackets::default();
+        for id in 0..MAX_AVATAR_PACKETS as u32 - 1 {
+            assert!(packets.push(AvatarPacket::Kill(vec![id])));
+        }
+        // One slot free and two packets, which is the figure the review's repro
+        // refused on. The park holds one task packet and the asset chunk.
+        assert!(!packets.push_batch(vec![
+            AvatarPacket::Health(3.0),
+            chunk.clone(),
+        ]));
+        assert_eq!(packets.queued(), MAX_AVATAR_PACKETS - 1);
+        assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
+
+        // Still short, so the offer looks and puts the batch back untouched: the
+        // asset ask answers empty and neither figure moves. A `take_on` with no
+        // offer at its top answers this leg the same way, which is why the two
+        // legs below are the ones that witness it.
+        assert!(
+            packets.take_on(PacketCategory::Asset, usize::MAX).is_empty(),
+            "a still-short room leaves the batch standing"
+        );
+        assert_eq!(packets.owed(), MAX_AVATAR_PACKETS + 1);
+
+        // The task ask, which is the drain that frees the room: MAX-2 of the
+        // MAX-1 waiting, leaving one packet and the two owed beside it.
+        assert_eq!(
+            packets.take_on(PacketCategory::Task, MAX_AVATAR_PACKETS - 2).len(),
+            MAX_AVATAR_PACKETS - 2,
+            "the ask reaches its own queue and not the chunk or the park"
+        );
+        assert_eq!(packets.queued(), 1);
+        assert_eq!(packets.owed(), 3);
+
+        // Room for the park now, so the offer runs. The chunk lands on the asset
+        // queue, which is what this ask reaches, and the task packet lands on the
+        // task queue **behind** the packet still waiting there and not on the
+        // queue being asked.
+        assert_eq!(
+            packets.take_on(PacketCategory::Asset, usize::MAX),
+            [chunk.clone()],
+            "the parked chunk is answered by the asset ask"
+        );
+        assert_eq!(packets.queued(), 2);
+        assert_eq!(
+            packets.take_on(PacketCategory::Task, usize::MAX),
+            [
+                AvatarPacket::Kill(vec![MAX_AVATAR_PACKETS as u32 - 2]),
+                AvatarPacket::Health(3.0),
+            ],
+            "the parked task packet is behind the backlog the offer put it into"
+        );
+        assert!(packets.is_empty());
+    }
+
     /// Whether `camera_normal` takes the dividing branch the fixture recorded.
     fn divides_on_this_host() -> bool {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
